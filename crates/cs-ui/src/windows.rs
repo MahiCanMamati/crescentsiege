@@ -356,7 +356,9 @@ impl WindowManager {
         self.layouts.values()
     }
 
-    pub(crate) fn registered_layout(&self, name: &str, nation: u32) -> Option<&Layout> {
+    /// The layout a registry entry would use for this nation at the current width, whether or not it has a window.
+    #[must_use]
+    pub fn registered_layout(&self, name: &str, nation: u32) -> Option<&Layout> {
         let [width, _] = self.viewport;
         self.layout(select_layout(self.registry.get(name)?, width, nation)?)
     }
@@ -1029,6 +1031,22 @@ impl WindowManager {
             .any(|id| self.window(id).is_some_and(|window| window.has_style(style)))
     }
 
+    /// Whether the registry has an entry named `name`.
+    #[must_use]
+    pub fn registered(&self, name: &str) -> bool {
+        self.registry.contains_key(name)
+    }
+
+    /// Moves the given shown windows in front of the others, the first front-most, without changing focus.
+    /// `always_on_top` windows stay in front of them (UIS-022, UIS-024); windows not shown are left alone.
+    pub fn bring_to_front(&mut self, ids: &[WindowId]) {
+        for &id in ids.iter().rev() {
+            if self.order.contains(&id) {
+                self.raise(id);
+            }
+        }
+    }
+
     fn raise(&mut self, id: WindowId) {
         self.order.retain(|&other| other != id);
         self.order.insert(0, id);
@@ -1129,7 +1147,9 @@ impl WindowManager {
         self.focus = self.front_focus(UiWindow::can_open_focus);
     }
 
-    /// Show at start-up or restore from hide-all without changing focus or applying opening styles.
+    /// Show without changing focus or applying opening styles, behind the windows already shown (UIS-023's
+    /// hide-all restore replays the previous front-to-back order with it). Start-up shows use
+    /// [Self::show_silently].
     pub fn show_without_opening(&mut self, id: WindowId, silent: bool) -> bool {
         if self.window(id).is_none_or(UiWindow::showing) {
             return false;
@@ -1139,6 +1159,17 @@ impl WindowManager {
             self.order.push(id);
         }
         self.order_by_style();
+        true
+    }
+
+    /// Show silently in front of the windows already shown, as start-up windows and the per-character restore do
+    /// (UIS-024 silent order, Q-1778); `always_on_top` windows then move in front of it. Focus does not change.
+    /// The hide-all restore replays the previous order through [Self::show_without_opening] instead.
+    pub fn show_silently(&mut self, id: WindowId) -> bool {
+        if !self.show_without_opening(id, true) {
+            return false;
+        }
+        self.raise(id);
         true
     }
 
@@ -1428,7 +1459,9 @@ impl WindowManager {
             }
             window.update_capture(viewport);
         }
-        if saved.visible == Some(true) {
+        if visibility_changed && visible {
+            // A window the restore shows goes in front, as a silent show does (UIS-024, Q-1778); one already
+            // shown keeps its place.
             self.raise(id);
         }
         if (saved.locked == Some(true) || visibility_changed || offset != [0, 0])
@@ -2057,5 +2090,102 @@ save_position = true
         assert_eq!(windows.window(id).unwrap().rect(), [170, 80, 270, 120]);
         windows.resize([600, 300], scale);
         assert_eq!(windows.window(id).unwrap().rect(), [170, 80, 270, 120]);
+    }
+
+    fn front_to_back(windows: &WindowManager) -> Vec<&str> {
+        windows.visible().map(|(_, window)| window.name()).collect()
+    }
+
+    fn silent_stack() -> WindowManager {
+        let registry = registry::read(
+            b"[top]\nlayout = 'ui/top.cslayout'\nstyles = ['always_on_top', 'never_focus']\n\
+              [a]\nlayout = 'ui/a.cslayout'\nsave_position = true\n\
+              [b]\nlayout = 'ui/b.cslayout'\nsave_position = true\n\
+              [c]\nlayout = 'ui/c.cslayout'\nsave_position = true",
+        )
+        .unwrap();
+        let mut windows = WindowManager::new(registry, [400, 200], UiScale::default()).unwrap();
+        // Each window overlaps the next; a's left part is uncovered.
+        for (asset, rect) in [
+            ("ui/top.cslayout", [250, 100, 350, 140]),
+            ("ui/a.cslayout", [0, 50, 100, 90]),
+            ("ui/b.cslayout", [50, 50, 150, 90]),
+            ("ui/c.cslayout", [100, 50, 200, 90]),
+        ] {
+            insert_panel(&mut windows, asset, rect);
+        }
+        for name in ["top", "a", "b", "c"] {
+            windows.create(name, 0).unwrap();
+        }
+        windows
+    }
+
+    // UIS-024 (Q-1778): each silent show goes in front of the windows already shown; an always_on_top window shown
+    // first stays in front; focus does not move, and a click (UIS-022) still raises a window afterwards.
+    #[test]
+    fn uis_024_silent_shows_stack_each_in_front_and_clicks_still_raise() {
+        let mut windows = silent_stack();
+        for name in ["top", "a", "b", "c"] {
+            let id = windows.named_window(name).unwrap();
+            assert!(windows.show_silently(id));
+            assert!(!windows.show_silently(id), "{name} is already shown");
+        }
+        assert_eq!(front_to_back(&windows), ["top", "c", "b", "a"]);
+        assert_eq!(windows.focused(), None);
+        let press = UiInput {
+            cursor: Some(CursorPosition { x: 20.0, y: 70.0 }),
+            left: MouseButtonState {
+                press: true,
+                held: true,
+                ..MouseButtonState::default()
+            },
+            ..UiInput::default()
+        };
+        let previous = windows.cursor_windows.clone();
+        assert!(windows.mouse(&press, &previous, &mut (), &mut Vec::new()));
+        assert_eq!(front_to_back(&windows), ["top", "a", "c", "b"]);
+        assert_eq!(windows.focused(), windows.named_window("a"));
+    }
+
+    // UIS-026 (Q-1778): a window the per-character restore shows goes in front, as a silent show; a restored row
+    // for a window already shown leaves its place.
+    #[test]
+    fn uis_026_restore_raises_only_the_windows_it_shows() {
+        let mut windows = silent_stack();
+        let [a, b, c] = ["a", "b", "c"].map(|name| windows.named_window(name).unwrap());
+        assert!(windows.show_silently(a));
+        assert!(windows.show_silently(b));
+        let shown = SavedWindowFields {
+            visible: Some(true),
+            ..SavedWindowFields::default()
+        };
+        assert!(windows.restore_fields(a, shown));
+        assert_eq!(front_to_back(&windows), ["b", "a"]);
+        assert!(windows.restore_fields(c, shown));
+        assert_eq!(front_to_back(&windows), ["c", "b", "a"]);
+    }
+
+    // REF-020A (Q-1794): the listed shown windows go in front of the others in the given order, focus unchanged;
+    // `always_on_top` windows stay in front of them (UIS-022, UIS-024), and windows not shown are left alone.
+    #[test]
+    fn bring_to_front_orders_the_listed_windows_and_keeps_focus() {
+        let mut windows = silent_stack();
+        let [top, a, b, c] = ["top", "a", "b", "c"].map(|name| windows.named_window(name).unwrap());
+        for id in [a, b, c] {
+            assert!(windows.show_silently(id));
+        }
+        windows.focus(c);
+        assert_eq!(front_to_back(&windows), ["c", "b", "a"]);
+        windows.bring_to_front(&[a, b]);
+        assert_eq!(front_to_back(&windows), ["a", "b", "c"]);
+        assert_eq!(windows.focused(), Some(c));
+        // `top` is not shown: nothing changes for it.
+        windows.bring_to_front(&[top, b]);
+        assert_eq!(front_to_back(&windows), ["b", "a", "c"]);
+        assert!(windows.show_silently(top));
+        windows.bring_to_front(&[c, top, a]);
+        assert_eq!(front_to_back(&windows), ["top", "c", "a", "b"]);
+        assert_eq!(windows.focused(), Some(c));
+        assert!(windows.registered("a") && !windows.registered("missing"));
     }
 }

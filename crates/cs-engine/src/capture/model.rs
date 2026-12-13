@@ -40,6 +40,9 @@ pub struct Capture {
     #[serde(default)]
     pub opaque: Vec<Opaque>,
     pub text_face: Option<TextFace>,
+    /// REF-034 (Q-1771): the registry windows every frame of the capture shows, for a `compare = "ui"` replay's
+    /// `UI_MISSING`; without the list the replay's own open windows stand in.
+    pub windows: Option<Vec<String>>,
     pub milestone: Option<Milestone>,
     pub frames: Option<Vec<Frame>>,
     pub tolerance: Option<Tolerance>,
@@ -753,6 +756,9 @@ impl Capture {
         if let Some(TextFace::Substitute(face)) = &self.text_face {
             face.validate()?;
         }
+        for window in self.windows.iter().flatten() {
+            nonempty(window, "windows entry")?;
+        }
         if let Some(tolerance) = &self.tolerance {
             if self.kind() == Kind::Timing {
                 return Err("timing captures use timing.tolerance in seconds".into());
@@ -1245,6 +1251,35 @@ height = 240
         }
         assert!(parse(format!("text_face = 'other'\n{VIEW}").as_bytes()).is_err());
         assert!(parse_font_manifest(b"text_face = 'stock'").is_err());
+    }
+
+    /// REF-034 (Q-1771): a capture may list the registry windows all its frames show; the list is optional, is
+    /// read without an unknown-field warning, and refuses an empty name.
+    #[test]
+    fn q1771_capture_lists_the_windows_its_frames_show() {
+        let (capture, warnings) = parse(VIEW.as_bytes()).unwrap();
+        assert_eq!(capture.windows, None);
+        assert!(warnings.is_empty());
+
+        let listed = format!("windows = ['panel', 'bag']\n{VIEW}");
+        let (capture, warnings) = parse(listed.as_bytes()).unwrap();
+        assert_eq!(capture.windows, Some(vec!["panel".into(), "bag".into()]));
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let (capture, _) = parse(format!("windows = []\n{VIEW}").as_bytes()).unwrap();
+        assert_eq!(capture.windows, Some(vec![]));
+
+        for invalid in [
+            "windows = ['panel', '']",
+            "windows = [' ']",
+            "windows = 'panel'",
+            "windows = [1]",
+        ] {
+            assert!(
+                parse(format!("{invalid}\n{VIEW}").as_bytes()).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

@@ -175,7 +175,7 @@ impl Hud {
             .line_height
             .max(spec.font.size * scale)
             + gap as f32 * scale;
-        let rows = crate::m10::service_help::visible_rows((b - t) as f32, advance, gap as f32 * scale);
+        let rows = crate::m10::service_help::visible_rows((b - t) as f32, advance);
         let wrapped = crate::m10::service_help::wrap(&self.server_notice.lines, |part| {
             let part = part.strip_prefix(' ').unwrap_or(part);
             metrics.measure(&spec.font, scale, part).width <= (r - l) as f32
@@ -196,6 +196,9 @@ impl Hud {
             spec.single_line = false;
             spec.valign = VerticalAlign::Top;
             spec.line_spacing = gap;
+            if let ControlState::Text(state) = &mut node.control {
+                state.cell_pitch = true;
+            }
         }
         if let Some(slider) = slider
             && let Some(ControlState::Slider(state)) = tree.node_mut(slider).map(|node| &mut node.control)

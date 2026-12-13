@@ -1197,6 +1197,8 @@ fn t_nqp_10_both_party_clients_show_shared_credit_and_experience() {
                     experience,
                     hp_source: None,
                     attack_interval: None,
+                    attack_reach: None,
+                    attack_centre_limit: None,
                 },
             ],
         )
@@ -1645,6 +1647,8 @@ fn t_nqp_07_own_party_vitals_follow_self_stats_and_animate() {
                 experience: 0,
                 hp_source: None,
                 attack_interval: None,
+                attack_reach: None,
+                attack_centre_limit: None,
             },
             party_info(OWN_ID, 3),
             member(OWN_ID, Some(OWN), "Local", true),
@@ -1662,6 +1666,8 @@ fn t_nqp_07_own_party_vitals_follow_self_stats_and_animate() {
             experience: 0,
             hp_source: None,
             attack_interval: None,
+            attack_reach: None,
+            attack_centre_limit: None,
         }],
     );
     let script = push(

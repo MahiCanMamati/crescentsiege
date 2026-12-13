@@ -167,7 +167,7 @@ impl Help {
         let scale = tree.scale().factor() as f32;
         let gap = data.profile.int("hlp.help.line_gap").unwrap_or(3) as i32;
         let pitch = metrics.measure(&spec.font, scale, " ").line_height.max(1.0) + gap as f32 * scale;
-        let rows = visible_rows((b - t) as f32, pitch, gap as f32 * scale);
+        let rows = visible_rows((b - t) as f32, pitch);
         let text = resolve_text(row.get("body")).replace('|', "\n");
         let lines = wrap(&text, |part| {
             metrics.measure(&spec.font, scale, part).width <= (r - l) as f32
@@ -203,6 +203,7 @@ impl Help {
             node.text = Some(value);
             if let ControlState::Text(state) = &mut node.control {
                 state.first_line = 0;
+                state.cell_pitch = true;
             }
         }
         if let Some(node) = slide.and_then(|id| tree.node_mut(id))
@@ -241,9 +242,9 @@ pub(crate) fn scrollbar(tree: &UiTree, node: NodeId) -> Option<NodeId> {
     }
 }
 
-/// A line fits when its glyphs fit, even when there is no room for its following gap.
-pub(crate) fn visible_rows(height: f32, pitch: f32, gap: f32) -> usize {
-    ((height + gap) / pitch.max(1.0)).floor() as usize
+/// As many rows as fit, each with its following gap, as the text control counts them (UIS-033; Q-1790).
+pub(crate) fn visible_rows(height: f32, pitch: f32) -> usize {
+    (height / pitch.max(1.0)).floor() as usize
 }
 
 /// Preserve explicit blank lines, prefer the last space and always consume one character.
@@ -297,7 +298,8 @@ mod tests {
         let lines = wrap("An ox by the sea\n\nabcdefghij\né\n", |line| line.len() <= 5);
         assert_eq!(lines, ["An ox", "by", "the", "sea", "", "abcde", "fghij", "é"]);
         assert_eq!(wrap("éx", |line| line.len() <= 1), ["é", "x"]);
-        assert_eq!(visible_rows(42.0, 15.0, 3.0), 3);
+        assert_eq!(visible_rows(42.0, 15.0), 2);
+        assert_eq!(visible_rows(45.0, 15.0), 3);
     }
 
     use std::collections::BTreeMap;
@@ -430,7 +432,7 @@ rect=[0,0,200,20]
 id='area_body'
 kind='text'
 font={role='ui',size=12}
-rect=[0,20,60,62]
+rect=[0,20,60,65]
 [[root.children.children]]
 id='btn_list'
 kind='button'
@@ -531,7 +533,7 @@ rect=[100,250,140,270]
         let mut tree = window(0);
         fixture.update(&mut help, &mut tree, &UiFrame::default(), false);
         // 60 px fit 10 characters; a line ends at its last space or before the overflowing character.
-        // Font height 12 + line_gap 3 gives three rows in 42 px.
+        // Font height 12 + line_gap 3 gives three rows in 45 px, each with its gap (Q-1790).
         let body = node(&tree, "grp_page/area_body");
         assert_eq!(text(&tree, "grp_page/area_body"), "One two\nthree\nSecond");
         let NodeKind::Text(spec) = &tree.node(body).unwrap().kind else {
@@ -541,6 +543,8 @@ rect=[100,250,140,270]
             (spec.colour, spec.line_spacing, spec.single_line),
             (0xffffffff, 3, false)
         );
+        // The counted rows are drawn at the same pitch, not at the renderer's line feed (STR-025).
+        assert!(matches!(&tree.node(body).unwrap().control, ControlState::Text(state) if state.cell_pitch));
         fixture.update(&mut help, &mut tree, &key(NamedKey::ArrowDown), false);
         assert_eq!(text(&tree, "grp_page/area_body"), "three\nSecond\nThird");
         let mut wheel = UiFrame::default();

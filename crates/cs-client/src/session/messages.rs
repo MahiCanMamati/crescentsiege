@@ -371,6 +371,10 @@ pub enum ServerMessage {
         experience: u64,
         hp_source: Option<EntityId>,
         attack_interval: Option<f32>,
+        /// INP-064 (Q-1753): the character's attack reach with its statuses, when it changed or after entering the world.
+        attack_reach: Option<f32>,
+        /// INP-064, WLD-080 (Q-1780): the character's centre limit (0 = off), on the same occasions as `attack_reach`.
+        attack_centre_limit: Option<f32>,
     },
     #[serde(skip_deserializing)]
     EntityAction {

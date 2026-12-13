@@ -440,6 +440,8 @@ fn swing_stats(attack_interval: Option<f32>) -> ServerMessage {
         experience: 0,
         hp_source: None,
         attack_interval,
+        attack_reach: None,
+        attack_centre_limit: None,
     }
 }
 

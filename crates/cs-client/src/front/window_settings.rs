@@ -7,10 +7,7 @@ use cs_ui::windows::{SavedWindow, SavedWindowFields, WindowId};
 use toml::{Table, Value};
 
 use super::{FrontRuntime, Screen};
-use crate::{
-    items::{hotkey, inventory},
-    m13::familiars::BAR,
-};
+use crate::{items::inventory, m13::familiars::BAR};
 
 const KEY: &str = "state.windows";
 
@@ -29,25 +26,31 @@ impl FrontRuntime {
         let applied = &mut self.window_settings.applied;
         applied.retain(|id, _| ui.window(*id).is_some());
         let familiar_bar = self.hud.as_ref().and_then(|hud| hud.windows.m13.id(ui, BAR));
-        let hotkeys = self
-            .hud
-            .as_ref()
-            .and_then(|hud| hud.item_windows.id(hotkey::NAME));
+        let order = &self.content.profile.front_data().window_order;
         let rows = self
             .settings
             .store
             .effective(KEY)
             .and_then(|entry| entry.value.as_table());
-        let pending: Vec<_> = ui
+        let mut pending: Vec<_> = ui
             .saved_windows()
-            .filter_map(|(name, current)| {
+            .filter_map(|(name, _)| {
                 let id = ui.named_window(name)?;
                 let row = rows?.get(name)?;
-                (opening.is_none_or(|target| target == id) && !applied.contains_key(&id))
-                    .then(|| (id, current, read_fields(row)))
+                (opening.is_none_or(|target| target == id) && !applied.contains_key(&id)).then(|| {
+                    let rank = order.iter().position(|listed| listed == name);
+                    (
+                        (rank.unwrap_or(order.len()), name.to_owned()),
+                        id,
+                        read_fields(row),
+                    )
+                })
             })
             .collect();
-        for (id, current, mut fields) in pending {
+        // Saved rows apply in registry (file) order, so a later window the restore shows draws on top (Q-1778).
+        // Names the file does not list follow, by name.
+        pending.sort_unstable_by(|(left, ..), (right, ..)| left.cmp(right));
+        for (_, id, mut fields) in pending {
             // Chat lays out its children to match its own resize limits.
             if self.hud.as_ref().is_some_and(|hud| {
                 [WindowRole::Chat, WindowRole::InfoBox]
@@ -58,10 +61,6 @@ impl FrontRuntime {
                     visible: fields.visible,
                     ..Default::default()
                 };
-            }
-            if hotkeys == Some(id) && current.visible {
-                // Keep the restored hotbar above the HUD windows it can overlap.
-                fields.visible.get_or_insert(true);
             }
             if opening == Some(id) {
                 fields.visible = None;

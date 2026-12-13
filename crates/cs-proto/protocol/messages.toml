@@ -2581,6 +2581,8 @@ fields = [
     { name = "experience", type = "u64", since = 0 },
     { name = "hp_source", type = "option<EntityId>", since = 0 },
     { name = "attack_interval", type = "option<f32>", since = 0, trailing = true, range = [0.1, 600.0], doc = "The own character's derive_stats attack interval in seconds after every modifier (SKS-057); sent after EnterWorld and again only when it changed (ENT-060, Q-1539)." },
+    { name = "attack_reach", type = "option<f32>", since = 0, trailing = true, range = [0, 100], doc = "The own character's derive_stats attack_reach with its statuses in metres, the reach the server's WLD-080 strike test uses; sent in the first SelfStats after entering the world or a zone, and again only when it changed (INP-064, Q-1753)." },
+    { name = "attack_centre_limit", type = "option<f32>", since = 0, trailing = true, range = [0, 1000], doc = "The own character's derive_stats attack_centre_limit in metres, 0 = off: a strike also needs the horizontal centre distance strictly below a positive limit (WLD-080); sent on the same occasions as attack_reach (INP-064, Q-1780)." },
 ]
 
 [[messages]]

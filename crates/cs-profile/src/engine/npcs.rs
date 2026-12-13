@@ -94,7 +94,9 @@ fn combat_columns() -> Vec<ColumnDef> {
         bounded_int("accuracy", I32, 0, None).with_default(100),
         bounded_int("evasion", I32, 0, None).with_default(100),
         float("attack_interval", 0.1, 60.0, 2.0),
-        float("attack_range", 0.0, 200.0, 2.0),
+        // Unset means `npc.melee_reach` + the template's `body_radius`, resolved by the server
+        // (SVD-002, Q-1781).
+        bounded_float("attack_range", 0.0, 200.0).nullable(),
         float("cast_time", 0.0, 10.0, 0.0),
         float("search_range", 0.0, 200.0, 0.0),
         float("chase_range", 0.0, 500.0, 30.0),
@@ -274,10 +276,15 @@ pub fn validate_table(
                     {
                         return Err(bad("aggression", "object requires peaceful aggression"));
                     }
+                    // An unset `attack_range` stands for `npc.melee_reach` + `body_radius`
+                    // (Q-1781), positive under the default keys.
                     if flags.contains("healer")
-                        && !["search_range", "attack_range"]
-                            .into_iter()
-                            .any(|column| matches!(row.get(column), Some(Value::F32(value)) if value > 0.0))
+                        && !matches!(row.get("search_range"), Some(Value::F32(value)) if value > 0.0)
+                        && !match row.get("attack_range") {
+                            Some(Value::Null) => true,
+                            Some(Value::F32(value)) => value > 0.0,
+                            _ => false,
+                        }
                     {
                         return Err(bad(
                             "search_range",

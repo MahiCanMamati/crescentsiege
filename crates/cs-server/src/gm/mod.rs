@@ -612,6 +612,35 @@ async fn execute(
             change_vitals(ctx, caller, &target, GmVitals::Heal).await?;
             format!("healed {}", target.name())
         }
+        Command::Hold(hold) => {
+            // GM-002 (Q-1779): the caller's selected NPC or monster keeps its place until released.
+            let name = zone
+                .gm_hold(caller.char_id, hold)
+                .await
+                .map_err(|error| zone_failure(level, error))?;
+            if hold {
+                format!("held {name}")
+            } else {
+                format!("released {name}")
+            }
+        }
+        Command::Weaken(percent) => {
+            // GM-002 (Q-1791): the damage the caller's selected NPC or monster deals, as a percent.
+            let name = zone
+                .gm_weaken(caller.char_id, percent)
+                .await
+                .map_err(|error| zone_failure(level, error))?;
+            format!("{name} deals {percent}%")
+        }
+        Command::Immortal(state, name) => {
+            // GM-002 (Q-1779): session state only, so it ends at logout and is never stored.
+            let target = name.map(find).transpose()?.unwrap_or_else(|| caller.clone());
+            if let Some(on) = state {
+                target.set_immortal(on);
+            }
+            let state = if target.immortal() { "on" } else { "off" };
+            format!("{} immortal {state}", target.name())
+        }
         Command::Level(new_level, name) => {
             let target = name.map(find).transpose()?.unwrap_or_else(|| caller.clone());
             change_vitals(ctx, caller, &target, GmVitals::Level(new_level)).await?;

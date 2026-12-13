@@ -896,6 +896,73 @@ fn t_inp_023_blank_window_uses_the_mouse_for_two_frames() {
     assert!(front.input.frame.mouse.left.release);
 }
 
+/// Starts the world screen with `registry` (every window on the PANEL layout) and the character's saved `rows`,
+/// creates `names` hidden and shows `startup` silently in order, then runs the frame that restores the rows. Returns
+/// the visible windows front to back.
+fn restore_stack(registry: &str, rows: &str, names: &[&str], startup: &[&str]) -> Vec<String> {
+    let profile = profile(&[("profile/ui/windows.toml", registry)]);
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = SettingsStore::open(directory.path(), &profile, true).unwrap();
+    store.login_ok(1).unwrap();
+    store.select_character(1, 42).unwrap();
+    store.wait_for_worker().unwrap();
+    store
+        .commit("state.windows", Value::Table(rows.parse().unwrap()))
+        .unwrap();
+    let (mut front, mut frames) = runtime(&profile, Screen::World);
+    front.install_settings_store(store);
+    front.ui.windows.insert_layout(
+        "ui/panel.cslayout".into(),
+        layout::read(PANEL.as_bytes()).unwrap(),
+    );
+    for name in names {
+        front.ui.windows.create(name, 0).unwrap();
+    }
+    for name in startup {
+        let id = front.ui.windows.named_window(name).unwrap();
+        assert!(front.ui.windows.show_silently(id));
+    }
+    frames.run(&mut front);
+    front
+        .ui
+        .windows
+        .visible()
+        .map(|(_, window)| window.name().to_owned())
+        .collect()
+}
+
+#[test] // UIS-026 (Q-1778): saved rows apply in registry (file) order, so each window the restore shows goes in front
+// of those shown before it; the file order is neither name order nor its reverse.
+fn uis_026_restore_shows_saved_rows_in_registry_file_order() {
+    let names = ["mid", "zeta", "alpha", "omega", "beta", "kappa"];
+    let mut registry = String::new();
+    let mut rows = String::new();
+    for name in names {
+        registry.push_str(&format!(
+            "[{name}]\nlayout = 'ui/panel.cslayout'\nsave_position = true\n"
+        ));
+        rows.push_str(&format!("[{name}]\nvisible = true\n"));
+    }
+    let shown = restore_stack(&registry, &rows, &names, &[]);
+    assert_eq!(shown, ["kappa", "beta", "omega", "alpha", "zeta", "mid"]);
+}
+
+#[test] // UIS-024, UIS-026 (Q-1778): the restore puts in front only the windows it shows; a saved row for a window the
+// start-up already showed keeps that window's place, even when the row comes later in the file.
+fn uis_024_restore_keeps_the_start_up_order_of_windows_already_shown() {
+    let registry = "[hotkeys]\nlayout = 'ui/panel.cslayout'\nsave_position = true\n\
+                    [chat]\nlayout = 'ui/panel.cslayout'\nsave_position = true\n\
+                    [later]\nlayout = 'ui/panel.cslayout'\nsave_position = true\n";
+    let rows = "[hotkeys]\nx = 40\n[chat]\nvisible = true\n[later]\nvisible = true\n";
+    let shown = restore_stack(
+        registry,
+        rows,
+        &["hotkeys", "chat", "later"],
+        &["chat", "hotkeys"],
+    );
+    assert_eq!(shown, ["later", "hotkeys", "chat"]);
+}
+
 #[test]
 fn t_uis_026_registered_windows_restore_sparse_character_state_and_save_changes() {
     let profile = profile(&[(

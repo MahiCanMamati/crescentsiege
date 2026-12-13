@@ -219,6 +219,78 @@ body = 1
         children: vec![],
     });
     *file = layout::write(&value).unwrap().into_bytes();
+    opaque_window_backdrops(files);
+}
+
+/// An opaque colour behind each synthetic HUD window.
+const BACKDROP: [u8; 4] = [40, 44, 52, 255];
+const BACKDROP_TEXTURE: &str = "ui/hud/backdrop.ktx2";
+
+/// The task bar's region spans the 1024-pixel replay viewport, wider than its layout (HUD task bar).
+const TASK_BAR_WIDTH: i32 = 1024;
+
+/// Q-1767 (REF-034): `compare = "ui"` scores only the pixels the run's UI covers opaquely and fails a window less
+/// than half opaque. The synthetic windows draw little of their own, so each window layout under `ui/hud/` and
+/// `ui/m10/` gets an opaque image over its whole rectangle, behind its controls; the window rectangles are unchanged.
+/// Layouts that already have one are left as they are, so fixtures that add windows can call this again.
+fn opaque_window_backdrops(files: &mut BTreeMap<String, Vec<u8>>) {
+    use cs_formats::texture::{
+        self, ColorSpace, Payload, PixelFormat, Supercompression, TextureInfo, TextureShape, WriteTexture,
+    };
+
+    let backdrop = texture::write(&WriteTexture {
+        info: TextureInfo {
+            width: 1,
+            height: 1,
+            shape: TextureShape::D2,
+            payload: Payload::Native(PixelFormat::Rgba8),
+            color_space: ColorSpace::Srgb,
+            color_primaries: 1,
+            premultiplied_alpha: false,
+            metadata: Default::default(),
+        },
+        supercompression: Supercompression::None,
+        levels: &[&BACKDROP],
+        global_data: &[],
+    })
+    .unwrap();
+    files.insert(BACKDROP_TEXTURE.into(), backdrop);
+    for (id, file) in files.iter_mut() {
+        if !((id.starts_with("ui/hud/") || id.starts_with("ui/m10/")) && id.ends_with(".cslayout")) {
+            continue;
+        }
+        let mut value = layout::read(file).unwrap();
+        if value.root.children.iter().any(|child| child.id == "backdrop") {
+            continue;
+        }
+        let [left, top, right, bottom] = value.root.rect;
+        let width = if id == "ui/hud/task_bar.cslayout" {
+            TASK_BAR_WIDTH
+        } else {
+            right - left
+        };
+        value.root.children.insert(
+            0,
+            layout::LayoutNode {
+                kind: layout::NodeKind::Image {
+                    texture: Some(BACKDROP_TEXTURE.into()),
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    animated: false,
+                    fps: 0.0,
+                },
+                id: "backdrop".into(),
+                rect: [0, 0, width, bottom - top],
+                drag: None,
+                role: 0,
+                tooltip: None,
+                sounds: Default::default(),
+                resident: Default::default(),
+                hidden: false,
+                children: vec![],
+            },
+        );
+        *file = layout::write(&value).unwrap().into_bytes();
+    }
 }
 
 async fn run(input: &Path, output: &Path, record: bool, moved: bool, coords: &str) -> Output {
@@ -1234,7 +1306,15 @@ name = "death"
     assert!(output.status.success(), "{}", describe(&output));
     let summary: serde_json::Value =
         serde_json::from_slice(&fs::read(report.join("timed-setup/summary.json")).unwrap()).unwrap();
-    assert_eq!(summary["setup_notes"], serde_json::json!([]), "{summary}");
+    // Q-1768: the setup states no time_of_day, so the replay sets 12:00 and notes it; Q-1802: the fixed seed.
+    assert_eq!(
+        summary["setup_notes"],
+        serde_json::json!([
+            "embedded server world.simulation_seed = 1592596482 (Q-1802)",
+            "time_of_day not given: the replay sets 12:00 (Q-1768)"
+        ]),
+        "{summary}"
+    );
     for (checkpoint, name) in summary["checkpoints"]
         .as_array()
         .unwrap()
@@ -1858,6 +1938,7 @@ rect = [0, 30, 350, 260]
         "tables/quest_steps.toml".into(),
         b"[[row]]\nquest = 500\nstep = 1\nvariant = 0\n".to_vec(),
     );
+    opaque_window_backdrops(files);
 }
 
 /// Replays a REF-020A setup whose character has the journal's required quest in `state`, presses the journal's key
@@ -1992,6 +2073,7 @@ fn strip_files(files: &mut BTreeMap<String, Vec<u8>>) {
         ));
     }
     files.insert("ui/m10/event_strip_notice.cslayout".into(), item.into_bytes());
+    opaque_window_backdrops(files);
 }
 
 /// Replays a REF-020A setup whose start's root has `strip` (TOML), and returns the run's output and the capture's
@@ -2158,6 +2240,8 @@ max = 70
     assert_eq!(
         summary["setup_notes"],
         serde_json::json!([
+            "embedded server world.simulation_seed = 1592596482 (Q-1802)",
+            "time_of_day not given: the replay sets 12:00 (Q-1768)",
             "durability.max 70 differs from the release maximum 50 for item 1001; the replay uses the release \
              maximum (Q-1734)"
         ]),
@@ -2364,4 +2448,219 @@ async fn q1746_zone_arrive_aligns_on_the_runs_first_frame_of_the_new_zone() {
     assert!((recorded - 3.5).abs() < 1e-6, "{zoned}");
     assert!((run - (arrival + 0.5)).abs() < 1e-6, "{zoned}");
     assert_eq!(zoned["status"], "passed", "{zoned}");
+}
+
+/// The zone of [`object_npc_replay`]: the fixture's flat zone with one server-owned object of event id `event`, a
+/// banner shape, at `position`.
+fn object_npc_zone(event: u32, position: [f32; 3]) -> Vec<u8> {
+    use cs_formats::zone::{CellType, Grid, GridLists, Header, Object, ObjectFlags, Zone};
+    let cell_types = vec![CellType::Normal];
+    let lists = GridLists::from_lists(&cell_types, 1, [Vec::<u32>::new()]).unwrap();
+    Zone {
+        header: Header {
+            grid_origin: [0.0, 0.0],
+            sub_cell_size: 4.0,
+            sub_cells_per_cell: 1,
+            cells_x: 1,
+            cells_z: 1,
+            map_min: [0.0, 0.0],
+            map_max: [128.0, 128.0],
+            ray_top: 256.0,
+            terrain: "terrain/synthetic.csterrain".into(),
+        },
+        shapes: vec!["meshes/shape_banner.glb".into()],
+        objects: vec![Object {
+            shape: 0,
+            home_cell: [0, 0],
+            position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            flags: ObjectFlags {
+                server_owned: true,
+                ..Default::default()
+            },
+            event_id: event,
+            event_kind: 0,
+            nation: 0,
+            link_id: 0,
+            link_state: 0,
+        }],
+        object_effects: Vec::new(),
+        grid: Grid { cell_types, lists },
+        faces: Vec::new(),
+        arrival: None,
+        areas: Vec::new(),
+        sound_sets: Vec::new(),
+        sound_areas: Vec::new(),
+        lights: Vec::new(),
+        flags: Vec::new(),
+        birds: Vec::new(),
+    }
+    .to_bytes()
+    .unwrap()
+}
+
+/// Replays a session whose steps click the `smith` placement, then right-press it: an npc placement without a
+/// position, so the zone's own spawn of template 7 (Q-1731), standing at `npc`. That template has no look, and its
+/// spawn links the zone's object 51 (ENT-120), which stands 6 m ahead of the character and 2 m to its side. The
+/// template opens menu 1, shown in an `npc_menu` window, when it is talked to (INP-065); `interact.object_factor`
+/// puts the object within the right press's range. Returns the run's output and summary.
+async fn object_npc_replay(npc: [f32; 3]) -> (Output, serde_json::Value) {
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    let [x, y, z] = npc;
+    let spawns = format!(
+        "format = 1\nstart = {{ position = [12.0, 0.0, 12.0], heading = 0.0 }}\n\
+         [[spawn]]\ntemplate = 7\nposition = [{x:?}, {y:?}, {z:?}]\nmove = 'stand'\nrespawn_mode = 'never'\n\
+         zone_object = 51\n"
+    );
+    fixture::release_with_roles(
+        &content,
+        |files| {
+            fixture_files(files, false);
+            for (path, text) in [
+                (
+                    "tables/npc_templates.toml",
+                    "[[row]]\nid = 7\nkind = 'npc'\nname = 'npc.sage'\n",
+                ),
+                (
+                    "tables/npc_combat.toml",
+                    "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\nmenu = 1\n",
+                ),
+                (
+                    "tables/npc_menus.toml",
+                    "[[row]]\nid = 1\nchoices = [{ control = 'btn_close', action = 'close' }]\n",
+                ),
+                ("zones/synthetic.cszsrv", spawns.as_str()),
+            ] {
+                files.insert(path.into(), text.as_bytes().to_vec());
+            }
+            // The object stands about 6.3 m from the character, beyond the default object range.
+            files
+                .entry(cs_profile::engine::controls::CONTROLS_FILE.into())
+                .or_default()
+                .extend(b"\n[interact]\nobject_factor = 8\n");
+            files.insert(
+                "zones/synthetic.cszone".into(),
+                object_npc_zone(51, [10.0, 0.0, 18.0]),
+            );
+            npc_menu_window(files);
+        },
+        &BTreeMap::new(),
+    );
+    let root = fixture.path().join("reference");
+    let folder = root.join("hud/object-npc");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("capture.toml"),
+        "kind = 'screenshot'\nviewport = { width = 1024, height = 768 }\n[tolerance]\nchannel = 255\nwithin = 1\n\
+         mean = 255\nreason = 'The click is checked through the replay selecting the placement'\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("start.toml"),
+        r#"
+[session.start]
+compare = "ui"
+[session.start.character]
+race = 1
+class = 1
+level = 1
+zone = 1
+position = [12, 0, 12]
+heading = 0
+[[session.start.placements]]
+id = "smith"
+kind = "npc"
+template = 7
+"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("steps.toml"),
+        "[[step]]\nt = 0.4\naction = 'click'\nx = 0\ny = 0\nentity = 'smith'\n\
+         [[step]]\nt = 1.0\naction = 'rclick'\nx = 0\ny = 0\nentity = 'smith'\n\
+         [[step]]\nt = 1.8\naction = 'mark'\nname = 'image'\n",
+    )
+    .unwrap();
+    image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+        .save(folder.join("image.png"))
+        .unwrap();
+    let report = fixture.path().join("report");
+    let output = capture_cli(
+        "--run-captures",
+        &root,
+        &content.join("channels/live.release"),
+        &report,
+        &[],
+    )
+    .await;
+    let summary = fs::read(report.join("object-npc/summary.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    (output, summary)
+}
+
+/// The `npc_menu` window of [`object_npc_replay`]: a centred window with a close button, given an opaque backdrop.
+fn npc_menu_window(files: &mut BTreeMap<String, Vec<u8>>) {
+    const LAYOUT: &str = "ui/hud/npc_menu.cslayout";
+    let raw = files.get_mut(layout::registry::ASSET_ID).unwrap();
+    let mut registry = toml::from_slice::<toml::Table>(raw).unwrap();
+    registry.insert(
+        "npc_menu".into(),
+        toml::Value::Table(toml::Table::from_iter([
+            ("layout".into(), LAYOUT.into()),
+            ("place".into(), "centre".into()),
+        ])),
+    );
+    *raw = toml::to_string(&registry).unwrap().into_bytes();
+    let text = "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = 'window'\nrect = [0, 0, 240, 140]\n\
+                [[root.children]]\nid = 'btn_close'\nrect = [207, 5, 230, 25]\nkind = 'button'\n";
+    files.insert(
+        LAYOUT.into(),
+        layout::write(&layout::read(text.as_bytes()).unwrap())
+            .unwrap()
+            .into_bytes(),
+    );
+    opaque_window_backdrops(files);
+}
+
+/// Asserts the replay of [`object_npc_replay`] ran, and its click selected the placement: the right press on the
+/// same point then talks to the NPC (INP-065), whose menu is shown. A selection linked to a zone object shows no
+/// target bar (HUD-052, Q-1784).
+fn assert_object_npc_selected(output: &Output, summary: &serde_json::Value) {
+    assert!(output.status.success(), "{}\n{summary}", describe(output));
+    assert_eq!(
+        summary.pointer("/checkpoints/0/status"),
+        Some(&serde_json::json!("passed")),
+        "{summary}"
+    );
+    let windows = summary
+        .pointer("/checkpoints/0/frames/0/windows")
+        .and_then(serde_json::Value::as_array)
+        .unwrap();
+    let shown = |name: &str| windows.iter().any(|window| window["name"] == name);
+    assert!(shown("npc_menu"), "{summary}");
+    assert!(!shown("target_bar"), "{summary}");
+}
+
+/// REF-030, REF-033, ENT-120, INP-051, INP-065: a click step names an npc placement that is the zone's own spawn of
+/// a template with no look, drawn only through the zone object its spawn links, and standing where that object does.
+/// The replay presses the object, which the world's press picks the NPC through, so the click selects it, and the
+/// right press after it talks to it.
+#[tokio::test]
+async fn ref_033_entity_click_selects_an_npc_drawn_through_its_zone_object() {
+    let (output, summary) = object_npc_replay([10.0, 0.0, 18.0]).await;
+    assert_object_npc_selected(&output, &summary);
+}
+
+/// REF-033, ENT-120, INP-051, INP-065: the linked NPC's own place is behind the character and to its side, out of
+/// view, while its zone object is in view (a linked NPC's place need not be its object's). The replay still presses
+/// the object, and selects the NPC; the place is within `npc.window_range` of the character, so the right press talks
+/// to it.
+#[tokio::test]
+async fn ref_033_entity_click_presses_the_zone_object_of_an_npc_out_of_view() {
+    let (output, summary) = object_npc_replay([20.0, 0.0, 8.0]).await;
+    assert_object_npc_selected(&output, &summary);
 }

@@ -2245,6 +2245,13 @@ id='txt_talk'
 rect=[10,5,310,55]
 font={role='ui',size=12}
 "#),
+        ("check_button", r#"
+[[root.children]]
+kind='button'
+mode='toggle'
+id='btn_check'
+rect=[0,0,17,17]
+"#),
     ]).with(cs_profile::MANIFEST_ID, "name='journal-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['hud','effects','quests_party_ui']")
         .with(cs_profile::engine::controls::BINDINGS_FILE, "bind=[{action='window:helper',keys=['F10']}]")
         .with("profile/ui/quests_party.toml", "[nqp.helper]\ntabs=[{tab='quests',groups=['quests']}]\n[nqp.tracker]\nmax=1\nfull_colour=0xffa03412");
@@ -2312,31 +2319,15 @@ font={role='ui',size=12}
         labels,
         ["Bring supplies    In progress", "Field work    In progress"]
     );
+    // Each quest row's track box is a copy of `check_button`'s `btn_check` (NQP-048, Q-1807): click its centre.
     let click_track = |front: &mut crate::FrontRuntime, clock: &mut crate::FrameLoop, index: usize| {
-        use cs_ui::text::TextMetrics;
-        let tree = &front.ui.windows.window(id).unwrap().tree;
-        let list = tree.find(["quests", "tree_list"]).unwrap();
-        let [left, top, _, _] = tree.node(list).unwrap().rect;
-        let scale = tree.scale();
-        let font = cs_formats::layout::Font {
-            role: "ui".into(),
-            size: 12.0,
-            bold: false,
-            italic: false,
-        };
-        let pitch = (front
-            .controls
-            .text_metrics()
-            .measure(&font, scale.factor() as f32, "")
-            .line_height
-            + 3.0)
-            .ceil();
-        let size = scale.pixels(16);
+        let window = front.ui.windows.window(id).unwrap();
+        let list = window.tree.find(["quests", "tree_list"]).unwrap();
+        let rows = front.controls.tree_rows(&window.tree, list);
+        let [l, t, r, b] = rows.iter().filter_map(|row| row.trailing).nth(index).unwrap().1;
         let position = CursorPosition {
-            x: f64::from(left + 20 + size / 2),
-            y: f64::from(top + size / 2)
-                + f64::from(pitch)
-                + index as f64 * f64::from((size + 3).max(pitch as i32)),
+            x: f64::from(l + r) / 2.0,
+            y: f64::from(t + b) / 2.0,
         };
         for state in [ButtonState::Pressed, ButtonState::Released] {
             front.queue_input(InputEvent::MouseButton {

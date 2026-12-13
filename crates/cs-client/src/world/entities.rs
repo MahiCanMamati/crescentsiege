@@ -55,6 +55,14 @@ pub(crate) struct WorldEntities {
     pending_corpses: BTreeMap<EntityId, EntityId>,
     /// The `detect_range` of each held own status instance whose `states` include `detect`.
     own_detect: BTreeMap<u32, f32>,
+    /// The last `SelfStats.attack_interval` (ENT-060), kept through zone changes; INP-063's stall span counts it.
+    pub(crate) attack_interval: Option<f32>,
+    /// The last `SelfStats.attack_reach`, kept until another arrives; INP-064's server reach clamp uses it in place
+    /// of the weapon's `reach` (Q-1753).
+    pub(crate) attack_reach: Option<f32>,
+    /// The last `SelfStats.attack_centre_limit` (0 = off), kept until another arrives; INP-064's server reach clamp
+    /// also keeps the approach inside a positive one (Q-1780).
+    pub(crate) attack_centre_limit: Option<f32>,
 }
 
 impl WorldEntities {
@@ -91,6 +99,9 @@ impl WorldEntities {
             missing_templates: BTreeSet::new(),
             pending_corpses: BTreeMap::new(),
             own_detect: BTreeMap::new(),
+            attack_interval: None,
+            attack_reach: None,
+            attack_centre_limit: None,
         }
     }
 
@@ -256,6 +267,9 @@ impl WorldEntities {
                 self.clan_relations = Arc::default();
                 self.own_nation = character.nation;
                 self.max_hp = character.hp_max;
+                self.attack_interval = None;
+                self.attack_reach = None;
+                self.attack_centre_limit = None;
                 if let Some(items) = &content.item_profile {
                     let slots = EquipmentSlots::from_table(content.tables.get(EQUIPMENT_SLOTS));
                     self.store
@@ -520,8 +534,8 @@ impl WorldEntities {
                 ..
             } => {
                 use entities::strike::{Attack, AttackKind, Outcome};
-                let show_swing = Some(*attacker) != self.store.own()
-                    || !self.skills.main_locked(&self.store, &content.profile);
+                let own = Some(*attacker) == self.store.own();
+                let show_swing = !own || !self.skills.main_locked(&self.store, &content.profile);
                 self.store.attack_with_swing(
                     Attack {
                         attacker: *attacker,
@@ -542,7 +556,12 @@ impl WorldEntities {
                     now,
                     show_swing,
                     self.skills.preparing_main(*target),
-                )
+                )?;
+                if own {
+                    // INP-063 (Q-1753): an own result restarts the auto-attack stall span.
+                    self.targeting.own_attack_result(now);
+                }
+                Ok(())
             }
             ServerMessage::Death { id, .. } => {
                 self.store.death(*id, now);
@@ -556,6 +575,8 @@ impl WorldEntities {
                 hp,
                 hp_max,
                 attack_interval,
+                attack_reach,
+                attack_centre_limit,
                 ..
             } => {
                 self.max_hp = *hp_max;
@@ -564,6 +585,13 @@ impl WorldEntities {
                 }
                 if let Some(interval) = attack_interval {
                     self.store.set_own_attack_interval(*interval);
+                    self.attack_interval = Some(*interval);
+                }
+                if attack_reach.is_some() {
+                    self.attack_reach = *attack_reach;
+                }
+                if attack_centre_limit.is_some() {
+                    self.attack_centre_limit = *attack_centre_limit;
                 }
                 Ok(())
             }

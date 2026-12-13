@@ -58,6 +58,28 @@ impl Area {
         ]
     }
 
+    /// Half the area's width on x and on z.
+    pub fn half(&self) -> [f32; 2] {
+        [
+            (self.max[0] - self.min[0]) / 2.0,
+            (self.max[1] - self.min[1]) / 2.0,
+        ]
+    }
+
+    /// The area of the same half-widths centred on `centre` (x, y, z).
+    pub fn recentred(&self, centre: [f32; 3]) -> Self {
+        let [x, z] = self.half();
+        Self::new([centre[0] - x, centre[2] - z], [centre[0] + x, centre[2] + z])
+    }
+
+    /// Whether a body of `radius` at `point` reaches into the area: its horizontal distance from
+    /// the area is at most `radius`.
+    pub fn reaches(&self, point: [f32; 3], radius: f32) -> bool {
+        let dx = (self.min[0] - point[0]).max(point[0] - self.max[0]).max(0.0);
+        let dz = (self.min[1] - point[2]).max(point[2] - self.max[1]).max(0.0);
+        dx.hypot(dz) <= radius.max(0.0)
+    }
+
     /// A uniformly random point of the area at height `y`.
     pub fn random_point(&self, rng: &mut Rng, y: f32) -> [f32; 3] {
         let x = self.min[0] + (self.max[0] - self.min[0]) * rng.unit();
@@ -417,15 +439,39 @@ pub struct LoadArgs {
     pub stats: Vec<(u16, u16)>,
     /// Metres per second the bots run at (`move.run_speed` is 4.5 by default, INP-071).
     pub speed: f32,
-    /// Distance from a target at which bots stop and strike.
+    /// The attack reach bots close in with until the server sends the character's own
+    /// (`SelfStats.attack_reach`, WLD-080, Q-1753).
     pub reach: f32,
-    pub skill: Option<u32>,
+    /// The skills a bot casts in turn at its target (`--skill`, repeatable), every
+    /// `skill_interval` as mana and cooldowns allow ([`crate::skills`]).
+    pub skills: Vec<u32>,
+    /// The heal skills a bot casts in turn at the party member with the lowest hp fraction under
+    /// `heal_below` (`--heal`, repeatable).
+    pub heals: Vec<u32>,
+    /// The hp percent under which a member is healed (`--heal-below`, 1 – 100).
+    pub heal_below: f32,
+    /// The points each skill page should hold (`--skill-tabs`): spent from the free pool after
+    /// entering and whenever free points come, as far as they allow.
+    pub skill_tabs: Vec<(u8, u16)>,
     pub skill_interval: Duration,
     /// Delay between bot starts.
     pub ramp: Duration,
     /// Spread bots over loopback source addresses (127.1.x.y), one per bot, so per-address limits
     /// count each bot alone. Only for a loopback IPv4 `addr`.
     pub spread_sources: bool,
+    /// The first spread source this process uses ([`spread_source`]), so several processes on
+    /// one host can use addresses apart.
+    pub spread_offset: usize,
+    /// What bots strike.
+    pub targets: Targets,
+    /// Strike only monsters of this template.
+    pub target_template: Option<u32>,
+    /// The content release the server loads, for the ground heights bots walk at
+    /// ([`crate::ground::ReleaseGround`]). `None` keeps each bot at the height the server last placed
+    /// it at.
+    pub release: Option<PathBuf>,
+    /// The release channel to read in a release folder.
+    pub channel: String,
     pub server_pid: Option<u32>,
     pub server_log: Option<PathBuf>,
     /// How long to sample the idle server before the bots start.
@@ -443,10 +489,18 @@ pub struct LoadArgs {
     pub travel: Option<Duration>,
     /// Per zone, the rectangle a bot walks into to change zone (a warp trigger of the realm).
     pub gates: BTreeMap<u16, Area>,
-    /// Per zone, where bots walk, instead of `area`.
+    /// Per zone, where bots walk, instead of `area` (`--zone-area`, or `--area` with a zone).
+    /// A server placement (a GM summon) centres the area on the new point instead, with the
+    /// zone's own half-widths when it has an area here, else the current ones.
     pub zone_areas: BTreeMap<u16, Area>,
     /// After the run, log in one more bot and count what its zone holds.
     pub census: bool,
+    /// The bots form parties (`--party`, `--party-size`, `--party-invite`) or join another
+    /// process's (`--party-join`); `None` for neither.
+    pub party: Option<crate::party::Plan>,
+    /// A bot revived outside its area walks back to it and strikes again as soon as it is inside
+    /// (`--revive`). Every bot asks to respawn as soon as it dies.
+    pub revive: bool,
 }
 
 impl LoadArgs {
@@ -457,6 +511,38 @@ impl LoadArgs {
             .copied()
             .or(self.area)
             .unwrap_or_else(|| Area::around(entry, self.radius))
+    }
+
+    /// Where a bot walks after the server placed it at `at` in `zone` (a GM summon, a zone change
+    /// or teleport the server sends, engine #93): the area centred on `at`, with the half-widths
+    /// of the zone's own area when it has one, else those of `current`.
+    pub fn placed_area(&self, zone: u16, current: Area, at: [f32; 3]) -> Area {
+        self.zone_areas
+            .get(&zone)
+            .copied()
+            .unwrap_or(current)
+            .recentred(at)
+    }
+}
+
+/// Which entities bots strike (`--targets`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Targets {
+    /// Live monsters only (the default).
+    Monsters,
+    /// Living players of another nation only, by `EntitySpawn.nation` and `kind = player`.
+    Players,
+    /// Whichever of the two is nearest.
+    Both,
+}
+
+impl Targets {
+    pub fn monsters(self) -> bool {
+        matches!(self, Self::Monsters | Self::Both)
+    }
+
+    pub fn players(self) -> bool {
+        matches!(self, Self::Players | Self::Both)
     }
 }
 
@@ -482,7 +568,10 @@ usage: load --addr <ip:port> --realm <id> --pin <base64> [options]
   --bots <n>              bot count [50]
   --duration <time>       measured span once all bots are in [5m]
   --zone <id>             zone the bots must enter (others count as errors)
-  --area <x1,z1,x2,z2>    walk area [square of --radius around the entry point]
+  --area [zone:]x1,z1,x2,z2  walk area [square of --radius around the entry point]; with
+                          a zone, that zone's area (as --zone-area). A server teleport
+                          (a GM summon, a zone change the server sends) centres the area
+                          on the new point with the same half-widths
   --radius <m>            half side of the default walk area [20]
   --prefix <name>         account and character name prefix [load]
   --password-env <var>    environment variable holding the password [CS_LOAD_PASSWORD]
@@ -490,17 +579,62 @@ usage: load --addr <ip:port> --realm <id> --pin <base64> [options]
   --nation <n> --race <n> --class <n>   character creation [1, 1, 1]
   --appearance <a,b,..>   creation appearance [0,0]
   --stats <id:pts,..>     creation stat points [none]
-  --speed <m/s>           running speed [4.5]
-  --reach <m>             strike distance [2.5]
-  --skill <id>            also cast this skill at the target
+  --speed <m/s>           running speed, 0 to stand where placed [4.5]
+  --hold-position         stand where placed and never walk (--speed 0)
+  --reach <m>             attack reach until the server sends the character's own [1]
+  --skill <id>            also cast this skill at the target (repeatable, or id,id,..):
+                          the skills are cast in turn every --skill-interval as mana and
+                          cooldowns allow, aimed as the release's skill data says (with
+                          --release), else at the target and its position
   --skill-interval <time> time between casts [5s]
+  --heal <id>             a heal skill (repeatable): every --skill-interval the next one
+                          is cast at the party member (or the bot) with the lowest hp
+                          fraction under --heal-below; a self or area heal on the bot
+                          itself. With no one under it the bot strikes and casts --skill
+  --heal-below <percent>  hp percent under which a member is healed [90]
+  --skill-tabs <page:points,..>  spend free skill points after entering (and when more
+                          come, as from the GM's skillpoints) until each page holds its
+                          points, as far as the free points allow
   --ramp <time>           delay between bot starts [100ms]
   --no-spread             connect every bot from the default source address
+  --spread-offset <n>     first loopback source of this process: bot i connects from
+                          source n + i (127.1.0.1 is source 0) [0]; give each load
+                          process on one host its own range
+  --release <path>        the content release the server loads (its content.path): bots
+                          walk at the ground height of its terrain and collision. Without
+                          it bots keep the height they were placed at, and the server
+                          corrects their moves wherever the ground is uneven
+  --channel <name>        release channel in a release folder [live]
+  --targets <which>       monsters, players (living players of another nation) or both
+                          [monsters]
+  --target-template <id>  strike only monsters of this template
   --server-pid <pid>      sample this process's memory and CPU
   --server-log <path>     the server's log, read for tick lines and warnings
   --idle <time>           idle sampling before the bots start [20s]
   --sample-interval <t>   process sampling interval [2s]
   --max-failures <n>      bots that may fail before exiting non-zero [0]
+
+Parties and deaths:
+  --party                 the bots of this process form parties: the first bot of each
+                          party invites the others as they enter the world, and they
+                          accept its invitation only. Bots fill parties of --party-size in
+                          order (the first holds one bot fewer with --party-invite); a lone
+                          last bot stays out of any party. When the inviting bot leaves, the
+                          bot the server makes leader invites, or after a disband the first
+                          bot left in the world invites the others again
+  --party-size <n>        most members of a party, the realm's party.max_size (2-64) [8]
+  --party-invite <names>  the first party's leader also invites these characters (a GM
+                          client, the bots of another process; a comma list, repeatable),
+                          each taking one of its places: each at once, then at most every
+                          30 s while there is room, until that one joins
+  --party-join <leader>   the bots of this process form no party of their own: each accepts
+                          an invitation only from this character (any case) and declines
+                          all others, and one already in a party ignores it. When the
+                          leader leaves the world, they wait for its next invitation. Not
+                          with --party or --party-invite: a process leads or joins
+  --revive                a bot revived outside its area (at the zone's bind or start)
+                          walks back to it and strikes again as soon as it is inside.
+                          Every bot asks to respawn as soon as it dies, with or without it
 
 Soak (bots keep leaving and coming back):
   --cycle                 log out or drop after each session and log in again
@@ -514,7 +648,11 @@ Soak (bots keep leaving and coming back):
   --zone-area <zone:x1,z1,x2,z2>  a zone's walk area (repeatable)
   --census                after the run, count the zone's players and monsters
 
-Times take ms, s, m or h (default s); every soak time is jittered by up to half.";
+Times take ms, s, m or h (default s); every soak time is jittered by up to half.
+
+Coordinates (--area, --gate, --zone-area) are world coordinates in metres, as the protocol
+carries them. The GM commands where and goto show and take z multiplied by the profile's
+hud.coords.z_sign (HUD-013), so with a z_sign of -1 negate the z that where prints.";
 
 fn number<T: std::str::FromStr>(name: &str, value: &str) -> Result<T, String> {
     value
@@ -536,6 +674,28 @@ fn zone_area(name: &str, value: &str) -> Result<(u16, Area), String> {
         .split_once(':')
         .ok_or_else(|| format!("{name}: expected zone:x1,z1,x2,z2: {value}"))?;
     Ok((number(name, zone)?, area(name, rect)?))
+}
+
+/// `page:points,..`, pages 1 – 15 (SKS-006), each page once.
+fn skill_tabs(name: &str, value: &str) -> Result<Vec<(u8, u16)>, String> {
+    let mut tabs: Vec<(u8, u16)> = Vec::new();
+    for part in value.split(',').filter(|part| !part.is_empty()) {
+        let (page, points) = part
+            .split_once(':')
+            .ok_or_else(|| format!("{name}: expected page:points: {part}"))?;
+        let page: u8 = number(name, page.trim())?;
+        if !(1..=15).contains(&page) {
+            return Err(format!("{name}: pages are 1 to 15: {part}"));
+        }
+        if tabs.iter().any(|&(seen, _)| seen == page) {
+            return Err(format!("{name}: page {page} given twice"));
+        }
+        tabs.push((page, number(name, points.trim())?));
+    }
+    if tabs.is_empty() {
+        return Err(format!("{name}: expected page:points,..: {value}"));
+    }
+    Ok(tabs)
 }
 
 fn list<T: std::str::FromStr>(name: &str, value: &str) -> Result<Vec<T>, String> {
@@ -572,11 +732,19 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
         appearance: vec![0, 0],
         stats: Vec::new(),
         speed: 4.5,
-        reach: 2.5,
-        skill: None,
+        reach: 1.0,
+        skills: Vec::new(),
+        heals: Vec::new(),
+        heal_below: 90.0,
+        skill_tabs: Vec::new(),
         skill_interval: Duration::from_secs(5),
         ramp: Duration::from_millis(100),
         spread_sources: true,
+        spread_offset: 0,
+        targets: Targets::Monsters,
+        target_template: None,
+        release: None,
+        channel: "live".to_owned(),
         server_pid: None,
         server_log: None,
         idle: Duration::from_secs(20),
@@ -589,13 +757,21 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
         gates: BTreeMap::new(),
         zone_areas: BTreeMap::new(),
         census: false,
+        party: None,
+        revive: false,
     };
+    let mut party = false;
+    let mut party_size: Option<usize> = None;
+    let mut party_invite: Vec<String> = Vec::new();
+    let mut party_join: Option<String> = None;
     let mut cycle = false;
+    let mut hold = false;
     let mut soak = Cycle {
         session: Duration::from_secs(300),
         pause: Duration::from_secs(20),
         drop_chance: 0.2,
     };
+    let mut spread_offset: Option<usize> = None;
     let mut first = true;
     while let Some(arg) = args.next() {
         if first && arg == "ticks" {
@@ -610,9 +786,15 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
             "--no-spread" => parsed.spread_sources = false,
             "--cycle" => cycle = true,
             "--census" => parsed.census = true,
+            "--party" => party = true,
+            "--revive" => parsed.revive = true,
+            "--hold-position" => hold = true,
             _ => {}
         }
-        if matches!(arg.as_str(), "--no-spread" | "--cycle" | "--census") {
+        if matches!(
+            arg.as_str(),
+            "--no-spread" | "--cycle" | "--census" | "--party" | "--revive" | "--hold-position"
+        ) {
             continue;
         }
         let value = args.next().ok_or_else(|| format!("{arg}: missing value"))?;
@@ -634,6 +816,10 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
             "--bots" => parsed.bots = number(&arg, &value)?,
             "--duration" => parsed.duration = time(&value)?,
             "--zone" => parsed.zone = Some(number(&arg, &value)?),
+            "--area" if value.contains(':') => {
+                let (zone, rect) = zone_area(&arg, &value)?;
+                parsed.zone_areas.insert(zone, rect);
+            }
             "--area" => parsed.area = Some(area(&arg, &value)?),
             "--radius" => parsed.radius = number(&arg, &value)?,
             "--prefix" => parsed.prefix = value,
@@ -657,9 +843,24 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
             }
             "--speed" => parsed.speed = number(&arg, &value)?,
             "--reach" => parsed.reach = number(&arg, &value)?,
-            "--skill" => parsed.skill = Some(number(&arg, &value)?),
+            "--skill" => parsed.skills.extend(list::<u32>(&arg, &value)?),
+            "--heal" => parsed.heals.extend(list::<u32>(&arg, &value)?),
+            "--heal-below" => parsed.heal_below = number(&arg, &value)?,
+            "--skill-tabs" => parsed.skill_tabs = skill_tabs(&arg, &value)?,
             "--skill-interval" => parsed.skill_interval = time(&value)?,
             "--ramp" => parsed.ramp = time(&value)?,
+            "--spread-offset" => spread_offset = Some(number(&arg, &value)?),
+            "--release" => parsed.release = Some(PathBuf::from(value)),
+            "--channel" => parsed.channel = value,
+            "--targets" => {
+                parsed.targets = match value.as_str() {
+                    "monsters" => Targets::Monsters,
+                    "players" => Targets::Players,
+                    "both" => Targets::Both,
+                    _ => return Err(format!("--targets: expected monsters, players or both: {value}")),
+                }
+            }
+            "--target-template" => parsed.target_template = Some(number(&arg, &value)?),
             "--server-pid" => parsed.server_pid = Some(number(&arg, &value)?),
             "--server-log" => parsed.server_log = Some(PathBuf::from(value)),
             "--idle" => parsed.idle = time(&value)?,
@@ -679,6 +880,9 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
                 let (zone, rect) = zone_area(&arg, &value)?;
                 parsed.zone_areas.insert(zone, rect);
             }
+            "--party-size" => party_size = Some(number(&arg, &value)?),
+            "--party-invite" => party_invite.extend(value.split(',').map(|name| name.trim().to_owned())),
+            "--party-join" => party_join = Some(value.trim().to_owned()),
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
@@ -691,8 +895,20 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
     if parsed.bots == 0 {
         return Err("--bots must be at least 1".to_owned());
     }
-    if !(parsed.speed > 0.0 && parsed.reach > 0.0 && parsed.radius > 0.0) {
-        return Err("--speed, --reach and --radius must be positive".to_owned());
+    if hold {
+        parsed.speed = 0.0;
+    }
+    if !(parsed.speed >= 0.0 && parsed.speed.is_finite()) {
+        return Err("--speed must be 0 or more".to_owned());
+    }
+    if !(parsed.reach > 0.0 && parsed.radius > 0.0) {
+        return Err("--reach and --radius must be positive".to_owned());
+    }
+    if !(parsed.heal_below > 0.0 && parsed.heal_below <= 100.0) {
+        return Err("--heal-below must be a percent above 0, at most 100".to_owned());
+    }
+    if !(parsed.skills.is_empty() && parsed.heals.is_empty()) && parsed.skill_interval.is_zero() {
+        return Err("--skill-interval must be longer than zero".to_owned());
     }
     if !(0.0..=1.0).contains(&soak.drop_chance) {
         return Err("--drop-chance must be between 0 and 1".to_owned());
@@ -710,15 +926,81 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
     {
         return Err("--chat, --trade and --travel must be longer than zero".to_owned());
     }
+    if parsed.target_template.is_some() && !parsed.targets.monsters() {
+        return Err("--target-template picks monsters: it needs --targets monsters or both".to_owned());
+    }
+    if parsed.channel.is_empty() {
+        return Err("--channel must not be empty".to_owned());
+    }
+    if party_size.is_some_and(|size| !(2..=64).contains(&size)) {
+        return Err("--party-size must be between 2 and 64".to_owned());
+    }
+    if party_invite.iter().any(String::is_empty) {
+        return Err("--party-invite needs a character name".to_owned());
+    }
+    for (index, name) in party_invite.iter().enumerate() {
+        if party_invite
+            .iter()
+            .take(index)
+            .any(|earlier| earlier.to_lowercase() == name.to_lowercase())
+        {
+            return Err(format!("--party-invite names {name} twice"));
+        }
+    }
+    if party_join.as_deref().is_some_and(str::is_empty) {
+        return Err("--party-join needs the leader's character name".to_owned());
+    }
+    if party_join.is_some() && (party || !party_invite.is_empty()) {
+        return Err(
+            "--party-join cannot go with --party or --party-invite: a process leads a party or joins one"
+                .to_owned(),
+        );
+    }
+    if !party && (!party_invite.is_empty() || party_size.is_some()) {
+        return Err("--party-size and --party-invite need --party".to_owned());
+    }
+    let size = party_size.unwrap_or(8);
+    if party_invite.len() >= size {
+        return Err(format!(
+            "--party-invite: {} names leave no place for this process's bots in a party of {size} \
+             (--party-size)",
+            party_invite.len()
+        ));
+    }
+    parsed.party = (party || party_join.is_some()).then_some(crate::party::Plan {
+        bots: parsed.bots,
+        size,
+        outside: party_invite,
+        join: party_join,
+    });
     parsed.cycle = cycle.then_some(soak);
-    parsed.spread_sources &= matches!(parsed.addr, SocketAddr::V4(v4) if v4.ip().is_loopback());
+    let loopback = matches!(parsed.addr, SocketAddr::V4(v4) if v4.ip().is_loopback());
+    if let Some(offset) = spread_offset {
+        if !parsed.spread_sources || !loopback {
+            return Err(
+                "--spread-offset needs spread sources: a loopback IPv4 --addr and no --no-spread".to_owned(),
+            );
+        }
+        // The census bot connects as one bot more.
+        let used = parsed.bots.saturating_add(usize::from(parsed.census));
+        if offset.checked_add(used).is_none_or(|end| end > SPREAD_SOURCES) {
+            return Err(format!(
+                "--spread-offset {offset} with {used} bots needs sources past the last of {SPREAD_SOURCES}"
+            ));
+        }
+        parsed.spread_offset = offset;
+    }
+    parsed.spread_sources &= loopback;
     Ok(Command::Run(Box::new(parsed)))
 }
 
-/// The loopback source address of bot `index` when spreading: 127.1.0.1 onwards, skipping the
-/// .0 and .255 host bytes.
-pub fn spread_source(index: usize) -> SocketAddr {
-    let index = index % (254 * 256);
+/// How many loopback sources spreading has: 127.1.x.1 to 127.1.x.254 for every x.
+pub const SPREAD_SOURCES: usize = 254 * 256;
+
+/// The loopback source address of bot `index` of a process whose sources start at `offset`
+/// (`--spread-offset`): source 0 is 127.1.0.1, and sources skip the .0 and .255 host bytes.
+pub fn spread_source(offset: usize, index: usize) -> SocketAddr {
+    let index = offset.wrapping_add(index) % SPREAD_SOURCES;
     let high = u8::try_from(index / 254).unwrap_or_default();
     let low = u8::try_from(index % 254 + 1).unwrap_or(1);
     SocketAddr::from(([127, 1, high, low], 0))
@@ -768,7 +1050,7 @@ mod tests {
         assert_eq!(parsed.password, PasswordSource::File("pw.txt".into()));
         assert_eq!(parsed.stats, [(1, 5), (2, 0)]);
         assert_eq!(parsed.appearance, [3, 4]);
-        assert_eq!(parsed.skill, Some(9));
+        assert_eq!(parsed.skills, [9]);
         assert_eq!(parsed.ramp, Duration::from_millis(50));
         assert_eq!(
             (parsed.server_pid, parsed.idle, parsed.max_failures),
@@ -1079,14 +1361,283 @@ mod tests {
 
     #[test]
     fn srv_010_spread_sources_are_distinct_loopback_addresses() {
-        let sources: std::collections::BTreeSet<_> = (0..1000).map(spread_source).collect();
+        let sources: std::collections::BTreeSet<_> = (0..1000).map(|index| spread_source(0, index)).collect();
         assert_eq!(sources.len(), 1000);
         assert!(sources.iter().all(|source| match source {
             SocketAddr::V4(v4) =>
                 v4.ip().is_loopback() && v4.ip().octets()[3] != 0 && v4.ip().octets()[3] != 255,
             SocketAddr::V6(_) => false,
         }));
-        assert_eq!(spread_source(0), SocketAddr::from(([127, 1, 0, 1], 0)));
-        assert_eq!(spread_source(254), SocketAddr::from(([127, 1, 1, 1], 0)));
+        assert_eq!(spread_source(0, 0), SocketAddr::from(([127, 1, 0, 1], 0)));
+        assert_eq!(spread_source(0, 254), SocketAddr::from(([127, 1, 1, 1], 0)));
+    }
+
+    #[test]
+    fn srv_010_spread_offsets_give_each_load_process_its_own_sources() {
+        // Two processes of 300 bots, the second from --spread-offset 300: no address is shared,
+        // and the second starts where the first ends.
+        let first: std::collections::BTreeSet<_> = (0..300).map(|index| spread_source(0, index)).collect();
+        let second: std::collections::BTreeSet<_> = (0..300).map(|index| spread_source(300, index)).collect();
+        assert_eq!((first.len(), second.len()), (300, 300));
+        assert!(first.is_disjoint(&second));
+        assert_eq!(spread_source(300, 0), spread_source(0, 300));
+        assert_eq!(spread_source(300, 0), SocketAddr::from(([127, 1, 1, 47], 0)));
+        assert_eq!(
+            spread_source(SPREAD_SOURCES - 1, 0),
+            SocketAddr::from(([127, 1, 255, 254], 0))
+        );
+
+        let base = "--addr 127.0.0.1:15100 --realm r --pin A";
+        assert_eq!(run(base).spread_offset, 0);
+        let parsed = run(&format!("{base} --bots 300 --spread-offset 300"));
+        assert_eq!((parsed.spread_offset, parsed.spread_sources), (300, true));
+        // The last source is usable; one past it is not, nor is wrapping onto another range.
+        assert_eq!(
+            run(&format!(
+                "{base} --bots 10 --spread-offset {}",
+                SPREAD_SOURCES - 10
+            ))
+            .spread_offset,
+            SPREAD_SOURCES - 10
+        );
+        for bad in [
+            format!("{base} --bots 10 --spread-offset {}", SPREAD_SOURCES - 9),
+            // The census bot needs a source too.
+            format!(
+                "{base} --bots 10 --census --spread-offset {}",
+                SPREAD_SOURCES - 10
+            ),
+            format!("{base} --spread-offset -1"),
+            format!("{base} --spread-offset x"),
+            format!("{base} --spread-offset 5 --no-spread"),
+            "--addr 192.0.2.7:15100 --realm r --pin A --spread-offset 5".to_owned(),
+        ] {
+            let error = args(&bad).unwrap_err();
+            assert!(error.contains("--spread-offset"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn srv_010_target_ground_and_release_options_parse_and_refuse_bad_values() {
+        let base = "--addr 127.0.0.1:15100 --realm r --pin A";
+        let parsed = run(base);
+        assert_eq!(
+            (parsed.targets, parsed.target_template, parsed.release.as_deref()),
+            (Targets::Monsters, None, None)
+        );
+        assert_eq!(parsed.channel, "live");
+        assert!(parsed.targets.monsters() && !parsed.targets.players());
+
+        let parsed = run(&format!(
+            "{base} --targets players --release /srv/synthetic/release --channel test"
+        ));
+        assert_eq!(parsed.targets, Targets::Players);
+        assert!(!parsed.targets.monsters() && parsed.targets.players());
+        assert_eq!(
+            parsed.release.as_deref(),
+            Some(std::path::Path::new("/srv/synthetic/release"))
+        );
+        assert_eq!(parsed.channel, "test");
+        let parsed = run(&format!("{base} --targets both --target-template 42"));
+        assert_eq!(
+            (parsed.targets, parsed.target_template),
+            (Targets::Both, Some(42))
+        );
+        assert!(parsed.targets.monsters() && parsed.targets.players());
+        assert_eq!(
+            run(&format!("{base} --target-template 7")).target_template,
+            Some(7)
+        );
+
+        for (bad, names) in [
+            ("--targets npcs", "--targets"),
+            ("--targets", "--targets"),
+            ("--target-template -3", "--target-template"),
+            ("--target-template seven", "--target-template"),
+            ("--targets players --target-template 7", "--target-template"),
+            ("--release", "--release"),
+            ("--channel ''", "--channel"),
+        ] {
+            let line = format!("{base} {bad}").replace("''", "");
+            let error = args(&line).unwrap_err();
+            assert!(error.contains(names), "{bad}: {error}");
+        }
+    }
+
+    /// #85: `--party` plans parties of `--party-size` (8) with the `--party-invite` character in
+    /// the first; `--revive` is off unless given; the party options need `--party`.
+    #[test]
+    fn srv_010_party_and_revive_options_parse_and_refuse_bad_values() {
+        let base = "--addr 127.0.0.1:15100 --realm r --pin A";
+        let parsed = run(base);
+        assert_eq!((parsed.party.clone(), parsed.revive), (None, false));
+
+        let parsed = run(&format!(
+            "{base} --bots 6 --party --party-invite Overseer --revive"
+        ));
+        assert!(parsed.revive);
+        assert_eq!(
+            parsed.party,
+            Some(crate::party::Plan {
+                bots: 6,
+                size: 8,
+                outside: vec!["Overseer".to_owned()],
+                join: None,
+            })
+        );
+        let parsed = run(&format!("{base} --party --party-size 4 --bots 9"));
+        let plan = parsed.party.unwrap();
+        assert_eq!((plan.size, plan.outside, plan.join), (4, Vec::new(), None));
+        // The bot count may come after --party.
+        assert_eq!(plan.bots, 9);
+
+        for (bad, names) in [
+            ("--party-size 4", "--party"),
+            ("--party-invite Gm", "--party"),
+            ("--party --party-size 1", "--party-size"),
+            ("--party --party-size 65", "--party-size"),
+            ("--party --party-size x", "--party-size"),
+            ("--party --party-invite", "--party-invite"),
+        ] {
+            let error = args(&format!("{base} {bad}")).unwrap_err();
+            assert!(error.contains(names), "{bad}: {error}");
+        }
+    }
+
+    /// Engine #93: `--speed 0` and `--hold-position` make a bot that stands where it was placed;
+    /// a negative or unbounded speed is refused.
+    #[test]
+    fn srv_010_speed_zero_and_hold_position_stand_still() {
+        let base = "--addr 127.0.0.1:15100 --realm r --pin A";
+        assert_eq!(run(&format!("{base} --speed 0")).speed, 0.0);
+        assert_eq!(run(&format!("{base} --hold-position")).speed, 0.0);
+        assert_eq!(run(&format!("{base} --speed 6 --hold-position")).speed, 0.0);
+        assert_eq!(run(&format!("{base} --hold-position --speed 6")).speed, 0.0);
+        assert_eq!(run(base).speed, 4.5);
+        for bad in ["--speed -1", "--speed inf", "--speed NaN"] {
+            let error = args(&format!("{base} {bad}")).unwrap_err();
+            assert!(error.contains("--speed"), "{bad}: {error}");
+        }
+    }
+
+    /// Engine #93: `--party-invite` repeats and takes comma lists, in order; `--party-join`
+    /// plans no party of the process's own and names the leader whose invitation the bots
+    /// accept; a process either leads or joins, and the outside names leave a bot a place.
+    #[test]
+    fn srv_010_party_invite_lists_and_party_join_parse_and_refuse_bad_values() {
+        let base = "--addr 127.0.0.1:15100 --realm r --pin A";
+        let parsed = run(&format!(
+            "{base} --bots 3 --party --party-invite Mage001,Mage002 --party-invite Heal001 \
+             --party-invite Heal002,Overseer"
+        ));
+        let plan = parsed.party.unwrap();
+        assert_eq!(
+            plan.outside,
+            ["Mage001", "Mage002", "Heal001", "Heal002", "Overseer"]
+        );
+        assert_eq!(plan.join, None);
+        assert_eq!((plan.parties().len(), plan.parties().first()), (1, Some(&(0..3))));
+
+        let parsed = run(&format!("{base} --bots 2 --party-join War001 --heal 7"));
+        assert_eq!(
+            parsed.party,
+            Some(crate::party::Plan {
+                bots: 2,
+                size: 8,
+                outside: Vec::new(),
+                join: Some("War001".to_owned()),
+            })
+        );
+
+        for (bad, names) in [
+            ("--party-join War001 --party", "--party-join"),
+            ("--party --party-join War001", "--party-join"),
+            ("--party-join War001 --party-invite Gm", "--party-join"),
+            ("--party-join", "--party-join"),
+            ("--party --party-invite A,,B", "--party-invite"),
+            ("--party --party-invite A, --party-invite B", "--party-invite"),
+            ("--party --party-invite Gm --party-invite gm", "--party-invite"),
+            ("--party --party-size 3 --party-invite A,B,C", "--party-invite"),
+            ("--party-join War001 --party-size 4", "--party"),
+        ] {
+            let error = args(&format!("{base} {bad}")).unwrap_err();
+            assert!(error.contains(names), "{bad}: {error}");
+        }
+        // Two outside names in a party of 3 leave one place.
+        let plan = run(&format!("{base} --party --party-size 3 --party-invite A,B"))
+            .party
+            .unwrap();
+        assert_eq!(plan.outside, ["A", "B"]);
+    }
+
+    /// Engine #93: `--skill` repeats and takes lists, `--heal` and `--heal-below` (90 by
+    /// default) set the healer's role, `--skill-tabs` the pages to fill, and `--area` takes a
+    /// zone as `--zone-area` does; bad values are refused.
+    #[test]
+    fn srv_010_role_options_parse_and_refuse_bad_values() {
+        let base = "--addr 127.0.0.1:15100 --realm r --pin A";
+        let parsed = run(base);
+        assert!(parsed.skills.is_empty() && parsed.heals.is_empty() && parsed.skill_tabs.is_empty());
+        assert_eq!(parsed.heal_below, 90.0);
+
+        let parsed = run(&format!(
+            "{base} --skill 101 --skill 102,103 --heal 201 --heal 202 --heal-below 75 \
+             --skill-tabs 1:20,4:5 --area 2:10,10,30,40 --area 0,0,8,8"
+        ));
+        assert_eq!(parsed.skills, [101, 102, 103]);
+        assert_eq!((parsed.heals.clone(), parsed.heal_below), (vec![201, 202], 75.0));
+        assert_eq!(parsed.skill_tabs, [(1, 20), (4, 5)]);
+        assert_eq!(parsed.zone_areas[&2], Area::new([10.0, 10.0], [30.0, 40.0]));
+        assert_eq!(parsed.area, Some(Area::new([0.0, 0.0], [8.0, 8.0])));
+        // A placement keeps the half-widths of the zone's own area, else the current ones.
+        let current = Area::new([0.0, 0.0], [8.0, 4.0]);
+        assert_eq!(
+            parsed.placed_area(2, current, [100.0, 5.0, 100.0]),
+            Area::new([90.0, 85.0], [110.0, 115.0])
+        );
+        assert_eq!(
+            parsed.placed_area(3, current, [100.0, 5.0, 100.0]),
+            Area::new([96.0, 98.0], [104.0, 102.0])
+        );
+
+        for (bad, names) in [
+            ("--skill x", "--skill"),
+            ("--heal", "--heal"),
+            ("--heal-below 0", "--heal-below"),
+            ("--heal-below 101", "--heal-below"),
+            ("--heal-below NaN", "--heal-below"),
+            ("--skill-tabs 0:5", "--skill-tabs"),
+            ("--skill-tabs 16:5", "--skill-tabs"),
+            ("--skill-tabs 1:5,1:6", "--skill-tabs"),
+            ("--skill-tabs 1", "--skill-tabs"),
+            ("--skill-tabs ,", "--skill-tabs"),
+            ("--area 2:1,2,3", "--area"),
+            ("--skill 5 --skill-interval 0", "--skill-interval"),
+        ] {
+            let error = args(&format!("{base} {bad}")).unwrap_err();
+            assert!(error.contains(names), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn srv_010_help_names_the_new_options_and_the_coordinate_convention() {
+        for option in [
+            "--heal",
+            "--heal-below",
+            "--skill-tabs",
+            "--spread-offset",
+            "--targets",
+            "--target-template",
+            "--release",
+            "--channel",
+            "--party",
+            "--party-size",
+            "--party-invite",
+            "--party-join",
+            "--revive",
+        ] {
+            assert!(USAGE.contains(option), "{option}");
+        }
+        assert!(USAGE.contains("hud.coords.z_sign"));
     }
 }

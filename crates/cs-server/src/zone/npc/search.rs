@@ -367,6 +367,8 @@ mod tests {
             last_combat: None,
             zone_object_override: None,
             npc_type: None,
+            held: false,
+            damage_percent: 100,
             #[cfg(feature = "test-hooks")]
             replay_held: None,
             #[cfg(feature = "test-hooks")]

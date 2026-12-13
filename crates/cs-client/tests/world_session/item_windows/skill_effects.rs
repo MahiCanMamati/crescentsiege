@@ -289,6 +289,8 @@ fn t_skc_08_buff_icons_cancel_locks_tint_and_character_visuals() {
                     experience: 0,
                     hp_source: None,
                     attack_interval: None,
+                    attack_reach: None,
+                    attack_centre_limit: None,
                 },
             )],
         );
@@ -1073,6 +1075,8 @@ fn t_sks_057_move_override_and_attack_rate_follow_their_own_stats() {
         experience: 0,
         hp_source: None,
         attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
         stats: [
             movement.map(|value| StatValue { id: 17, value }),
             attack.map(|value| StatValue { id: 18, value }),

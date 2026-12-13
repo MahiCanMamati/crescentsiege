@@ -3395,6 +3395,79 @@ mod tests {
         assert_eq!(scene.effects_mut().library_reads(), ["fx/particles.cseffect"]);
     }
 
+    /// FXR-100, ENG-053, TEX-014 (#94): a `preload` row's textures load with the preload, as its meshes do. Once the
+    /// preload is ready and its textures are uploaded, reads of the bundle's frame textures are held back; the row
+    /// then starts on the call and its first frame draws every part with its own texture, none with TEX-014's
+    /// placeholder (a flat 1 × 1 grey in the part's blending, which a texture first requested at the start shows).
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn fxr_100_a_preloaded_effect_draws_its_own_textures_from_its_first_frame() {
+        use std::sync::{Arc, RwLock};
+
+        use cs_pack_core::{AssetId, AssetKind};
+        use cs_render::{LoadState, TextureCache};
+        use cs_world::effects::request::RequestTuning;
+
+        use crate::{assets::read_kind, loading::LoadState as PreloadState, scene::EffectPreload};
+
+        // Row 1 (the board bundle: a billboard, a ground part and a mesh part) keeps `preload`.
+        let (_folder, mut assets, mut scene, camera, _pool) = hosted_effects_without_preload(&[2]);
+        let gate = Arc::new(RwLock::new(()));
+        let (source, texture_gate) = (Arc::clone(&assets.resolver), Arc::clone(&gate));
+        assets.textures = TextureCache::new(
+            assets.gpu.clone(),
+            assets.textures.config(),
+            move |id: &AssetId| {
+                if id.as_str().starts_with("textures/seq_frame_") {
+                    drop(texture_gate.read());
+                }
+                read_kind(&source, id, AssetKind::Texture).map_err(|error| error.to_string())
+            },
+        )
+        .unwrap();
+        let mut preload = EffectPreload::start(&assets).unwrap().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while preload.poll(&mut assets) != PreloadState::Ready || preload.loading_textures() > 0 {
+            assert!(std::time::Instant::now() < deadline, "the preload did not load");
+            assets.begin_upload_frame();
+            assets.upload_pending().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let held = gate.write().unwrap();
+
+        scene.use_effect_preload(&preload);
+        let effect_camera = hosted_camera();
+        let handle = scene
+            .effects_mut()
+            .start_gameplay_effect(
+                &mut assets,
+                &NoEntities,
+                &effect_camera,
+                first_use_request(),
+                RequestTuning::default(),
+            )
+            .unwrap()
+            .handle
+            .unwrap();
+        hosted_step(&mut scene, &mut assets, &camera, 0.05);
+        assert_eq!(scene.effects_mut().gameplay_clock(handle), Some(0.05));
+        let textures = scene
+            .effects_mut()
+            .gameplay_frame_textures(hosted_frame(&effect_camera));
+        assert!(
+            textures.len() >= 2,
+            "the billboard and the ground part draw on the first frame: {textures:?}"
+        );
+        for (id, state) in &textures {
+            assert_eq!(
+                *state,
+                Some(LoadState::Ready),
+                "{id} draws TEX-014's placeholder on the effect's first frame"
+            );
+        }
+        drop(held);
+    }
+
     /// ENG-067: a waiting gameplay effect that is stopped never starts, even once its mesh is resident; nor does a
     /// waiting point effect that is stopped, and neither plays a sound.
     #[cfg(feature = "gpu")]

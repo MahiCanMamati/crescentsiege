@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -10,7 +11,8 @@ use cs_formats::{
     character::{self, AnimationInfo, descriptor, plug},
     events,
     table::{self, RefTarget, SourceFormat, Table, UncheckedSourceRef, Value},
-    texture, walk, zone_server,
+    texture, walk,
+    zone_server::{self, ZoneServer},
 };
 use cs_pack_core::{
     AssetId, AssetKind, BlobHash, BlobStore, FolderRuleTable, FolderRules, Limit, Limits, PackageAsset,
@@ -34,11 +36,12 @@ use serde::Deserialize;
 
 use crate::{
     audio,
+    cache::Cache,
     config::AudioSettings,
     files::{self, Context, Result},
     kinds::{self, Kind, Validator},
     layout::PackageSpec,
-    meshes,
+    meshes, parallel,
     progress::{Phase, Progress},
     tables, textures,
     validate::{font, required_strings, server_data, zone_server as server_validation},
@@ -168,6 +171,24 @@ impl CompiledPackage {
     }
 }
 
+/// How `cs-pack build` runs: its thread count and its optional encoder cache. The output is the same whatever these are
+/// (ARCH-031).
+#[derive(Clone, Copy)]
+pub(crate) struct Options<'a> {
+    pub(crate) jobs: NonZeroUsize,
+    pub(crate) cache: Option<&'a Cache>,
+}
+
+impl Default for Options<'_> {
+    /// One thread and no cache.
+    fn default() -> Self {
+        Self {
+            jobs: NonZeroUsize::MIN,
+            cache: None,
+        }
+    }
+}
+
 pub(crate) fn package(
     folder: &Path,
     out: &Path,
@@ -175,7 +196,26 @@ pub(crate) fn package(
     store: &BlobStore,
     progress: &Progress,
 ) -> Result<BlobHash> {
-    let compiled = compile(folder, external_profile, store.limits(), progress)?;
+    package_with(folder, out, external_profile, store, progress, Options::default())
+}
+
+/// [`package`], with `options`.
+pub(crate) fn package_with(
+    folder: &Path,
+    out: &Path,
+    external_profile: Option<&Path>,
+    store: &BlobStore,
+    progress: &Progress,
+    options: Options<'_>,
+) -> Result<BlobHash> {
+    let compiled = compile_with(
+        folder,
+        external_profile,
+        store.limits(),
+        progress,
+        &package_settings,
+        options,
+    )?;
     progress.phase(Phase::Writing);
     let descriptor = folder.join("package.toml");
     let index = compiled.spec.index_path(out).at(&descriptor)?;
@@ -200,7 +240,7 @@ pub fn load_folder(
 /// How a build encodes each texture source: given its asset ID and its package settings, the settings it is encoded
 /// with. A package's own settings ([`package_settings`]) everywhere but a developer client's start-up, whose build
 /// encodes developer previews (`dev_file::load_preview`, ENG-087).
-type TextureSettings<'a> = &'a dyn Fn(&AssetId, textures::Settings) -> textures::Settings;
+type TextureSettings<'a> = &'a (dyn Fn(&AssetId, textures::Settings) -> textures::Settings + Sync);
 
 /// A texture source's package settings, as `cs-pack build` and a release encode it.
 fn package_settings(_: &AssetId, settings: textures::Settings) -> textures::Settings {
@@ -221,6 +261,7 @@ fn load(
         limits,
         &Progress::default(),
         texture_settings,
+        Options::default(),
     )?;
     let mut builder =
         PackageBuilder::in_memory(limits, compiled.spec.name.clone(), compiled.spec.version.clone());
@@ -234,22 +275,32 @@ fn load(
     Resolver::from_memory(manifest, hash, bytes, supported).at(folder)
 }
 
+#[cfg(test)]
 fn compile(
     folder: &Path,
     external_profile: Option<&Path>,
     limits: &Limits,
     progress: &Progress,
 ) -> Result<CompiledPackage> {
-    compile_with(folder, external_profile, limits, progress, &package_settings)
+    compile_with(
+        folder,
+        external_profile,
+        limits,
+        progress,
+        &package_settings,
+        Options::default(),
+    )
 }
 
-/// [`compile`], with each texture source encoded with `texture_settings`.
+/// Compile and validate a development folder, with each texture source encoded with `texture_settings`, on the threads
+/// and with the cache of `options`.
 fn compile_with(
     folder: &Path,
     external_profile: Option<&Path>,
     limits: &Limits,
     progress: &Progress,
     texture_settings: TextureSettings<'_>,
+    options: Options<'_>,
 ) -> Result<CompiledPackage> {
     let descriptor = folder.join("package.toml");
     let PackageToml {
@@ -333,238 +384,72 @@ fn compile_with(
         tables::load_profile(None, &event_sets)?
     };
 
-    let mut unchecked = Vec::new();
-    let mut generated = BTreeMap::new();
-    let mut effect_locations = BTreeMap::new();
-    let mut server_zones = BTreeMap::new();
-    // Zone recipes need the final terrain and GLBs. Walk recipes also need the final zones.
-    let stage = |input: &Input| match input.source.as_str() {
-        path if path.ends_with(walk_grid::SOURCE_SUFFIX) => 2,
-        path if path.ends_with(zone::SOURCE_SUFFIX) => 1,
-        _ => 0,
-    };
-    progress.advance(event_sets.len());
-    let ordered = (0..=2).flat_map(|pass| inputs.iter().filter(move |(_, input)| stage(input) == pass));
-    for (id, input) in ordered {
-        progress.phase(match input.kind.validator {
-            Validator::Glb | Validator::Animation => Phase::Meshes,
-            Validator::Texture | Validator::Terrain => Phase::Textures,
-            Validator::Table => Phase::Tables,
-            _ => Phase::Reading,
-        });
-        let data = match input.kind.validator {
-            Validator::Table => {
-                let name = kinds::table_name(id.as_str()).ok_or_else(|| {
-                    format!(
-                        "{}: a table must use the asset ID tables/<name>.cstbl",
-                        shown(&input.path)
-                    )
-                })?;
-                let schema = tables::schema(profile.tables(), name).at(&input.path)?;
-                let mut data = files::read(&input.path, limits.max_asset_size)?;
-                if let Some(format) = input.table_source {
-                    let compiled =
-                        tables::compile(schema, input.source.as_str(), &data, name, format, limits)?;
-                    unchecked.extend(compiled.unchecked.into_iter().filter(|reference| {
-                        !matches!(&reference.target, RefTarget::Key { table, .. }
-                            if table == cs_profile::engine::items::ITEMS
-                                && cs_profile::engine::item_server::is_item_number_reference(name, &reference.column_name))
-                    }));
-                    data = compiled.bytes;
-                }
-                table::validate_with(&data, &tables::options(limits, schema)).at(&input.path)?;
-                data
-            }
-            Validator::Texture => {
-                let data = files::read(&input.path, limits.max_asset_size)?;
-                if let Some(format) = input.texture_source {
-                    let settings = texture_settings(&input.source, texture_rules.for_source(&input.source));
-                    // The KTX2 writer runs the full texture validator before returning.
-                    textures::encode(&data, &input.source, format, settings).at(&input.path)?
-                } else {
-                    if id.as_str().ends_with(".cstexseq") {
-                        texture::sequence::validate(&data).at(&input.path)?;
-                    } else {
-                        texture::validate(&data).at(&input.path)?;
-                    }
-                    data
-                }
-            }
-            Validator::Glb => meshes::build(
-                files::read(&input.path, limits.max_asset_size)?,
-                &input.source,
-                input.kind.asset_kind,
-                mesh_rules.for_source(&input.source),
-                limits.max_asset_size,
-                progress,
-            )
-            .at(&input.path)?,
-            Validator::Animation => {
-                let data = files::read(&input.path, limits.max_asset_size)?;
-                let source = input.source.as_str();
-                if source.ends_with(".timeline.glb")
-                    || (data.starts_with(b"glTF") && !source.ends_with(".csclips"))
-                {
-                    meshes::build(
-                        data,
-                        &input.source,
-                        input.kind.asset_kind,
-                        mesh_rules.for_source(&input.source),
-                        limits.max_asset_size,
-                        progress,
-                    )
-                    .at(&input.path)?
-                } else {
-                    if matches!(
-                        character::validate_animation(&data).at(&input.path)?,
-                        AnimationInfo::Timeline(_)
-                    ) {
-                        return Err(
-                            format!("{}: expected a clip table in .csclips", shown(&input.path)).into(),
-                        );
-                    }
-                    data
-                }
-            }
-            Validator::Plug => {
-                let data = files::read(&input.path, limits.max_asset_size)?;
-                plug::validate(&data).at(&input.path)?;
-                data
-            }
-            Validator::Character => {
-                let data = files::read(&input.path, limits.max_asset_size)?;
-                descriptor::validate(&data).at(&input.path)?;
-                data
-            }
-            Validator::Terrain if input.source.as_str().ends_with(terrain::SOURCE_SUFFIX) => {
-                let (data, textures) = terrain_sources
-                    .build(folder, &input.source, limits.max_asset_size)
-                    .at(&input.path)?;
-                let texture_count = textures.len();
-                for (id, texture) in textures {
-                    if let Some(previous) = inputs.get(&id) {
-                        return Err(format!(
-                            "{} and {} both produce asset {id}",
-                            shown(&input.path),
-                            shown(&previous.path)
-                        )
-                        .into());
-                    }
-                    check_count(inputs.len() + generated.len() + 1, limits, &input.path)?;
-                    if generated.insert(id.clone(), (input, texture)).is_some() {
-                        return Err(
-                            format!("{}: duplicate generated texture {id}", shown(&input.path)).into(),
-                        );
-                    }
-                }
-                progress.total(inputs.len() + generated.len());
-                progress.advance(texture_count);
-                data
-            }
-            Validator::Terrain => {
-                let data = files::read(&input.path, limits.max_asset_size)?;
-                cs_formats::terrain::validate(&data).at(&input.path)?;
-                data
-            }
-            Validator::Zone if stage(input) == 1 => zone::build(
-                &files::read(&input.path, limits.max_asset_size)?,
-                &inputs,
-                &bytes,
-                limits.max_asset_size,
-            )
-            .at(&input.path)?,
-            Validator::Zone if stage(input) == 2 => {
-                check_walk_role(id, input)?;
-                walk_sources
-                    .build(
-                        folder,
-                        &input.source,
-                        &zone::Assets {
-                            inputs: &inputs,
-                            compiled: &bytes,
-                        },
-                        &profile,
-                        limits.max_asset_size,
-                    )
-                    .at(&input.path)?
-            }
-            Validator::Zone => {
-                let data = files::read(&input.path, limits.max_asset_size)?;
-                if id.as_str().ends_with(zone_server::SUFFIX) {
-                    let server = server_validation::read(id, input.role, &data).at(&input.path)?;
-                    server_validation::check_switch_states(id, &server).at(&input.path)?;
-                    server_zones.insert(id.clone(), Arc::new(server));
-                } else if id.as_str().ends_with(walk::SUFFIX) {
-                    check_walk_role(id, input)?;
-                    walk::validate(&data).at(&input.path)?;
-                } else if id.as_str().ends_with(".cszone") {
-                    cs_formats::zone::validate(&data).at(&input.path)?;
-                } else {
-                    return Err(format!("{}: unsupported zone asset extension", shown(&input.path)).into());
-                }
-                data
-            }
-            Validator::Events => continue, // Read before loading the profile to find event rule names.
-            Validator::Environment => {
-                let data = files::read(&input.path, limits.max_asset_size)?;
-                // ENV-010 times of day are checked against the profile's day length (ENV-001).
-                let day_length = profile
-                    .int(cs_profile::engine::environment::DAY_LENGTH)
-                    .and_then(|v| u32::try_from(v).ok())
-                    .unwrap_or(cs_profile::engine::environment::DEFAULT_DAY_LENGTH);
-                cs_formats::environment::validate(id.as_str(), &data, day_length).at(&input.path)?;
-                data
-            }
-            Validator::Audio => {
-                let max = audio_input_size(input.audio_source, limits.max_asset_size);
-                let data = files::read(&input.path, max)?;
-                if let Some(format) = input.audio_source {
-                    let bitrate = audio_settings.bitrate(input.kind.asset_kind);
-                    audio::encode_opus(&data, &input.source, format, bitrate).at(&input.path)?
-                } else {
-                    kinds::validate_audio(id, &data).at(&input.path)?;
-                    data
-                }
-            }
-            Validator::Standalone { .. } if strings::is_source(input) => strings::compile(
-                input,
-                &files::read(&input.path, limits.max_asset_size)?,
-                limits.max_asset_size,
-            )
-            .at(&input.path)?,
-            Validator::Standalone { build, .. } => {
-                build(id, files::read(&input.path, limits.max_asset_size)?).at(&input.path)?
-            }
-            Validator::Script => {
-                let data = match profile_source.remove(id.as_str()) {
-                    Some(data) => data,
-                    None => files::read(&input.path, limits.max_asset_size)?,
-                };
-                std::str::from_utf8(&data).at(&input.path)?;
-                data
-            }
-            Validator::Effect if input.source.as_str().ends_with(cs_formats::effect::SOURCE_SUFFIX) => {
-                let (data, locations) =
-                    effect::compile(&input.path, &files::read(&input.path, limits.max_asset_size)?)?;
-                effect_locations.insert(id.clone(), locations);
-                data
-            }
-            // FXF-013: effect references are checked once every asset's bytes are known (below).
-            Validator::Effect => files::read(&input.path, limits.max_asset_size)?,
-            Validator::Profile | Validator::Raw => {
-                if id.as_str().starts_with(PROFILE_PREFIX) {
-                    // These exact bytes were validated together by the profile loader.
-                    profile_source
-                        .remove(id.as_str())
-                        .ok_or_else(|| format!("{id}: missing profile data"))?
-                } else {
-                    files::read(&input.path, limits.max_asset_size)?
-                }
-            }
-        };
-        bytes.insert(id.clone(), data);
-        progress.advance(1);
+    // Profile sources are taken out first, so that compiling an output changes no shared state.
+    let mut preloaded = BTreeMap::new();
+    for (id, input) in &inputs {
+        if matches!(
+            input.kind.validator,
+            Validator::Script | Validator::Profile | Validator::Raw
+        ) && let Some(data) = profile_source.remove(id.as_str())
+        {
+            preloaded.insert(id.clone(), data);
+        }
     }
+    let compiler = Compiler {
+        folder,
+        limits,
+        inputs: &inputs,
+        profile: &profile,
+        rules: (&texture_rules, &mesh_rules, &audio_settings),
+        sources: (&terrain_sources, &walk_sources),
+        texture_settings,
+        cache: options.cache,
+        preloaded: &preloaded,
+    };
+    let mut side = SideOutputs::default();
+    progress.advance(event_sets.len());
+    // Stage 0 outputs need no other output and compile in parallel, taken back in input order. Zone recipes need the
+    // final terrain and GLBs, and walk recipes also the final zones: those stages follow, one output at a time.
+    let first: Vec<_> = inputs.iter().filter(|(_, input)| stage(input) == 0).collect();
+    let mut first_bytes = Vec::new();
+    parallel::ordered(
+        &first,
+        options.jobs,
+        |&(id, input)| {
+            let held = Progress::holding();
+            let result = compiler
+                .compile(id, input, &bytes, &held)
+                .map_err(|error| error.to_string());
+            (result, held)
+        },
+        |&(id, input), (result, held)| {
+            progress.phase(phase(input));
+            progress.replay(held);
+            if let Some((data, extra)) = result? {
+                side.add(id, input, extra, (&inputs, limits, progress))?;
+                first_bytes.push((id.clone(), data));
+                progress.advance(1);
+            }
+            Ok(())
+        },
+    )?;
+    bytes.extend(first_bytes);
+    for pass in 1..=2 {
+        for (id, input) in inputs.iter().filter(|(_, input)| stage(input) == pass) {
+            progress.phase(phase(input));
+            if let Some((data, extra)) = compiler.compile(id, input, &bytes, progress)? {
+                side.add(id, input, extra, (&inputs, limits, progress))?;
+                bytes.insert(id.clone(), data);
+                progress.advance(1);
+            }
+        }
+    }
+    let SideOutputs {
+        unchecked,
+        generated,
+        effect_locations,
+        server_zones,
+    } = side;
     progress.phase(Phase::Tables);
     let external_assets = !depends.is_empty() || !overlays.is_empty();
     check_local_refs(
@@ -742,6 +627,346 @@ fn compile_with(
         remove,
         assets,
     })
+}
+
+/// Zone recipes need the final terrain and GLBs (stage 1); walk recipes also need the final zones (stage 2).
+fn stage(input: &Input) -> u8 {
+    match input.source.as_str() {
+        path if path.ends_with(walk_grid::SOURCE_SUFFIX) => 2,
+        path if path.ends_with(zone::SOURCE_SUFFIX) => 1,
+        _ => 0,
+    }
+}
+
+fn phase(input: &Input) -> Phase {
+    match input.kind.validator {
+        Validator::Glb | Validator::Animation => Phase::Meshes,
+        Validator::Texture | Validator::Terrain => Phase::Textures,
+        Validator::Table => Phase::Tables,
+        _ => Phase::Reading,
+    }
+}
+
+/// What compiling one input yields besides its bytes, added to the package in input order.
+enum Extra {
+    None,
+    Unchecked(Vec<UncheckedSourceRef>),
+    Textures(Vec<(AssetId, Vec<u8>)>),
+    ServerZone(Box<ZoneServer>),
+    EffectLocations(effect::ReferenceLocations),
+}
+
+/// The side outputs of compiled inputs, gathered in input order.
+#[derive(Default)]
+struct SideOutputs<'a> {
+    unchecked: Vec<UncheckedSourceRef>,
+    generated: BTreeMap<AssetId, (&'a Input, Vec<u8>)>,
+    effect_locations: BTreeMap<AssetId, effect::ReferenceLocations>,
+    server_zones: BTreeMap<AssetId, Arc<ZoneServer>>,
+}
+
+impl<'a> SideOutputs<'a> {
+    fn add(
+        &mut self,
+        id: &AssetId,
+        input: &'a Input,
+        extra: Extra,
+        (inputs, limits, progress): (&BTreeMap<AssetId, Input>, &Limits, &Progress),
+    ) -> Result<()> {
+        match extra {
+            Extra::None => {}
+            Extra::Unchecked(references) => self.unchecked.extend(references),
+            Extra::Textures(textures) => {
+                let texture_count = textures.len();
+                for (id, texture) in textures {
+                    if let Some(previous) = inputs.get(&id) {
+                        return Err(format!(
+                            "{} and {} both produce asset {id}",
+                            shown(&input.path),
+                            shown(&previous.path)
+                        )
+                        .into());
+                    }
+                    check_count(inputs.len() + self.generated.len() + 1, limits, &input.path)?;
+                    if self.generated.insert(id.clone(), (input, texture)).is_some() {
+                        return Err(
+                            format!("{}: duplicate generated texture {id}", shown(&input.path)).into(),
+                        );
+                    }
+                }
+                progress.total(inputs.len() + self.generated.len());
+                progress.advance(texture_count);
+            }
+            Extra::ServerZone(server) => {
+                self.server_zones.insert(id.clone(), Arc::from(server));
+            }
+            Extra::EffectLocations(locations) => {
+                self.effect_locations.insert(id.clone(), locations);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What compiling any one input of a package needs, shared by the threads of a build.
+struct Compiler<'a> {
+    folder: &'a Path,
+    limits: &'a Limits,
+    inputs: &'a BTreeMap<AssetId, Input>,
+    profile: &'a Profile,
+    rules: (&'a textures::Rules, &'a meshes::Rules, &'a AudioSettings),
+    sources: (&'a terrain::Sources, &'a walk_grid::Sources),
+    texture_settings: TextureSettings<'a>,
+    cache: Option<&'a Cache>,
+    /// The bytes of profile sources, which the profile loader validated.
+    preloaded: &'a BTreeMap<AssetId, Vec<u8>>,
+}
+
+impl Compiler<'_> {
+    /// Compile and validate one input, given the outputs of the earlier stages in `compiled`. `None` for an event set,
+    /// read before the profile was loaded.
+    fn compile(
+        &self,
+        id: &AssetId,
+        input: &Input,
+        compiled: &BTreeMap<AssetId, Vec<u8>>,
+        progress: &Progress,
+    ) -> Result<Option<(Vec<u8>, Extra)>> {
+        let Self {
+            folder,
+            limits,
+            inputs,
+            profile,
+            rules: (texture_rules, mesh_rules, audio_settings),
+            sources: (terrain_sources, walk_sources),
+            ..
+        } = *self;
+        let mut extra = Extra::None;
+        let data = match input.kind.validator {
+            Validator::Table => {
+                let name = kinds::table_name(id.as_str()).ok_or_else(|| {
+                    format!(
+                        "{}: a table must use the asset ID tables/<name>.cstbl",
+                        shown(&input.path)
+                    )
+                })?;
+                let schema = tables::schema(profile.tables(), name).at(&input.path)?;
+                let mut data = files::read(&input.path, limits.max_asset_size)?;
+                if let Some(format) = input.table_source {
+                    let compiled =
+                        tables::compile(schema, input.source.as_str(), &data, name, format, limits)?;
+                    extra = Extra::Unchecked(
+                        compiled
+                            .unchecked
+                            .into_iter()
+                            .filter(|reference| {
+                                !matches!(&reference.target, RefTarget::Key { table, .. }
+                                    if table == cs_profile::engine::items::ITEMS
+                                        && cs_profile::engine::item_server::is_item_number_reference(name, &reference.column_name))
+                            })
+                            .collect(),
+                    );
+                    data = compiled.bytes;
+                }
+                table::validate_with(&data, &tables::options(limits, schema)).at(&input.path)?;
+                data
+            }
+            Validator::Texture => {
+                let data = files::read(&input.path, limits.max_asset_size)?;
+                if let Some(format) = input.texture_source {
+                    let settings =
+                        (self.texture_settings)(&input.source, texture_rules.for_source(&input.source));
+                    // The KTX2 writer runs the full texture validator before returning; a cached output runs it too.
+                    let encode = || textures::encode(&data, &input.source, format, settings);
+                    match self.cache {
+                        Some(cache) => cache.get_or_encode(
+                            &Cache::key(
+                                "texture",
+                                &(format!("{format:?}"), settings),
+                                &input.source,
+                                &data,
+                            )?,
+                            progress,
+                            |output| Ok(texture::validate(output)?),
+                            encode,
+                        ),
+                        None => encode(),
+                    }
+                    .at(&input.path)?
+                } else {
+                    if id.as_str().ends_with(".cstexseq") {
+                        texture::sequence::validate(&data).at(&input.path)?;
+                    } else {
+                        texture::validate(&data).at(&input.path)?;
+                    }
+                    data
+                }
+            }
+            Validator::Glb => meshes::build(
+                files::read(&input.path, limits.max_asset_size)?,
+                &input.source,
+                input.kind.asset_kind,
+                mesh_rules.for_source(&input.source),
+                limits.max_asset_size,
+                progress,
+            )
+            .at(&input.path)?,
+            Validator::Animation => {
+                let data = files::read(&input.path, limits.max_asset_size)?;
+                let source = input.source.as_str();
+                if source.ends_with(".timeline.glb")
+                    || (data.starts_with(b"glTF") && !source.ends_with(".csclips"))
+                {
+                    meshes::build(
+                        data,
+                        &input.source,
+                        input.kind.asset_kind,
+                        mesh_rules.for_source(&input.source),
+                        limits.max_asset_size,
+                        progress,
+                    )
+                    .at(&input.path)?
+                } else {
+                    if matches!(
+                        character::validate_animation(&data).at(&input.path)?,
+                        AnimationInfo::Timeline(_)
+                    ) {
+                        return Err(
+                            format!("{}: expected a clip table in .csclips", shown(&input.path)).into(),
+                        );
+                    }
+                    data
+                }
+            }
+            Validator::Plug => {
+                let data = files::read(&input.path, limits.max_asset_size)?;
+                plug::validate(&data).at(&input.path)?;
+                data
+            }
+            Validator::Character => {
+                let data = files::read(&input.path, limits.max_asset_size)?;
+                descriptor::validate(&data).at(&input.path)?;
+                data
+            }
+            Validator::Terrain if input.source.as_str().ends_with(terrain::SOURCE_SUFFIX) => {
+                let (data, textures) = terrain_sources
+                    .build(folder, &input.source, limits.max_asset_size)
+                    .at(&input.path)?;
+                extra = Extra::Textures(textures);
+                data
+            }
+            Validator::Terrain => {
+                let data = files::read(&input.path, limits.max_asset_size)?;
+                cs_formats::terrain::validate(&data).at(&input.path)?;
+                data
+            }
+            Validator::Zone if stage(input) == 1 => zone::build(
+                &files::read(&input.path, limits.max_asset_size)?,
+                inputs,
+                compiled,
+                limits.max_asset_size,
+            )
+            .at(&input.path)?,
+            Validator::Zone if stage(input) == 2 => {
+                check_walk_role(id, input)?;
+                walk_sources
+                    .build(
+                        folder,
+                        &input.source,
+                        &zone::Assets { inputs, compiled },
+                        profile,
+                        limits.max_asset_size,
+                    )
+                    .at(&input.path)?
+            }
+            Validator::Zone => {
+                let data = files::read(&input.path, limits.max_asset_size)?;
+                if id.as_str().ends_with(zone_server::SUFFIX) {
+                    let server = server_validation::read(id, input.role, &data).at(&input.path)?;
+                    server_validation::check_switch_states(id, &server).at(&input.path)?;
+                    extra = Extra::ServerZone(Box::new(server));
+                } else if id.as_str().ends_with(walk::SUFFIX) {
+                    check_walk_role(id, input)?;
+                    walk::validate(&data).at(&input.path)?;
+                } else if id.as_str().ends_with(".cszone") {
+                    cs_formats::zone::validate(&data).at(&input.path)?;
+                } else {
+                    return Err(format!("{}: unsupported zone asset extension", shown(&input.path)).into());
+                }
+                data
+            }
+            Validator::Events => return Ok(None), // Read before loading the profile to find event rule names.
+            Validator::Environment => {
+                let data = files::read(&input.path, limits.max_asset_size)?;
+                // ENV-010 times of day are checked against the profile's day length (ENV-001).
+                let day_length = profile
+                    .int(cs_profile::engine::environment::DAY_LENGTH)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(cs_profile::engine::environment::DEFAULT_DAY_LENGTH);
+                cs_formats::environment::validate(id.as_str(), &data, day_length).at(&input.path)?;
+                data
+            }
+            Validator::Audio => {
+                let max = audio_input_size(input.audio_source, limits.max_asset_size);
+                let data = files::read(&input.path, max)?;
+                if let Some(format) = input.audio_source {
+                    let bitrate = audio_settings.bitrate(input.kind.asset_kind);
+                    // The Opus encoder validates its output before returning; a cached output is validated too.
+                    let encode = || audio::encode_opus(&data, &input.source, format, bitrate);
+                    match self.cache {
+                        Some(cache) => cache.get_or_encode(
+                            &Cache::key("opus", &(format!("{format:?}"), bitrate), &input.source, &data)?,
+                            progress,
+                            |output| Ok(cs_formats::audio::validate(output).map(drop)?),
+                            encode,
+                        ),
+                        None => encode(),
+                    }
+                    .at(&input.path)?
+                } else {
+                    kinds::validate_audio(id, &data).at(&input.path)?;
+                    data
+                }
+            }
+            Validator::Standalone { .. } if strings::is_source(input) => strings::compile(
+                input,
+                &files::read(&input.path, limits.max_asset_size)?,
+                limits.max_asset_size,
+            )
+            .at(&input.path)?,
+            Validator::Standalone { build, .. } => {
+                build(id, files::read(&input.path, limits.max_asset_size)?).at(&input.path)?
+            }
+            Validator::Script => {
+                let data = match self.preloaded.get(id) {
+                    Some(data) => data.clone(),
+                    None => files::read(&input.path, limits.max_asset_size)?,
+                };
+                std::str::from_utf8(&data).at(&input.path)?;
+                data
+            }
+            Validator::Effect if input.source.as_str().ends_with(cs_formats::effect::SOURCE_SUFFIX) => {
+                let (data, locations) =
+                    effect::compile(&input.path, &files::read(&input.path, limits.max_asset_size)?)?;
+                extra = Extra::EffectLocations(locations);
+                data
+            }
+            // FXF-013: effect references are checked once every asset's bytes are known.
+            Validator::Effect => files::read(&input.path, limits.max_asset_size)?,
+            Validator::Profile | Validator::Raw => {
+                if id.as_str().starts_with(PROFILE_PREFIX) {
+                    // These exact bytes were validated together by the profile loader.
+                    self.preloaded
+                        .get(id)
+                        .cloned()
+                        .ok_or_else(|| format!("{id}: missing profile data"))?
+                } else {
+                    files::read(&input.path, limits.max_asset_size)?
+                }
+            }
+        };
+        Ok(Some((data, extra)))
+    }
 }
 
 fn inputs(

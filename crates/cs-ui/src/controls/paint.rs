@@ -205,10 +205,10 @@ impl Painter<'_> {
                 let clip = super::tree::clip(node.rect).map(|value| value as f32);
                 let rows = super::tree::rows(tree, id, frame, self.strings);
                 for row in rows {
-                    let before = frame.draw_list().quads.len();
-                    if let Some(button) = row.button {
+                    for (button, offset) in row.buttons() {
+                        let before = frame.draw_list().quads.len();
                         self.node(frame, button)?;
-                        let [dx, dy] = row.button_offset.map(|value| value as f32);
+                        let [dx, dy] = offset.map(|value| value as f32);
                         edit_tail(frame, before, |quad| {
                             let [l, t, r, b] = quad.rect;
                             quad.rect = [l + dx, t + dy, r + dx, b + dy];

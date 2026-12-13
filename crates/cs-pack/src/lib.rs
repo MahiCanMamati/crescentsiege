@@ -9,6 +9,7 @@ use image::{
 
 pub mod audio;
 mod build;
+mod cache;
 mod cli;
 mod config;
 #[cfg(feature = "dev")]
@@ -17,6 +18,7 @@ mod files;
 mod kinds;
 mod layout;
 mod meshes;
+mod parallel;
 mod progress;
 mod releases;
 mod tables;

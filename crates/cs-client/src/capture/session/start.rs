@@ -28,6 +28,11 @@ pub(super) struct Start {
     /// Q-1735 (REF-020A): the event strip's entry items, sent as WAR-112's entry `StripItems`.
     #[serde(default)]
     pub strip: Vec<StripEntry>,
+    /// Q-1793 (REF-020A): the quest tracker as the per-character restore leaves it (NQP-049), client side.
+    pub tracker: Option<Tracker>,
+    /// Q-1794 (REF-020A): window IDs, front first, raised after the start-up restore and before the first step.
+    #[serde(default)]
+    pub window_order: Vec<String>,
     pub camera: Option<Camera>,
     pub hotkey_page: Option<u8>,
     #[serde(default)]
@@ -55,6 +60,9 @@ pub(super) struct Start {
     pub war: Option<u16>,
     pub npcs: Option<toml::Value>,
     pub screen: Option<StartScreen>,
+    /// Q-1770 (REF-020A): `false` when the recorded server had the premium store off; the replay's embedded server
+    /// runs with `mall.enabled` on otherwise ([`Start::mall_enabled`]).
+    pub mall: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +134,9 @@ pub(super) struct Character {
     /// Q-1726 (REF-020A): the account has game-master authority. Q-1728: at the higher of `hud.gm_level` and
     /// `controls.gm_level`.
     pub gm: Option<bool>,
+    /// Q-1761 (REF-020A), with `gm`: `true` keeps the GM's entry invisibility (`gm.start_invisible`); otherwise the
+    /// replay makes the character visible before the first event ([`Character::entry_visibility`]).
+    pub invisible: Option<bool>,
     /// Q-1728: the experience bar's fill (0–100) as HUD-032 measures it; the server gives the experience.
     pub experience_percent: Option<f64>,
     /// Q-1728 (client side only): `true` keeps the client's first-session tips and National Point box; `false`
@@ -167,6 +178,26 @@ pub(super) struct FamiliarStart {
     pub satiety: Option<f64>,
 }
 
+/// Q-1761 (REF-020A): the GM command a `gm` character's replay sends once in the world, before the first event.
+pub(super) const ENTRY_VISIBLE: &str = "invisible off";
+
+impl Character {
+    /// Q-1761 (REF-020A): a `gm` character enters visible whatever `gm.start_invisible` says, unless the start gives
+    /// `invisible = true`. `Some` holds the GM command the replay sends once in the world, before the first event,
+    /// and the note it records; `None` sends nothing.
+    pub fn entry_visibility(&self) -> Option<(&'static str, String)> {
+        (self.gm == Some(true) && self.invisible != Some(true)).then(|| {
+            (
+                ENTRY_VISIBLE,
+                format!(
+                    "the gm character enters visible: the replay sent `{ENTRY_VISIBLE}` before the first event \
+                     (Q-1761; `invisible = true` keeps the entry invisibility)"
+                ),
+            )
+        })
+    }
+}
+
 impl FamiliarStart {
     /// The record's satiety (FMS-010: hundredths of a percent) for the start's percent.
     pub fn satiety_hundredths(&self) -> Option<u16> {
@@ -182,11 +213,26 @@ fn hundredths(percent: f64) -> Option<u16> {
 }
 
 /// Q-1735: one entry item of the event strip, as an `[[item]]` of WAR-112's `strip_file`: literal title and text.
+/// Q-1793: optionally a `wkc.strip.styles` name and WKC-050's order.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StripEntry {
     pub title: String,
     pub text: String,
+    /// A `wkc.strip.styles` name; without it the `notice` style.
+    pub style: Option<String>,
+    /// WKC-050's order; without it 0 (Q-1796).
+    pub order: Option<u8>,
+}
+
+/// Q-1793 (REF-020A, NQP-049): the tracked quests the character setting `quests.tracked` restores, and whether the
+/// tracker shows its bar alone, as `btn_mini` leaves it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Tracker {
+    pub quests: Vec<u32>,
+    #[serde(default)]
+    pub minimized: bool,
 }
 
 /// Q-1733 (REF-020A): a nation is its ID (an integer, or a string of digits) or its name.
@@ -340,8 +386,8 @@ impl Slot {
     }
 }
 
-/// Q-1005 (REF-030): one quest's converted id, its state (`available`, `active`, `ready` or `done`) and the
-/// current step's kill or item count (`kills` names a hunt's count).
+/// Q-1005 (REF-030): one quest's converted id, its state (`available`, `active`, `ready` or `done`, or `none` for no
+/// record, Q-1800) and the current step's kill or item count (`kills` names a hunt's count).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct QuestStart {
@@ -360,6 +406,12 @@ pub(super) enum QuestState {
 }
 
 impl QuestState {
+    /// Q-1800 (REF-020A): `state = "none"`: the character has no record of the quest, and the first-login seeding
+    /// does not mark it done.
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::Name(name) if name == "none")
+    }
+
     pub fn status(&self) -> Option<cs_storage::QuestStatus> {
         use cs_storage::QuestStatus;
         match self {
@@ -576,7 +628,31 @@ impl Id {
     }
 }
 
+/// Q-1768 (REF-020A `[session.start]`): the game time, in seconds, a replay sets when the start states no
+/// `time_of_day`: 12:00.
+const DEFAULT_TIME_OF_DAY: u32 = 12 * 3600;
+
 impl Start {
+    /// Q-1768 (REF-020A `[session.start]`): the game time, in seconds, the replay sets at the session's start, so the
+    /// run's light does not follow the server's running clock: the stated `time_of_day`, or 12:00 with the setup note
+    /// that records the default.
+    pub fn start_time(&self) -> (u32, Option<String>) {
+        match self.time_of_day {
+            Some(seconds) => (seconds, None),
+            None => (
+                DEFAULT_TIME_OF_DAY,
+                Some("time_of_day not given: the replay sets 12:00 (Q-1768)".into()),
+            ),
+        }
+    }
+
+    /// Q-1770 (REF-020A `[session.start]`): whether the replay's embedded server runs with `mall.enabled`, so NPC
+    /// menus show their store choice (MCS-081): on unless the start gives `mall = false`, whatever the package's own
+    /// setting.
+    pub fn mall_enabled(&self) -> bool {
+        self.mall.unwrap_or(true)
+    }
+
     pub fn login(&self) -> (Option<&str>, Option<&str>, Option<u16>) {
         self.account.as_ref().map_or((None, None, None), |account| {
             let (name, password, world) = account.login();
@@ -645,6 +721,40 @@ impl Start {
                     .into(),
             );
         }
+        if let Some(tracker) = &self.tracker {
+            let mut seen = BTreeSet::new();
+            for &id in &tracker.quests {
+                if !seen.insert(id) {
+                    return Err(
+                        format!("session.start.tracker.quests lists quest {id} twice (Q-1793)").into(),
+                    );
+                }
+                let state = c
+                    .quests
+                    .iter()
+                    .find(|quest| quest.id == id)
+                    .and_then(|quest| quest.state.status());
+                if !matches!(
+                    state,
+                    Some(cs_storage::QuestStatus::Active | cs_storage::QuestStatus::Ready)
+                ) {
+                    return Err(format!(
+                        "session.start.tracker.quests: quest {id} is not active or ready in the start's quests \
+                         (Q-1793)"
+                    )
+                    .into());
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for window in &self.window_order {
+            if window.trim().is_empty() || !seen.insert(window.as_str()) {
+                return Err(format!(
+                    "session.start.window_order needs distinct window IDs; {window:?} is empty or repeated (Q-1794)"
+                )
+                .into());
+            }
+        }
         if let Some(familiar) = &c.familiar
             && (familiar.name.as_ref().is_some_and(|name| name.len() > 32)
                 || familiar.level == Some(0)
@@ -700,9 +810,9 @@ impl Start {
             skill.validate("character.skills", false)?;
         }
         for quest in &c.quests {
-            if quest.state.status().is_none() {
+            if quest.state.status().is_none() && !quest.state.is_none() {
                 return Err(format!(
-                    "quest {} state {:?} is not available, active, ready or done",
+                    "quest {} state {:?} is not available, active, ready, done or none",
                     quest.id, quest.state
                 )
                 .into());
@@ -717,6 +827,9 @@ impl Start {
             return Err(
                 "give the unspent skill points as skill_points.unspent or free_skill_points, not both".into(),
             );
+        }
+        if c.invisible.is_some() && c.gm != Some(true) {
+            return Err("session.start.character.invisible is given only with gm = true (Q-1761)".into());
         }
         if c.experience_percent
             .is_some_and(|percent| !(0.0..=100.0).contains(&percent))
@@ -764,6 +877,27 @@ impl Start {
         }
         for entry in self.equipment.iter().chain(&c.equipment) {
             entry.validate()?;
+        }
+        Ok(())
+    }
+
+    /// Q-1793, Q-1794 (REF-020A): the client-side fields checked against the release: the tracker holds at most
+    /// `tracker_max` (`nqp.tracker.max`) quests, and each `window_order` ID is a registered window.
+    pub fn validate_client(&self, tracker_max: usize, registered: impl Fn(&str) -> bool) -> Result<()> {
+        if let Some(tracker) = &self.tracker
+            && tracker.quests.len() > tracker_max
+        {
+            return Err(format!(
+                "session.start.tracker.quests lists {} quests; nqp.tracker.max allows {tracker_max} (Q-1793)",
+                tracker.quests.len()
+            )
+            .into());
+        }
+        if let Some(window) = self.window_order.iter().find(|window| !registered(window)) {
+            return Err(format!(
+                "session.start.window_order: {window:?} is not a registered window (Q-1794)"
+            )
+            .into());
         }
         Ok(())
     }
@@ -1025,6 +1159,46 @@ quests = [{ id = 7, state = 1, kills = 3 }, { id = 8, state = 2 }]
         }
     }
 
+    /// Q-1761 (REF-020A): a `gm` character's replay sends `invisible off` once in the world, before the first event,
+    /// and notes it; `invisible = true` keeps the entry invisibility and sends nothing, as does a character without
+    /// `gm`. `invisible` is given only with `gm = true`; without it the start is refused, naming the key.
+    #[test]
+    fn q1761_gm_character_enters_visible_unless_the_start_keeps_it_invisible() {
+        let visibility = |extra: &str| {
+            parse(&Q1726.replace("gm = true\n", extra))
+                .unwrap()
+                .character
+                .entry_visibility()
+        };
+        for gm in ["gm = true\n", "gm = true\ninvisible = false\n"] {
+            let (line, note) = visibility(gm).unwrap();
+            assert_eq!(line, "invisible off", "{gm}");
+            assert!(
+                note.contains("sent `invisible off` before the first event") && note.contains("Q-1761"),
+                "{note}"
+            );
+        }
+        assert_eq!(visibility("gm = true\ninvisible = true\n"), None);
+        for not_gm in ["", "gm = false\n"] {
+            assert_eq!(visibility(not_gm), None, "{not_gm:?}");
+        }
+        for refused in [
+            "invisible = true\n",
+            "invisible = false\n",
+            "gm = false\ninvisible = true\n",
+        ] {
+            let error = parse(&Q1726.replace("gm = true\n", refused))
+                .err()
+                .unwrap()
+                .to_string();
+            assert_eq!(
+                error, "session.start.character.invisible is given only with gm = true (Q-1761)",
+                "{refused:?}"
+            );
+        }
+        assert!(parse(&Q1726.replace("gm = true\n", "gm = true\ninvisible = 1\n")).is_err());
+    }
+
     /// Q-1733: `nation` is an integer ID, a digit string or a name, and the start's root may give a profile `war`.
     #[test]
     fn q1733_reads_nation_forms_and_a_start_war() {
@@ -1137,6 +1311,105 @@ quests = [{ id = 7, state = 1, kills = 3 }, { id = 8, state = 2 }]
         );
     }
 
+    /// Q-1793, Q-1794 (REF-020A): the setup shapes as written: strip entries with empty text, a `style` and an
+    /// `order`, a minimized `tracker` of an active quest, and a `window_order`; each refuses unknown keys.
+    #[test]
+    fn q1793_q1794_reads_strip_style_tracker_and_window_order() {
+        let setup = r#"
+window_order = ["chat", "hotkeys"]
+strip = [{ title = "PLATINUM ROYAL", text = "", style = "premium" }, { title = "Event Schedule", text = "" }]
+tracker = { quests = [101], minimized = true }
+"#;
+        let input = format!(
+            "{setup}{}",
+            MACHINE.replace("{ id = 501, state = \"done\" }", "{ id = 101, state = 1 }")
+        );
+        let start = parse(&input).unwrap();
+        let strip: Vec<_> = start
+            .strip
+            .iter()
+            .map(|item| {
+                (
+                    item.title.as_str(),
+                    item.text.as_str(),
+                    item.style.as_deref(),
+                    item.order,
+                )
+            })
+            .collect();
+        assert_eq!(
+            strip,
+            [
+                ("PLATINUM ROYAL", "", Some("premium"), None),
+                ("Event Schedule", "", None, None)
+            ]
+        );
+        let tracker = start.tracker.as_ref().unwrap();
+        assert_eq!((tracker.quests.as_slice(), tracker.minimized), (&[101][..], true));
+        assert_eq!(start.window_order, ["chat", "hotkeys"]);
+        // `minimized` defaults to false; `order` is WKC-050's 0–255.
+        let start = parse(&format!(
+            "tracker = {{ quests = [500] }}\nstrip = [{{ title = 'A', text = '', order = 0 }}]\n{MACHINE}"
+        ))
+        .unwrap();
+        assert!(!start.tracker.unwrap().minimized);
+        assert_eq!(start.strip[0].order, Some(0));
+        let start = parse(MACHINE).unwrap();
+        assert!(start.tracker.is_none() && start.window_order.is_empty());
+
+        for (bad, field) in [
+            ("strip = [{ title = 'A', text = '', colour = 1 }]\n", "colour"),
+            ("strip = [{ title = 'A', text = '', order = 256 }]\n", "order"),
+            ("strip = [{ title = 'A', text = '', style = 2 }]\n", "style"),
+            ("tracker = { quests = [500], pinned = true }\n", "pinned"),
+            ("tracker = { minimized = true }\n", "quests"),
+            (
+                "tracker = { quests = [501] }\n",
+                "session.start.tracker.quests: quest 501 is not active or ready",
+            ),
+            (
+                "tracker = { quests = [77] }\n",
+                "session.start.tracker.quests: quest 77 is not active or ready",
+            ),
+            ("tracker = { quests = [500, 500] }\n", "lists quest 500 twice"),
+            ("window_order = ['chat', 'chat']\n", "session.start.window_order"),
+            ("window_order = ['']\n", "session.start.window_order"),
+            ("window_order = 'chat'\n", "window_order"),
+        ] {
+            let error = parse(&format!("{bad}{MACHINE}"))
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(error.contains(field), "{bad}: {error}");
+        }
+    }
+
+    /// Q-1793, Q-1794 (REF-020A): the client-side fields checked against the release: at most `nqp.tracker.max`
+    /// tracked quests, and registered window IDs only.
+    #[test]
+    fn q1793_q1794_client_fields_are_checked_against_the_release() {
+        let start = parse(&format!(
+            "tracker = {{ quests = [500] }}\nwindow_order = ['chat', 'hotkeys']\n{MACHINE}"
+        ))
+        .unwrap();
+        let registered = |name: &str| ["chat", "hotkeys"].contains(&name);
+        start.validate_client(1, registered).unwrap();
+        let error = start.validate_client(0, registered).unwrap_err().to_string();
+        assert!(
+            error.contains("session.start.tracker.quests lists 1 quests; nqp.tracker.max allows 0"),
+            "{error}"
+        );
+        let error = start
+            .validate_client(4, |name| name == "chat")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("session.start.window_order: \"hotkeys\" is not a registered window"),
+            "{error}"
+        );
+        parse(MACHINE).unwrap().validate_client(1, |_| false).unwrap();
+    }
+
     #[test]
     fn t_ref_02_invalid_machine_form_names_the_field() {
         for (valid, bad, field) in [
@@ -1162,5 +1435,50 @@ quests = [{ id = 7, state = 1, kills = 3 }, { id = 8, state = 2 }]
             let error = parse(&MACHINE.replace(valid, bad)).err().unwrap().to_string();
             assert!(error.contains(field), "{valid} → {bad}: {error}");
         }
+    }
+
+    /// Q-1768 (REF-020A `[session.start]`): a start without `time_of_day` starts the replay at 12:00 and notes the
+    /// default.
+    #[test]
+    fn q1768_start_without_time_of_day_starts_at_noon_with_a_note() -> Result<()> {
+        let start = parse(&MACHINE.replace(
+            "time_of_day = \"14:37\"\ntime_of_day_notes = \"an observation\"\n",
+            "",
+        ))?;
+        assert_eq!(start.time_of_day, None);
+        let (seconds, note) = start.start_time();
+        assert_eq!(seconds, 43_200);
+        assert_eq!(
+            note.as_deref(),
+            Some("time_of_day not given: the replay sets 12:00 (Q-1768)")
+        );
+        Ok(())
+    }
+
+    /// Q-1768: a stated `time_of_day`, midnight included, is the replay's start time, with no note.
+    #[test]
+    fn q1768_stated_time_of_day_is_kept_without_a_note() -> Result<()> {
+        assert_eq!(parse(MACHINE)?.start_time(), (52_620, None));
+        for (stated, seconds) in [("00:00", 0), ("12:00", 43_200), ("23:59", 86_340)] {
+            let start = parse(&MACHINE.replace("14:37", stated))?;
+            assert_eq!(start.start_time(), (seconds, None), "{stated}");
+        }
+        Ok(())
+    }
+
+    /// Q-1770 (REF-020A `[session.start]`): the optional `mall` key; without it the replay's server runs with
+    /// `mall.enabled` on, and only `mall = false` turns it off.
+    #[test]
+    fn q1770_mall_is_on_unless_the_start_gives_false() -> Result<()> {
+        let start = parse(MACHINE)?;
+        assert_eq!((start.mall, start.mall_enabled()), (None, true));
+        let start = parse(&format!(
+            "mall = true\nmall_notes = \"an observation\"\n{MACHINE}"
+        ))?;
+        assert_eq!((start.mall, start.mall_enabled()), (Some(true), true));
+        let start = parse(&format!("mall = false\n{MACHINE}"))?;
+        assert_eq!((start.mall, start.mall_enabled()), (Some(false), false));
+        assert!(parse(&format!("mall = \"off\"\n{MACHINE}")).is_err());
+        Ok(())
     }
 }

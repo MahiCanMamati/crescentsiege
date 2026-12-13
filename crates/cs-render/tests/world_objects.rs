@@ -1230,3 +1230,166 @@ fn t_hud_06_marker_renders_synthetic_ring_on_gpu() {
         );
     });
 }
+
+/// A shape of three parts, each its own mesh of one triangle away from its mesh origin, with part pivots away from
+/// the shape root: the layout of a larger multi-part structure.
+fn offset_parts_shape_bytes() -> Vec<u8> {
+    let mut builder = GlbBuilder::new();
+    let mut doc_meshes = Vec::new();
+    let mut parts = Vec::new();
+    for (index, (offset, pivot)) in [
+        ([1.5, 0.5, 0.0], [0.0, 0.0, 0.0]),
+        ([0.0, 1.0, 2.0], [2.0, 0.0, -1.0]),
+        ([-2.0, 0.5, 1.0], [-1.0, 1.0, 1.0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let positions = builder
+            .add_accessor(
+                AccessorSpec::new(
+                    AccessorData::F32(
+                        POSITIONS
+                            .into_iter()
+                            .flat_map(|point| {
+                                [point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]]
+                            })
+                            .collect(),
+                    ),
+                    ElementType::Vec3,
+                )
+                .vertex()
+                .bounds(),
+            )
+            .unwrap();
+        let mut primitive = Primitive::default();
+        primitive.attributes.insert("POSITION".into(), positions);
+        primitive.material = Some(0);
+        let mut mesh = Mesh::default();
+        mesh.primitives.push(primitive);
+        doc_meshes.push(mesh);
+        let mut part = Node::default();
+        part.mesh = Some(index as u32);
+        part.translation = Some(pivot);
+        parts.push(part);
+    }
+    let mut material = cs_formats::gltf::Material::default();
+    material
+        .extensions
+        .insert(CS_MATERIAL.into(), Material::default().to_json());
+    let mut root = Node::default();
+    root.children = vec![1, 2, 3];
+    root.extensions.insert(
+        CS_SHAPE.into(),
+        ShapeRoot {
+            collision: None,
+            climb: None,
+        }
+        .to_json(),
+    );
+    let mut scene = GltfScene::default();
+    scene.nodes.push(0);
+    let doc = builder.document_mut();
+    doc.meshes.extend(doc_meshes);
+    doc.materials.push(material);
+    doc.nodes.push(root);
+    doc.nodes.extend(parts);
+    doc.scenes.push(scene);
+    doc.scene = Some(0);
+    builder.require_extension(CS_MATERIAL);
+    shape::finish_glb(builder).unwrap()
+}
+
+/// MESH-045, ZON-033: a movable object of three parts away from its root, far from the world origin and turned,
+/// in front of the camera, is drawn: each part passes its own sphere test at its mesh centre in world space.
+#[test]
+fn mesh_045_movable_parts_away_from_the_root_are_drawn_in_view() {
+    common::gpu_test(
+        "mesh_045_movable_parts_away_from_the_root_are_drawn_in_view",
+        || {
+            let gpu = GpuDevice::headless().unwrap();
+            let bytes = offset_parts_shape_bytes();
+            let shape = ShapeAsset::from_slice(&bytes).unwrap();
+            let mut meshes = MeshCache::new(gpu.clone(), MeshCacheConfig::default(), move |_| {
+                Ok::<_, Infallible>(bytes.clone())
+            })
+            .unwrap();
+            let mesh = meshes.load(SHAPE.parse().unwrap());
+            meshes.finish(&mesh, Duration::from_secs(30)).unwrap();
+            let mut textures = TextureCache::new(gpu.clone(), TextureCacheConfig::default(), |_| {
+                Ok::<_, Infallible>(Vec::new())
+            })
+            .unwrap();
+            let assets = ShapeResources::new(shape, mesh, &mut textures).unwrap();
+            let modes = [CellRange::Inclusive; 2];
+            for (position, eye, far) in [
+                ([8.0, 2.0, -12.0], [9.0, 4.0, -4.0], 60.0),
+                ([900.0, 10.0, -700.0], [901.0, 12.5, -708.5], 300.0),
+            ] {
+                let mut zone = zone();
+                zone.header.grid_origin = [position[0] - 24.0, position[2] - 24.0];
+                zone.header.map_min = zone.header.grid_origin;
+                zone.header.map_max = [position[0] + 40.0, position[2] + 24.0];
+                zone.objects.push(object([1, 1], position));
+                zone.objects[0].rotation = Quat::from_rotation_y(2.5).to_array();
+                zone.objects[0].event_id = 9;
+                zone.objects[0].event_kind = 8;
+                zone.objects[0].flags.server_owned = true;
+                let target = Vec3::from_array(position) + Vec3::Y * 0.5;
+                let camera =
+                    Camera::perspective(Vec3::from_array(eye), target, Vec3::Y, 1.0, 4.0 / 3.0, 0.1, far)
+                        .unwrap()
+                        .with_pixel_center_offset(PixelSize::new(1024, 768), 0.5);
+                for (movable, turned) in [(false, false), (true, false), (true, true)] {
+                    zone.objects[0].flags.movable = movable;
+                    let mut objects = ZoneObjects::new(&zone, |_| Some(&assets)).unwrap();
+                    objects
+                        .link(9, 42, 1, |_, _| {
+                            turned.then_some(ObjectMotion {
+                                visible: true,
+                                rate: 100.0,
+                                parts: &[
+                                    PartTarget {
+                                        part: 0,
+                                        axis: Vec3::Y,
+                                        angle: 1.5,
+                                    },
+                                    PartTarget {
+                                        part: 1,
+                                        axis: Vec3::X,
+                                        angle: -1.5,
+                                    },
+                                    PartTarget {
+                                        part: 2,
+                                        axis: Vec3::Z,
+                                        angle: 0.8,
+                                    },
+                                ],
+                            })
+                        })
+                        .unwrap();
+                    for _ in 0..2 {
+                        objects
+                            .prepare(
+                                &gpu,
+                                camera,
+                                Duration::from_millis(100),
+                                modes,
+                                ShapeRenderSettings::default(),
+                                &mut sway(),
+                            )
+                            .unwrap();
+                    }
+                    assert_eq!(
+                        objects.drawable_indices(),
+                        [0],
+                        "{position:?} movable {movable} turned {turned}"
+                    );
+                    let mut triangles = 0;
+                    objects.for_each_triangle(|_| triangles += 1);
+                    assert_eq!(triangles, 3, "{position:?} movable {movable} turned {turned}");
+                }
+            }
+        },
+    );
+}

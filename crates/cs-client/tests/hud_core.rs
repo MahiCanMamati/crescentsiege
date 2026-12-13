@@ -155,6 +155,18 @@ impl Session {
         schema: cs_profile::ProfileSchema,
         character: &str,
     ) -> Self {
+        Self::at_world_sized(source, script, language, schema, character, [1024, 768])
+    }
+
+    /// Enters the world with the UI already at `viewport`, so the HUD is first placed at that size.
+    fn at_world_sized(
+        source: &MemorySource,
+        script: WorldScript,
+        language: &str,
+        schema: cs_profile::ProfileSchema,
+        character: &str,
+        viewport: [u32; 2],
+    ) -> Self {
         let stub = StubConfig::parse(login::stub(character, "").as_bytes())
             .unwrap()
             .into_port(3, "|")
@@ -193,7 +205,7 @@ impl Session {
             ),
             recording,
         };
-        session.front().resize_ui([1024, 768], UiScale::default());
+        session.front().resize_ui(viewport, UiScale::default());
         session.until(|front| front.screen() == Screen::Login);
         session.front().queue_action(ScreenAction::LoginSubmit {
             account: Credential(login::ACCOUNT.into()),
@@ -328,6 +340,8 @@ fn stats(
         experience,
         hp_source,
         attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
     }
 }
 

@@ -397,6 +397,8 @@ impl Resident {
 
     fn persistent_state(&self) -> CharacterState {
         let mut state = self.character.state.clone();
+        // CHA-005: the class is saved with the level (a GM `class` or an NPC class change, engine #96).
+        state.class = Some(self.character.class);
         strip_familiar_places(&mut state, self.familiar.area);
         state
     }
@@ -607,6 +609,10 @@ enum Command {
         oneshot::Sender<Result<Vec<String>, ZoneError>>,
     ),
     GmKill(CharId, Option<CharId>, oneshot::Sender<Result<(), ZoneError>>),
+    /// GM-002 `hold` / `unhold` (Q-1779): the caller and whether to hold; answers the NPC's name.
+    GmHold(CharId, bool, oneshot::Sender<Result<String, ZoneError>>),
+    /// GM-002 `weaken` (Q-1791): the caller and the damage percent; answers the NPC's name.
+    GmWeaken(CharId, u16, oneshot::Sender<Result<String, ZoneError>>),
     GmVitals(CharId, GmLevel, GmVitals, oneshot::Sender<Result<(), ZoneError>>),
     GmStatReset(CharId, GmLevel, oneshot::Sender<Result<u32, ZoneError>>),
     GmSkills(CharId, GmLevel, GmSkills, oneshot::Sender<Result<(), ZoneError>>),
@@ -956,6 +962,17 @@ impl ZoneHandle {
 
     pub(crate) async fn gm_kill(&self, caller: CharId, target: Option<CharId>) -> Result<(), ZoneError> {
         self.request(|reply| Command::GmKill(caller, target, reply))
+            .await?
+    }
+
+    /// GM-002 `hold` / `unhold` (Q-1779) on the caller's selected NPC; the NPC's name.
+    pub(crate) async fn gm_hold(&self, caller: CharId, hold: bool) -> Result<String, ZoneError> {
+        self.request(|reply| Command::GmHold(caller, hold, reply)).await?
+    }
+
+    /// GM-002 `weaken <percent>` (Q-1791) on the caller's selected NPC; the NPC's name.
+    pub(crate) async fn gm_weaken(&self, caller: CharId, percent: u16) -> Result<String, ZoneError> {
+        self.request(|reply| Command::GmWeaken(caller, percent, reply))
             .await?
     }
 
@@ -2134,6 +2151,12 @@ impl Zone {
                         let _ = reply.send(self.gm_kill(caller, target).await);
                     }
                 }
+                Command::GmHold(caller, hold, reply) => {
+                    let _ = reply.send(self.gm_hold(caller, hold));
+                }
+                Command::GmWeaken(caller, percent, reply) => {
+                    let _ = reply.send(self.gm_weaken(caller, percent));
+                }
                 Command::GmVitals(target, level, action, reply) => {
                     if !reply.is_closed() {
                         let _ = reply.send(self.gm_vitals(target, level, action));
@@ -2424,9 +2447,12 @@ impl Zone {
             rule_stats = view.rule_stats;
         }
         // specs/32 "Stats" (Q-1539): after EnterWorld this SelfStats carries the attack interval; after a
-        // zone change only when it changed since the last one sent.
+        // zone change only when it changed since the last one sent. Q-1753: it carries the attack reach after
+        // every entry, the world's or a zone's, and Q-1780 the centre limit with it.
         let mut entry_stats = live::speed_stats(&stats, move_speed_stat, gm_speed);
         entry_stats.attack_interval = session.attack_interval_change(stats.attack_interval);
+        entry_stats.attack_reach = session.attack_reach_change(stats.attack_reach, true);
+        entry_stats.attack_centre_limit = session.attack_centre_limit_change(stats.attack_centre_limit, true);
         if !send(self.ruler_time_message()) || !send(ServerMessage::SelfStats(entry_stats)) {
             return Err(ZoneError::Outbound);
         }

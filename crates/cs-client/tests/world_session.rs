@@ -1274,6 +1274,8 @@ fn t_inp_08_and_10_ground_direction_custom_report_interval_and_speed_update() {
             experience: 0,
             hp_source: None,
             attack_interval: None,
+            attack_reach: None,
+            attack_centre_limit: None,
             stats: vec![cs_client::session::messages::StatValue { id: 7, value: 200 }],
         },
         0.35,

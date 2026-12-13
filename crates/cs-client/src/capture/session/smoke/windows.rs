@@ -886,7 +886,7 @@ fn hotkey_bar(front: &FrontRuntime) -> Option<HotkeyBar> {
     })
 }
 
-fn hit_window(front: &FrontRuntime, point: CursorPosition) -> Option<&str> {
+pub(super) fn hit_window(front: &FrontRuntime, point: CursorPosition) -> Option<&str> {
     let ui = &front.ui.windows;
     ui.window(window_at(ui, point, |_| true)?)
         .map(cs_ui::windows::UiWindow::name)

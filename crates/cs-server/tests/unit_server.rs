@@ -60,6 +60,8 @@ mod event_matrix;
 mod extras;
 #[path = "unit_server/gm.rs"]
 mod gm_commands;
+#[path = "unit_server/gm_hidden.rs"]
+mod gm_hidden;
 #[path = "unit_server/helper.rs"]
 mod helper;
 #[path = "unit_server/item_extras.rs"]

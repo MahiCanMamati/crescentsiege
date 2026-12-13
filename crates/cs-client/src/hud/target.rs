@@ -88,8 +88,10 @@ impl Hud {
             }
         }
         let player_level = view.store.own_entity().map_or(0, |player| player.level);
+        // HUD-052 (Q-1784): a selection linked to a zone object (ENT-120) shows no bar; the selection itself stands.
         let display = alive
             .or(dying)
+            .filter(|entity| entity.zone_object.is_none())
             .and_then(|entity| {
                 let relation = view.rules.relation(entity, RelationUse::Target)?;
                 let kind = Rules::kind(entity);

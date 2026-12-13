@@ -286,6 +286,8 @@ impl FrontRuntime {
                     .filter_map(|value| u32::try_from(value.as_integer()?).ok())
                     .take(max)
                     .collect();
+                // Restored quests start folded (NQP-049, Q-1799).
+                self.nqp.quests.folded = self.nqp.quests.tracked.iter().copied().collect();
             }
         }
         let keep: BTreeSet<_> = self
@@ -1495,7 +1497,7 @@ impl FrontRuntime {
     }
 
     pub(super) fn nqp_quest_notices(&self) -> BTreeMap<String, Notice> {
-        let style = self.content.profile.int("nqp.notice.style").unwrap_or_default() as u8;
+        let style = nqp_notice_style(&self.content.profile);
         let order = self.content.profile.int("nqp.notice.order").unwrap_or_default() as u16;
         self.nqp
             .quests
@@ -1679,6 +1681,22 @@ fn matches_quest_filter(values: Option<Value<'_>>, id: u64, class_line: Option<u
         }
         _ => true,
     }
+}
+
+/// NQP-050 (Q-1775): the quest strip's style. An explicit `nqp.notice.style` wins; without one it is the index of
+/// `"quest"` in `wkc.strip.styles`, or 0 when that list has no `"quest"` entry.
+fn nqp_notice_style(profile: &cs_profile::Profile) -> u8 {
+    const KEY: &str = "nqp.notice.style";
+    if !matches!(profile.origin(KEY), None | Some(cs_profile::Origin::Default)) {
+        return profile.int(KEY).unwrap_or_default() as u8;
+    }
+    profile
+        .list("wkc.strip.styles")
+        .unwrap_or_default()
+        .iter()
+        .position(|style| crate::m10::profile_str(style) == Some("quest"))
+        .and_then(|index| u8::try_from(index).ok())
+        .unwrap_or_default()
 }
 
 fn tracked_status(status: QuestStatus) -> bool {
@@ -2370,6 +2388,75 @@ tags=[{when='id = 2',tag=true,shade=true}]
             assert_eq!(front.nqp.quests.tab, tab, "{cause}");
             assert_eq!(front.nqp.quests.keep_journal_talk, keep_talk, "{cause}");
             assert_eq!(front.nqp.quests.journal, None, "{cause}");
+        }
+    }
+
+    /// NQP-050 (Q-1775): a quest notice's strip style defaults to the index of `"quest"` in `wkc.strip.styles`
+    /// (0 when the list has none), so the quest strip uses the `event_strip_quest` window; an explicit
+    /// `nqp.notice.style` wins.
+    #[test]
+    fn q_1775_quest_strip_style_defaults_to_the_quest_entry_of_the_strip_styles() {
+        let (mut front, _) = super::super::helper_tests::front(
+            "",
+            "",
+            &[(
+                "quests",
+                "[[row]]\nid=91\ntitle='fixture.title'\nsummary='fixture.goal'\nnotice=true",
+            )],
+        );
+        assert!(
+            front
+                .nqp
+                .quests
+                .records
+                .list(0, 1, &[record(91, QuestStatus::Active)])
+        );
+        let tables = cs_profile::engine::engine_tables().unwrap();
+        for (styles, explicit, style, window) in [
+            ("['premium','quest','notice']", "", 1, Some("quest")),
+            (
+                "['premium','quest','notice']",
+                "[nqp.notice]\nstyle=2\n",
+                2,
+                Some("notice"),
+            ),
+            ("['premium','notice']", "", 0, Some("premium")),
+            (
+                "['premium','notice']",
+                "[nqp.notice]\nstyle=1\n",
+                1,
+                Some("notice"),
+            ),
+            ("[]", "", 0, None),
+        ] {
+            let source = cs_profile::MemorySource::new()
+                .with(
+                    cs_profile::MANIFEST_ID,
+                    "name='strip-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\n\
+                     values=['quests_party_ui','wkc']",
+                )
+                .with("profile/ui/quests_party.toml", explicit)
+                .with("profile/wkc.toml", format!("[wkc.strip]\nstyles={styles}\n"));
+            front.content.profile =
+                cs_profile::Profile::load(&source, &cs_profile::engine::profile_schema().unwrap(), &tables)
+                    .unwrap();
+            let notices = front.nqp_quest_notices();
+            let notice = &notices["quest.91"];
+            assert_eq!(notice.style, style, "{styles} {explicit:?}");
+            // The strip's window for the notice, as the strip names it: `event_strip_` and the style's name.
+            let name = front
+                .content
+                .profile
+                .list("wkc.strip.styles")
+                .unwrap_or_default()
+                .get(usize::from(notice.style))
+                .and_then(crate::m10::profile_str)
+                .map(|name| format!("{}{name}", crate::m10::STRIP_PREFIX));
+            assert_eq!(
+                name,
+                window.map(|style| format!("event_strip_{style}")),
+                "{styles} {explicit:?}"
+            );
         }
     }
 }

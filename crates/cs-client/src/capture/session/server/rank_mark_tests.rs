@@ -96,7 +96,7 @@ min_score = 2
     for (field, level, expected) in [("rank_mark=513", 2, 513), ("", 1, 0)] {
         write_rank_manifest(&manifest, field, level);
         let recording = Recording::read(temp.path(), false).unwrap();
-        let local = Embedded::start(&recording, &source, &release).unwrap();
+        let local = Embedded::start(&recording, &source, &release, temp.path()).unwrap();
         let endpoint = &local.endpoint;
         let pin = STANDARD.encode(endpoint.pin.unwrap());
         let login = Login {
@@ -159,7 +159,9 @@ min_score = 2
     ] {
         write_rank_manifest(&manifest, &format!("rank_mark={mark}"), 1);
         let recording = Recording::read(temp.path(), false).unwrap();
-        let error = Embedded::start(&recording, &source, &release).err().unwrap();
+        let error = Embedded::start(&recording, &source, &release, temp.path())
+            .err()
+            .unwrap();
         assert!(error.to_string().contains(reason), "{error}");
     }
 }

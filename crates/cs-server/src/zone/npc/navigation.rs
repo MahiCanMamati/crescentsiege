@@ -43,6 +43,26 @@ pub(super) fn contains(rect: Option<[f32; 4]>, [x, z]: [f32; 2]) -> bool {
     rect.is_none_or(|[xmin, zmin, xmax, zmax]| (xmin..=xmax).contains(&x) && (zmin..=zmax).contains(&z))
 }
 
+/// WLD-060 (Q-1753): how far a point lies outside the confine: the horizontal distance from it to the nearest
+/// point of the rectangle, 0 inside it or on its edge, and 0 without a confine.
+pub(super) fn outside_by(rect: Option<[f32; 4]>, [x, z]: [f32; 2]) -> f64 {
+    rect.map_or(0.0, |[xmin, zmin, xmax, zmax]| {
+        let gap = |value: f32, low: f32, high: f32| {
+            (f64::from(low) - f64::from(value))
+                .max(f64::from(value) - f64::from(high))
+                .max(0.0)
+        };
+        gap(x, xmin, xmax).hypot(gap(z, zmin, zmax))
+    })
+}
+
+/// The point of the confine nearest to `point`: the point itself inside it or without one.
+pub(super) fn nearest_inside(rect: Option<[f32; 4]>, [x, z]: [f32; 2]) -> [f32; 2] {
+    rect.map_or([x, z], |[xmin, zmin, xmax, zmax]| {
+        [x.clamp(xmin, xmax), z.clamp(zmin, zmax)]
+    })
+}
+
 /// WLD-057. Intersect the straight segment with the first edge it would cross.
 pub(super) fn confine(from: [f32; 2], to: [f32; 2], rect: Option<[f32; 4]>) -> [f32; 2] {
     let Some([xmin, zmin, xmax, zmax]) = rect else {
@@ -183,8 +203,10 @@ fn reach_at(tactics: &Tactics, from: [f32; 3], target: [f32; 3], settings: &Sett
         AttackStyle::Ranged => attack_range,
         AttackStyle::Melee => settings.melee_reach + body,
     };
-    // WLD-060: the first row that holds, so a target outside the confine gives up whatever its distance.
-    if !contains(tactics.confine, xz(target)) {
+    // WLD-060: the first row that holds. A target outside the confine by more than the NPC's reach gives up
+    // whatever its distance; one within that margin of the edge goes to the later rows (Q-1753): the NPC
+    // strikes back from inside, and its chase stops at the edge (WLD-057).
+    if outside_by(tactics.confine, xz(target)) > threshold {
         ReachResult::GiveUp
     } else if d > attack_range {
         ReachResult::OutsideRange
@@ -438,6 +460,28 @@ mod tests {
         );
     }
 
+    /// WLD-060 (Q-1753): "outside the confine by" is the horizontal distance to the nearest point of
+    /// the rectangle: straight out from an edge, diagonally out from a corner, 0 inside or on the edge
+    /// and without a confine; the height is not measured.
+    #[test]
+    fn q_1753_outside_by_is_the_distance_to_the_confine_rectangle() {
+        let rect = Some([0.0, 0.0, 10.0, 4.0]);
+        for (point, metres) in [
+            ([5.0, 2.0], 0.0),
+            ([10.0, 4.0], 0.0),
+            ([0.0, 3.0], 0.0),
+            ([-2.5, 1.0], 2.5),
+            ([12.0, 2.0], 2.0),
+            ([5.0, 7.0], 3.0),
+            ([5.0, -1.5], 1.5),
+            ([13.0, 8.0], 5.0),
+            ([-3.0, -4.0], 5.0),
+        ] {
+            assert_eq!(outside_by(rect, point), metres, "{point:?}");
+        }
+        assert_eq!(outside_by(None, [-50.0, 50.0]), 0.0);
+    }
+
     /// SKS-081 and WLD-060: a caster's reach test keeps the table's row order. A target outside
     /// the confine gives up whether the cast would reach it or not (and its range is then not
     /// asked for); inside it, the cast's range decides between out of range and in reach.
@@ -502,7 +546,12 @@ mod tests {
                     settings.reach_truncate = truncate;
                     for (pos, reach) in [
                         ([1.0, 9.0, 1.0], ReachResult::OutsideRange),
-                        ([-1.0, 0.0, 1.0], ReachResult::GiveUp),
+                        // Q-1753: outside the confine by no more than the NPC's reach (4 m for
+                        // both styles here), the later rows decide.
+                        ([-1.0, 0.0, 1.0], ReachResult::InReach),
+                        ([-4.0, 0.0, 1.0], ReachResult::InRange),
+                        // Outside it by more than the reach: give up, though in range.
+                        ([-4.5, 0.0, 1.0], ReachResult::GiveUp),
                         // Outside both the confine and the range: the confine row comes first.
                         ([-9.0, 0.0, 1.0], ReachResult::GiveUp),
                         ([1.0, 3.9, 1.0], ReachResult::InReach),

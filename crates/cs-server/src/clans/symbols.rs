@@ -38,6 +38,35 @@ impl Settings {
     }
 }
 
+impl Settings {
+    /// REF-020A (Q-1806): a replay start's clan symbol, a top-to-bottom RGBA image, as the approved symbol an upload
+    /// would store (CSS-086): `clans.symbol.size`, its pixels normalized to `clans.symbol.pixel_format`, version 1.
+    /// The setter and time are left out, so no upload cooldown starts. The reason, when it is not of that size.
+    pub(super) fn seed(
+        &self,
+        width: u32,
+        height: u32,
+        mut pixels: Vec<u8>,
+    ) -> Result<store::ClanSymbol, String> {
+        if (width, height) != (u32::from(self.width), u32::from(self.height))
+            || !symbol_pixels::normalize(self.width, self.height, &mut pixels, self.packed)
+        {
+            return Err(format!(
+                "clan symbol is {width} × {height}; clans.symbol.size is {} × {}",
+                self.width, self.height
+            ));
+        }
+        Ok(store::ClanSymbol {
+            version: 1,
+            width: self.width,
+            height: self.height,
+            pixels,
+            setter: None,
+            time: None,
+        })
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Delivery {
     queue: VecDeque<u32>,
@@ -218,5 +247,58 @@ impl Delivery {
             self.sent.push_back(now);
             self.recent.insert(clan, now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cs_profile::{MANIFEST_ID, MemorySource, engine};
+
+    use super::*;
+
+    fn settings(social: &str) -> Settings {
+        let source = MemorySource::new()
+            .with(
+                MANIFEST_ID,
+                "name='symbol_test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['social']",
+            )
+            .with("profile/social.toml", social);
+        let profile = Profile::load(
+            &source,
+            &engine::profile_schema().unwrap(),
+            &engine::engine_tables().unwrap(),
+        )
+        .unwrap();
+        Settings::load(&profile)
+    }
+
+    /// REF-020A (Q-1806): a seeded symbol is the profile's size, version 1, with no setter or time, and its pixels
+    /// normalized as an upload's are; another size is refused with the reason.
+    #[test]
+    fn q1806_seeded_symbol_is_version_one_of_the_profile_size() {
+        let packed = settings("[clans.symbol]\nsize = [8, 8]\npixel_format = 'a1r5g5b5'\n");
+        let mut pixels = [17, 47, 127, 128].repeat(64);
+        pixels[..4].copy_from_slice(&[255, 241, 192, 127]);
+        let symbol = packed.seed(8, 8, pixels).unwrap();
+        assert_eq!(
+            (
+                symbol.version,
+                symbol.width,
+                symbol.height,
+                symbol.setter,
+                symbol.time
+            ),
+            (1, 8, 8, None, None)
+        );
+        assert_eq!(symbol.pixels[..8], [0, 0, 0, 0, 16, 41, 123, 255]);
+        assert_eq!(
+            packed.seed(16, 8, vec![0; 16 * 8 * 4]).unwrap_err(),
+            "clan symbol is 16 × 8; clans.symbol.size is 8 × 8"
+        );
+        // The default profile: 32 × 32 RGBA, stored as given.
+        let rgba = settings("");
+        let pixels = [1, 2, 3, 4].repeat(32 * 32);
+        assert_eq!(rgba.seed(32, 32, pixels.clone()).unwrap().pixels, pixels);
+        assert!(rgba.seed(8, 8, vec![0; 8 * 8 * 4]).is_err());
     }
 }

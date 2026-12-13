@@ -3,7 +3,7 @@
 use cs_formats::table::Value;
 use cs_formats::walk::{Flags, WalkGrid};
 use cs_formats::zone_server::{RespawnMode, SpawnArea, SpawnHeading, SpawnMove, SpawnPlacement};
-use cs_profile::engine::npcs::{LEVELS, NPC_TEMPLATES, RESPAWN_POINTS};
+use cs_profile::engine::npcs::{LEVELS, NPC_COMBAT, NPC_TEMPLATES, RESPAWN_POINTS};
 use cs_server::data::{Aggression, AttackStyle, NpcFeature, NpcFlag, NpcKind, NpcTalk};
 
 use super::*;
@@ -12,6 +12,8 @@ const FIRST_ZONE: &str = "zones/synthetic.cszsrv";
 const SECOND_ZONE: &str = "zones/synthetic-second.cszsrv";
 const GRID: &str = "zones/test.cswalk";
 const TEMPLATE_SCHEMA: &str = include_str!("npc_templates.schema.toml");
+/// The engine's `npc_combat` columns with `attack_range` restated as non-nullable, default 2.0 (TBL-011).
+const COMBAT_SCHEMA: &str = include_str!("npc_combat.schema.toml");
 const WAR_PROFILE: &str = "[[war]]\nid = 4\nname = 'war.example'\nzones = [1]\n";
 const ZONE_START: &str = "format = 1\nstart = { position = [7, 0, 7], heading = 0 }\n";
 const FULL_SPAWN: &str = "
@@ -655,6 +657,38 @@ fn arch_021_client_role_profile_parts_load_on_the_server() {
     let report = content::check_content(&config.content).unwrap();
     assert!(report.is_ok(), "{report:?}");
     content::load_content(&config.content).unwrap();
+}
+
+/// TBL-011: a package whose profile restates the nullable engine column `npc_combat.attack_range` as
+/// non-nullable `f32` 0–200 with default 2.0 checks and loads. An NPC with no `attack_range` in its row
+/// takes 2.0, whatever `npc.melee_reach` is; one with a value keeps it.
+#[test]
+fn tbl_011_profile_restates_attack_range_non_nullable() {
+    let release = build_synthetic_release(ReleaseOverrides {
+        extra_files: BTreeMap::from([
+            ("profile/tables/npc_combat.schema.toml", COMBAT_SCHEMA),
+            ("tables/npc_templates.toml", "[[row]]\nid = 7\n[[row]]\nid = 8\n"),
+            (
+                "tables/npc_combat.toml",
+                "[[row]]\nid = 7\n[[row]]\nid = 8\nattack_range = 6.5\n",
+            ),
+        ]),
+        table_parts: vec![NPC_COMBAT],
+        ..Default::default()
+    });
+    let work = TempDir::new().unwrap();
+    let (config, _) = write_server_config(work.path(), &release, &work.path().join("server.sqlite"), "");
+    let config = ServerConfig::load(Some(&config), &[]).unwrap();
+    let report = content::check_content(&config.content).unwrap();
+    assert!(report.is_ok(), "{:?}", report.problems);
+    let bundle = content::load_content(&config.content).unwrap();
+    let data = Arc::clone(&bundle.server_data);
+    let range = |id| {
+        let npc = data.npc(id).unwrap();
+        (npc.combat.attack_range, npc.attack_range(3.0))
+    };
+    assert_eq!(range(7), (Some(2.0), 2.0));
+    assert_eq!(range(8), (Some(6.5), 6.5));
 }
 
 mod skills;

@@ -790,6 +790,232 @@ async fn isv_040_041_strikes_wear_items_by_rule_with_thresholds_break_and_stats(
     world.end().await;
 }
 
+/// The reach `derive_stats` gives: 3.5 m with item 1001 in the right hand, else 2 m, and 1 m more
+/// from level 3.
+const REACH_RULES: &str = r#"
+return {
+    can_equip = function(c, item, slot) return true end,
+    derive_stats = function(c)
+        local weapon = c.equipment.right_hand
+        local reach = if weapon and weapon.id == 1001 then 3.5 else 2
+        if c.level >= 3 then reach += 1 end
+        return {hp_max = 100, mp_max = 20, attack_interval = 1, attack_reach = reach, values = {}}
+    end,
+}
+"#;
+
+/// specs/32 `SelfStats.attack_reach` (Q-1753, WLD-080, INP-064): the first `SelfStats` after
+/// entering the world, and after entering a zone, carries the `derive_stats` reach; later ones
+/// carry it only when it changed, once: an equip that changes it does, one that doesn't (and a
+/// level that doesn't feed it) sends `SelfStats` without it; a level that feeds it does.
+#[tokio::test]
+async fn q_1753_self_stats_attack_reach_on_entry_and_after_each_change() {
+    let _timed = Timed::start("attack_reach");
+    let manifest = manifest(&["looks", "items"]);
+    let mut files = files("", Some(REACH_RULES), &manifest);
+    files.push((
+        "tables/levels.toml",
+        "[[row]]\nlevel = 1\nexperience = 10\n[[row]]\nlevel = 2\nexperience = 20\n[[row]]\nlevel = 3\nexperience = 30\n",
+    ));
+    let world = World::start(&files).await;
+    let wielder = world
+        .player(
+            Seed::new(
+                "Wielder",
+                vec![instance(1, 0, 61, 1001, 1), instance(1, 1, 62, 1003, 1)],
+            )
+            .gm(GmLevel::GameMaster),
+        )
+        .await;
+    let (mut bot, id, entry) = world.join("Wielder", wielder).await;
+    assert_eq!(entry.stats.unwrap().attack_reach, Some(2.0));
+
+    // Every `SelfStats` reach sent until the GM command's reply and a zone round trip after it.
+    let gm_reaches = async |bot: &mut Bot, line: &str| {
+        let mut reaches = Vec::new();
+        bot.gm_command(line).unwrap();
+        message(bot, |message| match message {
+            ServerMessage::SelfStats(stats) => {
+                reaches.push(stats.attack_reach);
+                None
+            }
+            ServerMessage::GmResult(result) => {
+                assert!(result.ok, "{line}: {result:?}");
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        bot.target_hp(id).unwrap();
+        message(bot, |message| match message {
+            ServerMessage::SelfStats(stats) => {
+                reaches.push(stats.attack_reach);
+                None
+            }
+            ServerMessage::TargetHp(reply) if reply.id == id => Some(()),
+            _ => None,
+        })
+        .await;
+        reaches
+    };
+
+    // Wielding the weapon changes the reach: sent once.
+    move_item(&bot, 1, 61, (1, 0), (0, 0), 0);
+    let changes = result(&mut bot, 1, ItemCode::Ok).await;
+    assert_eq!(changes.stats.unwrap().attack_reach, Some(3.5));
+    // Wearing an item that doesn't feed it: `SelfStats` without it.
+    move_item(&bot, 2, 62, (1, 1), (0, 8), 0);
+    let changes = result(&mut bot, 2, ItemCode::Ok).await;
+    assert_eq!(changes.stats.unwrap().attack_reach, None);
+    zone_barrier(
+        &mut bot,
+        id,
+        |message| matches!(message, ServerMessage::SelfStats(stats) if stats.attack_reach.is_some()),
+    )
+    .await;
+
+    // Level 2 changes `SelfStats` but not the reach; level 3 adds 1 m, sent once.
+    let level_two = gm_reaches(&mut bot, "level 2").await;
+    assert!(
+        !level_two.is_empty() && level_two.iter().all(Option::is_none),
+        "{level_two:?}"
+    );
+    let level_three = gm_reaches(&mut bot, "level 3").await;
+    assert_eq!(level_three.into_iter().flatten().collect::<Vec<_>>(), [4.5]);
+
+    // Entering another zone sends it again, unchanged as it is.
+    gm(&mut bot, "zone 2").await;
+    let warp = message(&mut bot, |message| match message {
+        ServerMessage::ZoneChange(value) => Some(value),
+        _ => None,
+    })
+    .await;
+    let arrival = bot.zone_ready(warp.zone).await.unwrap();
+    assert_eq!(arrival.stats.unwrap().attack_reach, Some(4.5));
+
+    // Unwielding: 2 m + 1 m.
+    move_item(&bot, 3, 61, (0, 0), (1, 0), 0);
+    let changes = result(&mut bot, 3, ItemCode::Ok).await;
+    assert_eq!(changes.stats.unwrap().attack_reach, Some(3.0));
+    world.end().await;
+}
+
+/// The centre limit `derive_stats` gives: none at level 1 (absent, so 0 = off), an explicit 0 at
+/// level 2, 15 m at level 3 and 20 m with item 1001 in the right hand from level 3.
+const CENTRE_LIMIT_RULES: &str = r#"
+return {
+    can_equip = function(c, item, slot) return true end,
+    derive_stats = function(c)
+        local weapon = c.equipment.right_hand
+        local limit = nil
+        if c.level == 2 then limit = 0 end
+        if c.level >= 3 then
+            limit = if weapon and weapon.id == 1001 then 20 else 15
+        end
+        return {hp_max = 100, mp_max = 20, attack_interval = 1, attack_reach = 2,
+                attack_centre_limit = limit, values = {}}
+    end,
+}
+"#;
+
+/// specs/32 `SelfStats.attack_centre_limit` (Q-1780, WLD-080, INP-064): sent on the occasions of
+/// `attack_reach`. The first `SelfStats` after entering the world carries it, 0 when `derive_stats`
+/// leaves it out (off); an explicit 0 after that is no change and is not sent; 15 m at level 3
+/// is sent once; an equip that changes it sends it, one that doesn't leaves it out; entering
+/// another zone sends it again unchanged; a return to level 1 sends 0 (off) again.
+#[tokio::test]
+async fn q_1780_self_stats_attack_centre_limit_on_entry_and_after_each_change() {
+    let _timed = Timed::start("attack_centre_limit");
+    let manifest = manifest(&["looks", "items"]);
+    let mut files = files("", Some(CENTRE_LIMIT_RULES), &manifest);
+    files.push((
+        "tables/levels.toml",
+        "[[row]]\nlevel = 1\nexperience = 10\n[[row]]\nlevel = 2\nexperience = 20\n[[row]]\nlevel = 3\nexperience = 30\n",
+    ));
+    let world = World::start(&files).await;
+    let limiter = world
+        .player(
+            Seed::new(
+                "Limiter",
+                vec![instance(1, 0, 61, 1001, 1), instance(1, 1, 62, 1003, 1)],
+            )
+            .gm(GmLevel::GameMaster),
+        )
+        .await;
+    let (mut bot, id, entry) = world.join("Limiter", limiter).await;
+    let stats = entry.stats.unwrap();
+    assert_eq!(stats.attack_centre_limit, Some(0.0));
+    assert_eq!(stats.attack_reach, Some(2.0));
+
+    // Every `SelfStats` centre limit sent until the GM command's reply and a zone round trip.
+    let gm_limits = async |bot: &mut Bot, line: &str| {
+        let mut limits = Vec::new();
+        bot.gm_command(line).unwrap();
+        message(bot, |message| match message {
+            ServerMessage::SelfStats(stats) => {
+                limits.push(stats.attack_centre_limit);
+                None
+            }
+            ServerMessage::GmResult(result) => {
+                assert!(result.ok, "{line}: {result:?}");
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        bot.target_hp(id).unwrap();
+        message(bot, |message| match message {
+            ServerMessage::SelfStats(stats) => {
+                limits.push(stats.attack_centre_limit);
+                None
+            }
+            ServerMessage::TargetHp(reply) if reply.id == id => Some(()),
+            _ => None,
+        })
+        .await;
+        limits
+    };
+
+    // Level 2 returns an explicit 0: the same "off" as before, so not sent.
+    let level_two = gm_limits(&mut bot, "level 2").await;
+    assert!(
+        !level_two.is_empty() && level_two.iter().all(Option::is_none),
+        "{level_two:?}"
+    );
+    // Level 3: 15 m, sent once.
+    let level_three = gm_limits(&mut bot, "level 3").await;
+    assert_eq!(level_three.into_iter().flatten().collect::<Vec<_>>(), [15.0]);
+
+    // Wielding item 1001 changes it: sent once. Wearing one that doesn't: left out.
+    move_item(&bot, 1, 61, (1, 0), (0, 0), 0);
+    let changes = result(&mut bot, 1, ItemCode::Ok).await;
+    assert_eq!(changes.stats.unwrap().attack_centre_limit, Some(20.0));
+    move_item(&bot, 2, 62, (1, 1), (0, 8), 0);
+    let changes = result(&mut bot, 2, ItemCode::Ok).await;
+    assert_eq!(changes.stats.unwrap().attack_centre_limit, None);
+    zone_barrier(
+        &mut bot,
+        id,
+        |message| matches!(message, ServerMessage::SelfStats(stats) if stats.attack_centre_limit.is_some()),
+    )
+    .await;
+
+    // Entering another zone sends it again, unchanged as it is.
+    gm(&mut bot, "zone 2").await;
+    let warp = message(&mut bot, |message| match message {
+        ServerMessage::ZoneChange(value) => Some(value),
+        _ => None,
+    })
+    .await;
+    let arrival = bot.zone_ready(warp.zone).await.unwrap();
+    assert_eq!(arrival.stats.unwrap().attack_centre_limit, Some(20.0));
+
+    // Back to level 1, where the rule leaves it out: 0 (off) is sent once.
+    let level_one = gm_limits(&mut bot, "level 1").await;
+    assert_eq!(level_one.into_iter().flatten().collect::<Vec<_>>(), [0.0]);
+    world.end().await;
+}
+
 /// ISV-040: with no `wear_amount` rule the default returns 0, so strikes wear nothing.
 #[tokio::test]
 async fn isv_040_default_wear_rule_wears_nothing() {

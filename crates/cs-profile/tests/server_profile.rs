@@ -380,6 +380,7 @@ fn wld_120_world_keys_load_defaults_and_reject_invalid_values() {
     let source = MemorySource::new().with(MANIFEST_ID, manifest("1.3", &[], &[]));
     let profile = Profile::load(&source, &schema, &tables).unwrap();
     assert_eq!(profile.float(server::COMBAT_APPROACH_MARGIN), Some(0.25));
+    assert_eq!(profile.int(server::COMBAT_STALL_INTERVALS), Some(2));
     assert_eq!(profile.str("wander.origin"), Some("home"));
     assert_eq!(profile.bool("npc.guard_players_first"), Some(false));
     assert_eq!(profile.bool("npc.assist_search_regions"), Some(false));
@@ -442,7 +443,8 @@ fn wld_120_world_keys_load_defaults_and_reject_invalid_values() {
             );
         }
     }
-    assert_eq!(count, 84); // Includes the four SKS-120 NPC settings, Q-1231's approach margin, the WLD-120 keys and Q-1609's combat.stand_on_miss
+    assert_eq!(count, 85); // Includes the four SKS-120 NPC settings, Q-1231's approach margin, the WLD-120 keys, Q-1609's combat.stand_on_miss,
+    // Q-1753's combat.stall_intervals,
     // npc.assist_search_regions, npc.count_npc_overkill, npc.distance, npc.guard_players_first, respawn.protect_on,
     // wander.origin and wander.route.
 }

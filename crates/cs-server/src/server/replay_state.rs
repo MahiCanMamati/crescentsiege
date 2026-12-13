@@ -48,18 +48,22 @@ impl Server {
         .await
     }
 
-    /// Sends `character` the quest list the server's own quest-menu rule (specs/48 NQS-005)
-    /// builds for the NPC template `greeting`: its relevant quests, `quest_text`,
-    /// `dialogue_title` and `more`, as `NpcQuestList`.
+    /// Sends `character` a quest list through the server's own quest-menu rule (specs/48
+    /// NQS-005), as `NpcQuestList`.
     ///
     /// With `npc`, a live NPC of template `greeting` in the zone, this is NQS-005 at that NPC:
-    /// it opens the NPC session, and a single relevant quest without `more` is shown directly as
-    /// its dialogue. With `None` the list is NPC-less: addressed to NPC 0 (none), it opens no
-    /// session and is sent even for a single quest; a choice from it is ignored (NQS-006).
+    /// that NPC's relevant quests, `quest_text`, `dialogue_title` and `more`; it opens the NPC
+    /// session, and a single relevant quest without `more` is shown directly as its dialogue.
+    /// With `None` it is the quest helper's list (REF-020A, Q-1760): every quest of any giver
+    /// that passes NQS-005's relevance test for the character, its active quests included, in
+    /// NQS-005's order and limit, with only the text from `greeting` (no title, no `more`).
+    /// Addressed to NPC 0 (none), it opens no session and is sent even for a single quest; a
+    /// choice from it is ignored (NQS-006: no NPC session).
     ///
     /// Errors: `NoEntity` when the character is not in this zone or is dead, or `npc` is not a
     /// live NPC here; `Refused` for an unknown template, an NPC of another template, or no
-    /// relevant quest; `ZoneUnavailable` for an unknown or closed zone.
+    /// relevant quest (at that NPC, or with `None` of any giver); `ZoneUnavailable` for an
+    /// unknown or closed zone.
     pub async fn quest_menu_for_test(
         &self,
         world: WorldId,

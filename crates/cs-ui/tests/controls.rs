@@ -888,6 +888,99 @@ rect=[0,0,12,12]
     );
 }
 
+#[test] // NQP-048 (Q-1807), UIS-039: run-time row metrics and a row's trailing button.
+fn t_nqp_048_tree_row_metrics_and_trailing_button() {
+    let mut source = r#"
+[[root.children]]
+kind = "tree"
+id = "tree"
+rect = [5, 10, 195, 115]
+[[root.children.children]]
+kind = "tree_node"
+id = "head"
+rect = [0, 0, 0, 0]
+[[root.children.children.children]]
+kind = "tree_node"
+id = "leaf"
+rect = [0, 0, 0, 0]
+[[root.children.children.children.children]]
+kind = "button"
+mode = "toggle"
+id = "tick"
+rect = [100, 0, 117, 17]
+"#
+    .to_owned();
+    source.push_str(&image_node(
+        "root.children.children.children.children.children",
+        "normal",
+        [0, 0, 17, 17],
+        0,
+        "green",
+    ));
+    source.push_str("\n[[root.children.children.children]]\nkind='tree_node'\nid='next'\nrect=[0,0,0,0]\n");
+    for (role, asset) in ["blue", "red"].into_iter().enumerate() {
+        source.push_str(&format!(
+            "\n[[root.children.children.children]]\nkind='button'\nid='{asset}'\nrole={role}\nrect=[0,0,23,23]\n"
+        ));
+        source.push_str(&image_node(
+            "root.children.children.children.children",
+            "normal",
+            [0, 0, 23, 23],
+            0,
+            asset,
+        ));
+    }
+    let mut ui = Fixture::new(&source);
+    let tree = ui.find("tree");
+    let [head, leaf, next, tick] = [
+        "tree/head",
+        "tree/head/leaf",
+        "tree/head/next",
+        "tree/head/leaf/tick",
+    ]
+    .map(|path| ui.find(path));
+    for node in [head, leaf, next] {
+        ui.tree().node_mut(node).unwrap().text = Some("AA".into());
+    }
+    if let ControlState::Tree(state) = &mut ui.tree().node_mut(tree).unwrap().control {
+        state.metrics = cs_ui::controls::tree::RowMetrics {
+            min_pitch: 23,
+            button_gap: 3,
+        };
+    }
+    if let ControlState::TreeNode(state) = &mut ui.tree().node_mut(head).unwrap().control {
+        state.expanded = true;
+    }
+    if let ControlState::TreeNode(state) = &mut ui.tree().node_mut(leaf).unwrap().control {
+        state.trailing = Some(tick);
+    }
+    let window = ui.ui.windows.window(ui.id).unwrap();
+    let rows = ui.controls.tree_rows(&window.tree, tree);
+    let tops: Vec<_> = rows.iter().map(|row| (row.node, row.hit[1])).collect();
+    assert_eq!(tops, [(head, 10), (leaf, 36), (next, 62)]);
+    // The expanded node's role-1 button at its left, its text 3 px right of it.
+    assert_eq!(rows[0].text, [31, 10]);
+    assert_eq!(rows[0].button.map(|(_, rect)| rect), Some([5, 10, 28, 33]));
+    // The trailing button sits at its rectangle relative to the row's text and moves no text.
+    assert_eq!(rows[1].button, None);
+    assert_eq!(rows[1].text, [25, 36]);
+    assert_eq!(rows[1].trailing, Some((tick, [125, 36, 142, 53])));
+    let list = ui.draw();
+    assert_eq!(ui.canvas.pixel(&list, [6, 11]), RED);
+    assert_eq!(ui.canvas.pixel(&list, [126, 37]), GREEN);
+    ui.step([130.0, 44.0], 0.0, press());
+    let events = ui.step([130.0, 44.0], 0.0, release());
+    assert!(events.contains(&UiEvent::Toggled {
+        node: tick,
+        checked: true
+    }));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, UiEvent::TreeExpanded { .. } | UiEvent::TreeSelected { .. }))
+    );
+}
+
 #[test] // T-SET-07 (SET-052): buttons placed directly in a tree draw and receive input.
 fn t_set_07_tree_can_host_a_page_button() {
     let source = r#"
@@ -1631,6 +1724,62 @@ rect = [0, 0, 40, 13]
             .count(),
         1
     );
+}
+
+// STR-025: with `line_feed = "size"` a 9 pt `cell` face whose winAscent and winDescent round to C 11 has L 12. A
+// multi-line control feeds L + spacing; a body whose rows the client counts (HLP-032) opts into C + spacing.
+#[test]
+fn str_025_cell_pitch_advances_multiline_text_by_the_cell_instead_of_the_line_feed() {
+    let bytes = std::sync::Arc::<[u8]>::from(test_font_metrics(928, 236, 556));
+    let role =
+        b"[roles.ui]\nregular = 'fonts/test.ttf'\nshaping = 'plain'\nsize_basis = 'cell'\nline_feed = 'size'\n";
+    let mut fixture = Fixture::new(
+        r#"
+[[root.children]]
+id = "lines"
+kind = "text"
+font = { role = "ui", size = 9 }
+text = { literal = "A\nA\nA" }
+rect = [0, 0, 40, 60]
+line_spacing = 3
+"#,
+    );
+    fixture.controls.text = TextEngine::new(roles::read(role).unwrap(), |_| Some(bytes.clone())).unwrap();
+    let font = cs_formats::layout::Font {
+        role: "ui".into(),
+        size: 9.0,
+        bold: false,
+        italic: false,
+    };
+    let measured = fixture
+        .controls
+        .text
+        .shape_line(&font, 1.0, "A")
+        .unwrap()
+        .measurement;
+    assert_eq!(measured.line_height, 11.0);
+    assert_eq!(fixture.controls.text.line_feed_height(&font, 1.0), 12.0);
+    let tops = |fixture: &mut Fixture| -> Vec<f32> {
+        fixture
+            .draw()
+            .quads
+            .iter()
+            .filter(|quad| matches!(quad.texture, UiTexture::GlyphAtlas(_)))
+            .map(|quad| quad.rect[1])
+            .collect()
+    };
+    let feed = tops(&mut fixture);
+    assert_eq!(feed.len(), 3);
+    assert_eq!([feed[1] - feed[0], feed[2] - feed[0]], [15.0, 30.0]);
+    let lines = fixture.find("lines");
+    let ControlState::Text(text) = &mut fixture.tree().node_mut(lines).unwrap().control else {
+        unreachable!()
+    };
+    text.cell_pitch = true;
+    let cell = tops(&mut fixture);
+    assert_eq!(cell.len(), 3);
+    assert_eq!(cell[0], feed[0]);
+    assert_eq!([cell[1] - cell[0], cell[2] - cell[0]], [14.0, 28.0]);
 }
 
 #[test]

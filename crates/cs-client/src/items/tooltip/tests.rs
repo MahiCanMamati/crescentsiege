@@ -399,6 +399,121 @@ lines=[
     );
 }
 
+/// IWN-051, IWN-053: a centred description whose text holds line breaks paints one centred line per part,
+/// stacked under the name, and the box is as wide as the longest part plus `tooltip.pad_width`; every line
+/// ends at the box's right edge − 8.
+#[test]
+fn iwn_053_description_lines_are_centred_in_a_box_sized_by_the_longest_line() {
+    let mut fixture = Fixture::new(
+        r#"
+[tooltip]
+lines=[
+    {text='{name}', style='title'},
+    {text="A short first line\nthen a much longer second line of the text\nand a third", tail=true},
+]
+"#,
+    );
+    let status = Status::default();
+    let player = status.values(
+        &fixture.character,
+        &fixture.tables,
+        fixture.profile.profile(),
+        0,
+        0,
+        0,
+    );
+    let data = source::Data {
+        profile: Some(&fixture.profile),
+        tables: &fixture.tables,
+    };
+    let listing = entry(BAG, 1);
+    let window = WindowFields::default();
+    let ctx = ItemContext {
+        item: data.item(&listing.inst),
+        kind: Kind::Inventory,
+        window: &window,
+        player: &player,
+        now: 0,
+    };
+    let mut composer = Composer {
+        strings: Strings {
+            text: Text {
+                profile: fixture.profile.profile(),
+                catalog: &fixture.catalog,
+                language: "en",
+            },
+            formats: &mut fixture.formats,
+        },
+        settings: &fixture.settings,
+        rows: &fixture.rows,
+        body_limit: None,
+        money_items: &[],
+    };
+    let lines = composer.item(&ctx, None, |_, _| vec![]);
+
+    let registry = registry_for(&["item_info"]);
+    let mut ui = WindowManager::new(registry.clone(), [1024, 768], UiScale::default()).unwrap();
+    ui.insert_layout("ui/item_info".into(), item_info_layout());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |_| None),
+        1,
+        &registry,
+    );
+    super::layout::Layout::default().paint(
+        &windows,
+        &mut ui,
+        &mut Mono,
+        Presentation {
+            settings: &fixture.settings,
+            rows: &fixture.rows,
+            text: composer.strings.text,
+        },
+        CursorPosition { x: 60., y: 60. },
+        lines,
+    );
+
+    let info = ui.window(windows.id("item_info").unwrap()).unwrap();
+    assert!(info.visible());
+    let tree = &info.tree;
+    let node = |id: &str| tree.node(windows.control(&ui, "item_info", id).unwrap()).unwrap();
+    let shown: Vec<_> = (0..LINE_COUNT)
+        .map(|index| node(&format!("string_{index}")))
+        .filter(|node| !node.hidden)
+        .map(|node| {
+            let layout::NodeKind::Text(text) = &node.kind else {
+                panic!("item_info lines are texts");
+            };
+            (node.text.clone().unwrap(), text.align, node.rect)
+        })
+        .collect();
+    let longest = "then a much longer second line of the text";
+    assert_eq!(
+        shown
+            .iter()
+            .map(|(text, align, _)| (text.as_str(), *align))
+            .collect::<Vec<_>>(),
+        [
+            ("Test armour", layout::HorizontalAlign::Centre),
+            ("A short first line", layout::HorizontalAlign::Centre),
+            (longest, layout::HorizontalAlign::Centre),
+            ("and a third", layout::HorizontalAlign::Centre),
+        ]
+    );
+    // Mono measures 6 px per character; the default pad width is 42. The cursor leaves room on the right, so
+    // the box starts at cursor x + 2 + the 26 px offset.
+    let width = longest.chars().count() as i32 * 6 + 42;
+    let [left, top, right, bottom] = node("mins").rect;
+    assert_eq!([left, right - left], [88, width]);
+    // Stacked 12 px lines 2 px apart, then the 9 px bottom pad.
+    assert_eq!(bottom - top, 4 * 12 + 3 * 2 + 9);
+    for (index, (text, _, rect)) in shown.iter().enumerate() {
+        let line_top = top + index as i32 * 14;
+        assert_eq!(*rect, [left, line_top, right - 8, line_top + 12], "{text}");
+    }
+}
+
 #[test]
 fn t_iwn_06_context_limits_gold_and_four_corners() {
     let mut fixture = Fixture::new(
@@ -1204,6 +1319,83 @@ lines = [{{text='{{ctx}} {{name}}'}}]
             );
         }
     }
+}
+
+// IWN-050 (Q-1804): after an item drag ends, no tooltip shows while the cursor stays still; once
+// it moves the tooltip shows at once, as before the drag.
+#[test]
+fn iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves() {
+    let fixture = Fixture::new(
+        r#"
+[iwn]
+area_kinds = [{kind='bag_cells', role='inv', area=1, window='inventory'}]
+[tooltip]
+lines = [{text='{name}'}]
+"#,
+    );
+    let mut tooltip = Tooltip::new(fixture.profile.profile());
+    tooltip.observe(&ServerMessage::Inventory {
+        money: 0,
+        weight: 0,
+        capacity: 0,
+        areas: vec![],
+        slots: vec![entry(BAG, 19)],
+    });
+    let registry = registry_for(&["inventory", "item_info"]);
+    let mut ui = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
+    ui.insert_layout(
+        "ui/inventory".into(),
+        layout::read(
+            b"format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,100,100]\n\
+              [[root.children]]\nid='cell_0'\nkind='area'\narea_kind='bag_cells'\nrect=[0,0,40,40]\n",
+        )
+        .unwrap(),
+    );
+    ui.insert_layout("ui/item_info".into(), item_info_layout());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |name| fixture.tables.get(name)),
+        1,
+        &registry,
+    );
+    ui.show(windows.id("inventory").unwrap(), true);
+    let inventory = Inventory::default();
+    let frame = |tooltip: &mut Tooltip, ui: &mut WindowManager, held: bool, (x, y): (f64, f64)| {
+        tooltip.track_drag(held, Some(CursorPosition { x, y }));
+        present_first_line(tooltip, (&windows, ui), &fixture, &inventory, (x, y))
+    };
+    let shown = Some("Test armour");
+    assert_eq!(frame(&mut tooltip, &mut ui, false, (20., 20.)).as_deref(), shown);
+    assert_eq!(
+        frame(&mut tooltip, &mut ui, true, (20., 20.)).as_deref(),
+        shown,
+        "while held"
+    );
+    assert_eq!(
+        frame(&mut tooltip, &mut ui, false, (20., 20.)),
+        None,
+        "the drop frame"
+    );
+    assert_eq!(
+        frame(&mut tooltip, &mut ui, false, (20., 20.)),
+        None,
+        "the cursor stays still"
+    );
+    assert_eq!(
+        frame(&mut tooltip, &mut ui, false, (21., 20.)).as_deref(),
+        shown,
+        "the cursor moved"
+    );
+    assert_eq!(
+        frame(&mut tooltip, &mut ui, false, (21., 20.)).as_deref(),
+        shown,
+        "and stays"
+    );
+    // A drop with the cursor elsewhere shows it again when the cursor returns over the item.
+    assert_eq!(frame(&mut tooltip, &mut ui, true, (60., 60.)), None);
+    assert_eq!(frame(&mut tooltip, &mut ui, false, (60., 60.)), None);
+    assert_eq!(frame(&mut tooltip, &mut ui, false, (20., 20.)).as_deref(), shown);
 }
 
 // T-IWN-06 (Q-1579, IWN-002, MAP-403): a cell in the inventory's extra panel shows the

@@ -464,6 +464,8 @@ warnings=[{when='stat.national_points >= 9',text='war_test.warning',zone_rule_no
                 experience: 0,
                 hp_source: None,
                 attack_interval: None,
+                attack_reach: None,
+                attack_centre_limit: None,
             },
         )
         .at(
@@ -519,6 +521,8 @@ warnings=[{when='stat.national_points >= 9',text='war_test.warning',zone_rule_no
                         experience: 0,
                         hp_source: None,
                         attack_interval: None,
+                        attack_reach: None,
+                        attack_centre_limit: None,
                     },
                 ),
             ],

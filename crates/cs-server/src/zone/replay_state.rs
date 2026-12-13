@@ -10,8 +10,9 @@ pub(crate) enum StateAction {
     /// Turns the character's status layer on or off (SKS-070), which its party, if any, hears
     /// (NQS-065).
     PartyStatus { member: CharId, layer: u8, on: bool },
-    /// Sends the character NQS-005's quest list of the NPC template `greeting`, for the live
-    /// NPC `npc` of that template or, with none, NPC-less.
+    /// Sends the character NQS-005's quest list of the live NPC `npc` of template `greeting`
+    /// or, with none, the NPC-less quest helper's list of every giver with `greeting`'s text
+    /// (Q-1760).
     QuestMenu {
         character: CharId,
         greeting: u32,

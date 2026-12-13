@@ -120,6 +120,14 @@ pub struct Hotkey {
     pub(crate) ready_at: f64,
 }
 
+/// REF-020A: what a replay start's `hotkeys` entry puts on the bar: a skill, or (Q-1803) a carried item.
+#[cfg(feature = "dev")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReplayKey {
+    Skill(u32),
+    Item(u32),
+}
+
 pub(crate) enum Use {
     Item(Effect),
     Skill(u32),
@@ -221,13 +229,16 @@ impl Hotkey {
         true
     }
 
+    /// REF-020A: a replay start's bar: its page, its `hotkeys` entries and the learned skills it checks. Q-1803: an item
+    /// entry is put on the bar as [`Hotkey::restore`] puts a saved `item:` slot (the item, or in mode `use_skill` its
+    /// `use_skill`), so the slot shows IWN-091's count; an item the character does not carry is noted and left off.
     #[cfg(feature = "dev")]
     pub(crate) fn setup_replay(
         &mut self,
         copy: &Copy,
         data: &Data<'_>,
         page: Option<u8>,
-        keys: impl Iterator<Item = (u8, u8, u32)>,
+        keys: impl Iterator<Item = (u8, u8, ReplayKey)>,
         skills: impl Iterator<Item = u32>,
     ) -> cs_engine::assets::Result<Vec<String>> {
         self.restore(copy, data, None, None);
@@ -247,19 +258,38 @@ impl Hotkey {
                 None => differences.push(format!("unmapped skill id {skill}")),
             }
         }
-        for (page, slot, skill) in keys {
+        for (page, slot, key) in keys {
             if !(1..=pages(data)).contains(&page) || !(1..=slots(data)).contains(&slot) {
                 return Err(format!("hotkey page {page}, slot {slot} is outside this profile's bar").into());
             }
-            if skill_row(data, skill).is_none() {
-                differences.push(format!(
-                    "unmapped hotkey skill id {skill} at page {page}, slot {slot}"
-                ));
-                continue;
-            }
+            let reference = match key {
+                ReplayKey::Skill(skill) if skill_row(data, skill).is_none() => {
+                    differences.push(format!(
+                        "unmapped hotkey skill id {skill} at page {page}, slot {slot}"
+                    ));
+                    continue;
+                }
+                ReplayKey::Skill(skill) => Reference::Skill(skill),
+                ReplayKey::Item(item) if held_count(copy, data, item).is_none() => {
+                    differences.push(format!(
+                        "hotkey page {page} slot {slot}: item {item} is not in the bag; left off (Q-1803)"
+                    ));
+                    continue;
+                }
+                ReplayKey::Item(item) => match reference_for(data, item) {
+                    Some(reference) => reference,
+                    None => {
+                        differences.push(format!(
+                            "hotkey page {page} slot {slot}: item {item} has no use_skill for the bar's use_skill \
+                             mode; left off (Q-1803)"
+                        ));
+                        continue;
+                    }
+                },
+            };
             let key = (self.slot_layout(), page - 1, slot - 1);
             self.reserved.remove(&key);
-            self.assign(data, key, Some(Reference::Skill(skill)));
+            self.assign(data, key, Some(reference));
         }
         Ok(differences)
     }
@@ -876,6 +906,22 @@ pub(crate) fn carried<'a>(copy: &'a Copy, data: &Data<'_>) -> impl Iterator<Item
         .map(|(_, at, item)| (at, item))
 }
 
+/// IWN-091's count of item `id` by `hotkeys.count_mode` over the carried non-worn places: `total` sums them,
+/// `first` takes the first place holding it. Gives that first place's item with the count, or `None` when no
+/// place holds it. Item slots and skill slots (SKC-032) both count through here.
+fn held_count<'a>(copy: &'a Copy, data: &Data<'_>, id: u32) -> Option<(&'a ItemInst, u64)> {
+    let mut held = carried(copy, data)
+        .filter(|(_, item)| item.item == id)
+        .map(|(_, item)| item);
+    let item = held.next()?;
+    let first = u64::from(item.count);
+    let count = match data.options.hotkey_count_mode {
+        CountMode::Total => first + held.map(|item| u64::from(item.count)).sum::<u64>(),
+        CountMode::First => first,
+    };
+    Some((item, count))
+}
+
 fn source<'a>(copy: &'a Copy, data: &Data<'_>, reference: Reference) -> Option<(Place, &'a ItemInst)> {
     // TODO(M9, SKC-050): cast item-granted skills through the skill runtime. ItemUse is the
     // current client protocol's entry point, so retain a source item naming the same skill.
@@ -1023,23 +1069,16 @@ impl Hotkey {
     fn count(&self, copy: &Copy, data: &Data<'_>, reference: Reference) -> Option<u64> {
         let id = match reference {
             Reference::Skill(skill) => {
+                // SKC-032: a skill slot shows IWN-091's count of its consumed item by `hotkeys.count_mode`,
+                // as an item slot does; with none carried it shows 0.
                 let id = integer(skill_row(data, skill)?.get("item"))?;
-                return Some(hotbar::carried_count(copy, data, id));
+                return Some(held_count(copy, data, id).map_or(0, |(_, count)| count));
             }
             Reference::Item(id) => id,
             Reference::ItemSkill { skill, .. } => integer(skill_row(data, skill)?.get("item"))?,
         };
-        let mut held = carried(copy, data)
-            .filter(|(_, item)| item.item == id)
-            .map(|(_, item)| item);
-        let item = held.next()?;
-        let first = u64::from(item.count);
-        let total = if data.options.hotkey_count_mode == CountMode::Total {
-            first + held.map(|item| u64::from(item.count)).sum::<u64>()
-        } else {
-            first
-        };
-        data.count_total(item, NAME, CellRole::Hotkey, total)
+        let (item, count) = held_count(copy, data, id)?;
+        data.count_total(item, NAME, CellRole::Hotkey, count)
     }
 
     pub(crate) fn sync_layout(
@@ -1856,8 +1895,8 @@ rect=[0,35,60,65]
     }
 
     // IWN-091, IWN-093, HUD-171, ISV-034: an item slot counts and uses the carried non-worn places, and a skill slot
-    // (SKC-032) the carried places, worn ones included. Both read the one shared walk, so a place that does not
-    // exist (past the bag's size) is in neither, and storage is in neither.
+    // (SKC-032) counts the same places (Q-1756). Both read the one shared walk, so a place that does not exist (past
+    // the bag's size) is in neither, and storage is in neither.
     #[test]
     fn iwn_091_item_slots_read_the_shared_carried_walk_without_the_worn_area()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1925,9 +1964,220 @@ rect=[0,35,60,65]
         let hotkey = Hotkey::new(10, &profile, &rows);
         assert_eq!(
             hotkey.count(&copy, &data, Reference::Skill(1)),
-            Some(2 + 3 + 11),
-            "a skill slot counts ISV-034's carried places, the worn one included"
+            Some(2 + 3),
+            "a skill slot counts the carried non-worn places, as an item slot does"
         );
+        Ok(())
+    }
+
+    /// Q-1756's synthetic bag: skill 1 consumes item 70; bag places 0 and 3 hold 9,991 each, the worn place 1 holds
+    /// 11 and storage 100. Every count rule shows the count. Gives the hotbar count of `reference` under `mode`.
+    fn q1756_count(mode: CountMode, reference: Reference) -> Result<Option<u64>, Box<dyn std::error::Error>> {
+        let definitions = engine_tables()?;
+        let mut skills = TableBuilder::new(definitions.get("skills").ok_or("missing skills schema")?);
+        assert!(
+            skills.push_row(
+                RowInput::new(())
+                    .with("id", 1u32)
+                    .with("name", "skills.fixture")
+                    .with("item", 70u32)
+            )
+        );
+        let tables = BTreeMap::from([(
+            "skills".into(),
+            Table::from_bytes(skills.finish(&NoResolver)?.bytes())?,
+        )]);
+        let catalog = Catalog::new("en")?;
+        let files = MemorySource::new().with(
+            MANIFEST_ID,
+            "name='hotkey-count-mode'\nversion='1.0.0'\nprofile_api='1.26'",
+        );
+        let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
+        let mut rows = items_ui::Rows::from_profile(&profile);
+        rows.count_rules = vec![items_ui::CountRule {
+            when: String::new(),
+            show: items_ui::CountDisplay::Count,
+            windows: Vec::new(),
+            roles: Vec::new(),
+            hide_at_most: None,
+        }];
+        let mut options = items_ui::Options::from_profile(&profile);
+        options.hotkey_count_mode = mode;
+        let player = core::Player::default();
+        let data = Data {
+            profile: &profile,
+            item_profile: None,
+            tables: &tables,
+            catalog: &catalog,
+            language: "en",
+            player: &player,
+            rows: &rows,
+            options: &options,
+        };
+        // The empty profile's areas: 0 worn (places 0 and 1), 1 bag (4 places), 2 storage.
+        let mut copy = Copy::default();
+        copy.areas.extend([(0, 2), (1, 4), (2, 96)]);
+        for (serial, (place, count)) in [((1, 3), 9991), ((1, 0), 9991), ((0, 1), 11), ((2, 0), 100)]
+            .into_iter()
+            .enumerate()
+        {
+            copy.slots.insert(
+                place,
+                ItemInst {
+                    serial: serial as u64 + 1,
+                    item: 70,
+                    count,
+                    durability: 0,
+                    state: 0,
+                    expires: None,
+                    props: Vec::new(),
+                },
+            );
+        }
+        Ok(Hotkey::new(10, &profile, &rows).count(&copy, &data, reference))
+    }
+
+    // SKC-032, IWN-091 (Q-1756): a skill slot's count of its consumed item follows `hotkeys.count_mode` as an item
+    // slot's does. `first` shows the first bag place's 9991 of two 9,991 stacks; `total` shows the full 19982 (the
+    // count text is the whole decimal; a text wider than its rectangle is cut by UIS-033 when drawn).
+    #[test]
+    fn q1756_skc_032_skill_slot_count_follows_count_mode() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            q1756_count(CountMode::First, Reference::Skill(1))?,
+            Some(9991),
+            "first: the first bag place holding the skill's item"
+        );
+        assert_eq!(
+            q1756_count(CountMode::Total, Reference::Skill(1))?,
+            Some(19982),
+            "total: both bag stacks, not the worn place or storage"
+        );
+        Ok(())
+    }
+
+    /// Q-1803 (REF-020A): a replay start's item entry goes on the bar as the hotkey restore puts a saved item slot,
+    /// so the slot shows IWN-091's count by `hotkeys.count_mode` (Q-1756); an item the character does not carry is
+    /// noted and left off, and a skill entry is placed as before.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn q1803_replay_item_entries_go_on_the_bar_as_the_restore_puts_them()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let definitions = engine_tables()?;
+        let mut skills = TableBuilder::new(definitions.get("skills").ok_or("missing skills schema")?);
+        assert!(skills.push_row(RowInput::new(()).with("id", 1u32).with("name", "skills.fixture")));
+        let tables = BTreeMap::from([(
+            "skills".into(),
+            Table::from_bytes(skills.finish(&NoResolver)?.bytes())?,
+        )]);
+        let catalog = Catalog::new("en")?;
+        let files = MemorySource::new().with(
+            MANIFEST_ID,
+            "name='hotkey-replay'\nversion='1.0.0'\nprofile_api='1.26'",
+        );
+        let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
+        let mut rows = items_ui::Rows::from_profile(&profile);
+        rows.count_rules = vec![items_ui::CountRule {
+            when: String::new(),
+            show: items_ui::CountDisplay::Count,
+            windows: Vec::new(),
+            roles: Vec::new(),
+            hide_at_most: None,
+        }];
+        let mut options = items_ui::Options::from_profile(&profile);
+        options.hotkey_count_mode = CountMode::First;
+        assert_eq!(options.hotkey_item_mode, ItemMode::Item);
+        let player = core::Player::default();
+        let data = Data {
+            profile: &profile,
+            item_profile: None,
+            tables: &tables,
+            catalog: &catalog,
+            language: "en",
+            player: &player,
+            rows: &rows,
+            options: &options,
+        };
+        // Bag places 0 and 3 hold item 70 (9,991 each); item 71 is only worn, item 72 nowhere.
+        let mut copy = Copy::default();
+        copy.areas.extend([(0, 2), (1, 4), (2, 96)]);
+        for (serial, (place, item, count)) in [((1, 3), 70, 9991), ((1, 0), 70, 9991), ((0, 1), 71, 1)]
+            .into_iter()
+            .enumerate()
+        {
+            copy.slots.insert(
+                place,
+                ItemInst {
+                    serial: serial as u64 + 1,
+                    item,
+                    count,
+                    durability: 0,
+                    state: 0,
+                    expires: None,
+                    props: Vec::new(),
+                },
+            );
+        }
+        let mut hotkey = Hotkey::new(10, &profile, &rows);
+        let notes = hotkey
+            .setup_replay(
+                &copy,
+                &data,
+                Some(2),
+                [
+                    (2, 1, ReplayKey::Item(70)),
+                    (2, 2, ReplayKey::Item(71)),
+                    (2, 3, ReplayKey::Item(72)),
+                    (2, 4, ReplayKey::Skill(1)),
+                ]
+                .into_iter(),
+                std::iter::empty(),
+            )
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            notes,
+            [
+                "hotkey page 2 slot 2: item 71 is not in the bag; left off (Q-1803)",
+                "hotkey page 2 slot 3: item 72 is not in the bag; left off (Q-1803)",
+            ]
+        );
+        let layout = hotkey.slot_layout();
+        let placed: Vec<_> = hotkey
+            .references
+            .iter()
+            .filter(|((at, ..), _)| *at == layout)
+            .map(|(&(_, page, slot), &reference)| {
+                (
+                    page,
+                    slot,
+                    reference.source(),
+                    hotkey.count(&copy, &data, reference),
+                )
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [(1, 0, Some(70), Some(9991)), (1, 3, None, None)],
+            "the item slot shows the first bag place's count; the skill slot is placed as before"
+        );
+        assert_eq!(hotkey.page, 1);
+        Ok(())
+    }
+
+    // IWN-091: an item slot, and an item-skill slot counting the skill's item, keep their counts in both modes.
+    #[test]
+    fn q1756_iwn_091_item_slot_count_is_unchanged_in_both_modes() -> Result<(), Box<dyn std::error::Error>> {
+        for reference in [Reference::Item(70), Reference::ItemSkill { skill: 1, source: 70 }] {
+            assert_eq!(
+                q1756_count(CountMode::First, reference)?,
+                Some(9991),
+                "first: the first bag place for {reference:?}"
+            );
+            assert_eq!(
+                q1756_count(CountMode::Total, reference)?,
+                Some(19982),
+                "total: the non-worn places for {reference:?}"
+            );
+        }
         Ok(())
     }
 }

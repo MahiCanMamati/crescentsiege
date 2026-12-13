@@ -106,6 +106,17 @@ A screenshot with no frame list or sequence uses its frame mark as the final ste
 The listed images retain their own masks, alignment and milestone. Use `compare = "ui"`
 when the world position was unavailable. The report scores pixels within the visible UI window
 rectangles. A checkpoint above tolerance gives a failing exit status.
+Under `compare = "ui"` the replay renders its UI coverage as an extra pass (`ui_coverage.png`). Inside a
+window rectangle it scores only the pixels whose UI alpha is at least 0.9 (coverage byte 230 or more) and
+masks the rest as `UI_SEE_THROUGH`, counted per window in `mask_reasons`. A window region fails with
+`UI_MISSING` when the recorded frame shows the window and the run does not have it open, or when under 5%
+of its rectangle has any UI coverage. The recorded frame's windows come from the recording's
+`recording.json` when it lists the frame. Otherwise they come from an optional top-level
+`windows = ["<registry window>", …]` in `capture.toml`, which applies to every frame of the capture. Without
+either list, the run's own open windows stand in, so only the coverage test applies. Names match the run's
+registry window names exactly. A listed window the run does not have open fails with `open = false` and no
+pixel shares. An empty name in `windows` is refused. Each window region lists `opaque` (the
+scored share), `covered` (the share with any coverage) and `open`.
 
 | Start fields | Replay behavior |
 | --- | --- |
@@ -118,6 +129,7 @@ rectangles. A checkpoint above tolerance gives a failing exit status.
 | Player placement `name`, `nation`, `race`, `class`, `level`, `equipment`, `gm`, `friend` | Each player is seeded before server startup and joins through a bot login. Friend entries are seeded in the replay character's friends list. `gm` accepts a Boolean or a privilege level from 0 through 3. |
 | `king`, placement `command_rank` | The report records the missing ruler or commander state as a setup note. |
 | `server_notes` | Prose describing the capture realm's rates. The replay uses the release's authored rates. |
+| `mall` | The replay's server offers the premium store (`mall.enabled`), so NPC menus show their store choice whatever the release's own setting. Give `mall = false` for a recording made with the store off. Sessions on an external server and smoke runs are unaffected. |
 
 Each click or drag endpoint can name one control or one placement. Include the recorded
 pixel coordinates in the step. Replay uses those coordinates for endpoints without a name.

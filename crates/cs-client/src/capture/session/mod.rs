@@ -127,7 +127,7 @@ pub(super) fn execute_reference(
     {
         return Err(super::runner::LaterMilestone(milestone).into());
     }
-    let local = server::Embedded::start(&recording, &source, release)?;
+    let local = server::Embedded::start(&recording, &source, release, root)?;
     let run = execute_recording(recording, source, Target::Embedded(&local), root, out, gpu, false);
     let stopped = local.shutdown();
     if run? {

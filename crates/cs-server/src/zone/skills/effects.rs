@@ -426,6 +426,11 @@ impl Zone {
             }
         };
         let mut damage = application.damage;
+        if harmful {
+            // GM-002 `weaken` (Q-1791): an NPC caster's skill deals its damage percent of the
+            // formula's hp, at least 1 when the formula gave any; before `damage_floor`.
+            damage.hp = self.weakened(Some(flight.cast.caster), damage.hp);
+        }
         if immune {
             damage.hp = 0;
             damage.mp = 0;
@@ -433,14 +438,19 @@ impl Zone {
         }
         let initial_hp = vitals.hp;
         let initial_mp = vitals.mp;
+        // GM-002 (Q-1779): the hp an immortal character keeps that the hit would have taken; the
+        // hit still counts it as lost.
+        let mut kept = 0;
         if harmful {
-            vitals.hp = vitals.hp.saturating_sub(damage.hp);
+            let struck = vitals.hp.saturating_sub(damage.hp);
+            vitals.hp = self.damage_floor(target, struck);
+            kept = vitals.hp - struck;
             vitals.mp = vitals.mp.saturating_sub(damage.mp);
         }
         if vitals.hp > 0 {
             vitals.gain(application.heal_hp, application.heal_mp);
         }
-        let lost = initial_hp.saturating_sub(vitals.hp);
+        let lost = initial_hp.saturating_sub(vitals.hp) + kept;
         let caster = source.present(self);
         let healed = vitals.hp > initial_hp || vitals.mp > initial_mp;
         self.record_last_striker(target, source.character, lost);
@@ -470,7 +480,7 @@ impl Zone {
         {
             let before_hp = attacker.hp;
             attacker.gain(damage.attacker_hp, damage.attacker_mp);
-            attacker.hp = attacker.hp.saturating_sub(damage.attacker_hp_loss);
+            attacker.hp = self.damage_floor(caster, attacker.hp.saturating_sub(damage.attacker_hp_loss));
             combat::apply_skill_vitals(self, caster, attacker, None);
             if attacker.hp != before_hp {
                 combat::push_target_hp(self, caster, caster, attacker, before_hp);
@@ -780,12 +790,24 @@ impl Zone {
         let change = schedule.change;
         // SKS-054 checks protection and immunity on each scheduled tick.
         let immune = change < 0 && combat::immune(self, &entity);
+        // GM-002 `weaken` (Q-1791): an hp tick of a status an NPC applied deals its damage
+        // percent, at least 1; the status keeps its source entity for that.
+        let harm = if change < 0 && !schedule.mp {
+            self.weakened(source.entity, change.unsigned_abs())
+        } else {
+            change.unsigned_abs()
+        };
+        let mut kept = 0;
         if !immune {
             if change < 0 {
                 if schedule.mp {
                     after.mp = after.mp.saturating_sub(change.unsigned_abs());
                 } else {
-                    after.hp = after.hp.saturating_sub(change.unsigned_abs());
+                    // GM-002 (Q-1779): an immortal character keeps 1 hp, which the tick still
+                    // counts as lost.
+                    let struck = after.hp.saturating_sub(harm);
+                    after.hp = self.damage_floor(target, struck);
+                    kept = after.hp - struck;
                 }
             } else if schedule.mp {
                 after.gain(0, change as u32);
@@ -793,7 +815,7 @@ impl Zone {
                 after.gain(change as u32, 0);
             }
         }
-        let lost = before.hp.saturating_sub(after.hp);
+        let lost = before.hp.saturating_sub(after.hp) + kept;
         let interrupts = skill.is_some_and(|skill| self.skill_interrupts_casts(skill));
         let ((), replies) = LandingReplies::collect(|| {
             self.record_last_striker(target, source.character, lost);
@@ -812,11 +834,7 @@ impl Zone {
                     source.character,
                     lost,
                     combat::Damage {
-                        hp: if immune || schedule.mp {
-                            0
-                        } else {
-                            change.unsigned_abs()
-                        },
+                        hp: if immune || schedule.mp { 0 } else { harm },
                         ..Default::default()
                     },
                     false,

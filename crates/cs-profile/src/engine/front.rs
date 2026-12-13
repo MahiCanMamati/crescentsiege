@@ -1625,6 +1625,8 @@ fn validate_scene_presentation(check: &Check<'_>, doc: &Doc) -> Checked {
 #[derive(Debug, Clone, Default)]
 pub struct LoadedData {
     pub windows: WindowRegistry,
+    /// The registry's window names in file order (UIS-026, Q-1778).
+    pub window_order: Vec<String>,
     pub camera_paths: BTreeMap<String, CameraPath>,
     /// None indicates the built-in bindings. Some(empty) is a complete, empty replacement.
     pub bindings: Option<Vec<super::controls::Binding>>,
@@ -1767,13 +1769,20 @@ pub(crate) fn validate_files(
     problems: &mut Vec<Problem>,
 ) -> LoadedData {
     use super::{controls, settings};
-    let windows = source
+    let bytes = source
         .read(cs_formats::layout::registry::ASSET_ID, MAX_FILE_BYTES)
-        .ok()
-        .and_then(|bytes| cs_formats::layout::registry::read(&bytes).ok())
+        .ok();
+    let windows = bytes
+        .as_deref()
+        .and_then(|bytes| cs_formats::layout::registry::read(bytes).ok())
+        .unwrap_or_default();
+    let window_order = bytes
+        .filter(|_| !windows.is_empty())
+        .and_then(|bytes| cs_formats::layout::registry::file_order(&bytes).ok())
         .unwrap_or_default();
     let mut data = LoadedData {
         windows,
+        window_order,
         helper: super::helper::Helper::from_profile(profile),
         ..LoadedData::default()
     };

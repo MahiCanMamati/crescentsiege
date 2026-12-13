@@ -23,6 +23,9 @@ pub struct TextControl {
     pub first_line: usize,
     /// Drop one leading space on each line of quest text.
     pub trim_line_start: bool,
+    /// Advance multi-line text by the measured cell height + line spacing instead of the renderer's line feed, for
+    /// bodies whose visible rows the client counts itself (STR-025; HLP-032, HLP-051, NQP-023).
+    pub cell_pitch: bool,
     /// Preformatted spans, for example from STR-012 formatting with player text kept literal.
     pub spans: Option<Vec<Span>>,
     /// Pre-wrapped, bottom-aligned lines with their own ARGB colours.
@@ -580,7 +583,8 @@ pub(super) fn draw(
     } else if cell > 0.0 {
         let spacing = scale.pixels(spec.line_spacing) as f32;
         let count = ((b - t) / (cell + spacing).max(1.0)).floor() as usize;
-        let advance = (line_feed + spacing).max(1.0);
+        let feed = if state.cell_pitch { cell } else { line_feed };
+        let advance = (feed + spacing).max(1.0);
         for (index, line) in lines.iter().skip(state.first_line).take(count).enumerate() {
             styled.draw(frame, line, [l, t + index as f32 * advance], spec.shadow, clip)?;
         }

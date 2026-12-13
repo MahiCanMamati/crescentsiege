@@ -63,6 +63,15 @@ impl<'a> NpcDefinition<'a> {
             .get(name)
             .or_else(|| self.combat.columns().get(name))
     }
+
+    /// SVD-002 (Q-1781): the template's `attack_range`, or, when unset, `melee_reach` (the profile's
+    /// `npc.melee_reach`) plus its `body_radius`, so a chasing melee NPC stands within its range (WLD-056,
+    /// WLD-060). An explicit value applies as given.
+    pub fn attack_range(&self, melee_reach: f64) -> f32 {
+        self.combat
+            .attack_range
+            .unwrap_or_else(|| (melee_reach + f64::from(self.template.body_radius)) as f32)
+    }
 }
 
 /// A spawn row in file order, with its two template rows resolved.

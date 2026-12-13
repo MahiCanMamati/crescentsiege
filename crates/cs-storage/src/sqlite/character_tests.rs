@@ -702,3 +702,44 @@ fn ref_020a_a_start_seeds_national_points_and_the_gm_level() {
         crate::GmLevel::Helper
     );
 }
+
+/// CHA-005, SRV-020 (engine #96): the state save writes the class it carries, under the same
+/// revision guard as the level; a state that carries no class keeps the stored one, and a stale
+/// revision writes neither the level nor the class.
+#[test]
+fn cha_005_state_save_writes_the_class_with_the_level() {
+    let clock = ManualClock::new(NOW);
+    let db = storage(&clock);
+    let owner = account(&db, "Changer");
+    let created = db.create_character(&character(owner, 1, 0, "Changer")).unwrap();
+    assert_eq!(created.class, 1);
+
+    let mut state = created.state.clone();
+    state.level = 12;
+    state.class = Some(7);
+    db.save_character_state(created.id, &state).unwrap();
+    let loaded = db.load_character(created.id).unwrap().unwrap();
+    assert_eq!((loaded.class, loaded.state.level), (7, 12));
+    // Loads carry no class in the state: `Character::class` is the loaded one.
+    assert_eq!(loaded.state.class, None);
+
+    let mut unchanged = loaded.state.clone();
+    unchanged.level = 13;
+    db.save_character_state(created.id, &unchanged).unwrap();
+    let loaded = db.load_character(created.id).unwrap().unwrap();
+    assert_eq!((loaded.class, loaded.state.level), (7, 13));
+
+    db.lock_conn()
+        .unwrap()
+        .execute(
+            "UPDATE characters SET item_revision = item_revision + 1 WHERE id = ?1",
+            [created.id.0 as i64],
+        )
+        .unwrap();
+    let mut stale = loaded.state.clone();
+    stale.level = 20;
+    stale.class = Some(9);
+    db.save_character_state(created.id, &stale).unwrap();
+    let loaded = db.load_character(created.id).unwrap().unwrap();
+    assert_eq!((loaded.class, loaded.state.level), (7, 13));
+}

@@ -110,7 +110,7 @@ pub(super) fn companion_stats(
             stats.mp = uint("mp_max").unwrap_or(stats.mp);
             stats.attack = uint("attack").unwrap_or(stats.attack);
             stats.defence = uint("defence").unwrap_or(stats.defence);
-            stats.attack_range = number("attack_range").unwrap_or(stats.attack_range);
+            stats.attack_range = number("attack_range").or(stats.attack_range);
             stats.attack_interval = number("attack_interval").unwrap_or(stats.attack_interval);
             stats.search_range = number("search_range").unwrap_or(stats.search_range);
             stats.speed = number("speed").unwrap_or(stats.speed);

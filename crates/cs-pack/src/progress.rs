@@ -1,7 +1,7 @@
 use std::{
     fmt,
     io::{self, IsTerminal, Write},
-    sync::{Mutex, MutexGuard, mpsc},
+    sync::{Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -34,7 +34,12 @@ impl Phase {
 }
 
 #[derive(Default)]
-pub(crate) struct Progress(Option<Mutex<Display>>);
+pub(crate) struct Progress {
+    display: Option<Mutex<Display>>,
+    /// Diagnostics held back for [`Progress::replay`], so a build that compiles outputs on several threads reports
+    /// them in input order (ARCH-031).
+    held: Option<Mutex<Vec<String>>>,
+}
 
 struct Display {
     terminal: bool,
@@ -50,14 +55,14 @@ impl Progress {
         if quiet {
             return work(&Self::default());
         }
-        let progress = Self(Some(Mutex::new(Display {
+        let progress = Self::showing(Display {
             terminal: io::stderr().is_terminal(),
             started: Instant::now(),
             last_log: None,
             phase: Phase::Reading,
             done: 0,
             total: None,
-        })));
+        });
         progress.refresh();
         let result = thread::scope(|scope| {
             let (stop, stopped) = mpsc::channel::<()>();
@@ -86,6 +91,41 @@ impl Progress {
         result
     }
 
+    fn showing(display: Display) -> Self {
+        Self {
+            display: Some(Mutex::new(display)),
+            held: None,
+        }
+    }
+
+    /// A progress that shows nothing and holds its diagnostics until [`Progress::replay`].
+    pub(crate) fn holding() -> Self {
+        Self {
+            display: None,
+            held: Some(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Report the diagnostics `held` (from [`Progress::holding`]) on this progress, in the order they were made.
+    pub(crate) fn replay(&self, held: Self) {
+        let messages = held
+            .held
+            .map(|held| held.into_inner().unwrap_or_else(PoisonError::into_inner))
+            .unwrap_or_default();
+        for message in messages {
+            self.diagnostic(format_args!("{message}"));
+        }
+    }
+
+    /// The diagnostics held so far.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> Vec<String> {
+        self.held
+            .as_ref()
+            .map(|held| held.lock().unwrap_or_else(PoisonError::into_inner).clone())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn phase(&self, phase: Phase) {
         if let Some(mut display) = self.display() {
             display.phase = phase;
@@ -105,6 +145,12 @@ impl Progress {
     }
 
     pub(crate) fn diagnostic(&self, message: fmt::Arguments<'_>) {
+        if let Some(held) = &self.held {
+            held.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(message.to_string());
+            return;
+        }
         let mut display = self.display();
         let mut stderr = io::stderr().lock();
         if let Some(display) = display.as_mut().filter(|display| display.terminal) {
@@ -125,7 +171,7 @@ impl Progress {
     }
 
     fn display(&self) -> Option<MutexGuard<'_, Display>> {
-        self.0.as_ref().and_then(|display| display.lock().ok())
+        self.display.as_ref().and_then(|display| display.lock().ok())
     }
 }
 

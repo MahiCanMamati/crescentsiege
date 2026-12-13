@@ -1069,3 +1069,43 @@ async fn sks_071_an_extend_aimed_self_names_no_instance_and_extends_nothing() {
     .await;
     a.server.shutdown().await.unwrap();
 }
+
+/// specs/32 `SelfStats.attack_reach` (Q-1753): a status whose mods change `attack_reach` (here
+/// `status_values` gives skill 101's status +2 m) sends the new reach in the next `SelfStats`,
+/// and its end sends the old one back.
+#[tokio::test]
+async fn q_1753_a_status_that_changes_attack_reach_sends_it() {
+    let _timed = Timed::start("q_1753_status_reach");
+    let rules = r#"
+local status_values = rules.status_values
+rules.status_values = function(caster, target, skill, effect)
+    if skill.id == 101 then
+        return {duration = effect.duration, mods = {{value = "attack_reach", add = 2, percent = 100}}}
+    end
+    return status_values(caster, target, skill, effect)
+end
+"#;
+    let mut a = Arena::configured(
+        1,
+        false,
+        false,
+        false,
+        None,
+        ArenaExtras {
+            rules,
+            ..ArenaExtras::default()
+        },
+    )
+    .await;
+    let owner = a.owner;
+    let next_reach = |message| match message {
+        ServerMessage::SelfStats(stats) => Some(stats.attack_reach),
+        _ => None,
+    };
+    let longer = own_status(&mut a.caster, 101, owner).await;
+    assert_eq!(world_message(&mut a.caster, next_reach).await, Some(4.0));
+    a.caster.status_cancel(longer.instance).unwrap();
+    assert_eq!(status_update(&mut a.caster).await.removed, [longer.instance]);
+    assert_eq!(world_message(&mut a.caster, next_reach).await, Some(2.0));
+    a.server.shutdown().await.unwrap();
+}

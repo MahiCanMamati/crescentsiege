@@ -18,6 +18,8 @@ pub const COMBAT_APPROACH_MARGIN: &str = "combat.approach_margin";
 pub const COMBAT_PLAYER_RADIUS: &str = "combat.player_radius";
 pub const COMBAT_RADIUS_SHARE: &str = "combat.radius_share";
 pub const COMBAT_REACH_SLACK: &str = "combat.reach_slack";
+/// INP-063 (Q-1753): auto-attack intervals without an own `AttackResult` after which the client resends `AttackStart`.
+pub const COMBAT_STALL_INTERVALS: &str = "combat.stall_intervals";
 const START: &str = "characters.start";
 /// CHA-002 (Q-1334): money a new character carries, 0 – `inventory.money_max`.
 pub const START_MONEY: &str = "characters.start_money";
@@ -290,6 +292,12 @@ fn register_world_profile(schema: &mut ProfileSchema) -> Result<(), RegisterErro
             ValueType::Bool,
             true,
             "Stand a sitting player up on every resolved strike, a miss included (WLD-081 step 6, Q-1609).",
+        ),
+        Entry::constant(
+            COMBAT_STALL_INTERVALS,
+            ValueType::int(0, 10),
+            2,
+            "Attack intervals without an own strike result before the client resends AttackStart and steps in; zero turns this off (INP-063, Q-1753).",
         ),
         Entry::constant(
             COMBAT_RADIUS_SHARE,

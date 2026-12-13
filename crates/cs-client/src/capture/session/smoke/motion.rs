@@ -9,14 +9,18 @@ use cs_world::{
     movement::{MovementSettings, Vec3},
 };
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value as Json, json};
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
 use super::{
-    Embedded, Live, RATE, Reading, SELECT, binding, click, click_role, id, paced_frame, prepare,
-    press_action, queue_chord, string, uint,
+    Embedded, Live, RATE, Reading, SELECT, binding, click_role, click_world, heading, id, paced_frame,
+    prepare, press_action, queue_chord, string, uint,
 };
-use crate::{front::FrontRuntime, session::messages::ServerMessage, world::pick::Selection};
+use crate::{
+    front::FrontRuntime,
+    session::messages::ServerMessage,
+    world::pick::{Selection, press_point::PressCandidate},
+};
 
 const MAX_KILLS: usize = 5;
 const KILL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -25,6 +29,8 @@ const MONSTER_RADIUS_METRES: f32 = 40.0;
 const MODEL_TIMEOUT: Duration = Duration::from_secs(20);
 /// Measurement windows per action, when the server corrects the movement during a window.
 const MEASURE_ATTEMPTS: usize = 3;
+/// The movement-speed skill step's runs, before and after the buff.
+const RUN_SECONDS: u16 = 2;
 
 #[derive(Default)]
 pub(super) struct Measurements {
@@ -237,20 +243,25 @@ fn within(actual: f32, expected: f32) -> bool {
     expected > 0.0 && (actual - expected).abs() <= 0.05 * expected
 }
 
+/// The monster the attack step chooses (TST-042 step 3, #83): the one `target_nearest_enemy` would select now by the
+/// world's own rule (INP-062: its candidates, the 3-D distance from the player's position, its order) among those
+/// [`fights`] accepts; with its distance.
 pub(super) fn nearest_monster(
     front: &FrontRuntime,
     qualifies: impl Fn(u32) -> bool,
 ) -> Result<Option<(EntityId, f32)>> {
-    let origin = own(front)?.motion.displayed.position;
-    Ok(front
-        .world_entities()
-        .into_iter()
-        .flat_map(|store| store.remote())
-        .filter(|entity| entity.kind == Kind::Monster && entity.life == Life::Alive)
-        .map(|entity| (entity, origin.distance(entity.motion.displayed.position)))
-        .filter(|(entity, distance)| *distance <= MONSTER_RADIUS_METRES && qualifies(entity.template))
-        .map(|(entity, distance)| (entity.id, distance))
-        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0))))
+    let keys = front
+        .world_key_targets()
+        .ok_or("world entities or controls unavailable")?;
+    Ok(keys.nearest(|entity, distance| fights(entity, distance, &qualifies)))
+}
+
+/// The attack step's criteria for a monster to fight: a live monster of a template `qualifies` accepts, within 40 m.
+fn fights(entity: &Entity, distance: f32, qualifies: impl Fn(u32) -> bool) -> bool {
+    entity.kind == Kind::Monster
+        && entity.life == Life::Alive
+        && distance <= MONSTER_RADIUS_METRES
+        && qualifies(entity.template)
 }
 
 pub(super) fn attack(live: &mut Live<'_>, server: &Embedded) -> Result<Reading> {
@@ -267,7 +278,9 @@ pub(super) fn attack(live: &mut Live<'_>, server: &Embedded) -> Result<Reading> 
         let mut area = None;
         let (mut reading, died, outcome) =
             prepare::monster(live, server, attempt > 0, &mut area, &mut commands)
-                .and_then(|(target, distance)| fight(live, target, distance, &mut outcomes))
+                .and_then(|(target, distance, qualifies)| {
+                    fight(live, target, distance, &qualifies, &mut outcomes)
+                })
                 .unwrap_or_else(|error| (Reading::error(error), false, None));
         if (died || outcome.is_some())
             && let Some(fields) = reading.measured.as_object_mut()
@@ -372,16 +385,18 @@ fn fight(
     live: &mut Live<'_>,
     target: EntityId,
     distance: f32,
+    qualifies: &dyn Fn(u32) -> bool,
     outcomes: &mut Receiver<DropOutcome>,
 ) -> Result<(Reading, bool, Option<DropOutcome>)> {
     let own_id = own(&live.front)?.id;
-    let monster = live
-        .front
-        .world_entities()
-        .and_then(|store| store.get(target))
-        .ok_or("the client sees no live monster")?;
-    let (template, initial_hp) = (monster.template, monster.hp_pct);
-    let reach_radius = monster.traits.reach_radius;
+    let monster = |front: &FrontRuntime, target: EntityId| -> Result<_> {
+        let monster = front
+            .world_entities()
+            .and_then(|store| store.get(target))
+            .ok_or("the client sees no live monster")?;
+        Ok((monster.template, monster.hp_pct, monster.traits.reach_radius))
+    };
+    let (template, initial_hp, reach_radius) = monster(&live.front, target)?;
     let zone = live
         .front
         .world_player()
@@ -389,34 +404,22 @@ fn fight(
         .zone;
     live.link.borrow_mut().take_world_sample();
     let sent_before = live.link.borrow().sent_attacks();
-    if !live
-        .front
-        .world_target()
-        .is_some_and(|selection| matches!(selection, Selection::Entity(id) if id == target))
-    {
-        if binding(&live.front.content.profile, "target_nearest_enemy").is_ok() {
-            press_action(live, "target_nearest_enemy")?;
-        }
-        if !matches!(live.front.world_target(), Some(Selection::Entity(id)) if id == target) {
-            let point = live
-                .front
-                .world_entities()
-                .and_then(|store| store.get(target))
-                .and_then(|entity| live.renderer.scene.session_entity_point(entity))
-                .ok_or(
-                    "nearest monster could not be selected by key and was outside the selectable viewport",
-                )?;
-            let [x, y] = point.map(f64::from);
-            click(live, CursorPosition { x, y }, MouseButton::Left)?;
-        }
+    let mut selecting = TargetSelection::default();
+    let input = select_target(live, target, qualifies, &mut selecting);
+    let context =
+        json!({"zone": zone, "target": target, "template": template, "initial_distance_metres": distance});
+    let (adopted, input) = match input {
+        Ok(adopted) => (adopted, None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    let (target, distance) = adopted.unwrap_or((target, distance));
+    if let Some(failed) = selection_failure(target, live.front.world_target(), &selecting, input, context) {
+        return Ok((failed, false, None));
     }
-    if !matches!(live.front.world_target(), Some(Selection::Entity(id)) if id == target) {
-        return Err(format!(
-            "nearest monster {target}, selected {:?}",
-            live.front.world_target()
-        )
-        .into());
-    }
+    let (template, initial_hp, reach_radius) = match adopted {
+        Some(_) => monster(&live.front, target)?,
+        None => (template, initial_hp, reach_radius),
+    };
     if live
         .front
         .world_controls
@@ -545,10 +548,228 @@ fn fight(
         "loot_bundle": loot.notice(target).map(|notice| notice.bundle),
         "closest_distance_metres": closest, "chase_enabled": chase, "target_reach_radius": reach_radius,
         "move_corrections": correction_count, "last_move_correction": last_correction,
-        "moving_after_strike": moving_after_strike,
+        "moving_after_strike": moving_after_strike, "selection": selecting,
         "seconds": death_at.unwrap_or(now).duration_since(start).as_secs_f64(), "error": error}),
     );
     Ok((reading, died, server_outcome))
+}
+
+/// How the attack step selected its target, recorded in each fight's reading as `selection` (TST-042), so that a
+/// selection failure tells picking apart from input.
+#[derive(Debug, Default, Serialize)]
+struct TargetSelection {
+    /// The target as the client held it before the selecting input: entity, kind, life, template and distance.
+    target: Json,
+    /// The selection before the selecting input.
+    before: Json,
+    /// Whether `target_nearest_enemy` was pressed: it is when the profile binds it and the target was not selected.
+    key_pressed: bool,
+    /// What `target_nearest_enemy` selected (`null` for nothing): its entity, kind, life, template and distance.
+    key_selected: Json,
+    /// Whether the kill fights what `target_nearest_enemy` selected in place of `target` (#83): the key, choosing by
+    /// its own rule on a newer frame, selected another live monster the step may fight (a qualifying template, within
+    /// 40 m, one the key may select), so no fallback click is made and the kill's `target` is the key's.
+    adopted_key_target: bool,
+    /// Whether the target's model had loaded when the fallback click was due (a placeholder is not picked); `null`
+    /// when no click was due.
+    model_loaded: Option<bool>,
+    /// The frames the fallback click waited for the target's model, at most 20 s of them.
+    model_wait_frames: usize,
+    /// The target's projected point (its mid-height), which the fallback click presses when the pick search finds
+    /// no point; `null` when the target had none.
+    target_point: Option<[f32; 2]>,
+    /// The points the pick search tried over the target's drawn box, in order, each with the UI window that would
+    /// take a press there, the character a press there lands on and whether it selects it; `null` when the search
+    /// could not run: the target was not drawn at the last draw (outside the view, culled by its detail levels or
+    /// hidden).
+    pick_candidates: Option<Vec<PressCandidate>>,
+    /// Where the clicked point came from: `pick`, the first point where the world's pick selects the target, or
+    /// `projected`, the target's projected point when the search found none; `null` when no click was made.
+    point_source: Option<&'static str>,
+    /// The point the fallback click pressed.
+    click_point: Option<[f32; 2]>,
+    /// Whether the fallback click was made.
+    clicked: bool,
+    /// The UI window under the click point, if any.
+    window_under_cursor: Option<String>,
+    /// Whether the click's press reached the world's handlers; `false` when a UI window took it.
+    press_reached_world: Option<bool>,
+    /// The selection after the click (`null` for nothing).
+    after_click: Json,
+}
+
+/// TST-042 attacks the nearest monster: selects `target` with `target_nearest_enemy`, and when that selects another
+/// entity or none, by a left click, recording each input's result in `selecting`. When the key selects another
+/// monster the step may fight (`qualifies` its template), the kill fights that one instead (#83): it is returned,
+/// with its distance. The click presses the first point over the target's drawn model where the world's own pick
+/// selects it and no UI window takes the press, found on a fresh draw; when there is none, the target's projected
+/// point.
+fn select_target(
+    live: &mut Live<'_>,
+    target: EntityId,
+    qualifies: &dyn Fn(u32) -> bool,
+    selecting: &mut TargetSelection,
+) -> Result<Option<(EntityId, f32)>> {
+    let selected =
+        |front: &FrontRuntime| matches!(front.world_target(), Some(Selection::Entity(id)) if id == target);
+    selecting.target = entity_json(&live.front, target);
+    selecting.before = selection_json(&live.front, live.front.world_target());
+    if selected(&live.front) {
+        return Ok(None);
+    }
+    if binding(&live.front.content.profile, "target_nearest_enemy").is_ok() {
+        selecting.key_pressed = true;
+        press_action(live, "target_nearest_enemy")?;
+        let key = live.front.world_target();
+        selecting.key_selected = selection_json(&live.front, key);
+        if selected(&live.front) {
+            return Ok(None);
+        }
+        let adopted = live.front.world_key_targets().and_then(|keys| {
+            keys.adopt(target, key, |entity, distance| {
+                fights(entity, distance, qualifies)
+            })
+        });
+        if adopted.is_some() {
+            selecting.adopted_key_target = true;
+            return Ok(adopted);
+        }
+    }
+    // A player clicks the model shown, not the placeholder before it loads, which a press does not pick.
+    let deadline = Instant::now() + MODEL_TIMEOUT;
+    while live.renderer.scene.entity_clips(target).is_none() && Instant::now() < deadline {
+        paced_frame(live)?;
+        selecting.model_wait_frames += 1;
+    }
+    selecting.model_loaded = Some(live.renderer.scene.entity_clips(target).is_some());
+    selecting.target_point = live
+        .front
+        .world_entities()
+        .and_then(|store| store.get(target))
+        .and_then(|entity| live.renderer.scene.session_entity_point(entity));
+    // The search, like the press, picks against the world as drawn (REF-033).
+    let now = live.front.front_time().now;
+    live.draw_for_press(now)?;
+    let front = &live.front;
+    let search = live
+        .renderer
+        .scene
+        .session_entity_press_point(front, target, |cursor| {
+            super::windows::hit_window(front, cursor).map(str::to_owned)
+        });
+    let picked = search.as_ref().and_then(|search| search.point);
+    selecting.pick_candidates = search.map(|search| search.tried);
+    let Some((point, source)) = picked
+        .map(|point| (point, "pick"))
+        .or_else(|| selecting.target_point.map(|point| (point, "projected")))
+    else {
+        return Ok(None);
+    };
+    selecting.point_source = Some(source);
+    selecting.click_point = Some(point);
+    let [x, y] = point.map(f64::from);
+    let position = CursorPosition { x, y };
+    selecting.window_under_cursor = super::windows::hit_window(&live.front, position).map(str::to_owned);
+    selecting.clicked = true;
+    selecting.press_reached_world = Some(click_world(live, position, MouseButton::Left)?);
+    selecting.after_click = selection_json(&live.front, live.front.world_target());
+    Ok(None)
+}
+
+/// The attack step's failed reading when the target selection did not select `target`, or its input failed: the
+/// `context` fields, the `selection` record, and an error naming what each input did.
+fn selection_failure(
+    target: EntityId,
+    selected: Option<Selection>,
+    selecting: &TargetSelection,
+    input: Option<String>,
+    mut context: Json,
+) -> Option<Reading> {
+    if input.is_none() && selected == Some(Selection::Entity(target)) {
+        return None;
+    }
+    let mut error = format!("nearest monster {target}, selected {selected:?}");
+    let failed = input.is_some();
+    if let Some(input) = input {
+        error.push_str(&format!("; selecting input failed: {input}"));
+    }
+    if selecting.key_pressed {
+        error.push_str(&format!(
+            "; target_nearest_enemy selected {}",
+            selecting.key_selected
+        ));
+    } else {
+        error.push_str("; target_nearest_enemy not pressed");
+    }
+    if selecting.model_loaded == Some(false) {
+        error.push_str(&format!(
+            "; the target's model had not loaded after {} frames",
+            selecting.model_wait_frames
+        ));
+    }
+    let searched = match &selecting.pick_candidates {
+        None => "the pick search could not run (the target was not drawn)".to_owned(),
+        Some(tried) => format!("the pick search tried {} points", tried.len()),
+    };
+    match (selecting.click_point, selecting.press_reached_world) {
+        (None, _) if failed => {}
+        (None, _) => error.push_str(&format!(
+            "; {searched} and found none, and the target had no projected point in the viewport"
+        )),
+        (Some([x, y]), reached) => {
+            match selecting.point_source {
+                Some("pick") => error.push_str(&format!(
+                    "; clicked the point the world's pick selects the target at [{x:.1}, {y:.1}] ({searched})"
+                )),
+                _ => error.push_str(&format!(
+                    "; {searched} and found none; clicked the target's point [{x:.1}, {y:.1}]"
+                )),
+            }
+            match (reached, &selecting.window_under_cursor) {
+                (Some(true), _) => error.push_str(", the press reached the world"),
+                (Some(false), Some(window)) => error.push_str(&format!(
+                    ", the press did not reach the world (window {window:?})"
+                )),
+                (Some(false), None) => error.push_str(", the press did not reach the world"),
+                (None, _) => error.push_str(", the click did not complete"),
+            }
+            error.push_str(&format!("; selected after the click {}", selecting.after_click));
+        }
+    }
+    if let Some(fields) = context.as_object_mut() {
+        fields.insert("selection".into(), json!(selecting));
+        fields.insert("error".into(), json!(error));
+    }
+    Some(Reading::new(false, context))
+}
+
+/// A selection for the target selection's record: `null` for none, an event object's id, or the entity's
+/// [`entity_json`].
+fn selection_json(front: &FrontRuntime, selection: Option<Selection>) -> Json {
+    match selection {
+        None => Json::Null,
+        Some(Selection::Object(id)) => json!({"object": id}),
+        Some(Selection::Entity(id)) => entity_json(front, id),
+    }
+}
+
+/// An entity's id, kind, life and template and its distance from the player as displayed, or only its id when the
+/// client no longer holds it.
+fn entity_json(front: &FrontRuntime, id: EntityId) -> Json {
+    let Some(store) = front.world_entities() else {
+        return json!({"entity": id});
+    };
+    let Some(entity) = store.get(id) else {
+        return json!({"entity": id});
+    };
+    let distance = store.own_entity().map(|own| {
+        own.motion
+            .displayed
+            .position
+            .distance(entity.motion.displayed.position)
+    });
+    json!({"entity": id, "kind": format!("{:?}", entity.kind), "life": format!("{:?}", entity.life),
+        "template": entity.template, "distance_metres": distance})
 }
 
 fn stop_fight(live: &mut Live<'_>, forward: Option<&cs_profile::engine::controls::Chord>) -> Result<()> {
@@ -738,8 +959,16 @@ fn measure_speed_skill(
     let expected_stat = baseline * skill.percent + skill.add;
     let nominal_run_mps = MovementSettings::from_profile(&live.front.content.profile).run_speed;
     let mut baseline_mps = measured.run_mps.ok_or("no baseline run speed")?;
+    let mut baseline_heading = None;
     if baseline != measured.stat.unwrap_or(100) as f32 {
-        let run = travel(live, true, 2, nominal_run_mps * baseline / 100.0)?;
+        let expected = nominal_run_mps * baseline / 100.0;
+        // The attack step leaves the player facing wherever its fight ended, often towards more monsters.
+        baseline_heading = Some(heading::face_clear_heading(
+            live,
+            expected * f32::from(RUN_SECONDS),
+            &[],
+        )?);
+        let run = travel(live, true, RUN_SECONDS, expected)?;
         baseline_mps = run.measured_metres / run.seconds;
     }
     let own_id = own(&live.front)?.id;
@@ -816,6 +1045,12 @@ fn measure_speed_skill(
     let mut run_frames = Vec::new();
     let mut run_corrections = 0;
     let mut corrected_runs = Vec::new();
+    let mut run_heading = None;
+    // #77: a run that stops short is measured again along another clear heading, as a corrected one is; the last
+    // run's stop is reported as `blocked_at`, apart from its speed.
+    let mut blocked_runs = Vec::new();
+    let mut run_stops = Vec::new();
+    let mut blocked_at = None;
     let buff_seen =
         received.is_some_and(|value| value as f32 > baseline) && (clip_free || cast_clip.is_some());
     if buff_seen {
@@ -833,28 +1068,61 @@ fn measure_speed_skill(
             let forward = binding(&live.front.content.profile, "move_forward")?;
             // As in step 2, a window the server corrected is measured again.
             for attempt in 1..=MEASURE_ATTEMPTS {
+                run_heading = Some(heading::face_clear_heading(
+                    live,
+                    expected_mps * f32::from(RUN_SECONDS),
+                    &run_stops,
+                )?);
                 run_frames.clear();
                 run_corrections = 0;
                 take_corrections(live);
+                let mut watch = heading::StopWatch::default();
                 queue_chord(live, &forward, ButtonState::Pressed)?;
                 previous = own(&live.front)?.motion.displayed.position;
-                for _ in 0..(RATE * 2.0) as usize {
+                for _ in 0..(RATE * f64::from(RUN_SECONDS)) as usize {
                     paced_frame(live)?;
-                    run_frames.push(speed_frame(&live.front, &mut previous)?);
-                    run_corrections += take_corrections(live);
+                    let frame = speed_frame(&live.front, &mut previous)?;
+                    let corrections = take_corrections(live);
+                    let facing = live
+                        .front
+                        .world_controls()
+                        .ok_or("world controls unavailable")?
+                        .mover
+                        .heading;
+                    watch.frame(
+                        frame.metres,
+                        frame.movement_held || frame.casting || frame.rooted,
+                        corrections,
+                        previous,
+                        facing,
+                    );
+                    run_frames.push(frame);
+                    run_corrections += corrections;
                 }
                 queue_chord(live, &forward, ButtonState::Released)?;
                 paced_frame(live)?;
-                if run_corrections == 0 || attempt == MEASURE_ATTEMPTS {
+                blocked_at = watch.stop();
+                if (run_corrections == 0 && blocked_at.is_none()) || attempt == MEASURE_ATTEMPTS {
                     break;
                 }
                 let (metres, seconds) = distance_and_time(run_frames.iter());
-                corrected_runs
-                    .push(json!({"metres": metres, "seconds": seconds, "move_corrections": run_corrections}));
+                if let Some(stop) = blocked_at {
+                    run_stops.push(stop);
+                    blocked_runs.push(
+                        json!({"metres": metres, "seconds": seconds, "move_corrections": run_corrections,
+                        "blocked_at": stop, "run_heading": run_heading}),
+                    );
+                } else {
+                    corrected_runs.push(
+                        json!({"metres": metres, "seconds": seconds, "move_corrections": run_corrections}),
+                    );
+                }
             }
         }
     }
-    let (metres, seconds) = distance_and_time(run_frames.iter());
+    // A run that stopped short is measured up to its stop: the stop is `blocked_at`, not a slower speed.
+    let until_stop = blocked_at.map_or(run_frames.len(), |stop| stop.frame);
+    let (metres, seconds) = distance_and_time(run_frames.iter().take(until_stop));
     let (moving_metres, moving_seconds) = distance_and_time(run_frames.iter().filter(|frame| frame.moving()));
     let speed = (seconds > 0.0).then(|| metres / seconds);
     let steady_speed = (moving_seconds > 0.0).then(|| moving_metres / moving_seconds);
@@ -863,6 +1131,7 @@ fn measure_speed_skill(
         expected_stat > baseline
             && cast_seen
             && buff_seen
+            && blocked_at.is_none()
             && speed.is_some_and(|speed| {
                 within(speed, expected_mps) && within(speed - baseline_mps, expected_increase)
             }),
@@ -874,7 +1143,8 @@ fn measure_speed_skill(
         "measured_mps": speed, "steady_mps": steady_speed, "still_frames": still,
         "held_after_buff_frames": held_after_buff.len(), "cast_frames": cast_frames,
         "held_after_buff": held_after_buff, "run_frames": run_frames, "run_move_corrections": run_corrections,
-        "corrected_runs": corrected_runs}),
+        "corrected_runs": corrected_runs, "run_heading": run_heading, "baseline_heading": baseline_heading,
+        "blocked_at": blocked_at, "blocked_runs": blocked_runs}),
     ))
 }
 
@@ -925,4 +1195,225 @@ fn distance_and_time<'a>(frames: impl Iterator<Item = &'a SpeedFrame>) -> (f32, 
     frames.fold((0.0, 0.0), |(metres, seconds), frame| {
         (metres + frame.metres, seconds + frame.dt)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIELDS: [&str; 15] = [
+        "target",
+        "before",
+        "key_pressed",
+        "key_selected",
+        "adopted_key_target",
+        "model_loaded",
+        "model_wait_frames",
+        "target_point",
+        "pick_candidates",
+        "point_source",
+        "click_point",
+        "clicked",
+        "window_under_cursor",
+        "press_reached_world",
+        "after_click",
+    ];
+
+    fn context() -> Json {
+        json!({"zone": 21, "target": 277, "template": 1, "initial_distance_metres": 9.5})
+    }
+
+    fn monster(id: EntityId, life: &str) -> Json {
+        json!({"entity": id, "kind": "Monster", "life": life, "template": 1, "distance_metres": 4.0})
+    }
+
+    fn selection_fields(reading: &Reading) -> Vec<&str> {
+        let mut fields: Vec<_> = reading.measured["selection"]
+            .as_object()
+            .map(|fields| fields.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        fields.sort_unstable();
+        fields
+    }
+
+    /// Issue diagnostics (TST-042): a target selection that ends on another entity fails the attack step with what
+    /// `target_nearest_enemy` selected, the target's projected point, where the click's press went and the selection
+    /// after it, in the error text and in the reading's `selection` record beside the step's other fields.
+    #[test]
+    fn tst_042_failed_selection_names_the_key_point_press_and_result() {
+        let selecting = TargetSelection {
+            target: monster(277, "Alive"),
+            before: monster(276, "Dying"),
+            key_pressed: true,
+            key_selected: monster(281, "Alive"),
+            adopted_key_target: false,
+            model_loaded: Some(true),
+            model_wait_frames: 3,
+            target_point: Some([512.25, 300.5]),
+            pick_candidates: Some(vec![PressCandidate {
+                point: [512.0, 310.0],
+                window: None,
+                lands_on: None,
+                selects: false,
+            }]),
+            point_source: Some("projected"),
+            click_point: Some([512.25, 300.5]),
+            clicked: true,
+            window_under_cursor: None,
+            press_reached_world: Some(true),
+            after_click: Json::Null,
+        };
+        let reading = selection_failure(277, None, &selecting, None, context()).expect("a failed selection");
+        assert!(!reading.passed);
+        let mut expected = FIELDS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(selection_fields(&reading), expected);
+        let measured = &reading.measured;
+        for (field, value) in context().as_object().into_iter().flatten() {
+            assert_eq!(&measured[field.as_str()], value, "{field}");
+        }
+        let selection = &measured["selection"];
+        assert_eq!(selection["key_selected"]["entity"], 281);
+        assert_eq!(selection["key_selected"]["life"], "Alive");
+        assert_eq!(selection["model_loaded"], true);
+        assert_eq!(selection["model_wait_frames"], 3);
+        assert_eq!(selection["target_point"], json!([512.25, 300.5]));
+        assert_eq!(
+            selection["pick_candidates"],
+            json!([{"point": [512.0, 310.0], "window": null, "lands_on": null, "selects": false}])
+        );
+        assert_eq!(selection["point_source"], "projected");
+        assert_eq!(selection["click_point"], json!([512.25, 300.5]));
+        assert_eq!(selection["press_reached_world"], true);
+        assert_eq!(selection["after_click"], Json::Null);
+        let error = measured["error"].as_str().unwrap_or_default();
+        for part in [
+            "nearest monster 277, selected None",
+            r#"target_nearest_enemy selected {"distance_metres":4.0,"entity":281,"kind":"Monster","life":"Alive","template":1}"#,
+            "the pick search tried 1 points and found none; clicked the target's point [512.2, 300.5], the press reached the world",
+            "selected after the click null",
+        ] {
+            assert!(error.contains(part), "{part:?} missing from {error:?}");
+        }
+        assert!(!error.contains("had not loaded"), "{error}");
+    }
+
+    /// A press a UI window took names the window, and a model still loading is named; a target with no projected
+    /// point says so; a selection that ends on the target passes, unless its input failed.
+    #[test]
+    fn tst_042_failed_selection_tells_a_taken_press_and_a_missing_point() {
+        let taken = TargetSelection {
+            model_loaded: Some(false),
+            model_wait_frames: 600,
+            target_point: Some([10.0, 20.0]),
+            point_source: Some("projected"),
+            click_point: Some([10.0, 20.0]),
+            clicked: true,
+            window_under_cursor: Some("task_bar".into()),
+            press_reached_world: Some(false),
+            ..TargetSelection::default()
+        };
+        let reading = selection_failure(277, None, &taken, None, context()).expect("a failed selection");
+        let error = reading.measured["error"].as_str().unwrap_or_default();
+        assert!(error.contains("target_nearest_enemy not pressed"), "{error}");
+        assert!(
+            error.contains("the target's model had not loaded after 600 frames"),
+            "{error}"
+        );
+        assert!(
+            error.contains(r#"the press did not reach the world (window "task_bar")"#),
+            "{error}"
+        );
+        assert_eq!(reading.measured["selection"]["window_under_cursor"], "task_bar");
+
+        let pointless = TargetSelection {
+            key_pressed: true,
+            key_selected: monster(281, "Alive"),
+            ..TargetSelection::default()
+        };
+        let reading = selection_failure(277, Some(Selection::Entity(281)), &pointless, None, context())
+            .expect("a failed selection");
+        let error = reading.measured["error"].as_str().unwrap_or_default();
+        assert!(error.contains("selected Some(Entity(281))"), "{error}");
+        assert!(
+            error.contains(
+                "the pick search could not run (the target was not drawn) and found none, and the target had no \
+                 projected point"
+            ),
+            "{error}"
+        );
+        assert_eq!(reading.measured["selection"]["clicked"], false);
+        assert_eq!(reading.measured["selection"]["target_point"], Json::Null);
+
+        let selected = Some(Selection::Entity(277));
+        assert!(selection_failure(277, selected, &TargetSelection::default(), None, context()).is_none());
+        let reading = selection_failure(
+            277,
+            selected,
+            &TargetSelection::default(),
+            Some("connection lost".into()),
+            context(),
+        )
+        .expect("a failed input");
+        let error = reading.measured["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("selecting input failed: connection lost"),
+            "{error}"
+        );
+        assert!(!error.contains("no projected point"), "{error}");
+    }
+
+    /// TST-042: a click on the point the pick search found names that source, the point and the points tried; a
+    /// search that ran and found none before a projected click says how many points it tried.
+    #[test]
+    fn tst_042_failed_selection_names_the_pick_point_and_its_search() {
+        let candidate = |point: [f32; 2], lands_on: Option<EntityId>| PressCandidate {
+            point,
+            window: None,
+            lands_on,
+            selects: lands_on.is_some(),
+        };
+        let picked = TargetSelection {
+            target_point: Some([500.0, 200.0]),
+            pick_candidates: Some(vec![
+                candidate([500.0, 260.0], Some(281)),
+                candidate([500.0, 280.0], Some(277)),
+            ]),
+            point_source: Some("pick"),
+            click_point: Some([500.0, 280.0]),
+            clicked: true,
+            press_reached_world: Some(true),
+            ..TargetSelection::default()
+        };
+        let reading = selection_failure(277, None, &picked, None, context()).expect("a failed selection");
+        let error = reading.measured["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains(
+                "clicked the point the world's pick selects the target at [500.0, 280.0] (the pick search tried 2 \
+                 points), the press reached the world"
+            ),
+            "{error}"
+        );
+        let selection = &reading.measured["selection"];
+        assert_eq!(selection["point_source"], "pick");
+        assert_eq!(selection["click_point"], json!([500.0, 280.0]));
+        assert_eq!(selection["target_point"], json!([500.0, 200.0]));
+        assert_eq!(selection["pick_candidates"][0]["lands_on"], 281);
+        assert_eq!(selection["pick_candidates"][1]["lands_on"], 277);
+        assert_eq!(selection["pick_candidates"][1]["selects"], true);
+
+        let projected = TargetSelection {
+            point_source: Some("projected"),
+            pick_candidates: Some(Vec::new()),
+            ..picked
+        };
+        let reading = selection_failure(277, None, &projected, None, context()).expect("a failed selection");
+        let error = reading.measured["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains(
+                "the pick search tried 0 points and found none; clicked the target's point [500.0, 280.0]"
+            ),
+            "{error}"
+        );
+    }
 }

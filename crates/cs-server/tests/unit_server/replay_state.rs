@@ -2,8 +2,13 @@
 //! quest menu, each through the server's own rule (specs/47 SKS-070 with specs/48 NQS-065, and
 //! NQS-005), so the right players get the normal messages and nobody else does.
 
-use cs_bot::proto::{NpcQuestChoose, NpcQuestList, PartyAnswer, PartyInvite, PartyStatus, StatusUpdate};
+use std::collections::BTreeMap;
+
+use cs_bot::proto::{
+    NpcQuestChoose, NpcQuestList, PartyAnswer, PartyInvite, PartyStatus, QuestStatus, StatusUpdate,
+};
 use cs_server::server::{ReplayHookError, ReplayHookErrorKind};
+use cs_storage::{QuestRecord, QuestStatus as StoredStatus};
 
 use super::npc_events::{TALK, Talk, talk_content};
 use super::*;
@@ -330,7 +335,8 @@ fn is_quest_list(message: &ServerMessage) -> bool {
 
 /// REF-020A, NQS-005, NQS-006: `quest_menu_for_test` with an NPC sends the list that talking to
 /// that NPC sends, and opens its session (a choice from the list opens the quest's dialogue);
-/// without one it sends the same list addressed to NPC 0, whose choice is ignored. Only the
+/// without one it sends the quest helper's list (Q-1760: here the same quest) addressed to NPC 0
+/// with the greeting's text only (no title, no `more`), whose choice is ignored. Only the
 /// character gets them.
 #[tokio::test]
 async fn ref_020a_quest_menu_hook_sends_the_npc_and_npcless_quest_lists() {
@@ -349,7 +355,15 @@ async fn ref_020a_quest_menu_hook_sends_the_npc_and_npcless_quest_lists() {
 
     quest_menu(&talk, 4, None).await.unwrap();
     let npcless = quest_list(&mut talk).await;
-    assert_eq!(npcless, NpcQuestList { npc: 0, ..talked });
+    assert_eq!(
+        npcless,
+        NpcQuestList {
+            npc: 0,
+            title: None,
+            more: false,
+            ..talked
+        }
+    );
     talk.bot
         .npc_quest_choose(NpcQuestChoose { npc: 0, quest: 41 })
         .unwrap();
@@ -381,8 +395,8 @@ async fn ref_020a_quest_menu_hook_follows_the_one_quest_shortcut_at_an_npc_only(
     talk.end().await;
 }
 
-/// REF-020A: `quest_menu_for_test` refuses an unknown greeting, a greeting with no relevant
-/// quest and an NPC of another template (`Refused`); an NPC that is not live here and a
+/// REF-020A: `quest_menu_for_test` refuses an unknown greeting, an NPC whose template has no
+/// relevant quest and an NPC of another template (`Refused`); an NPC that is not live here and a
 /// character not in the zone (`NoEntity`); an unknown zone (`ZoneUnavailable`). None of them
 /// sends a list.
 #[tokio::test]
@@ -392,7 +406,6 @@ async fn ref_020a_quest_menu_hook_refuses_bad_input() {
     use ReplayHookErrorKind::{NoEntity, Refused, ZoneUnavailable};
     for (greeting, npc, expected) in [
         (999, None, Refused),
-        (2, None, Refused),
         (2, Some(talk.npcs[&2]), Refused),
         // Template 16 also offers quest 41, so only the template check refuses it.
         (4, Some(talk.npcs[&16]), Refused),
@@ -428,5 +441,165 @@ async fn ref_020a_quest_menu_hook_refuses_bad_input() {
     let seen = talk.no_dialogue().await;
     assert!(!seen.iter().any(is_quest_list), "{seen:?}");
     onlooker.none(is_quest_list).await;
+    talk.end().await;
+}
+
+/// The quests of the quest helper tests: 41 (givers 4 and 16, `list_order` 2), 51 and 53 (giver
+/// 1; 53 with `list_order` 1 and its step at NPC 7), 52 (giver 1, level 5 needed) and 54 (giver
+/// 16). Every step 1 offers `test.offer`.
+const HELPER_QUESTS: &str = "
+[[row]]
+id=41
+title='test.quest'
+giver=[{template=4},{template=16}]
+list_order=2
+[[row]]
+id=51
+title='test.quest'
+giver=[{template=1}]
+[[row]]
+id=52
+title='test.quest'
+giver=[{template=1}]
+level_min=5
+[[row]]
+id=53
+title='test.quest'
+giver=[{template=1}]
+list_order=1
+[[row]]
+id=54
+title='test.quest'
+giver=[{template=16}]
+";
+
+fn helper_steps(quests: &[u32]) -> String {
+    quests
+        .iter()
+        .map(|quest| {
+            let npc = if *quest == 53 { "\nnpc=7" } else { "" };
+            format!("[[row]]\nquest={quest}\nstep=1\nvariant=0\ntext_offer='test.offer'{npc}\n")
+        })
+        .collect()
+}
+
+/// `StorySage` (level 1) at (4, 0, 4) in the world of [`talk_content`] with `quests` (steps for
+/// `steps`) as its quest table, holding `records`.
+async fn helper_world(quests: &str, steps: &[u32], records: BTreeMap<u32, QuestRecord>) -> Talk {
+    let content = talk_content(TALK, "return {}", "", "")
+        .file("tables/quests.toml", quests)
+        .file("tables/quest_steps.toml", &helper_steps(steps));
+    let world = Talk::world(content).await;
+    let sage = world.player(Seed::new("StorySage").at(4.0, 4.0)).await;
+    let mut state = world.saved(sage).await;
+    state.events.quests = records;
+    world
+        .storage()
+        .save_character_state(sage, state)
+        .unwrap()
+        .await
+        .unwrap();
+    Talk::enter(world, "StorySage", sage).await
+}
+
+fn active(step: u8) -> QuestRecord {
+    QuestRecord {
+        status: StoredStatus::Active,
+        step,
+        variant: 0,
+        counters: [0; 4],
+        completions: 0,
+        started_at: None,
+        completed_at: None,
+    }
+}
+
+fn listed(list: &NpcQuestList) -> Vec<(u32, Option<QuestStatus>)> {
+    list.quests
+        .iter()
+        .map(|quest| (quest.quest, quest.status))
+        .collect()
+}
+
+/// REF-020A, NQS-005 (Q-1760): with no NPC the hook sends the quest helper's list: the relevant
+/// quests of every giver (templates 1, 4 and 16), the active 53 included although its step is at
+/// another NPC, in `list_order` then id order, without the level-5 quest 52. The greeting gives
+/// only the text: greeting 2 offers no quest of its own and still lists the others, with the
+/// profile's default text, and neither greeting's title or `more` is sent. At NPC 4 the hook
+/// still sends only that NPC's list.
+#[tokio::test]
+async fn q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc() {
+    let _timed = Timed::start("q_1760_quest_menu_helper");
+    let mut talk = helper_world(
+        HELPER_QUESTS,
+        &[41, 51, 52, 53, 54],
+        BTreeMap::from([(53, active(1))]),
+    )
+    .await;
+    let helper = vec![
+        (51, None),
+        (54, None),
+        (53, Some(QuestStatus::Active)),
+        (41, None),
+    ];
+
+    quest_menu(&talk, 4, None).await.unwrap();
+    let npcless = quest_list(&mut talk).await;
+    assert_eq!(listed(&npcless), helper);
+    assert_eq!(
+        (
+            npcless.npc,
+            npcless.title.as_deref(),
+            npcless.text.as_str(),
+            npcless.more
+        ),
+        (0, None, "test.quest_text", false)
+    );
+
+    quest_menu(&talk, 2, None).await.unwrap();
+    let npcless = quest_list(&mut talk).await;
+    assert_eq!(listed(&npcless), helper);
+    assert_eq!(
+        (
+            npcless.npc,
+            npcless.title.as_deref(),
+            npcless.text.as_str(),
+            npcless.more
+        ),
+        (0, None, "quests.npc_default", false)
+    );
+
+    let npc = talk.npcs[&4];
+    quest_menu(&talk, 4, Some(npc)).await.unwrap();
+    let at_npc = quest_list(&mut talk).await;
+    assert_eq!(listed(&at_npc), [(41, None)]);
+    assert_eq!(
+        (at_npc.npc, at_npc.title.as_deref(), at_npc.more),
+        (npc, Some("test.npc_title"), true)
+    );
+    talk.end().await;
+}
+
+/// REF-020A (Q-1760): with no NPC, a character with no relevant quest of any giver (the only
+/// quest needs level 5) is refused (`Refused`) and sent nothing; an unknown greeting is still
+/// refused.
+#[tokio::test]
+async fn q_1760_quest_menu_hook_refuses_a_character_with_no_relevant_quest() {
+    let _timed = Timed::start("q_1760_quest_menu_none");
+    let mut talk = helper_world(
+        "[[row]]\nid=52\ntitle='test.quest'\ngiver=[{template=4}]\nlevel_min=5",
+        &[52],
+        BTreeMap::new(),
+    )
+    .await;
+    for greeting in [4, 999] {
+        assert_eq!(
+            kind(quest_menu(&talk, greeting, None).await),
+            ReplayHookErrorKind::Refused,
+            "{greeting}"
+        );
+    }
+    let seen = talk.no_dialogue().await;
+    assert!(!seen.iter().any(is_quest_list), "{seen:?}");
     talk.end().await;
 }

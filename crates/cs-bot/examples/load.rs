@@ -1,5 +1,13 @@
 //! Load check (SRV-010, TST-004): scripted bots log in to one zone of a running `cs-server`, walk
-//! to random points of a bounded area and strike the nearest monster, reviving when they die. With
+//! to random points of a bounded area at the ground height of the server's release (`--release`)
+//! and strike the nearest monster or enemy player (`--targets`), reviving when they die; with
+//! `--revive` a bot revived outside its area walks back and strikes again, and with `--party` the
+//! bots form parties (`cs_bot::walk`, `cs_bot::party`), which the bots of other processes join
+//! with `--party-join`. Bots take roles (engine #93,
+//! `cs_bot::skills`): they cast `--skill`s in turn at their target, heal the party with `--heal`
+//! and spend free skill points by `--skill-tabs`; a GM summon moves a bot's area to where it was
+//! put.
+//! With
 //! `--server-pid` and `--server-log` it also samples the server's memory and CPU and summarises the
 //! per-tick event (`cs_server::zone::tick` at `debug`) over the measured span. With `--cycle` the
 //! bots soak the server instead: they keep logging out or dropping their connection and logging in
@@ -8,7 +16,7 @@
 //!
 //! `cargo run --release -p cs-bot --example load -- --help`
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::future::pending;
 use std::net::SocketAddr;
@@ -18,29 +26,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use cs_bot::load::{
-    self, Area, Command, LoadArgs, PasswordSource, ProcessSample, Rng, SessionEnd, Summary, Usage,
-};
+use cs_bot::ground::{Ground, ReleaseGround};
+use cs_bot::load::{self, Command, LoadArgs, PasswordSource, ProcessSample, Rng, SessionEnd, Summary, Usage};
+use cs_bot::party::{Party, Roster};
 use cs_bot::proto::{
-    ChatChannel, ChatSend, ClientMessage, CreateAccountReason, CreateCharacter, CreateCharacterReason,
-    CreationStat, DisconnectReason, EnterWorld, EntityId, EntityKind, EntitySpawn, LoginFailReason, Logout,
-    MoveInput, MoveMode, Platform, Role, ServerMessage, SkillCast, TradePhase, entity_state_bits,
+    CharId, ClientMessage, CreateAccountReason, CreateCharacter, CreateCharacterReason, CreationStat,
+    DisconnectReason, EnterWorld, LoginFailReason, Logout, Platform, Role,
 };
+use cs_bot::skills::SkillCount;
+use cs_bot::walk::{self, Entered, Tally, Walker};
 use cs_bot::{Bot, BotError, BotTls, ZoneEntry};
 use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout, timeout_at};
 
-/// The client's report interval while moving (INP-095).
-const REPORT: Duration = Duration::from_millis(100);
 /// The limit on each step of logging in and entering the world.
 const STEP: Duration = Duration::from_secs(30);
-const RESPAWN_RETRY: Duration = Duration::from_secs(3);
-/// A bot gives up a target it has not killed in this time.
-const HUNT_LIMIT: Duration = Duration::from_secs(30);
-/// A bot that has not reached a gate in this time walks on.
-const TRAVEL_LIMIT: Duration = Duration::from_secs(60);
-/// The farthest player a bot asks to trade.
-const TRADE_REACH: f32 = 6.0;
 
 fn main() -> ExitCode {
     match load::parse_args(std::env::args().skip(1)) {
@@ -95,6 +95,7 @@ struct Counters {
     corrections: AtomicU64,
     attacks: AtomicU64,
     strikes: AtomicU64,
+    player_strikes: AtomicU64,
     kills: AtomicU64,
     deaths: AtomicU64,
     respawns: AtomicU64,
@@ -105,6 +106,8 @@ struct Counters {
     logouts: AtomicU64,
     drops: AtomicU64,
     travels: AtomicU64,
+    /// Placements the bots did not walk into: GM moves such as `summon`.
+    summons: AtomicU64,
     chats: AtomicU64,
     trade_asks: AtomicU64,
     errors: Mutex<BTreeMap<String, u64>>,
@@ -113,6 +116,8 @@ struct Counters {
     logins: Mutex<Vec<u64>>,
     /// How trades ended, by `TradeState` reason.
     trades: Mutex<BTreeMap<String, u64>>,
+    /// Casts, fires and refusals by skill.
+    skills: Mutex<BTreeMap<u32, SkillCount>>,
 }
 
 impl Counters {
@@ -137,12 +142,52 @@ impl Counters {
     fn add(counter: &AtomicU64) {
         counter.fetch_add(1, Ordering::Relaxed);
     }
+
+    /// Adds a walker's tally.
+    fn absorb(&self, tally: Tally) {
+        for (counter, value) in [
+            (&self.moves, tally.moves),
+            (&self.corrections, tally.corrections),
+            (&self.attacks, tally.attacks),
+            (&self.strikes, tally.strikes),
+            (&self.player_strikes, tally.player_strikes),
+            (&self.kills, tally.kills),
+            (&self.deaths, tally.deaths),
+            (&self.respawns, tally.respawns),
+            (&self.casts, tally.casts),
+            (&self.cast_failures, tally.cast_failures),
+            (&self.travels, tally.travels),
+            (&self.summons, tally.summons),
+            (&self.chats, tally.chats),
+            (&self.trade_asks, tally.trade_asks),
+        ] {
+            if value > 0 {
+                counter.fetch_add(value, Ordering::Relaxed);
+            }
+        }
+        for reason in tally.trades {
+            Self::count(&self.trades, reason);
+        }
+        if !tally.skills.is_empty() {
+            let mut skills = self.skills.lock().unwrap_or_else(PoisonError::into_inner);
+            for (skill, count) in &tally.skills {
+                skills.entry(*skill).or_default().add(count);
+            }
+        }
+        for error in tally.errors {
+            self.error(error);
+        }
+    }
 }
 
 struct Shared {
     args: LoadArgs,
     tls: BotTls,
     password: String,
+    /// The ground heights bots walk at (`--release`).
+    ground: Option<Arc<ReleaseGround>>,
+    /// Who of the bots is in the world and leads a party (`--party`, `--party-join`).
+    roster: Option<Arc<Roster>>,
     counters: Counters,
 }
 
@@ -207,13 +252,68 @@ async fn run(args: LoadArgs) -> Result<bool, String> {
     let pins: Vec<&str> = args.pins.iter().map(String::as_str).collect();
     let tls = BotTls::pinned(&pins).map_err(|error| format!("--pin: {error:?}"))?;
     let password = password(&args.password)?;
+    let ground = match &args.release {
+        Some(path) => {
+            let ground =
+                ReleaseGround::open(path, &args.channel).map_err(|error| format!("--release: {error}"))?;
+            println!(
+                "load: bots walk at the ground heights of {} ({} zones) and aim {} skills by its data",
+                path.display(),
+                ground.zones().count(),
+                ground.skill_book().len()
+            );
+            if let Some(problem) = ground.skills_problem() {
+                println!("load: --release: skills not read, bots cast without their data: {problem}");
+            }
+            Some(Arc::new(ground))
+        }
+        None => {
+            println!(
+                "load: no --release: bots keep the height they were placed at, so the server corrects \
+                 their moves wherever the ground is uneven"
+            );
+            None
+        }
+    };
     let log = args.server_log.clone();
     let log = log.as_deref();
     let bots = args.bots;
+    if let Some(leader) = args.party.as_ref().and_then(|plan| plan.join.as_deref()) {
+        println!(
+            "load: --party-join: the bots form no party of their own; each accepts an invitation from \
+             {leader} only"
+        );
+    } else if let Some(plan) = &args.party {
+        let parties: Vec<String> = plan
+            .parties()
+            .iter()
+            .map(|range| format!("bots {}-{}", range.start + 1, range.end))
+            .collect();
+        let alone = bots - plan.parties().iter().map(|range| range.len()).sum::<usize>();
+        println!(
+            "load: --party: {} parties of up to {} members ({}), each led by its first bot{}{}",
+            parties.len(),
+            plan.size,
+            parties.join(", "),
+            if plan.outside.is_empty() {
+                String::new()
+            } else {
+                format!("; the first also invites {}", plan.outside.join(", "))
+            },
+            if alone > 0 {
+                format!("; {alone} bot stays out of any party")
+            } else {
+                String::new()
+            }
+        );
+    }
+    let roster = args.party.as_ref().map(|_| Roster::new(bots));
     let shared = Arc::new(Shared {
         args,
         tls,
         password,
+        ground,
+        roster,
         counters: Counters::default(),
     });
     let args = &shared.args;
@@ -359,16 +459,18 @@ fn report(
     );
     println!("measured: {:.1} s", measured.as_secs_f64());
     println!(
-        "traffic: moves {} corrections {} attack starts {} strikes {} kills {} deaths {} respawns {} casts {} cast failures {}",
+        "traffic: moves {} corrections {} attack starts {} strikes {} (on players {}) kills {} deaths {} respawns {} casts {} cast failures {} summons {}",
         count(&counters.moves),
         count(&counters.corrections),
         count(&counters.attacks),
         count(&counters.strikes),
+        count(&counters.player_strikes),
         count(&counters.kills),
         count(&counters.deaths),
         count(&counters.respawns),
         count(&counters.casts),
         count(&counters.cast_failures),
+        count(&counters.summons),
     );
     if args.cycle.is_some() {
         println!(
@@ -387,8 +489,36 @@ fn report(
             println!("  {count:>6}  {kind}");
         }
     }
+    let skills = counters.skills.lock().unwrap_or_else(PoisonError::into_inner);
+    if !skills.is_empty() {
+        println!("skills: {}", skills.len());
+    }
+    for (skill, count) in skills.iter() {
+        let refused: Vec<String> = count
+            .refused
+            .iter()
+            .map(|(code, times)| format!("{code} {times}"))
+            .collect();
+        println!(
+            "  skill {skill}: casts {} fired {} refused {}{}",
+            count.casts,
+            count.fired,
+            count.refused.values().sum::<u64>(),
+            if refused.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", refused.join(", "))
+            }
+        );
+    }
+    drop(skills);
     let mut logins = counters.logins.lock().unwrap_or_else(PoisonError::into_inner);
     println!("{}", load::latency_line("logins", &mut logins));
+    if let Some(ground) = &shared.ground {
+        for (zone, problem) in ground.problems() {
+            counters.error(format!("zone {zone} ground: {problem}"));
+        }
+    }
     let errors = counters.errors.lock().unwrap_or_else(PoisonError::into_inner);
     println!("errors: {}", errors.values().sum::<u64>());
     for (kind, count) in errors.iter() {
@@ -492,7 +622,7 @@ async fn bot(index: usize, shared: Arc<Shared>, mut stop: watch::Receiver<bool>)
         entered = enter(index, &shared) => entered,
         () = stopped(&mut stop) => return Outcome::Finished,
     };
-    let (mut bot, enter, entry) = match entered {
+    let (mut bot, enter, entry, character) = match entered {
         Ok(entered) => entered,
         Err(error) => {
             counters.error(error);
@@ -501,7 +631,16 @@ async fn bot(index: usize, shared: Arc<Shared>, mut stop: watch::Receiver<bool>)
         }
     };
     counters.in_world.fetch_add(1, Ordering::Relaxed);
-    let outcome = match play(index, &shared, &mut bot, (&enter, &entry), &mut stop, None).await {
+    let outcome = match play(
+        index,
+        &shared,
+        &mut bot,
+        (&enter, &entry, &character),
+        &mut stop,
+        None,
+    )
+    .await
+    {
         Ok(_) => Outcome::Finished,
         Err(error) => {
             counters.error(error);
@@ -543,7 +682,7 @@ async fn cycle_bot(index: usize, shared: Arc<Shared>, mut stop: watch::Receiver<
                 counter.fetch_add(1, Ordering::Relaxed);
                 outcome = Outcome::Failed;
             }
-            Ok((mut bot, enter, entry)) => {
+            Ok((mut bot, enter, entry, character)) => {
                 if first {
                     counters.in_world.fetch_add(1, Ordering::Relaxed);
                 }
@@ -553,7 +692,7 @@ async fn cycle_bot(index: usize, shared: Arc<Shared>, mut stop: watch::Receiver<
                     index,
                     &shared,
                     &mut bot,
-                    (&enter, &entry),
+                    (&enter, &entry, &character),
                     &mut stop,
                     Some(deadline),
                 )
@@ -620,7 +759,7 @@ async fn census(shared: &Shared) {
     sleep(Duration::from_secs(5)).await;
     match enter(shared.args.bots, shared).await {
         Err(error) => println!("census: could not enter: {error}"),
-        Ok((mut bot, enter, entry)) => {
+        Ok((mut bot, enter, entry, _)) => {
             let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
             for spawn in entry.entities.iter().filter(|spawn| spawn.id != enter.entity) {
                 *kinds.entry(format!("{:?}", spawn.kind)).or_default() += 1;
@@ -664,7 +803,13 @@ async fn step<T>(stage: &str, future: impl Future<Output = Result<T, BotError>>)
 async fn connect(shared: &Shared, index: usize, addr: SocketAddr) -> Result<Bot, BotError> {
     let tls = shared.tls.clone();
     if shared.args.spread_sources {
-        Bot::connect_from(addr, &shared.args.host, tls, load::spread_source(index)).await
+        Bot::connect_from(
+            addr,
+            &shared.args.host,
+            tls,
+            load::spread_source(shared.args.spread_offset, index),
+        )
+        .await
     } else {
         Bot::connect(addr, &shared.args.host, tls).await
     }
@@ -679,9 +824,12 @@ fn hello(shared: &Shared, role: Role) -> cs_bot::proto::Hello {
     )
 }
 
+/// What a bot plays as: the character's ID and name.
+type Character = (CharId, String);
+
 /// Logs in (registering the account if the server allows it), takes a world ticket, and enters the
 /// world with the account's first character, creating one if there is none.
-async fn enter(index: usize, shared: &Shared) -> Result<(Bot, EnterWorld, ZoneEntry), String> {
+async fn enter(index: usize, shared: &Shared) -> Result<(Bot, EnterWorld, ZoneEntry, Character), String> {
     let args = &shared.args;
     let name = format!("{}{:03}", args.prefix, index + 1);
     let password = shared.password.as_str();
@@ -712,8 +860,8 @@ async fn enter(index: usize, shared: &Shared) -> Result<(Bot, EnterWorld, ZoneEn
         .await?
         .map_err(|reject| format!("world hello refused: {:?}", reject.reason))?;
     let list = step("ticket", bot.ticket(&ticket.ticket)).await?;
-    let id = match list.slots.iter().flatten().next() {
-        Some(summary) => summary.id,
+    let character = match list.slots.iter().flatten().next() {
+        Some(summary) => (summary.id, summary.name.clone()),
         None => {
             let created = step(
                 "create character",
@@ -733,12 +881,12 @@ async fn enter(index: usize, shared: &Shared) -> Result<(Bot, EnterWorld, ZoneEn
             )
             .await?;
             match (created.result, created.summary) {
-                (CreateCharacterReason::Ok, Some(summary)) => summary.id,
+                (CreateCharacterReason::Ok, Some(summary)) => (summary.id, summary.name),
                 (result, _) => return Err(format!("create character refused: {result:?}")),
             }
         }
     };
-    let enter = step("select character", bot.select_character(id)).await?;
+    let enter = step("select character", bot.select_character(character.0)).await?;
     let entry = step("zone ready", bot.zone_ready(enter.zone)).await?;
     // Bots that walk through gates may log in again in another zone.
     if let Some(zone) = args
@@ -747,333 +895,7 @@ async fn enter(index: usize, shared: &Shared) -> Result<(Bot, EnterWorld, ZoneEn
     {
         return Err(format!("entered zone {}, not zone {zone}", enter.zone));
     }
-    Ok((bot, enter, entry))
-}
-
-enum Mode {
-    Wander([f32; 3]),
-    Hunt {
-        target: EntityId,
-        until: Instant,
-    },
-    /// Walking into the zone's gate.
-    Travel {
-        goal: [f32; 3],
-        until: Instant,
-    },
-}
-
-/// One bot's state in the world.
-struct Player {
-    index: usize,
-    me: EntityId,
-    zone: u16,
-    position: [f32; 3],
-    area: Area,
-    rng: Rng,
-    seq: u16,
-    tick: (u32, u16, Instant),
-    monsters: HashMap<EntityId, [f32; 3]>,
-    players: HashMap<EntityId, [f32; 3]>,
-    mode: Mode,
-    dead: bool,
-    moving: bool,
-    attacking: Option<EntityId>,
-    next_respawn: Instant,
-    next_skill: Instant,
-    next_chat: Option<Instant>,
-    next_trade: Option<Instant>,
-    next_travel: Option<Instant>,
-    lines: u32,
-}
-
-impl Player {
-    /// Takes the live monsters and the players of a zone's initial snapshot.
-    fn seen(&mut self, entry: &ZoneEntry) {
-        for spawn in &entry.entities {
-            self.spawned(spawn);
-        }
-    }
-
-    fn spawned(&mut self, spawn: &EntitySpawn) {
-        if spawn.id == self.me {
-            return;
-        }
-        if spawn.kind == EntityKind::Monster && spawn.state & entity_state_bits::DEAD == 0 {
-            self.monsters.insert(spawn.id, spawn.position);
-        } else if spawn.kind == EntityKind::Player {
-            self.players.insert(spawn.id, spawn.position);
-        }
-    }
-
-    fn wander(&mut self) -> Mode {
-        Mode::Wander(self.area.random_point(&mut self.rng, self.position[1]))
-    }
-
-    /// The next time of a jittered recurring action, `None` when it is off.
-    fn after(&mut self, mean: Option<Duration>) -> Option<Instant> {
-        mean.map(|mean| Instant::now() + load::jitter(&mut self.rng, mean))
-    }
-
-    /// Starts over in `zone` at `position`: a new walk area and no remembered entities.
-    fn arrive(&mut self, args: &LoadArgs, zone: u16, position: [f32; 3]) {
-        self.zone = zone;
-        self.position = position;
-        self.area = args.area_in(zone, position);
-        self.monsters.clear();
-        self.players.clear();
-        self.attacking = None;
-        self.moving = false;
-        self.mode = self.wander();
-        self.next_travel = self.after(args.travel);
-    }
-
-    /// The server tick now, estimated from `EnterWorld` (INP-095).
-    fn tick(&self) -> u32 {
-        let (base, rate, at) = self.tick;
-        let elapsed = (at.elapsed().as_secs_f64() * f64::from(rate)) as u32;
-        base.wrapping_add(elapsed)
-    }
-
-    fn report(
-        &mut self,
-        bot: &Bot,
-        counters: &Counters,
-        mode: MoveMode,
-        speed: f32,
-        heading: f32,
-    ) -> Result<(), BotError> {
-        self.seq = self.seq.wrapping_add(1);
-        Counters::add(&counters.moves);
-        self.moving = mode != MoveMode::Stop;
-        bot.move_input(MoveInput {
-            seq: self.seq,
-            tick: self.tick(),
-            position: self.position,
-            heading,
-            mode,
-            speed: (mode != MoveMode::Stop).then_some(speed),
-        })
-    }
-
-    fn walk_to(
-        &mut self,
-        bot: &Bot,
-        counters: &Counters,
-        goal: [f32; 3],
-        speed: f32,
-    ) -> Result<bool, BotError> {
-        let heading = load::heading(self.position, goal);
-        let (next, arrived) = load::step_toward(self.position, goal, speed * REPORT.as_secs_f32());
-        self.position = next;
-        self.report(bot, counters, MoveMode::Run, speed, heading)?;
-        Ok(arrived)
-    }
-
-    fn stop(&mut self, bot: &Bot, counters: &Counters) -> Result<(), BotError> {
-        if self.moving {
-            self.report(bot, counters, MoveMode::Stop, 0.0, 0.0)?;
-        }
-        Ok(())
-    }
-
-    fn stop_attack(&mut self, bot: &Bot) -> Result<(), BotError> {
-        if self.attacking.take().is_some() {
-            bot.attack_stop()?;
-        }
-        Ok(())
-    }
-
-    /// Chat, trade requests and gate trips, when their time has come.
-    fn social(&mut self, shared: &Shared, bot: &Bot, now: Instant) -> Result<(), BotError> {
-        let args = &shared.args;
-        let counters = &shared.counters;
-        if self.next_chat.is_some_and(|at| now >= at) {
-            self.lines += 1;
-            bot.send_chat(ChatSend {
-                channel: ChatChannel::Say,
-                to: None,
-                text: format!("soak bot {} line {}", self.index + 1, self.lines),
-            })?;
-            Counters::add(&counters.chats);
-            self.next_chat = self.after(args.chat);
-        }
-        if self.next_trade.is_some_and(|at| now >= at) {
-            let near = self.players.iter().map(|(&id, &at)| (id, at));
-            if let Some((partner, _)) =
-                load::nearest(self.position, near).filter(|&(_, distance)| distance <= TRADE_REACH)
-            {
-                bot.ask_trade(partner)?;
-                Counters::add(&counters.trade_asks);
-            }
-            self.next_trade = self.after(args.trade);
-        }
-        if self.next_travel.is_some_and(|at| now >= at)
-            && let Some(gate) = args.gates.get(&self.zone)
-        {
-            self.stop_attack(bot)?;
-            self.mode = Mode::Travel {
-                goal: gate.centre(self.position[1]),
-                until: now + TRAVEL_LIMIT,
-            };
-            self.next_travel = None;
-        }
-        Ok(())
-    }
-
-    /// One report interval of behaviour.
-    fn act(&mut self, shared: &Shared, bot: &Bot) -> Result<(), BotError> {
-        let args = &shared.args;
-        let counters = &shared.counters;
-        let now = Instant::now();
-        if self.dead {
-            if now >= self.next_respawn {
-                bot.respawn_request()?;
-                self.next_respawn = now + RESPAWN_RETRY;
-            }
-            return Ok(());
-        }
-        self.social(shared, bot, now)?;
-        match self.mode {
-            Mode::Travel { goal, until } => {
-                if now >= until {
-                    counters.error(format!("zone {} gate: no zone change", self.zone));
-                    self.mode = self.wander();
-                    self.next_travel = self.after(args.travel);
-                } else if load::distance(self.position, goal) > 0.01 {
-                    self.walk_to(bot, counters, goal, args.speed)?;
-                } else {
-                    self.stop(bot, counters)?;
-                }
-            }
-            Mode::Wander(goal) => {
-                if self.walk_to(bot, counters, goal, args.speed)? {
-                    let near = self
-                        .monsters
-                        .iter()
-                        .filter(|(_, at)| self.area.contains(**at))
-                        .map(|(&id, &at)| (id, at));
-                    self.mode = match load::nearest(self.position, near) {
-                        Some((target, _)) => Mode::Hunt {
-                            target,
-                            until: now + HUNT_LIMIT,
-                        },
-                        None => self.wander(),
-                    };
-                }
-            }
-            Mode::Hunt { target, until } => {
-                let Some(&at) = self.monsters.get(&target).filter(|_| now < until) else {
-                    self.stop_attack(bot)?;
-                    self.mode = self.wander();
-                    return Ok(());
-                };
-                let distance = load::distance(self.position, at);
-                if distance > args.reach {
-                    let short = load::step_toward(at, self.position, args.reach * 0.8).0;
-                    self.walk_to(bot, counters, [short[0], at[1], short[2]], args.speed)?;
-                } else {
-                    self.stop(bot, counters)?;
-                    if self.attacking != Some(target) {
-                        bot.attack_start(target)?;
-                        self.attacking = Some(target);
-                        Counters::add(&counters.attacks);
-                    }
-                    if let Some(skill) = args.skill.filter(|_| now >= self.next_skill) {
-                        self.seq = self.seq.wrapping_add(1);
-                        bot.skill_cast(SkillCast {
-                            seq: self.seq,
-                            skill,
-                            target: Some(target),
-                            point: None,
-                            power: None,
-                            status: None,
-                            familiar: None,
-                        })?;
-                        Counters::add(&counters.casts);
-                        self.next_skill = now + args.skill_interval;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Applies one server message, answering trades. Returns the zone and position the server
-    /// moved the bot to, if it did.
-    fn apply(
-        &mut self,
-        bot: &Bot,
-        counters: &Counters,
-        message: ServerMessage,
-    ) -> Result<Option<(u16, [f32; 3])>, BotError> {
-        match message {
-            ServerMessage::EntitySpawn(spawn) => self.spawned(&spawn),
-            ServerMessage::EntityMove(moved) => {
-                if let Some(at) = self.monsters.get_mut(&moved.id) {
-                    *at = moved.position;
-                } else if let Some(at) = self.players.get_mut(&moved.id) {
-                    *at = moved.position;
-                }
-            }
-            ServerMessage::EntityDespawn(gone) => {
-                self.monsters.remove(&gone.id);
-                self.players.remove(&gone.id);
-            }
-            ServerMessage::Death(death) if death.id == self.me => {
-                Counters::add(&counters.deaths);
-                self.dead = true;
-                self.moving = false;
-                self.attacking = None;
-                self.next_respawn = Instant::now() + Duration::from_secs(1);
-            }
-            ServerMessage::Death(death) => {
-                self.monsters.remove(&death.id);
-                if death.killer == Some(self.me) {
-                    Counters::add(&counters.kills);
-                }
-                if self.attacking == Some(death.id) {
-                    self.attacking = None;
-                }
-            }
-            ServerMessage::Respawn(respawn) => {
-                Counters::add(&counters.respawns);
-                self.dead = false;
-                self.position = respawn.position;
-                self.mode = self.wander();
-            }
-            ServerMessage::MoveCorrection(correction) => {
-                Counters::add(&counters.corrections);
-                self.position = correction.position;
-            }
-            ServerMessage::Teleport(teleport) => self.position = teleport.position,
-            ServerMessage::ZoneChange(change) => {
-                self.position = change.position;
-                self.monsters.clear();
-                self.players.clear();
-                self.attacking = None;
-                return Ok(Some((change.zone, change.position)));
-            }
-            ServerMessage::AttackResult(result) if result.attacker == self.me => {
-                Counters::add(&counters.strikes);
-            }
-            ServerMessage::SkillFailed(failed) if failed.caster.is_none() => {
-                Counters::add(&counters.cast_failures);
-            }
-            // Soak bots take every trade they are offered and agree to it as soon as it opens.
-            ServerMessage::TradeAsked(_) => bot.answer_trade(true)?,
-            ServerMessage::TradeState(state) => {
-                if state.state == TradePhase::Open && !state.decided_self {
-                    bot.decide_trade()?;
-                }
-                if let Some(reason) = state.reason.filter(|_| state.state == TradePhase::None) {
-                    Counters::count(&counters.trades, format!("{reason:?}"));
-                }
-            }
-            _ => {}
-        }
-        Ok(None)
-    }
+    Ok((bot, enter, entry, character))
 }
 
 /// Resolves at `deadline`, or never without one.
@@ -1088,78 +910,95 @@ async fn play(
     index: usize,
     shared: &Shared,
     bot: &mut Bot,
-    (enter, entry): (&EnterWorld, &ZoneEntry),
+    (enter, entry, character): (&EnterWorld, &ZoneEntry, &Character),
     stop: &mut watch::Receiver<bool>,
     deadline: Option<Instant>,
 ) -> Result<Ended, String> {
     let args = &shared.args;
     let counters = &shared.counters;
-    let mut player = Player {
+    let started = Instant::now();
+    // Each session walks its own way.
+    let seed = (index as u64 + 1) ^ counters.sessions.load(Ordering::Relaxed) << 20;
+    let mut walker = Walker::new(
         index,
-        me: enter.entity,
-        zone: enter.zone,
-        position: enter.position,
-        area: args.area_in(enter.zone, enter.position),
-        // Each session walks its own way.
-        rng: Rng::new((index as u64 + 1) ^ counters.sessions.load(Ordering::Relaxed) << 20),
-        seq: 0,
-        tick: (enter.tick, enter.tick_rate.max(1), Instant::now()),
-        monsters: HashMap::new(),
-        players: HashMap::new(),
-        mode: Mode::Wander(enter.position),
-        dead: enter.self_state.hp == 0,
-        moving: false,
-        attacking: None,
-        next_respawn: Instant::now(),
-        next_skill: Instant::now(),
-        next_chat: None,
-        next_trade: None,
-        next_travel: None,
-        lines: 0,
-    };
-    player.seen(entry);
-    player.mode = player.wander();
-    player.next_chat = player.after(args.chat);
-    player.next_trade = player.after(args.trade);
-    player.next_travel = player.after(args.travel);
+        args,
+        (Entered::of(enter), &entry.entities),
+        seed,
+        started.elapsed(),
+        shared.ground.clone().map(|ground| ground as Arc<dyn Ground>),
+    );
+    if let Some(ground) = &shared.ground {
+        walker.set_skill_book(ground.skill_book());
+    }
+    // The reach and attack interval the server tests strikes with (Q-1753), hp and mana.
+    if let Some(stats) = &entry.stats {
+        walker.self_stats(stats);
+    }
+    // Cooldowns and skill points on entering: `--skill-tabs` spends from here.
+    for message in &entry.skill_state {
+        walker.apply(args, started.elapsed(), message.clone());
+    }
+    // The bot's party: it enters the roster, and leaves it when the walker goes.
+    if let (Some(plan), Some(roster)) = (&args.party, &shared.roster)
+        && let Some(party) = Party::new(
+            index,
+            plan,
+            roster.clone(),
+            (character.0, &character.1),
+            started.elapsed(),
+        )
+    {
+        walker.join_party(party);
+    }
+    // Party messages that came while the zone loaded (an invitation, say).
+    for message in &entry.party_events {
+        walker.apply(args, started.elapsed(), message.clone());
+    }
+    flush(bot, &mut walker, counters)?;
     // Start the bots' reports out of step with each other, as real clients are.
-    sleep(REPORT.mul_f64(f64::from(player.rng.unit()))).await;
-    let mut timer = interval(REPORT);
+    sleep(walker.start_delay()).await;
+    let mut timer = interval(walk::REPORT);
     timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             () = stopped(stop) => return Ok(Ended::Stopped),
             () = until(deadline) => return Ok(Ended::Planned),
-            _ = timer.tick() => {
-                if let Err(error) = player.act(shared, bot) {
-                    if matches!(error, BotError::QueueFull) {
-                        counters.error("outbound queue full");
-                    } else {
-                        return Err(failure("in world", error));
-                    }
-                }
-            }
+            _ = timer.tick() => walker.act(args, started.elapsed()),
             message = bot.recv() => {
                 let message = message.map_err(|error| failure("in world", error))?;
-                let moved = match player.apply(bot, counters, message) {
-                    Ok(moved) => moved,
-                    Err(BotError::QueueFull) => {
-                        counters.error("outbound queue full");
-                        None
+                if let Some(change) = walker.apply(args, started.elapsed(), message) {
+                    flush(bot, &mut walker, counters)?;
+                    let entry = step("zone change", bot.zone_ready(change.0)).await?;
+                    walker.arrive(args, started.elapsed(), change, &entry.entities);
+                    if let Some(stats) = &entry.stats {
+                        walker.self_stats(stats);
                     }
-                    Err(error) => return Err(failure("in world", error)),
-                };
-                if let Some((zone, position)) = moved {
-                    if args.gates.is_empty() {
-                        counters.error(format!("moved to zone {zone}"));
-                    } else {
-                        Counters::add(&counters.travels);
+                    for message in entry.skill_state {
+                        walker.apply(args, started.elapsed(), message);
                     }
-                    let entry = step("zone change", bot.zone_ready(zone)).await?;
-                    player.arrive(args, zone, position);
-                    player.seen(&entry);
+                    for message in entry.party_events {
+                        walker.apply(args, started.elapsed(), message);
+                    }
                 }
             }
         }
+        flush(bot, &mut walker, counters)?;
     }
+}
+
+/// Sends what the walker queued, logs its events and adds its tally to the shared counts.
+fn flush(bot: &Bot, walker: &mut Walker, counters: &Counters) -> Result<(), String> {
+    let mut tally = walker.take_tally();
+    for event in std::mem::take(&mut tally.events) {
+        println!("load: bot {}: {event}", walker.index + 1);
+    }
+    counters.absorb(tally);
+    for message in walker.take_messages() {
+        match bot.send(message) {
+            Ok(()) => {}
+            Err(BotError::QueueFull) => counters.error("outbound queue full"),
+            Err(error) => return Err(failure("in world", error)),
+        }
+    }
+    Ok(())
 }

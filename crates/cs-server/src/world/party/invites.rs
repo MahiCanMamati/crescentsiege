@@ -2,6 +2,7 @@ use super::*;
 use cs_proto::{PartyAnswer, PartyInvited, PartyRefused};
 
 use crate::zone::PartyCandidate;
+use crate::zone::entity::addressable;
 
 #[derive(Debug)]
 pub(super) struct Invite {
@@ -160,7 +161,12 @@ impl State {
         }
         self.has_room(from, &service.settings)?;
         let to = self.find(name).ok_or(PartyCode::NotFound)?;
-        let invitee = self.players.get(&to).ok_or(PartyCode::NotFound)?;
+        // GM-002 (Q-1765): an invisible GM the inviter cannot see is answered as a name not found.
+        let invitee = self
+            .players
+            .get(&to)
+            .filter(|invitee| addressable(invitee.session.invisible(), inviter.session.gm_level()))
+            .ok_or(PartyCode::NotFound)?;
         self.check_busy(inviter, invitee, views)?;
         if self.invites.contains_key(&to) {
             return Err(PartyCode::Pending);

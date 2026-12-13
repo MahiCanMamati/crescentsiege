@@ -242,6 +242,32 @@ impl Scene {
         self.zones.entered()?.session_entity_point(entity)
     }
 
+    /// TST-042: a window point where a left press selects the character `id` in the entered zone's pick, as last
+    /// drawn, skipping points `window_at` names a UI window for; see [`PlaceholderWorld::session_entity_press_point`].
+    #[cfg(feature = "dev")]
+    pub(super) fn session_entity_press_point(
+        &mut self,
+        front: &FrontRuntime,
+        id: u32,
+        window_at: impl FnMut(cs_platform::input::CursorPosition) -> Option<String>,
+    ) -> Option<crate::front::pick::press_point::PressPointSearch> {
+        let size = self.size;
+        self.zones
+            .entered_mut()?
+            .session_entity_press_point(front, id, size, window_at)
+    }
+
+    /// REF-020A (Q-1802): the entered zone's weather presets and its weather lock; `None` before a zone is entered.
+    #[cfg(feature = "dev")]
+    pub(super) fn session_weather_presets(
+        &mut self,
+    ) -> Result<Option<(Vec<cs_formats::environment::Preset>, bool)>> {
+        self.zones
+            .entered_mut()
+            .map(|world| world.session_weather_presets())
+            .transpose()
+    }
+
     #[cfg(feature = "dev")]
     pub(super) fn session_environment(
         &mut self,
@@ -260,6 +286,18 @@ impl Scene {
         if let Some(world) = self.zones.entered_mut() {
             world.release_sounds(front.mixer());
         }
+    }
+
+    /// TST-042: runs `probe` on the entered zone's movement geometry, the static world the local player's
+    /// movement steps against each frame (terrain, zone collision and placed objects; characters are added by
+    /// the frame step itself). `None` with no zone entered.
+    #[cfg(feature = "dev")]
+    pub(super) fn with_movement_geometry<T>(
+        &self,
+        probe: impl FnOnce(&cs_world::movement::ZoneGeometry<'_>) -> T,
+    ) -> Option<T> {
+        let world = self.zones.entered()?;
+        Some(probe(&world.movement_geometry()))
     }
 
     /// ENG-085: the scenes read the folder package's packed view `resolver` from now on: the next zone load, and every

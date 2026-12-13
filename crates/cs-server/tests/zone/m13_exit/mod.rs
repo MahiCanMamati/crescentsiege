@@ -43,6 +43,7 @@ struct Realm {
     nation: u8,
     helper_gm: GmLevel,
     zones: RefCell<BTreeSet<ZoneId>>,
+    joined: RefCell<Vec<(ZoneId, CharId)>>,
 }
 
 impl Realm {
@@ -78,11 +79,13 @@ impl Realm {
             level: entered.self_state.level,
             position: entered.position,
             trace: Vec::new(),
+            barriers: Barriers::default(),
         };
         assert!(matches!(
             self.command(zone, Command::Protect(peer.entity, false)).await,
             Reply::Applied
         ));
+        self.joined.borrow_mut().push((zone, peer.id));
         peer
     }
 
@@ -99,6 +102,17 @@ impl Realm {
         for zone in zones {
             self.command(zone, Command::AdvanceTicks(1)).await;
         }
+    }
+
+    /// Whether a joined character's item transfer is still being written.
+    async fn transfers_pending(&self) -> bool {
+        let joined = self.joined.borrow().clone();
+        for (zone, id) in joined {
+            if let Some((true, _)) = self.server.test_item_transfers(WORLD, zone, id, None).await {
+                return true;
+            }
+        }
+        false
     }
 
     fn anchor(&self, zone: ZoneId) -> [f32; 3] {
@@ -153,6 +167,7 @@ struct Peer {
     level: u16,
     position: [f32; 3],
     trace: Vec<ServerMessage>,
+    barriers: Barriers,
 }
 
 impl Peer {
@@ -165,6 +180,10 @@ impl Peer {
         self.receive_with_ticks(realm, step, true, select).await
     }
 
+    /// Reads until `select` picks a message. With `tick` the zone advances one tick at a time,
+    /// and only once it has handled every input sent so far and sent its replies (TST-004): the
+    /// barrier query is answered after everything the zone produced before it, so each reply is
+    /// read on the same tick, and each later input lands on the same tick, in every seeded run.
     async fn receive_with_ticks<T>(
         &mut self,
         realm: &Realm,
@@ -173,28 +192,55 @@ impl Peer {
         mut select: impl FnMut(&ServerMessage) -> Option<T>,
     ) -> T {
         timeout(WAIT, async {
-            tokio::select! {
-                result = async {
-                    loop {
-                        let message = recv_without_server_clock(&mut self.bot).await.unwrap_or_else(|_| panic!("{} disconnected during {step}", self.name));
-                        let result = select(&message);
-                        self.trace.push(message);
-                        if let Some(value) = result {
-                            break value;
+            loop {
+                let barrier = tick.then(|| self.barrier());
+                loop {
+                    let message = self.next(step).await;
+                    if barrier.is_some_and(|id| answers(id, &message)) {
+                        break;
+                    }
+                    let result = select(&message);
+                    self.trace.push(message);
+                    if let Some(value) = result {
+                        if let Some(id) = barrier {
+                            self.barriers.abandoned.insert(id);
                         }
+                        return value;
                     }
-                } => result,
-                () = async {
-                    loop {
-                        realm.tick().await;
-                        sleep(Duration::from_millis(2)).await;
-                    }
-                }, if tick => unreachable!(),
+                }
+                // A storage round trip finishes on wall time: wait for it rather than tick past it.
+                if realm.transfers_pending().await {
+                    sleep(Duration::from_millis(1)).await;
+                    continue;
+                }
+                realm.tick().await;
             }
-        }).await.unwrap_or_else(|_| {
+        })
+        .await
+        .unwrap_or_else(|_| {
             let recent: Vec<_> = self.trace.iter().rev().take(12).map(ServerMessage::id).collect();
             panic!("{} waiting for {step}, last message IDs {recent:?}", self.name)
         })
+    }
+
+    /// Asks the zone for a barrier answer (a `ClassChangeOffer` naming the barrier's ID) and
+    /// gives its ID.
+    fn barrier(&mut self) -> EntityId {
+        let id = self.barriers.next();
+        self.bot.class_change_query(id).unwrap();
+        id
+    }
+
+    /// The next message, without the answers to barriers that are no longer awaited.
+    async fn next(&mut self, step: &str) -> ServerMessage {
+        loop {
+            let message = recv_without_server_clock(&mut self.bot)
+                .await
+                .unwrap_or_else(|_| panic!("{} disconnected during {step}", self.name));
+            if !self.barriers.stale(&message) {
+                return message;
+            }
+        }
     }
 
     async fn before<T>(
@@ -228,17 +274,11 @@ impl Peer {
         .await;
     }
 
+    /// Waits until the zone has handled every input sent so far; never advances the zone.
     async fn sync(&mut self, realm: &Realm) {
-        self.sync_with_ticks(realm, true).await;
-    }
-
-    async fn sync_with_ticks(&mut self, realm: &Realm, tick: bool) {
-        let id = self.entity;
-        self.bot.class_change_query(id).unwrap();
-        self.receive_with_ticks(realm, "zone barrier", tick, |msg| {
-            matches!(msg, ServerMessage::ClassChangeOffer(offer) if offer.npc == id).then_some(())
-        })
-        .await;
+        let id = self.barrier();
+        self.receive_with_ticks(realm, "zone barrier", false, |msg| answers(id, msg).then_some(()))
+            .await;
     }
 
     async fn gm(&mut self, realm: &Realm, step: &str, line: &str) {
@@ -255,7 +295,8 @@ impl Peer {
                     break;
                 }
                 match result.text.as_str() {
-                    "an item transfer is pending" | "item operation failed (Busy)" => realm.tick().await,
+                    // A pending transfer clears on wall time; a tick here would vary between runs.
+                    "an item transfer is pending" | "item operation failed (Busy)" => {}
                     "item operation failed (MoneyLimit)" => panic!("GM money exceeded the carried limit"),
                     "item operation failed (Stale)" | "no such player" => {
                         panic!("GM target unavailable during {step}")
@@ -339,6 +380,56 @@ impl Peer {
         })
         .await;
     }
+}
+
+/// A peer's barrier queries: `ClassChangeQuery` for an ID no entity has, which the zone answers
+/// with a `ClassChangeOffer` naming it once it has handled every earlier input (TST-004). Each
+/// barrier has its own ID, so an answer lost to a zone change or relog never stands in for another.
+#[derive(Default)]
+struct Barriers {
+    sent: u32,
+    /// Barriers whose receive matched before their answer arrived; the answer is dropped.
+    abandoned: BTreeSet<EntityId>,
+}
+
+impl Barriers {
+    fn next(&mut self) -> EntityId {
+        self.sent += 1;
+        u32::MAX - self.sent
+    }
+
+    /// Consumes the answer to an abandoned barrier.
+    fn stale(&mut self, message: &ServerMessage) -> bool {
+        matches!(message, ServerMessage::ClassChangeOffer(offer) if self.abandoned.remove(&offer.npc))
+    }
+}
+
+fn answers(barrier: EntityId, message: &ServerMessage) -> bool {
+    matches!(message, ServerMessage::ClassChangeOffer(offer) if offer.npc == barrier)
+}
+
+#[test]
+fn m13_exit_replay_drops_only_abandoned_barrier_answers() {
+    let offer = |npc| {
+        ServerMessage::ClassChangeOffer(ClassChangeOffer {
+            npc,
+            code: ClassChangeOfferCode::NotAllowed,
+            classes: Vec::new(),
+        })
+    };
+    let mut barriers = Barriers::default();
+    let [lost, late, live] = [barriers.next(), barriers.next(), barriers.next()];
+    assert!(lost != late && late != live && live > 1_000_000);
+    barriers.abandoned.extend([lost, late]);
+    let dropped: Vec<_> = [offer(7), offer(late), offer(late), offer(live)]
+        .iter()
+        .map(|message| barriers.stale(message))
+        .collect();
+    // An answer for an entity and the live barrier's answer stay; an abandoned answer goes once,
+    // and an abandoned answer that never comes takes nothing else with it.
+    assert_eq!(dropped, [false, true, false, false]);
+    assert!(barriers.abandoned.contains(&lost) && barriers.abandoned.len() == 1);
+    assert!(answers(live, &offer(live)) && !answers(live, &offer(late)));
 }
 
 fn number(row: RowRef<'_>, key: &str) -> Option<u64> {
@@ -635,6 +726,7 @@ async fn exercise_with<S, E: std::fmt::Display, const N: usize>(
                 nation,
                 helper_gm,
                 zones: RefCell::default(),
+                joined: RefCell::default(),
             };
             let peers = run(&realm, &scenario).await;
             streams.push(peers.map(|peer| wire_stream(peer.trace)));

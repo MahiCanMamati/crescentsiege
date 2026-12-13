@@ -59,8 +59,10 @@ pub(super) struct Embedded {
 }
 
 impl Embedded {
-    pub fn start(recording: &Recording, source: &Content, release: &Path) -> Result<Self> {
-        Self::open(Some(recording), source, release, &[])
+    /// Starts the replay server for `recording`; `reference` is the reference repository's root, which the setup's
+    /// paths (a clan `symbol`, Q-1806) name files from.
+    pub fn start(recording: &Recording, source: &Content, release: &Path, reference: &Path) -> Result<Self> {
+        Self::open(Some((recording, reference)), source, release, &[])
     }
 
     pub fn start_smoke(source: &Content, release: &Path, accounts: &[String]) -> Result<Self> {
@@ -80,11 +82,12 @@ impl Embedded {
     }
 
     fn open(
-        recording: Option<&Recording>,
+        replay: Option<(&Recording, &Path)>,
         source: &Content,
         release: &Path,
         accounts: &[String],
     ) -> Result<Self> {
+        let recording = replay.map(|(recording, _)| recording);
         let Content::Release { realm, .. } = source else {
             return Err(PrerequisiteMissing(
                 "live reference replay needs a packaged --content release".into(),
@@ -145,21 +148,13 @@ impl Embedded {
             .and_then(|start| start.character.name.clone())
             .unwrap_or_else(|| format!("R{:011x}", random & 0xfff_ffff_ffff));
         let world = world.unwrap_or(1);
-        let world_setting = format!("world.id={world}");
-        let mut config = ServerConfig::load_with_env(
-            None,
-            &BTreeMap::new(),
-            &[
-                OsStr::new("login.address=127.0.0.1"),
-                OsStr::new("login.port=0"),
-                OsStr::new("login.open_registration=false"),
-                OsStr::new("world.address=127.0.0.1"),
-                OsStr::new("world.port=0"),
-                OsStr::new(&world_setting),
-                OsStr::new("server.status_socket="),
-                OsStr::new("server.shutdown_countdown=0s"),
-            ],
-        )?;
+        let mut config = replay_config(world, recording.is_some())?;
+        // Q-1802 (REF-020A): the report names the seed the replay's server ran with.
+        let seed_note = config
+            .worlds
+            .iter()
+            .find_map(|entry| entry.simulation_seed)
+            .map(|seed| format!("embedded server world.simulation_seed = {seed} (Q-1802)"));
         config.content.realm = realm.parse()?;
         config.content.path = release.canonicalize()?;
         config.storage.path = files.path().join("capture.sqlite");
@@ -183,6 +178,10 @@ impl Embedded {
         }
         let runtime = runtime.build()?;
         let content = content::load_content(&config.content)?;
+        if let Some(start) = start {
+            // Q-1793: a strip style the release does not name is refused before the replay logs in.
+            entry_strip_items(&content.profile, &start.strip)?;
+        }
         let war_opens = start
             .map(|start| war_opens(&content, &start.server_events))
             .transpose()?
@@ -198,11 +197,14 @@ impl Embedded {
             clock.clone(),
         )?;
         let hash = password::hash(&secret, &config.login.password_hash)?;
-        let mut notes: Vec<String> = start.and_then(premium_note).into_iter().collect();
+        let mut notes: Vec<String> = seed_note
+            .into_iter()
+            .chain(start.and_then(premium_note))
+            .collect();
         for account in accounts {
             storage.create_account(account, &hash)?;
         }
-        let (replay, terrain, seeded, gm) = if let Some(recording) = recording {
+        let (replay, terrain, seeded, gm) = if let Some((recording, reference)) = replay {
             let start = &recording.manifest.session.start;
             let character = seed(
                 &storage,
@@ -223,7 +225,13 @@ impl Embedded {
             }
             seed_storage(&storage, &content, start, &character)?;
             seed_familiar(&storage, &content, start, &character)?;
-            let clan = seed_social(&storage, &content, recording, &character, clock.now_unix_secs())?;
+            let clan = seed_social(
+                &storage,
+                &content,
+                (recording, reference),
+                &character,
+                clock.now_unix_secs(),
+            )?;
             let zone = character.state.zone;
             let needs_terrain =
                 !start.placements.is_empty() || start.party.as_ref().is_some_and(|party| party.size > 1);
@@ -260,6 +268,14 @@ impl Embedded {
         drop(content);
         replay_limits(&mut config.limits, accounts.len().saturating_add(seeded.len()));
         let server = runtime.block_on(Server::start(config))?;
+        // Q-1770 (REF-020A): the replay's server offers the premium store unless the start gives `mall = false`,
+        // whatever the package's own `mall.enabled`; set before anyone enters. The smoke server keeps the package's.
+        if let Some(start) = start
+            && !server.set_mall_enabled_for_test(start.mall_enabled())
+        {
+            let _ = runtime.block_on(server.shutdown());
+            return Err("embedded server has no running world to set mall.enabled on".into());
+        }
         // Q-1733: the start's war opens before anyone enters, so the server sends its state on entry and admits the
         // character to the zones it holds.
         if let Some(war) = war
@@ -267,6 +283,21 @@ impl Embedded {
         {
             let _ = runtime.block_on(server.shutdown());
             return Err(error);
+        }
+        // Q-1801 (REF-020A): a quest the start gives as `none` counts as already offered for the replay's login, so
+        // the entry does not offer it automatically (NQS-051) and it keeps having no record.
+        if let (Some(start), Some((character, _))) = (start, replay) {
+            let none = start
+                .character
+                .quests
+                .iter()
+                .filter(|quest| quest.state.is_none());
+            if let Err(error) =
+                server.offer_on_next_login_for_test(world, character, none.map(|quest| quest.id))
+            {
+                let _ = runtime.block_on(server.shutdown());
+                return Err(format!("embedded server refused the start's none quests: {error}").into());
+            }
         }
         let addr = server
             .login_addr()
@@ -365,23 +396,40 @@ impl Embedded {
 
     /// Places an npc or monster placement. REF-020A: a placement's `type` spawns it with that NPC type
     /// (`spawn_npc_typed_for_test`, or `adopt_zone_npc_typed_for_test` for the zone's own spawn), and a `dead`
-    /// placement is a corpse: the NPC is held, killed with no killer and never released by the replay, so its corpse
-    /// stays and it does not respawn.
+    /// placement is a corpse to be: the NPC is held and stays alive until [`Self::kill_corpse`] (Q-1764). Q-1761: a
+    /// `monster` placement is always held, so it does not attack on its own; only the events (`remote_attack`,
+    /// `die`) drive its fight.
     pub fn spawn(&self, placement: &Placement, origin: [f32; 3], heading: f32) -> Result<Placed> {
-        let placed = if is_zone_spawn(placement) {
-            self.runtime.block_on(self.bind_zone_spawn(placement))?
+        if is_zone_spawn(placement) {
+            self.runtime.block_on(self.bind_zone_spawn(placement))
         } else {
-            self.spawn_new(placement, origin, heading)?
-        };
-        if placement.dead {
-            let zone = self.replay.ok_or("missing replay zone")?.1;
-            self.runtime
-                .block_on(self.server.kill_npc_for_test(self.world, zone, placed.id, None))
-                .map_err(|error| {
-                    hook_refusal("the corpse", &error, "the NPC is not alive in the replay zone")
-                })?;
+            self.spawn_new(placement, origin, heading)
         }
-        Ok(placed)
+    }
+
+    /// REF-020A (Q-1764): kills the `dead` placement `id`, held alive since setup, with no killer. The replay never
+    /// releases it, so its corpse stays and it does not respawn. Returns the note for a corpse the character, at
+    /// `character` (its zone and position, None when it is not in the world), cannot see (Q-1749): one beyond its
+    /// view range or outside its zone. None means the replay waits for the corpse.
+    pub fn kill_corpse(
+        &self,
+        id: &str,
+        corpse: &Placed,
+        character: Option<(u16, [f32; 3])>,
+    ) -> Result<Option<String>> {
+        let zone = self.replay.ok_or("missing replay zone")?.1;
+        self.runtime
+            .block_on(self.server.kill_npc_for_test(self.world, zone, corpse.id, None))
+            .map_err(|error| {
+                format!(
+                    "placement {id:?}: {}",
+                    hook_refusal("the corpse", &error, "the NPC is not alive in the replay zone")
+                )
+            })?;
+        Ok(match character {
+            Some((at, position)) if at == zone => self.corpse_out_of_view(id, position, corpse),
+            _ => Some(corpse_unseen(id)),
+        })
     }
 
     fn spawn_new(&self, placement: &Placement, origin: [f32; 3], heading: f32) -> Result<Placed> {
@@ -393,8 +441,9 @@ impl Embedded {
             .ok_or("placement is outside the replay zone terrain")?;
         let template = placement.template.ok_or("NPC placement needs template")?;
         let zone = self.replay.ok_or("missing replay zone")?.1;
-        // A corpse is held, so its corpse stays.
-        let hold = placement.hold || placement.dead;
+        // A corpse is held, so its corpse stays. Q-1761: a placed monster is held, so it never attacks on its own (a
+        // held NPC runs no AI: no search, pursuit or reaction to a strike); the events drive any fight.
+        let hold = placement.hold || placement.dead || placement.kind == PlacementKind::Monster;
         let spawned = match placement.npc_type {
             Some(kind) => {
                 let kind = u8::try_from(kind).map_err(|_| format!("NPC type {kind} is above 255"))?;
@@ -455,7 +504,7 @@ impl Embedded {
             }
             None => own,
         };
-        // A corpse stays held (`spawn`).
+        // A corpse stays held (`kill_corpse`).
         if !placement.hold && !placement.dead {
             self.server.release_npc_for_test(world, zone, id).await?;
         }
@@ -483,12 +532,7 @@ impl Embedded {
     /// REF-020A (Q-1749): the note for the `dead` placement `id` whose corpse lies beyond the view range of the
     /// character at `character`; None when the replay waits for the corpse.
     pub fn corpse_out_of_view(&self, id: &str, character: [f32; 3], corpse: &Placed) -> Option<String> {
-        (!self.in_view(character, corpse.position)).then(|| {
-            format!(
-                "placement {id:?}: its corpse lies beyond the character's view range, so the replay does not wait \
-                 for it"
-            )
-        })
+        (!self.in_view(character, corpse.position)).then(|| corpse_unseen(id))
     }
 
     fn ground(&self, x: f32, z: f32) -> Result<[f32; 3]> {
@@ -578,34 +622,10 @@ impl Embedded {
         Ok(())
     }
 
-    /// Q-1735 (REF-020A): the start's `strip` as WAR-112's entry `StripItems { set }`, built as the server builds its
-    /// `strip_file` items: one `notice` item per entry, keyed `notice.<n>` in order, with the literal title as its
-    /// label and the literal text as its body. A `clear` before it removes the release's own entry items, so the
-    /// strip holds the start's items only.
+    /// Q-1735 (REF-020A): the start's `strip` as WAR-112's entry `StripItems { set }` ([`entry_strip_items`]). A
+    /// `clear` before it removes the release's own entry items, so the strip holds the start's items only.
     pub fn send_entry_strip(&self, entries: &[super::start::StripEntry]) -> Result<()> {
-        let style = self
-            .content()
-            .profile
-            .list("wkc.strip.styles")
-            .unwrap_or_default()
-            .iter()
-            .position(|value| matches!(value, cs_profile::ProfileValue::Str(name) if name == "notice"))
-            .and_then(|index| u8::try_from(index).ok())
-            .unwrap_or_default();
-        let items = entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                Ok(cs_proto::StripItem {
-                    key: format!("notice.{}", index + 1),
-                    style,
-                    order: u8::try_from(index)?,
-                    label: cs_proto::Text::Literal(entry.title.clone()),
-                    text: cs_proto::Text::Literal(entry.text.clone()),
-                    minutes: None,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let items = entry_strip_items(&self.content().profile, entries)?;
         let character = self.replay.ok_or("missing replay character")?.0;
         for (op, items) in [
             (cs_proto::StripOp::Clear, Vec::new()),
@@ -1234,6 +1254,49 @@ pub(super) struct EventContext<'a> {
     pub index: usize,
 }
 
+/// Q-1735 (REF-020A): a start's `strip` entries as WAR-112's entry items, built as the server builds its
+/// `strip_file` items: one item per entry, keyed `notice.<n>` in order, with the literal title as its label and the
+/// literal text as its body. Q-1793: an entry's `style` names a `wkc.strip.styles` entry (default `notice`, or the
+/// first style when the list has none), and its `order` is WKC-050's. Q-1796: without `order` an entry takes 0; the
+/// entries are server items, so at equal order they stack above NQP-050's quest notices, and among themselves by
+/// arrival, which is list order.
+fn entry_strip_items(
+    profile: &cs_profile::Profile,
+    entries: &[super::start::StripEntry],
+) -> Result<Vec<cs_proto::StripItem>> {
+    let styles = profile.list("wkc.strip.styles").unwrap_or_default();
+    let style_index = |name: &str| {
+        styles
+            .iter()
+            .position(|value| matches!(value, cs_profile::ProfileValue::Str(style) if style == name))
+            .and_then(|index| u8::try_from(index).ok())
+    };
+    let notice = style_index("notice").unwrap_or_default();
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let style = match &entry.style {
+                Some(name) => style_index(name).ok_or_else(|| {
+                    format!(
+                        "session.start.strip item {}: style {name:?} is not a wkc.strip.styles name (Q-1793)",
+                        index + 1
+                    )
+                })?,
+                None => notice,
+            };
+            Ok(cs_proto::StripItem {
+                key: format!("notice.{}", index + 1),
+                style,
+                order: entry.order.unwrap_or(0),
+                label: cs_proto::Text::Literal(entry.title.clone()),
+                text: cs_proto::Text::Literal(entry.text.clone()),
+                minutes: None,
+            })
+        })
+        .collect()
+}
+
 /// The entity an event's placement ID names: `character` (Q-1731) is the capture's own, `own`.
 fn placed_entity(name: &str, own: EntityId, placed: &BTreeMap<String, Placed>) -> Result<EntityId> {
     if setup::is_own(name) {
@@ -1375,6 +1438,13 @@ fn hook_refusal(what: &str, error: &ReplayHookError, absent: &str) -> String {
         ReplayHookErrorKind::Refused => format!("{what}: the server refused it ({error})"),
         _ => format!("{what}: the server could not apply it ({error})"),
     }
+}
+
+/// REF-020A (Q-1749): the note for the `dead` placement `id` whose corpse the character cannot see.
+fn corpse_unseen(id: &str) -> String {
+    format!(
+        "placement {id:?}: its corpse lies beyond the character's view range, so the replay does not wait for it"
+    )
 }
 
 /// The npc or monster placement `id` names, if any.
@@ -1644,7 +1714,8 @@ fn seed(
     seed_stats(content, c, &mut state)?;
     if c.first_session != Some(true) {
         // Q-1726: a character past its first session has had the quests a first login starts. Q-1734: a quest the
-        // start lists keeps the listed state, so only the unlisted ones are done.
+        // start lists keeps the listed state, so only the unlisted ones are done; Q-1800: one listed as `none` has no
+        // record at all.
         let listed = |id: &u32| c.quests.iter().any(|quest| quest.id == *id);
         for id in first_login_quests(content).into_iter().filter(|id| !listed(id)) {
             state.events.quests.insert(
@@ -1661,7 +1732,7 @@ fn seed(
             );
         }
     }
-    for quest in &c.quests {
+    for quest in c.quests.iter().filter(|quest| !quest.state.is_none()) {
         let status = quest.state.status().ok_or("unknown quest state")?;
         state.events.quests.insert(
             quest.id,
@@ -2003,17 +2074,17 @@ fn seed_players(
                 .ok_or_else(|| format!("placement {:?}.clan_member needs the start's clan", placement.id))?;
             let duty = content.profile.int("clans.join_duty").unwrap_or(2) as u8;
             let now = SystemClock.now_unix_secs();
-            join_clan(
+            change_clan(
                 storage,
                 clan,
-                clan_member(
+                vec![clan_member(
                     character.id,
                     &name,
                     state.level,
                     character.class,
                     (clan.id, duty),
                     now,
-                ),
+                )],
             )?;
         }
         if placement.king {
@@ -2136,7 +2207,7 @@ fn seed_friend(storage: &SqliteStorage, player: &cs_storage::Character, name: &s
 fn seed_social(
     storage: &SqliteStorage,
     content: &ContentBundle,
-    recording: &Recording,
+    (recording, reference): (&Recording, &Path),
     player: &cs_storage::Character,
     now: i64,
 ) -> Result<Option<cs_storage::clans::Clan>> {
@@ -2208,6 +2279,9 @@ fn seed_social(
         let graded = cs_server::clans::seed_grade(content, &record, u16::try_from(members)?)?
             .ok_or_else(|| format!("clan.type {tier} has no clan_tiers row"))?;
         record.grade = clan.grade.unwrap_or(graded);
+        if let Some(symbol) = &clan.symbol {
+            record.symbol = clan_symbol(&content.profile, reference, symbol)?;
+        }
         let reply = storage.world_request(&WorldRequest::Clan(Box::new(clans::Request::Create {
             world: player.world,
             clan: record.clone(),
@@ -2218,9 +2292,10 @@ fn seed_social(
             return Err(format!("clan setup refused: {reply:?}").into());
         };
         record.id = id;
-        if player.id != chief.id {
-            join_clan(storage, &record, member(player, id, member_duty))?;
-        }
+        // The create stores the clan's name, tier and grade; the change writes the rest of the record (points, cloak
+        // and, Q-1806, the symbol) with the character's membership when it is not the chief.
+        let upsert = (player.id != chief.id).then(|| member(player, id, member_duty));
+        change_clan(storage, &record, upsert.into_iter().collect())?;
         Some(record)
     } else {
         None
@@ -2256,6 +2331,31 @@ fn seed_social(
         }
     }
     Ok(clan)
+}
+
+/// REF-020A (Q-1802): the fixed `world.simulation_seed` a replay's server runs with, so the server's rolls (zone
+/// weather among them) repeat from run to run. It fits the setting's signed range.
+pub(super) const REPLAY_SIMULATION_SEED: u64 = 0x5eed_1802;
+
+/// The embedded server's loopback configuration for `world`. A `replay` (a run with a recording) runs with
+/// [`REPLAY_SIMULATION_SEED`] (Q-1802); the smoke server draws its seed at startup as a default server does.
+fn replay_config(world: u16, replay: bool) -> Result<ServerConfig> {
+    let world_setting = format!("world.id={world}");
+    let seed_setting = format!("world.simulation_seed={REPLAY_SIMULATION_SEED}");
+    let mut settings = vec![
+        OsStr::new("login.address=127.0.0.1"),
+        OsStr::new("login.port=0"),
+        OsStr::new("login.open_registration=false"),
+        OsStr::new("world.address=127.0.0.1"),
+        OsStr::new("world.port=0"),
+        OsStr::new(&world_setting),
+        OsStr::new("server.status_socket="),
+        OsStr::new("server.shutdown_countdown=0s"),
+    ];
+    if replay {
+        settings.push(OsStr::new(&seed_setting));
+    }
+    Ok(ServerConfig::load_with_env(None, &BTreeMap::new(), &settings)?)
 }
 
 /// Q-1730 (REF-020A): `premium` is recorded state, not seeded: the converted realm gives every player premium
@@ -2298,10 +2398,11 @@ fn clan_member(
     }
 }
 
-fn join_clan(
+/// Writes the seeded `clan`'s record, with `upsert` joining it.
+fn change_clan(
     storage: &SqliteStorage,
     clan: &cs_storage::clans::Clan,
-    member: cs_storage::clans::Member,
+    upsert: Vec<cs_storage::clans::Member>,
 ) -> Result<()> {
     use cs_storage::{
         clans,
@@ -2311,7 +2412,7 @@ fn join_clan(
         actor: None,
         change: clans::Change {
             clan: clan.clone(),
-            upsert: vec![member],
+            upsert,
             remove: Vec::new(),
             pending: Vec::new(),
             disband: None,
@@ -2323,6 +2424,30 @@ fn join_clan(
         return Err(format!("clan member setup refused: {reply:?}").into());
     }
     Ok(())
+}
+
+/// REF-020A (Q-1806): the approved symbol a start's `[clan]` `symbol` names: a PNG at `symbol`, a path from the
+/// reference repository's root `reference` that stays inside it, of `clans.symbol.size` (the server's
+/// [`cs_server::clans::seed_symbol`]).
+fn clan_symbol(
+    profile: &cs_profile::Profile,
+    reference: &Path,
+    symbol: &str,
+) -> Result<cs_storage::clans::ClanSymbol> {
+    let root = reference.canonicalize()?;
+    let path = root
+        .join(symbol)
+        .canonicalize()
+        .map_err(|error| format!("clan.symbol {symbol:?}: {error}"))?;
+    if !path.starts_with(&root) || !path.is_file() {
+        return Err(format!("clan.symbol {symbol:?} must be a file inside the reference repository").into());
+    }
+    let (image, _) = cs_engine::capture::images::read_png(&path)
+        .map_err(|error| format!("clan.symbol {symbol:?}: {error}"))?;
+    Ok(
+        cs_server::clans::seed_symbol(profile, image.width, image.height, image.rgba)
+            .map_err(|error| format!("clan.symbol {symbol:?}: {error}"))?,
+    )
 }
 
 /// Q-1726, Q-1728: the GM level a start's or a placement's `gm = true` gives: the lowest level that turns on both the

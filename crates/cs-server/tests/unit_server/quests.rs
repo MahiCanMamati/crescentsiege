@@ -825,6 +825,30 @@ async fn nqs_046_047_048_052_requirements_hand_in_and_quest_dialogues() {
     world.end().await;
 }
 
+/// REF-020A (Q-1801): quests the replay hook counts as offered for a character's next login are not offered
+/// automatically on that login's entry (NQS-051), and nothing is recorded for them.
+#[tokio::test]
+async fn q1801_offer_on_next_login_hook_skips_those_automatic_offers() {
+    let _timed = Timed::start("q1801_offer_on_next_login");
+    let world = quest_world(quest_content(true, "")).await;
+    let id = seed_player(&world, "QuestSkipper", 11, BTreeMap::new()).await;
+    world
+        .server()
+        .offer_on_next_login_for_test(WORLD, id, [50, 51, 52])
+        .unwrap();
+    let (mut bot, entity, entry) = world.join("QuestSkipper", id).await;
+    assert!(entry.quest_lists.iter().all(|list| list.records.is_empty()));
+    let seen = zone_barrier(&mut bot, entity).await;
+    assert!(
+        !seen.iter().any(|message| matches!(
+            message,
+            ServerMessage::NpcDialog(_) | ServerMessage::QuestUpdate(_)
+        )),
+        "{seen:?}"
+    );
+    world.end().await;
+}
+
 /// NQS-041, NQS-050, NQS-051: the automatic offers after entry, a completion and a level, in
 /// priority order and once per login (`popup` with its text and `close_after`; `start` at once);
 /// an abandon keeps a record with completions as `done` (`deleted` false) and deletes one

@@ -1167,3 +1167,61 @@ nation = 2
     }
     a.server.shutdown().await.unwrap();
 }
+
+/// GM-002, T-GM-02 (Q-1779): an `immortal on` character keeps 1 hp against a skill's hit and
+/// against damage over time, and is still hit by both: the spell of -100 hp on 86 hp leaves 1
+/// (its entry shows the 85 hp taken), and the over-time ticks of -12 on 1 hp are hits that leave
+/// it at 1, alive. Neither raises a `Death`.
+#[tokio::test]
+async fn t_gm_02_an_immortal_character_keeps_1_hp_against_skills_and_over_time() {
+    let _timed = Timed::start("t_gm_02_immortal_skills");
+    let mut a = Arena::with_effects(1, false, false, true).await;
+    let warden = seed(
+        &a.server.0,
+        "Warden",
+        GmLevel::GameMaster,
+        placed([4.0, 0.0, 4.0]),
+    )
+    .await;
+    let (mut gm, _, _) = join(&a.server.0, "Warden", warden).await;
+    gm.gm_command("immortal on Observer").unwrap();
+    let answer = world_message(&mut gm, |message| match message {
+        ServerMessage::GmResult(result) => Some(result),
+        _ => None,
+    })
+    .await;
+    assert_eq!((answer.ok, answer.text.as_str()), (true, "Observer immortal on"));
+    let peer = a.peer;
+    let vitals = async |a: &Arena| match a.command(Command::PlayerVitals(peer)).await {
+        Reply::PlayerVitals { hp, state, .. } => (hp, state & cs_bot::proto::entity_state_bits::DEAD),
+        other => panic!("{other:?}"),
+    };
+
+    assert_eq!(
+        land(&mut a.caster, 126, Some(peer), None).await.entries[0].hp,
+        -14
+    );
+    let hit = land(&mut a.caster, 142, Some(peer), None).await;
+    assert_eq!(
+        (hit.entries[0].result, hit.entries[0].hp, hit.entries[0].hp_pct),
+        (SkillHitResult::Hit, -85, 1)
+    );
+    assert_eq!(vitals(&a).await, (1, 0));
+
+    let periodic = land(&mut a.caster, 133, Some(peer), None).await;
+    a.tick(39).await;
+    a.quiet_cast().await;
+    a.tick(1).await;
+    let tick = effect(&mut a.caster, periodic.cast).await;
+    assert_eq!(
+        (tick.entries[0].result, tick.entries[0].hp, tick.entries[0].hp_pct),
+        (SkillHitResult::Hit, 0, 1)
+    );
+    a.tick(40).await;
+    assert_eq!(vitals(&a).await, (1, 0));
+    zone_barrier(&mut a.observer, peer, |message| {
+        matches!(message, ServerMessage::Death(_))
+    })
+    .await;
+    a.server.shutdown().await.unwrap();
+}

@@ -12,6 +12,7 @@ use crate::inventory::{
     ItemError, ItemOutcome, Places, balance, check_weight, from_slots, into_slots, log, take, wire_item,
 };
 use crate::login::now;
+use crate::zone::entity::addressable;
 use crate::zone::rules::{item_rule, player_view, posture};
 
 use super::{Resident, TransferReply, Zone, capacity};
@@ -162,10 +163,12 @@ impl Zone {
             .get(&asker)
             .filter(|player| asker != target && player.alive() && !player.frozen)
             .ok_or(TradeReason::NotAllowed)?;
+        // GM-002 (Q-1765): an invisible GM the asker cannot see is not a live player character to
+        // it, here or in another zone, so the answer is the one for a target that is not there.
         let b = self
             .residents
             .get(&target)
-            .filter(|player| player.alive() && !player.frozen);
+            .filter(|player| player.alive() && !player.frozen && addressable(player.invisible, a.gm_level));
         if b.is_none()
             && !self
                 .simulation
@@ -175,6 +178,7 @@ impl Zone {
                     session.entity == target
                         && session.resident_zone().is_some()
                         && session.state.borrow().hp != 0
+                        && addressable(session.invisible(), a.gm_level)
                 })
         {
             return Err(TradeReason::NotAllowed);

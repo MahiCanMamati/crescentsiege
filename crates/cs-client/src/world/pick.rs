@@ -27,7 +27,10 @@ use cs_profile::{
         hud::{self, Relation, RelationUse},
         items,
         npcs::NPC_TEMPLATES,
-        server::{COMBAT_APPROACH_MARGIN, COMBAT_PLAYER_RADIUS, COMBAT_RADIUS_SHARE, COMBAT_REACH_SLACK},
+        server::{
+            COMBAT_APPROACH_MARGIN, COMBAT_PLAYER_RADIUS, COMBAT_RADIUS_SHARE, COMBAT_REACH_SLACK,
+            COMBAT_STALL_INTERVALS,
+        },
     },
 };
 use cs_render::{shading::Mat4, world::objects::ZoneObjects};
@@ -298,9 +301,8 @@ pub(crate) fn character(
         let model = scene.character(entity, ray, mode == Mode::Precise);
         let collision = model.and_then(|hit| hit.collision);
         let bounds = model.and_then(|hit| hit.bounds);
-        let linked = (mode != Mode::Coarse)
-            .then_some(entity.zone_object)
-            .flatten()
+        let linked = entity
+            .zone_object
             .and_then(|event| scene.object(ray, Some(event), true))
             .map(|object| object.point);
         let pick = |point| Pick { id: entity.id, point };
@@ -311,7 +313,20 @@ pub(crate) fn character(
                 }
             }
             Mode::Coarse => {
-                if let Some(point) = collision {
+                // INP-052 (Q-1782): collision parts only, except that an NPC or monster without one (CHR-050) is
+                // tested against its bounding box (CHR-004), and a linked entity against its object, as in INP-051;
+                // players stay collision-part only.
+                let has_collision = model.is_some_and(|hit| hit.has_collision);
+                let point = if entity.kind == Kind::Player {
+                    collision
+                } else if entity.zone_object.is_some() {
+                    linked
+                } else if has_collision {
+                    collision
+                } else {
+                    bounds
+                };
+                if let Some(point) = point {
                     return Some(pick(point));
                 }
             }
@@ -587,6 +602,21 @@ pub(crate) fn key_target(
             .min_by(|a, b| distance(a).total_cmp(&distance(b)))
             .map(|entity| entity.id);
     }
+    nearest_key_target(action, rules, store, party, position, |_| true)
+}
+
+/// INP-062: what the nearest-target key `action` (`target_nearest_enemy`, `target_nearest_npc`) selects from
+/// `position` among its candidates that `keep` accepts: the nearest by the 3-D distance, at equal distances a player
+/// first, then the smaller `EntityId`.
+pub(crate) fn nearest_key_target(
+    action: &str,
+    rules: &Rules<'_>,
+    store: &EntityStore,
+    party: &[EntityId],
+    position: Vec3,
+    keep: impl Fn(&Entity) -> bool,
+) -> Option<EntityId> {
+    let distance = |e: &Entity| e.motion.displayed.position.distance_squared(position);
     let excluded = rules
         .content
         .profile
@@ -605,6 +635,7 @@ pub(crate) fn key_target(
             }
             _ => false,
         })
+        .filter(|entity| keep(entity))
         .min_by(|a, b| {
             distance(a)
                 .total_cmp(&distance(b))
@@ -623,6 +654,9 @@ pub(crate) struct Targeting {
     battle_music: bool,
     attack_sent: Option<EntityId>,
     last_attack_change: Option<f64>,
+    /// INP-063 (Q-1753): the start of the current stall span, while `AttackStart` is in force on a target the client
+    /// judges attackable: that `AttackStart`, the last own `AttackResult` or the last resend.
+    stall_since: Option<f64>,
     /// A cleared target switched auto-attack off and its `attack_stop` line is due (Q-1606).
     loss_line: bool,
     pub party: Vec<EntityId>,
@@ -659,6 +693,7 @@ impl Targeting {
         }
         self.attack_sent = target;
         self.last_attack_change = Some(now);
+        self.stall_since = None;
         effects
             .messages
             .push(
@@ -670,6 +705,38 @@ impl Targeting {
 
     pub fn change_zone(&mut self) {
         *self = Self::default();
+    }
+
+    /// INP-063 (Q-1753): an `AttackResult` with the player as attacker restarts the stall span.
+    pub(crate) fn own_attack_result(&mut self, now: f64) {
+        self.stall_since = Some(now);
+    }
+
+    /// INP-063 (Q-1753): with `AttackStart` in force on `target`, which the client judges attackable, resends it
+    /// once `intervals` × the last `attack_interval` passed with no own `AttackResult`, at most once per span;
+    /// `None` (or `intervals` 0) ends the span. True when it resent.
+    fn stall(
+        &mut self,
+        target: Option<EntityId>,
+        interval: Option<f32>,
+        intervals: i64,
+        now: f64,
+        effects: &mut Effects,
+    ) -> bool {
+        let Some(target) = target.filter(|&target| intervals > 0 && self.attack_sent == Some(target)) else {
+            self.stall_since = None;
+            return false;
+        };
+        let since = *self.stall_since.get_or_insert(now);
+        let Some(interval) = interval else {
+            return false;
+        };
+        if now + 1e-9 < since + intervals as f64 * f64::from(interval) {
+            return false;
+        }
+        self.stall_since = Some(now);
+        effects.messages.push(ClientMessage::AttackStart { target });
+        true
     }
 
     /// HUD-050: auto-attack's target was cleared (its death, despawn or corpse): auto-attack
@@ -741,6 +808,7 @@ impl Targeting {
                 self.attacking = false;
                 self.attack_sent = None;
                 self.last_attack_change = None;
+                self.stall_since = None;
                 self.object = None;
                 self.aim = None;
                 *selected = None;
@@ -995,7 +1063,7 @@ impl WorldEntities {
 
     fn update_attack(
         &mut self,
-        controls: &WorldControls,
+        controls: &mut WorldControls,
         rules: &Rules<'_>,
         scene: &impl PickScene,
         now: f64,
@@ -1030,7 +1098,21 @@ impl WorldEntities {
             self.targeting.attacking = false;
         }
         self.targeting.sync_attack(target, now, automatic, effects);
-        target.is_some() && !automatic && !controls.attack_locked()
+        let swinging = target.is_some() && !automatic && !controls.attack_locked();
+        let profile = &rules.content.profile;
+        let stalled = target.filter(|_| swinging);
+        let intervals = profile.int(COMBAT_STALL_INTERVALS).unwrap_or(2);
+        if self
+            .targeting
+            .stall(stalled, self.attack_interval, intervals, now, effects)
+            && let Some(id) = stalled
+            && controls.camera.click_to_move(profile)
+        {
+            // INP-063 (Q-1753): in a click-to-move view the resend steps in by `combat.approach_margin`.
+            let margin = profile.float(COMBAT_APPROACH_MARGIN).unwrap_or(0.25).max(0.0);
+            controls.step_in(id, margin as f32);
+        }
+        swinging
     }
 
     pub fn target_input(
@@ -1153,6 +1235,23 @@ impl WorldEntities {
         effects
     }
 
+    /// The character a left press along `ray` lands on (INP-050 to INP-053), and whether the press selects it: a
+    /// character that is not selectable, or any while the own skill action holds the cast lock (SKC-057), lands
+    /// the press but clears the selection.
+    fn press_character(
+        &self,
+        scene: &mut impl PickScene,
+        rules: &Rules<'_>,
+        ray: Ray,
+        casting: bool,
+    ) -> (Option<Pick>, bool) {
+        let hit = character(scene, ray, &self.store, rules, Mode::Precise);
+        let selectable = hit
+            .and_then(|hit| self.store.get(hit.id))
+            .is_some_and(|entity| rules.selectable(entity) && !casting);
+        (hit, selectable)
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "a routed press and its ray in the active scene"
@@ -1176,10 +1275,7 @@ impl WorldEntities {
             // on a character, a corpse or open ground (`click` times that one again).
             controls.consume_click(now);
         }
-        let hit = character(scene, ray, &self.store, rules, Mode::Precise);
-        let selectable = hit
-            .and_then(|hit| self.store.get(hit.id))
-            .is_some_and(|entity| rules.selectable(entity) && !controls.mover.locks.casting);
+        let (hit, selectable) = self.press_character(scene, rules, ray, controls.mover.locks.casting);
         if let Some(hit) = hit {
             effects.suppress_left = true;
             if !selectable {
@@ -1429,8 +1525,16 @@ impl WorldEntities {
             let radius = entity.traits.reach_radius.map_or(player_radius, f64::from);
             let slack = profile.float(COMBAT_REACH_SLACK).unwrap_or(0.0);
             let margin = profile.float(COMBAT_APPROACH_MARGIN).unwrap_or(0.25).max(0.0);
+            // Q-1753: the last `SelfStats.attack_reach` in place of the weapon's once one has arrived.
+            let reach = self.attack_reach.unwrap_or(reach);
             let server_reach = share * (player_radius + radius) + f64::from(reach) + slack;
-            distance.min((server_reach - margin).max(0.0) as f32)
+            let mut limit = server_reach - margin;
+            // Q-1780: a positive `SelfStats.attack_centre_limit` also caps it at that limit less the margin, as the
+            // server refuses a centre distance at or beyond the limit however large the target's reach term.
+            if let Some(centre) = self.attack_centre_limit.filter(|centre| *centre > 0.0) {
+                limit = limit.min(f64::from(centre) - margin);
+            }
+            distance.min(limit.max(0.0) as f32)
         } else {
             distance
         }
@@ -2417,6 +2521,57 @@ fn pick_object(
     nearest
 }
 
+/// REF-033 (ENT-120, INP-051): the window point where a replay step presses a character linked to the zone object
+/// `event`. The world's press tests a linked character through its object (ZON-048), never at its own place, which
+/// may be away from the object or out of view, so the point lies on the object as last drawn: on the vertical line
+/// through the drawn box's centre, from the middle outwards, the first point in `view` whose ray from the eye lands
+/// on the object, else the first point in `view`. None when no object of `event` was drawn in view.
+#[cfg(feature = "dev")]
+pub(in crate::front) fn linked_object_point(
+    view: cs_render::hud::world_text::View,
+    objects: &ZoneObjects<'_>,
+    event: u32,
+) -> Option<[f32; 2]> {
+    const SAMPLES: u16 = 32;
+    let mut first = None;
+    for &index in objects.drawable_indices() {
+        let Some(object) = objects.placements().objects().get(index) else {
+            continue;
+        };
+        if !object.is_visible() || object.placement().event_id != event {
+            continue;
+        }
+        let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        objects.for_each_object_triangle(index, |vertices, _| {
+            for vertex in vertices.into_iter().filter(|vertex| vertex.is_finite()) {
+                low = low.min(vertex);
+                high = high.max(vertex);
+            }
+        });
+        if low.x > high.x {
+            continue;
+        }
+        let centre = (low + high) * 0.5;
+        let middle = SAMPLES / 2;
+        let steps = (0..=middle).flat_map(|offset| [middle + offset, middle - offset]);
+        for step in steps {
+            let point = centre.with_y(low.y + (high.y - low.y) * f32::from(step) / f32::from(SAMPLES));
+            let Some(pixel) = view.contains(point).then(|| view.project(point)).flatten() else {
+                continue;
+            };
+            first.get_or_insert(pixel);
+            let ray = Ray {
+                origin: view.eye(),
+                direction: (point - view.eye()).normalize_or_zero(),
+            };
+            if pick_object(objects, ray, Some(event), true).is_some() {
+                return Some(pixel);
+            }
+        }
+    }
+    first
+}
+
 pub(crate) fn event_object(objects: &ZoneObjects<'_>, event: u32) -> Option<EventObject> {
     objects
         .placements()
@@ -2425,6 +2580,10 @@ pub(crate) fn event_object(objects: &ZoneObjects<'_>, event: u32) -> Option<Even
         .find(|object| object.is_visible() && object.placement().event_id == event)
         .map(object_target)
 }
+
+#[cfg(feature = "dev")]
+#[path = "press_point.rs"]
+pub(crate) mod press_point;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -2698,7 +2857,7 @@ mod attack_distance_tests {
             if result.reached_follow_target.is_some() {
                 reached = result.reached_follow_target;
                 world.attack(&mut controls, &rules, &ModelRadii, now, &mut effects);
-                world.update_attack(&controls, &rules, &ModelRadii, now, &mut effects);
+                world.update_attack(&mut controls, &rules, &ModelRadii, now, &mut effects);
                 break;
             }
             assert!(effects.messages.is_empty());
@@ -2713,7 +2872,7 @@ mod attack_distance_tests {
         assert_eq!(effects.messages, [ClientMessage::AttackStart { target: TARGET }]);
 
         controls.mover.position = TARGET_POSITION - Vec3::Z * 2.0;
-        world.update_attack(&controls, &rules, &ModelRadii, 2.5, &mut effects);
+        world.update_attack(&mut controls, &rules, &ModelRadii, 2.5, &mut effects);
         assert_eq!(effects.messages.last(), Some(&ClientMessage::AttackStop));
     }
 
@@ -2835,7 +2994,7 @@ mod attack_distance_tests {
             if result.reached_follow_target.is_some() {
                 reached = result.reached_follow_target;
                 world.attack(&mut controls, &rules, &ModelRadii, now, &mut effects);
-                world.update_attack(&controls, &rules, &ModelRadii, now, &mut effects);
+                world.update_attack(&mut controls, &rules, &ModelRadii, now, &mut effects);
                 break;
             }
         }
@@ -2855,12 +3014,12 @@ mod attack_distance_tests {
         // though nearly 2 m away in 3-D, and stays so when the 3-D distance alone grows.
         effects.messages.clear();
         controls.mover.position = raised - Vec3::new(0.0, 1.0, 1.7);
-        world.update_attack(&controls, &rules, &ModelRadii, 3.0, &mut effects);
+        world.update_attack(&mut controls, &rules, &ModelRadii, 3.0, &mut effects);
         controls.mover.position.y -= 5.0;
-        world.update_attack(&controls, &rules, &ModelRadii, 3.5, &mut effects);
+        world.update_attack(&mut controls, &rules, &ModelRadii, 3.5, &mut effects);
         assert!(effects.messages.is_empty(), "{:?}", effects.messages);
         controls.mover.position = raised - Vec3::new(0.0, 1.0, 1.8);
-        world.update_attack(&controls, &rules, &ModelRadii, 4.0, &mut effects);
+        world.update_attack(&mut controls, &rules, &ModelRadii, 4.0, &mut effects);
         assert_eq!(effects.messages, [ClientMessage::AttackStop]);
     }
 
@@ -2906,6 +3065,239 @@ mod attack_distance_tests {
         assert_eq!(
             world.attack_distance(world.store.get(TARGET).unwrap(), &ModelRadii, &rules(&content)),
             2.0
+        );
+    }
+
+    fn attack_reach(attack_reach: Option<f32>) -> ServerMessage {
+        reach_stats(attack_reach, None)
+    }
+
+    fn reach_stats(attack_reach: Option<f32>, attack_centre_limit: Option<f32>) -> ServerMessage {
+        ServerMessage::SelfStats {
+            hp: 100,
+            hp_max: 100,
+            mp: 0,
+            mp_max: 0,
+            stats: vec![],
+            experience: 0,
+            hp_source: None,
+            attack_interval: None,
+            attack_reach,
+            attack_centre_limit,
+        }
+    }
+
+    /// INP-064 (Q-1753): the server reach clamp uses the weapon's `reach` until a `SelfStats.attack_reach` arrives,
+    /// then the last one received, which a `SelfStats` without one keeps.
+    #[test]
+    fn q_1753_the_reach_clamp_uses_the_last_self_stats_attack_reach() {
+        let (content, mut world) = fixture();
+        spawn_target(&mut world, &content, EntityKind::Monster, 2, Some(0.5));
+        let rules = rules(&content);
+        let distance = |world: &WorldEntities| {
+            world.attack_distance(world.store.get(TARGET).unwrap(), &ModelRadii, &rules)
+        };
+        // 0.25 × (1.5 + 0.5) + the weapon's 1 m + 0.375 - 0.125.
+        assert_eq!(distance(&world), SERVER_LIMIT);
+        assert!(world.observe(&attack_reach(None), &content, 0.5));
+        assert_eq!(distance(&world), SERVER_LIMIT, "no attack_reach yet");
+        // 0.25 × (1.5 + 0.5) + 2 m + 0.375 - 0.125.
+        assert!(world.observe(&attack_reach(Some(2.0)), &content, 1.0));
+        assert_eq!(distance(&world), 2.75);
+        assert!(world.observe(&attack_reach(None), &content, 1.5));
+        assert_eq!(distance(&world), 2.75, "kept through a SelfStats without one");
+        assert!(world.observe(&attack_reach(Some(0.5)), &content, 2.0));
+        assert_eq!(distance(&world), 1.25);
+    }
+
+    /// A scene whose characters are 30 m wide, so the model rule (31 m) never limits the approach.
+    struct HugeRadii;
+
+    impl PickScene for HugeRadii {
+        fn character(&mut self, entity: &Entity, ray: Ray, coarse: bool) -> Option<PickHits> {
+            ModelRadii.character(entity, ray, coarse)
+        }
+
+        fn radius(&self, _: &Entity) -> Option<f32> {
+            Some(30.0)
+        }
+
+        fn object(&self, _: Ray, _: Option<u32>, _: bool) -> Option<EventObjectHit> {
+            None
+        }
+    }
+
+    /// A huge target: 0.25 × (1.5 + 53.7) = a 13.8 m radii term.
+    const HUGE_REACH_RADIUS: f32 = 53.7;
+    /// Its reach edge less the margin: 13.8 + the weapon's 1 m + 0.375 − 0.125.
+    const HUGE_REACH_STOP: f32 = 15.05;
+    /// A centre limit of 15 less the 0.125 m margin.
+    const CENTRE_STOP: f32 = 14.875;
+
+    /// INP-064 (Q-1780): a positive `SelfStats.attack_centre_limit` caps the server reach clamp at that limit less
+    /// `combat.approach_margin`; one without it keeps the last, 0 turns it off, the cap is floored at 0, and the
+    /// limit does not touch a player target.
+    #[test]
+    fn inp_064_q_1780_the_reach_clamp_stays_inside_the_centre_limit() {
+        let (content, mut world) = fixture();
+        spawn_target(
+            &mut world,
+            &content,
+            EntityKind::Monster,
+            2,
+            Some(HUGE_REACH_RADIUS),
+        );
+        let monster_rules = rules(&content);
+        let distance = |world: &WorldEntities| {
+            world.attack_distance(world.store.get(TARGET).unwrap(), &HugeRadii, &monster_rules)
+        };
+        let near = |value: f32, expected: f32| (value - expected).abs() < 1e-4;
+        assert!(near(distance(&world), HUGE_REACH_STOP), "{}", distance(&world));
+        assert!(world.observe(&reach_stats(None, Some(15.0)), &content, 0.5));
+        assert!(near(distance(&world), CENTRE_STOP), "{}", distance(&world));
+        assert!(world.observe(&reach_stats(Some(1.0), None), &content, 1.0));
+        assert!(
+            near(distance(&world), CENTRE_STOP),
+            "kept through a SelfStats without one"
+        );
+        // A reach edge already inside the limit is not moved by it.
+        assert!(world.observe(&reach_stats(Some(0.5), Some(30.0)), &content, 1.5));
+        assert!(
+            near(distance(&world), HUGE_REACH_STOP - 0.5),
+            "{}",
+            distance(&world)
+        );
+        assert!(world.observe(&reach_stats(Some(1.0), Some(0.0)), &content, 2.0));
+        assert!(near(distance(&world), HUGE_REACH_STOP), "0 turns it off");
+        assert!(world.observe(&reach_stats(None, Some(0.1)), &content, 2.5));
+        assert_eq!(distance(&world), 0.0, "floored at 0");
+
+        // Player targets keep the model distance.
+        let (content, mut world) = fixture();
+        spawn_target(
+            &mut world,
+            &content,
+            EntityKind::Player,
+            2,
+            Some(HUGE_REACH_RADIUS),
+        );
+        assert!(world.observe(&reach_stats(None, Some(15.0)), &content, 0.5));
+        assert_eq!(
+            world.attack_distance(world.store.get(TARGET).unwrap(), &HugeRadii, &rules(&content)),
+            31.0
+        );
+    }
+
+    /// Runs auto-attack on a huge monster 19 m ahead from the origin with the centre limit `limit` and returns
+    /// the horizontal centre distance the approach stopped at, checking that `AttackStart` went out there.
+    fn huge_target_approach(limit: Option<f32>) -> (f32, FrontContent, WorldEntities, WorldControls) {
+        let (content, mut world) = fixture();
+        let at = Vec3::new(0.0, 0.0, 19.0);
+        spawn_target_at(
+            &mut world,
+            &content,
+            EntityKind::Monster,
+            2,
+            Some(HUGE_REACH_RADIUS),
+            at,
+        );
+        assert!(world.observe(&reach_stats(Some(1.0), limit), &content, 0.0));
+        let mut controls = WorldControls::new(
+            &content.profile,
+            Entry {
+                zone: 1,
+                position: [0.0; 3],
+                heading: 0.0,
+                tick: 0,
+                tick_rate: 20,
+                nation: 1,
+            },
+            0.0,
+            None,
+        );
+        let target = world.store.get(TARGET).unwrap();
+        controls.set_entity_contacts(std::iter::once((TARGET, target.contact().unwrap())));
+        let mut effects = Effects::default();
+        {
+            let rules = rules(&content);
+            world.left_press(
+                &mut HugeRadii,
+                &rules,
+                &mut controls,
+                Ray {
+                    origin: Vec3::ZERO,
+                    direction: Vec3::Z,
+                },
+                true,
+                true,
+                false,
+                0.0,
+                &mut effects,
+            );
+            assert_eq!(effects.messages, [ClientMessage::Target { target: Some(TARGET) }]);
+            effects.messages.clear();
+            let mut reached = None;
+            for number in 1..=256 {
+                let now = number as f64 / 64.0;
+                world.update_approach(&mut controls, &rules, &HugeRadii, now);
+                let result = controls.step(
+                    &FlatGround,
+                    &content.profile,
+                    &RoutedInput::default(),
+                    FrameTime {
+                        number,
+                        now,
+                        dt: 1.0 / 64.0,
+                        clamped: false,
+                        fixed: true,
+                    },
+                    PixelSize {
+                        width: 800,
+                        height: 600,
+                    },
+                    false,
+                );
+                if result.reached_follow_target.is_some() {
+                    reached = result.reached_follow_target;
+                    world.attack(&mut controls, &rules, &HugeRadii, now, &mut effects);
+                    world.update_attack(&mut controls, &rules, &HugeRadii, now, &mut effects);
+                    break;
+                }
+                assert!(effects.messages.is_empty());
+            }
+            assert_eq!(reached, Some(TARGET));
+            assert_eq!(controls.mover.mode, Mode::Stopped);
+            assert_eq!(effects.messages, [ClientMessage::AttackStart { target: TARGET }]);
+        }
+        let stopped = horizontal(controls.mover.position, at);
+        (stopped, content, world, controls)
+    }
+
+    /// INP-064, INP-063 (Q-1780): against a target whose reach term is 13.8 m, the approach with a 15 m centre
+    /// limit stops inside 15 − the margin rather than at the reach edge (15.05 m), where every swing is refused;
+    /// standing at the limit itself is out of reach, so `AttackStart` is withdrawn. Without the limit the stop is
+    /// the reach edge, as before.
+    #[test]
+    fn inp_064_q_1780_the_approach_stops_inside_the_centre_limit() {
+        let (stopped, _, _, _) = huge_target_approach(None);
+        assert!(
+            stopped <= HUGE_REACH_STOP && stopped > HUGE_REACH_STOP - 0.08,
+            "stopped at {stopped} m without a limit"
+        );
+
+        let (stopped, content, mut world, mut controls) = huge_target_approach(Some(15.0));
+        assert!(
+            stopped <= CENTRE_STOP && stopped > CENTRE_STOP - 0.08,
+            "stopped at {stopped} m with a 15 m limit"
+        );
+        let rules = rules(&content);
+        let mut effects = Effects::default();
+        controls.mover.position = Vec3::new(0.0, 0.0, 4.0);
+        world.update_attack(&mut controls, &rules, &HugeRadii, 2.5, &mut effects);
+        assert_eq!(
+            effects.messages,
+            [ClientMessage::AttackStop],
+            "15 m from the centre"
         );
     }
 
@@ -3260,7 +3652,9 @@ mod audit_tests {
     use super::*;
     use crate::{
         input::routing::MovementKeys,
-        session::messages::{CharState, DespawnReason, MoveMode as WireMode},
+        session::messages::{
+            CharState, DespawnReason, MoveMode as WireMode, SocialTag, SpawnPlayer, Standing,
+        },
         world::controls::Entry,
     };
     use cs_formats::table::{NoResolver, RowInput, Table, TableBuilder};
@@ -3288,12 +3682,15 @@ mod audit_tests {
     /// Every character (when `characters`) and bundle is under the cursor at its own position.
     struct Picks {
         characters: bool,
+        /// Whether the characters have a collision part (CHR-050); without one only their bounds are hit.
+        collision: bool,
         object: Option<EventObjectHit>,
     }
 
     fn everything() -> Picks {
         Picks {
             characters: true,
+            collision: true,
             object: None,
         }
     }
@@ -3303,8 +3700,8 @@ mod audit_tests {
             let point = entity.motion.displayed.position;
             (self.characters || !entity.kind.is_character()).then_some(PickHits {
                 bounds: Some(point),
-                has_collision: true,
-                collision: Some(point),
+                has_collision: self.collision,
+                collision: self.collision.then_some(point),
                 detail: Some(point),
                 base_only: false,
             })
@@ -3425,10 +3822,14 @@ mod audit_tests {
                 equipment: vec![],
                 zone_object: None,
                 form: None,
-                player: None,
+                player: (kind == EntityKind::Player).then_some(SpawnPlayer { race: 1, class: 1 }),
                 wear: None,
-                social: None,
-                standing: None,
+                social: (kind == EntityKind::Player).then_some(SocialTag {
+                    clan: None,
+                    mark: 0,
+                    room: None,
+                }),
+                standing: (kind == EntityKind::Player).then_some(Standing { title: 0, flags: 0 }),
                 companion: None,
                 reach_radius: None,
                 arrival: None,
@@ -3650,6 +4051,66 @@ mod audit_tests {
         assert_eq!(effects.messages, [ClientMessage::Interact { target: MONSTER }]);
     }
 
+    /// INP-052 and INP-065: a right press on the selected NPC talks to it when its look has no collision part
+    /// (CHR-050 makes the part optional): the coarse pick tests such a character against its bounding box.
+    #[test]
+    fn inp_052_a_right_press_talks_to_an_npc_without_a_collision_part() {
+        let (content, mut world) = fixture(&[], &[]);
+        spawn(
+            &mut world,
+            &content,
+            MONSTER,
+            EntityKind::Npc,
+            Vec3::new(0.0, 0.0, 2.0),
+        );
+        world.select(Some(Selection::Entity(MONSTER)), &mut Effects::default());
+        let mut controls = controls(&content, "orbit");
+        let mut bounds_only = Picks {
+            collision: false,
+            ..everything()
+        };
+        let (effects, _) = Frame {
+            content: &content,
+            world: &mut world,
+            controls: &mut controls,
+        }
+        .run(&mut bounds_only, 0.05, routed(RIGHT, NONE), false);
+        assert_eq!(effects.messages, [ClientMessage::Interact { target: MONSTER }]);
+    }
+
+    /// INP-052 (Q-1782): players stay collision-part only, so a right press on a selected player whose look has no
+    /// collision part opens no player menu, while one with a collision part does.
+    #[test]
+    fn inp_052_a_right_press_tests_players_against_their_collision_part_only() {
+        for collision in [false, true] {
+            let (content, mut world) = fixture(&[], &[]);
+            spawn(
+                &mut world,
+                &content,
+                MONSTER,
+                EntityKind::Player,
+                Vec3::new(0.0, 0.0, 2.0),
+            );
+            world.select(Some(Selection::Entity(MONSTER)), &mut Effects::default());
+            let mut controls = controls(&content, "orbit");
+            let mut scene = Picks {
+                collision,
+                ..everything()
+            };
+            let (effects, _) = Frame {
+                content: &content,
+                world: &mut world,
+                controls: &mut controls,
+            }
+            .run(&mut scene, 0.05, routed(RIGHT, NONE), false);
+            assert_eq!(
+                effects.window,
+                collision.then_some("player_menu"),
+                "collision part: {collision}"
+            );
+        }
+    }
+
     /// Q-1749 (`EntitySpawn.npc_type`): the interaction rules read the type a spawn assigned the NPC before its
     /// template's: `nqp.npc.ignore_types` naming the assigned type ignores a right press, and a later spawn without
     /// it brings back the template's type, which talks.
@@ -3794,6 +4255,7 @@ mod audit_tests {
         let mut controls = controls(&content, "orbit");
         let mut ground = Picks {
             characters: false,
+            collision: true,
             object: None,
         };
         let e = MovementKeys {
@@ -3846,6 +4308,7 @@ mod audit_tests {
     fn far_object(kind: u16) -> Picks {
         Picks {
             characters: false,
+            collision: true,
             object: Some(EventObjectHit {
                 point: Vec3::new(0.0, 0.8, 20.0),
                 object: EventObject {
@@ -3914,7 +4377,7 @@ mod audit_tests {
         {
             let rules = rules(&content);
             world.attack(&mut controls, &rules, &everything(), 0.0, &mut effects);
-            world.update_attack(&controls, &rules, &everything(), 0.0, &mut effects);
+            world.update_attack(&mut controls, &rules, &everything(), 0.0, &mut effects);
         }
         assert_eq!(effects.messages, [ClientMessage::AttackStart { target: MONSTER }]);
         (content, world, controls)
@@ -3929,7 +4392,7 @@ mod audit_tests {
 
     #[test]
     fn q_1606_a_dying_target_stays_to_its_corpse_then_prints_attack_stop_once() {
-        let (content, mut world, controls) = attacking();
+        let (content, mut world, mut controls) = attacking();
         let rules = rules(&content);
         let death = ServerMessage::Death {
             id: MONSTER,
@@ -3942,7 +4405,7 @@ mod audit_tests {
             world.store.advance(now, 0.05, |_| Some(0.0));
             let mut effects = Effects::default();
             let cleared = world.prune_corpse_selection(&content.profile);
-            world.update_attack(&controls, &rules, &everything(), now, &mut effects);
+            world.update_attack(&mut controls, &rules, &everything(), now, &mut effects);
             assert!(effects.messages.is_empty(), "{now} s: {:?}", effects.messages);
             let corpse = world.store.get(MONSTER).unwrap().life == Life::Corpse;
             assert_eq!(cleared, corpse && corpse_at.is_none(), "{now} s");
@@ -3966,7 +4429,7 @@ mod audit_tests {
 
     #[test]
     fn q_1606_a_despawned_living_target_prints_attack_stop_at_once() {
-        let (content, mut world, controls) = attacking();
+        let (content, mut world, mut controls) = attacking();
         let rules = rules(&content);
         observe(
             &mut world,
@@ -3981,7 +4444,145 @@ mod audit_tests {
         assert!(!world.targeting.attacking);
         assert!(world.targeting.take_loss_line());
         let mut effects = Effects::default();
-        world.update_attack(&controls, &rules, &everything(), 1.5, &mut effects);
+        world.update_attack(&mut controls, &rules, &everything(), 1.5, &mut effects);
         assert!(effects.messages.is_empty(), "{:?}", effects.messages);
+    }
+
+    /// The monster 0.5 m ahead: the 0.5 m model distance, inside the server's 0.5 × (1.5 + 1.5) - 0.25 m.
+    const STALL_AT: Vec3 = Vec3::new(0.0, 0.0, 0.5);
+    const STALL_COMBAT: &str = "player_radius = 1.5\napproach_margin = 0.25";
+
+    fn swing_stats(attack_interval: Option<f32>) -> ServerMessage {
+        ServerMessage::SelfStats {
+            hp: 100,
+            hp_max: 100,
+            mp: 0,
+            mp_max: 0,
+            stats: vec![],
+            experience: 0,
+            hp_source: None,
+            attack_interval,
+            attack_reach: None,
+            attack_centre_limit: None,
+        }
+    }
+
+    /// Auto-attack on the monster at `at` in `view`, with a 1 s `attack_interval` and `combat` values; its
+    /// `AttackStart` (when in reach) went out at 0 s.
+    fn stall_fixture(view: &str, combat: &str, at: Vec3) -> (FrontContent, WorldEntities, WorldControls) {
+        let (content, mut world) = fixture(&["combat"], &[("profile/combat.toml", combat)]);
+        spawn(&mut world, &content, MONSTER, EntityKind::Monster, at);
+        assert!(world.observe(&swing_stats(Some(1.0)), &content, 0.0));
+        world.select(Some(Selection::Entity(MONSTER)), &mut Effects::default());
+        let mut controls = controls(&content, view);
+        controls.set_follow_positions(std::iter::once((MONSTER, at)));
+        let mut effects = Effects::default();
+        let rules = rules(&content);
+        world.attack(&mut controls, &rules, &everything(), 0.0, &mut effects);
+        world.update_attack(&mut controls, &rules, &everything(), 0.0, &mut effects);
+        assert!(world.targeting.attacking);
+        assert_eq!(attack_start(&effects), at == STALL_AT, "{:?}", effects.messages);
+        (content, world, controls)
+    }
+
+    /// 0.05 s frames to `until`, with an own `AttackResult` at each of `results`: the times of the
+    /// `AttackStart`s sent, and whether the player moved; nothing prints.
+    fn run_stall(
+        content: &FrontContent,
+        world: &mut WorldEntities,
+        controls: &mut WorldControls,
+        until: f64,
+        results: &[f64],
+    ) -> (Vec<f64>, bool) {
+        let mut starts = Vec::new();
+        let mut moved = false;
+        for number in 1..=(until * 20.0).round() as u32 {
+            let now = f64::from(number) * 0.05;
+            if results.iter().any(|at| (at - now).abs() < 1e-6) {
+                let result = ServerMessage::AttackResult {
+                    attacker: 1,
+                    target: MONSTER,
+                    result: crate::session::messages::AttackOutcome::Miss,
+                    damage: 0,
+                    target_hp_pct: 100,
+                    kind: None,
+                };
+                observe(world, content, &result, now);
+            }
+            let (effects, modes) = Frame {
+                content,
+                world,
+                controls,
+            }
+            .run(&mut everything(), now, routed(Mouse::default(), NONE), false);
+            assert!(effects.lines.is_empty(), "{now} s: {:?}", effects.lines);
+            moved |= !modes.is_empty();
+            for message in &effects.messages {
+                assert_eq!(
+                    message,
+                    &ClientMessage::AttackStart { target: MONSTER },
+                    "{now} s"
+                );
+                starts.push((now * 100.0).round() / 100.0);
+            }
+        }
+        (starts, moved)
+    }
+
+    /// INP-063 (Q-1753): two intervals without an own result resend `AttackStart` once, silently; in a
+    /// click-to-move view the player steps `combat.approach_margin` toward the target, in another it stays.
+    #[test]
+    fn q_1753_a_stall_resends_attack_start_once_and_steps_in_by_the_margin() {
+        for (view, step) in [("orbit", 0.25), ("behind", 0.0)] {
+            let (content, mut world, mut controls) = stall_fixture(view, STALL_COMBAT, STALL_AT);
+            let (starts, moved) = run_stall(&content, &mut world, &mut controls, 3.0, &[]);
+            assert_eq!(starts, [2.0], "{view}");
+            assert_eq!(moved, step > 0.0, "{view}");
+            let travelled = controls.mover.position.z;
+            assert!(
+                (travelled - step).abs() < 0.01 && controls.mover.position.x.abs() < 1e-4,
+                "{view}: {:?}",
+                controls.mover.position
+            );
+            assert_eq!(controls.mover.mode, Gait::Stopped, "{view}");
+        }
+    }
+
+    /// INP-063 (Q-1753): an own `AttackResult` within the span restarts it, so no resend goes out.
+    #[test]
+    fn q_1753_an_own_attack_result_within_the_span_holds_the_resend() {
+        let (content, mut world, mut controls) = stall_fixture("orbit", STALL_COMBAT, STALL_AT);
+        let (starts, moved) = run_stall(&content, &mut world, &mut controls, 4.4, &[1.5, 3.0]);
+        assert_eq!(starts, Vec::<f64>::new());
+        assert!(!moved);
+    }
+
+    /// INP-063 (Q-1753): `combat.stall_intervals = 0` turns the resend off.
+    #[test]
+    fn q_1753_zero_stall_intervals_never_resend() {
+        let combat = format!("{STALL_COMBAT}\nstall_intervals = 0");
+        let (content, mut world, mut controls) = stall_fixture("orbit", &combat, STALL_AT);
+        let (starts, moved) = run_stall(&content, &mut world, &mut controls, 10.0, &[]);
+        assert_eq!(starts, Vec::<f64>::new());
+        assert!(!moved);
+    }
+
+    /// INP-063 (Q-1753): the resend restarts the span; a second span without results resends once more.
+    #[test]
+    fn q_1753_a_second_stalled_span_resends_once_more() {
+        let combat = format!("{STALL_COMBAT}\nstall_intervals = 3");
+        let (content, mut world, mut controls) = stall_fixture("behind", &combat, STALL_AT);
+        let (starts, _) = run_stall(&content, &mut world, &mut controls, 7.0, &[]);
+        assert_eq!(starts, [3.0, 6.0]);
+    }
+
+    /// INP-063 (Q-1753): a target out of reach gets no resend; the approach handles it.
+    #[test]
+    fn q_1753_an_unattackable_target_gets_no_resend() {
+        let (content, mut world, mut controls) =
+            stall_fixture("behind", STALL_COMBAT, Vec3::new(0.0, 0.0, 3.0));
+        let (starts, moved) = run_stall(&content, &mut world, &mut controls, 5.0, &[]);
+        assert_eq!(starts, Vec::<f64>::new());
+        assert!(!moved);
     }
 }

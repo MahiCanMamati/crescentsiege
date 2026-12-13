@@ -56,6 +56,9 @@ pub(super) struct State {
     asks: VecDeque<Ask>,
     ask_open: bool,
     ask_started: f64,
+    /// REF-020A (Q-1805): a replay is forming its start's party, which NQP-066's recruit opening does not follow.
+    #[cfg(feature = "dev")]
+    replay_hold: bool,
 }
 
 #[derive(Debug)]
@@ -262,6 +265,10 @@ impl FrontRuntime {
     }
 
     pub(super) fn board_maybe_recruit(&mut self) {
+        #[cfg(feature = "dev")]
+        if self.nqp.board.replay_hold {
+            return;
+        }
         if self.party_zone_listed("nqp.board.off_zones") {
             return;
         }
@@ -270,6 +277,14 @@ impl FrontRuntime {
             self.board_unfiltered();
             self.open_board_dialog(BoardKind::Party, None);
         }
+    }
+
+    /// REF-020A (Q-1805): while `hold` is set, members joining the party do not open the board's party dialog
+    /// (NQP-066's `recruit_at`). A replay holds it while it forms its start's party before the first step, and
+    /// releases it once the client has the whole party, so members who join during the steps open it as usual.
+    #[cfg(feature = "dev")]
+    pub(crate) fn hold_replay_recruit(&mut self, hold: bool) {
+        self.nqp.board.replay_hold = hold;
     }
 
     pub(super) fn board_ask(&mut self, name: String) {

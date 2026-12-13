@@ -41,15 +41,21 @@ pub(super) struct MonsterSpawn {
     distance_metres: f32,
 }
 
-pub(super) fn monster(
+/// The templates of the monsters an attack may fight: every one, or the qualifying ones.
+pub(super) type Qualifies<'a> = Box<dyn Fn(u32) -> bool + 'a>;
+
+/// The monster the attack step fights next, with its distance and the templates it may fight: the nearest live one
+/// (TST-042 step 3), or with `qualifying_only` (after a kill) or when none is within 40 m, the nearest of a
+/// qualifying template, after moving to its spawn area or spawning it when needed.
+pub(super) fn monster<'a>(
     live: &mut Live<'_>,
-    server: &Embedded,
+    server: &'a Embedded,
     qualifying_only: bool,
     chosen: &mut Option<MonsterSpawn>,
     prepared: &mut Vec<CommandResult>,
-) -> Result<(EntityId, f32)> {
-    if !qualifying_only && let Some(target) = nearest_monster(&live.front, |_| true)? {
-        return Ok(target);
+) -> Result<(EntityId, f32, Qualifies<'a>)> {
+    if !qualifying_only && let Some((target, distance)) = nearest_monster(&live.front, |_| true)? {
+        return Ok((target, distance, Box::new(|_| true)));
     }
     let player = live
         .front
@@ -72,15 +78,15 @@ pub(super) fn monster(
         .get(&zone)
         .ok_or("player zone is not hosted")?;
     let failed_templates = failed_damage_checks(&server.check_content()?)?;
-    let qualifies = |id| {
+    let qualifies = move |id| {
         !failed_templates.contains(&id)
             && content
                 .server_data
                 .npc(id)
                 .is_some_and(|npc| npc.template.kind == NpcKind::Monster && npc.template.level <= max_level)
     };
-    if qualifying_only && let Some(target) = nearest_monster(&live.front, qualifies)? {
-        return Ok(target);
+    if qualifying_only && let Some((target, distance)) = nearest_monster(&live.front, &qualifies)? {
+        return Ok((target, distance, Box::new(qualifies)));
     }
     let spawn = (0..hosted.data.spawns.len())
         .filter_map(|index| content.server_data.spawn(zone, index))
@@ -125,8 +131,8 @@ pub(super) fn monster(
 
     let deadline = Instant::now() + SPAWN_WAIT;
     loop {
-        if let Some(target) = nearest_monster(&live.front, qualifies)? {
-            return Ok(target);
+        if let Some((target, distance)) = nearest_monster(&live.front, &qualifies)? {
+            return Ok((target, distance, Box::new(qualifies)));
         }
         if Instant::now() >= deadline {
             break;
@@ -141,9 +147,11 @@ pub(super) fn monster(
         prepared,
     )?;
     live.until("a qualifying live monster within 40 m after spawn", |front| {
-        nearest_monster(front, qualifies).is_ok_and(|target| target.is_some())
+        nearest_monster(front, &qualifies).is_ok_and(|target| target.is_some())
     })?;
-    nearest_monster(&live.front, qualifies)?.ok_or_else(|| "spawned monster unavailable".into())
+    let (target, distance) =
+        nearest_monster(&live.front, &qualifies)?.ok_or("spawned monster unavailable")?;
+    Ok((target, distance, Box::new(qualifies)))
 }
 
 fn spawn_centre(spawn: &Spawn) -> Option<[f32; 2]> {

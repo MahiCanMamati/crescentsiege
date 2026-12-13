@@ -309,6 +309,76 @@ impl Zone {
         Ok(())
     }
 
+    /// GM-002 `hold` / `unhold` (Q-1779): holds or releases the caller's selected live NPC or
+    /// monster (WLD-035) and answers its name. A held NPC keeps its place (WLD-050 to WLD-061 take
+    /// no step) but still fights in reach; the hold is live state only and ends at its death.
+    pub(super) fn gm_hold(&mut self, caller: CharId, hold: bool) -> Result<String, ZoneError> {
+        self.gm_selected_npc(caller, |npc| npc.set_held(hold))
+    }
+
+    /// GM-002 `weaken <percent>` (Q-1791): sets the hp damage the caller's selected live NPC or
+    /// monster (WLD-035) deals to `percent` % of normal (100 ends it) and answers its name. Live
+    /// state only; it ends at the NPC's death or despawn.
+    pub(super) fn gm_weaken(&mut self, caller: CharId, percent: u16) -> Result<String, ZoneError> {
+        self.gm_selected_npc(caller, |npc| npc.set_damage_percent(percent))
+    }
+
+    /// GM-002 (Q-1791): the hp damage `source` deals, given what the rest of the damage formula
+    /// made of it: scaled by its `weaken` when it is an NPC (`Npc::weakened`), as it is otherwise.
+    pub(in crate::zone) fn weakened(&self, source: Option<cs_proto::EntityId>, hp: u32) -> u32 {
+        source
+            .and_then(|source| self.npcs.entities.get(&source))
+            .map_or(hp, |npc| npc.weakened(hp))
+    }
+
+    /// GM-002 (Q-1779, Q-1791): applies `change` to the caller's selected live NPC or monster
+    /// (WLD-035) and answers its name: a companion's own, else its template's.
+    fn gm_selected_npc(
+        &mut self,
+        caller: CharId,
+        change: impl FnOnce(&mut super::npc::Npc),
+    ) -> Result<String, ZoneError> {
+        let selected = self
+            .resident_in_zone(caller)
+            .ok_or(ZoneError::Missing)?
+            .targeting
+            .selected()
+            .ok_or(ZoneError::GmSelection)?;
+        let npc = self
+            .npcs
+            .entities
+            .get_mut(&selected)
+            .filter(|npc| npc.alive())
+            .ok_or(ZoneError::GmSelection)?;
+        change(npc);
+        let template = npc.template;
+        let companion = npc.companion.as_ref().map(|companion| companion.name.clone());
+        Ok(companion
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                self.simulation
+                    .data
+                    .npc(template)
+                    .and_then(|definition| definition.template.name.map(str::to_owned))
+            })
+            .unwrap_or_else(|| format!("NPC {selected}")))
+    }
+
+    /// GM-002 `immortal` (Q-1779): the hp a damage leaves `target` with, given the hp it would
+    /// leave. No damage takes an immortal character below 1 hp; `kill` does not come here.
+    pub(in crate::zone) fn damage_floor(&self, target: cs_proto::EntityId, hp: u32) -> u32 {
+        if hp == 0
+            && self
+                .residents
+                .get(&target)
+                .is_some_and(|player| player.alive() && player.session.immortal())
+        {
+            1
+        } else {
+            hp
+        }
+    }
+
     pub(super) fn gm_vitals(
         &mut self,
         target: CharId,

@@ -121,7 +121,7 @@ fn replay_release(root: &Path, start: &str, release: &Path) -> Result<Embedded> 
     let recording =
         Recording::read_sidecars(&folder, capture, "setup".into(), Some("image.png".into()), vec![])?;
     let source = Content::open(release)?;
-    Embedded::start(&recording, &source, release)
+    Embedded::start(&recording, &source, release, root)
 }
 
 const CHARACTER: &str = "[session.start.character]
@@ -1289,6 +1289,159 @@ fn q1734_listed_first_login_quest_keeps_its_state() {
     local.shutdown().unwrap();
 }
 
+/// Q-1800 (REF-020A): a quest listed with `state = "none"` has no record: the start stores none, Q-1726's seeding does
+/// not mark the first-login quest done, and a state name the start does not know is still refused. Q-1801: the
+/// replay's login counts it as already offered, so the entry does not start it (NQS-051) and it still has no record.
+#[test]
+fn q1800_a_quest_listed_as_none_has_no_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = session_start(
+        &format!("quests = [{{ id = {INTRO}, state = \"none\" }}]\n"),
+        "grade = 3\n",
+    );
+    let local = replay(temp.path(), &start).unwrap();
+    let (id, _) = local.replay.unwrap();
+    let character = local
+        .runtime
+        .block_on(local.server.storage().load_character(id).unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(
+        !character.state.events.quests.contains_key(&INTRO),
+        "{:?}",
+        character
+            .state
+            .events
+            .quests
+            .get(&INTRO)
+            .map(|record| record.status)
+    );
+    let (records, updates) = enter_own_character(&local);
+    assert!(records.iter().all(|record| record.quest != INTRO), "{records:?}");
+    assert!(
+        updates.iter().all(|update| update.record.quest != INTRO),
+        "{updates:?}"
+    );
+    local.shutdown().unwrap();
+    let start = session_start(
+        &format!("quests = [{{ id = {INTRO}, state = \"gone\" }}]\n"),
+        "grade = 3\n",
+    );
+    let error = replay(temp.path(), &start)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(
+        error.contains("not available, active, ready, done or none"),
+        "{error}"
+    );
+}
+
+/// Q-1802 (REF-020A): the replay's server runs with the fixed `world.simulation_seed`, which the run's notes name, so
+/// its rolls (zone weather among them) repeat; the smoke server keeps the default drawn seed.
+#[test]
+fn q1802_replay_server_runs_with_a_fixed_simulation_seed() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = replay(temp.path(), &session_start("", "grade = 3\n")).unwrap();
+    let seeds: Vec<_> = local
+        .server
+        .config()
+        .worlds
+        .iter()
+        .map(|world| world.simulation_seed)
+        .collect();
+    assert_eq!(seeds, [Some(REPLAY_SIMULATION_SEED)]);
+    assert!(
+        local.notes.contains(&format!(
+            "embedded server world.simulation_seed = {REPLAY_SIMULATION_SEED} (Q-1802)"
+        )),
+        "{:?}",
+        local.notes
+    );
+    local.shutdown().unwrap();
+    let smoke = replay_config(1, false).unwrap();
+    assert!(smoke.worlds.iter().all(|world| world.simulation_seed.is_none()));
+}
+
+/// Writes a synthetic `width` × `height` RGBA PNG under the reference repository `root` at `path`, giving its pixels.
+fn symbol_png(root: &Path, path: &str, width: u32, height: u32) -> Vec<u8> {
+    let rgba: Vec<u8> = (0..width * height)
+        .flat_map(|index| [(index % 251) as u8, (index / 7) as u8, 0x5a, 0xff])
+        .collect();
+    cs_engine::capture::images::write_png(
+        &root.join(path),
+        &cs_render::RgbaImage {
+            rgba: rgba.clone(),
+            width,
+            height,
+        },
+    )
+    .unwrap();
+    rgba
+}
+
+/// Q-1806 (REF-020A): `[clan]` `symbol` names a PNG in the reference repository; the replay registers it as the clan's
+/// approved symbol, version 1, of `clans.symbol.size` (the synthetic release's default 32 × 32), before entry. The
+/// chief's clan record is written whole, with or without other members. A symbol of another size, or a path outside
+/// the reference repository, is refused.
+#[test]
+fn q1806_clan_symbol_is_the_approved_symbol_version_one() {
+    let temp = tempfile::tempdir().unwrap();
+    for (case, placements) in [("member", true), ("chief only", false)] {
+        let root = temp.path().join(case);
+        let pixels = symbol_png(&root, "windows/fixtures/clan-symbol.png", 32, 32);
+        let mut start = session_start("", "grade = 3\nsymbol = 'windows/fixtures/clan-symbol.png'\n");
+        if !placements {
+            start.truncate(start.find("[[session.start.placements]]").unwrap());
+        }
+        let local = replay(&root, &start).unwrap();
+        let [stored] = stored_clans(&local).try_into().unwrap();
+        assert_eq!(
+            (stored.symbol.version, stored.symbol.width, stored.symbol.height),
+            (1, 32, 32),
+            "{case}"
+        );
+        assert_eq!(stored.symbol.pixels, pixels, "{case}");
+        local.shutdown().unwrap();
+    }
+
+    let root = temp.path().join("small");
+    symbol_png(&root, "windows/fixtures/small.png", 8, 8);
+    let error = replay(
+        &root,
+        &session_start("", "symbol = 'windows/fixtures/small.png'\n"),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "clan.symbol \"windows/fixtures/small.png\": clan symbol is 8 × 8; clans.symbol.size is 32 × 32"
+    );
+
+    let root = temp.path().join("outside");
+    symbol_png(temp.path(), "outside.png", 32, 32);
+    fs::create_dir_all(&root).unwrap();
+    let error = replay(&root, &session_start("", "symbol = '../outside.png'\n"))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "clan.symbol \"../outside.png\" must be a file inside the reference repository"
+    );
+    let error = replay(
+        &temp.path().join("absolute"),
+        &session_start("", "symbol = '/outside.png'\n"),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("must be a path relative to the reference repository's root"),
+        "{error}"
+    );
+}
+
 /// A synthetic release whose equipment slot 1 holds familiars (FMS-020): familiar item 610 of kind 1, which levels to
 /// 5 and starts at 70 % satiety, beside the testdata's other items.
 const FAMILIAR: [(&str, &str); 7] = [
@@ -2115,8 +2268,8 @@ fn ref_020a_die_of_a_placed_npc_runs_the_zone_death_path() {
 }
 
 /// REF-020A: a `dead` placement is a corpse that stays: the replay spawns it held (or binds the zone's own spawn) and
-/// kills it with no killer, so the character's client gets its `Death`, and the corpse outlasts the profile's corpse
-/// time until it is released.
+/// kills it with no killer (`kill_corpse`), so the character's client gets its `Death`, and the corpse outlasts the
+/// profile's corpse time until it is released.
 #[test]
 fn ref_020a_dead_placement_is_a_corpse_that_stays() {
     let temp = tempfile::tempdir().unwrap();
@@ -2132,13 +2285,18 @@ fn ref_020a_dead_placement_is_a_corpse_that_stays() {
     let mut own = Own::enter(&local);
     let mut corpse = npc_at("corpse", PlacementKind::Monster, 2, [6.0, 4.0]);
     corpse.dead = true;
-    let corpse = local.spawn(&corpse, [5.0, 0.0, 5.0], 0.0).unwrap().id;
+    let corpse = local.spawn(&corpse, [5.0, 0.0, 5.0], 0.0).unwrap();
+    let in_zone = Some((1, [5.0, 0.0, 5.0]));
+    assert_eq!(local.kill_corpse("corpse", &corpse, in_zone).unwrap(), None);
+    let corpse = corpse.id;
     assert_eq!(own.death(&local, corpse), None);
     let keeper = Placement {
         dead: true,
         ..keeper_placement()
     };
-    let keeper = local.spawn(&keeper, [5.0, 0.0, 5.0], 0.0).unwrap().id;
+    let keeper = local.spawn(&keeper, [5.0, 0.0, 5.0], 0.0).unwrap();
+    assert_eq!(local.kill_corpse("keeper", &keeper, in_zone).unwrap(), None);
+    let keeper = keeper.id;
     assert_eq!(own.death(&local, keeper), None);
     // The corpse time (0.25 s) passes four times over.
     let seen = own.during(&local, Duration::from_secs(1));
@@ -2157,6 +2315,67 @@ fn ref_020a_dead_placement_is_a_corpse_that_stays() {
         ServerMessage::EntityDespawn(despawn) if despawn.id == corpse => Some(()),
         _ => None,
     });
+    local.shutdown().unwrap();
+}
+
+/// REF-020A (Q-1764): a `dead` placement is spawned alive and held, so it outlives the profile's corpse time until the
+/// replay kills it at its kill time (`kill_corpse`): the character's client gets no `Death` until then, and gets it
+/// after. A second kill is refused naming the placement; a character outside the replay zone does not wait for it.
+#[test]
+fn q1764_dead_placement_is_alive_until_its_kill() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = hook_replay(
+        temp.path(),
+        &placement_start(
+            "[[session.start.placements]]\nid = 'corpse'\nkind = 'monster'\ntemplate = 2\nground = [6, 4]\ndead = true\n\
+             [[session.start.placements]]\nid = 'other'\nkind = 'monster'\ntemplate = 2\nground = [4, 6]\ndead = true\n",
+            "",
+        ),
+    )
+    .unwrap();
+    let mut own = Own::enter(&local);
+    let mut corpse = npc_at("corpse", PlacementKind::Monster, 2, [6.0, 4.0]);
+    corpse.dead = true;
+    let corpse = local.spawn(&corpse, [5.0, 0.0, 5.0], 0.0).unwrap();
+    // The corpse time (0.25 s) passes four times over with the NPC alive.
+    let seen = own.during(&local, Duration::from_secs(1));
+    assert!(
+        !seen.iter().any(|message| matches!(
+            message,
+            ServerMessage::Death(death) if death.id == corpse.id
+        ) || matches!(
+            message,
+            ServerMessage::EntityDespawn(despawn) if despawn.id == corpse.id
+        )),
+        "{seen:?}"
+    );
+    assert_eq!(
+        local
+            .kill_corpse("corpse", &corpse, Some((1, [5.0, 0.0, 5.0])))
+            .unwrap(),
+        None
+    );
+    assert_eq!(own.death(&local, corpse.id), None);
+    let error = local
+        .kill_corpse("corpse", &corpse, Some((1, [5.0, 0.0, 5.0])))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("placement \"corpse\": the corpse: the NPC is not alive in the replay zone"),
+        "{error}"
+    );
+    let mut other = npc_at("other", PlacementKind::Monster, 2, [4.0, 6.0]);
+    other.dead = true;
+    let other = local.spawn(&other, [5.0, 0.0, 5.0], 0.0).unwrap();
+    let note = "placement \"other\": its corpse lies beyond the character's view range, so the replay does not wait \
+                for it";
+    assert_eq!(
+        local
+            .kill_corpse("other", &other, Some((2, [5.0, 0.0, 5.0])))
+            .unwrap()
+            .as_deref(),
+        Some(note)
+    );
     local.shutdown().unwrap();
 }
 
@@ -2384,10 +2603,11 @@ fn ref_020a_party_status_turns_the_member_layer_on_and_off() {
     local.shutdown().unwrap();
 }
 
-/// REF-020A, NQS-005: `quest_menu` sends the character the quest list of its `greeting` template
-/// (`quest_menu_for_test`): with `npc` 0 addressed to no NPC, and with an NPC template (Q-1750: engine template ids)
-/// at the first live placement of it, else at the zone's own spawn of it, also once that placement died (Q-1749). A
-/// template with no live NPC and a greeting with no quest are refused, naming the event.
+/// REF-020A, NQS-005: `quest_menu` sends the character a quest list (`quest_menu_for_test`): with `npc` 0 the quest
+/// helper's list of every giver's relevant quests, addressed to no NPC, with the greeting's text only (Q-1760); with an
+/// NPC template (Q-1750: engine template ids) that NPC's own list at the first live placement of it, else at the
+/// zone's own spawn of it, also once that placement died (Q-1749). A template with no live NPC is refused, naming the
+/// event.
 #[test]
 fn ref_020a_quest_menu_sends_the_greeting_quest_list() {
     let temp = tempfile::tempdir().unwrap();
@@ -2443,19 +2663,52 @@ fn ref_020a_quest_menu_sends_the_greeting_quest_list() {
     .unwrap();
     own.fire_with(&local, &mut npcs, menu(4)).unwrap();
     assert_eq!(opened(&mut own), (spawned, vec![42]));
-    for (event, expected) in [
-        (
-            menu(3),
-            "quest_menu (greeting 4, NPC 3): no live NPC of template 3 is placed or spawned in the character's zone",
+    // Q-1760: a greeting that gives no quest itself still opens the helper's list of every giver's quests, at no
+    // NPC, with no title and no `more`.
+    own.fire_with(&local, &mut npcs, Event::QuestMenu { greeting: 1, npc: 0 })
+        .unwrap();
+    let helper = own.receives(&local, "the quest helper's list", |message| match message {
+        ServerMessage::NpcQuestList(list) => Some((
+            list.npc,
+            list.quests.iter().map(|quest| quest.quest).collect::<Vec<_>>(),
+            list.title.is_none(),
+            list.more,
+        )),
+        _ => None,
+    });
+    assert_eq!(helper, (0, vec![42], true, false));
+    let error = own.fire_with(&local, &mut npcs, menu(3)).unwrap_err().to_string();
+    assert!(
+        error.starts_with(
+            "quest_menu (greeting 4, NPC 3): no live NPC of template 3 is placed or spawned in the character's zone"
         ),
-        (
-            Event::QuestMenu { greeting: 1, npc: 0 },
-            "quest_menu (greeting 1, NPC 0): the server refused it (",
-        ),
-    ] {
-        let error = own.fire_with(&local, &mut npcs, event).unwrap_err().to_string();
-        assert!(error.starts_with(expected), "{error}");
-    }
+        "{error}"
+    );
+    local.shutdown().unwrap();
+}
+
+/// REF-020A (Q-1760): a `quest_menu` with `npc` 0 for a character that no giver has a relevant quest for is refused,
+/// naming the event.
+#[test]
+fn q_1760_quest_menu_without_an_npc_is_refused_with_no_relevant_quest() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut files = NPC_HOOKS;
+    files[4] = (
+        "tables/quests.toml",
+        "[[row]]\nid = 91\ntitle = 'test.quest'\nauto_offer = 'start'\n\
+         [[row]]\nid = 42\ntitle = 'test.quest'\ngiver = [{ template = 4 }]\nlevel_min = 50\n",
+    );
+    let local = replay_files(temp.path(), &placement_start("", ""), (None, "per_level"), &files).unwrap();
+    let own = Own::enter(&local);
+    let mut npcs = BTreeMap::new();
+    let error = own
+        .fire_with(&local, &mut npcs, Event::QuestMenu { greeting: 4, npc: 0 })
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("quest_menu (greeting 4, NPC 0): the server refused it ("),
+        "{error}"
+    );
     local.shutdown().unwrap();
 }
 
@@ -2486,4 +2739,204 @@ fn q_1750_quest_menu_template_the_release_lacks_is_refused_naming_it() {
         assert_eq!(error, expected);
     }
     local.shutdown().unwrap();
+}
+
+/// Q-1761 (REF-020A): placed monsters do not attack on their own during a replay; events drive any fight. An
+/// aggressive monster placed beside the character without `hold` strikes nothing on its own, and a `remote_attack`
+/// event makes it strike. Released to its own behaviour, the same monster attacks the character, so the fixture's
+/// monster is one that would.
+#[test]
+fn q1761_placed_monsters_do_not_attack_on_their_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let passive = "experience = 20\naggression = 'passive'";
+    let files = NPC_HOOKS.map(|(path, text)| {
+        let text = if path == "tables/npc_combat.toml" {
+            assert!(text.contains(passive), "{text}");
+            text.replace(
+                passive,
+                "experience = 20\naggression = 'aggressive'\nsearch_range = 6.0\nattack_interval = 0.4",
+            )
+        } else {
+            text.to_owned()
+        };
+        (path, text)
+    });
+    let files = files.each_ref().map(|(path, text)| (*path, text.as_str()));
+    let local = replay_files(
+        temp.path(),
+        &placement_start(
+            "[[session.start.placements]]\nid = 'wolf'\nkind = 'monster'\ntemplate = 2\nground = [6, 5]\n",
+            "",
+        ),
+        (None, "per_level"),
+        &files,
+    )
+    .unwrap();
+    let mut own = Own::enter(&local);
+    let character = own.entity;
+    let wolf = local
+        .spawn(
+            &npc_at("wolf", PlacementKind::Monster, 2, [6.0, 5.0]),
+            [5.0, 0.0, 5.0],
+            0.0,
+        )
+        .unwrap();
+    let id = wolf.id;
+    let mut npcs = BTreeMap::from([("wolf".to_owned(), wolf)]);
+    let strike = |message: &ServerMessage| {
+        matches!(message, ServerMessage::AttackResult(hit) if hit.attacker == id && hit.target == character)
+            .then_some(())
+    };
+    let seen = own.during(&local, Duration::from_millis(1500));
+    assert!(!seen.iter().any(|message| strike(message).is_some()), "{seen:?}");
+    own.fire_with(
+        &local,
+        &mut npcs,
+        Event::RemoteAttack {
+            entity: "wolf".into(),
+            target: "character".into(),
+        },
+    )
+    .unwrap();
+    own.receives(&local, "the remote_attack strike", strike);
+    let seen = own.during(&local, Duration::from_millis(1500));
+    assert!(!seen.iter().any(|message| strike(message).is_some()), "{seen:?}");
+    let (_, zone) = local.replay.unwrap();
+    local
+        .runtime
+        .block_on(local.server.release_npc_for_test(local.world, zone, id))
+        .unwrap();
+    own.receives(&local, "the released monster's own strike", strike);
+    local.shutdown().unwrap();
+}
+
+/// Q-1770 (REF-020A `[session.start]`, MCS-081): the replay's server runs with `mall.enabled` on, though the release
+/// leaves it off, so an NPC menu with a store choice carries `mall_shown` true; `mall = false` in the start turns it
+/// off.
+#[test]
+fn q1770_replay_npc_menu_shows_the_mall_unless_the_start_turns_it_off() {
+    // The hook release's keeper (template 1, the zone's own spawn at [9, 8]) opens menu 1, whose choice is the store.
+    let (_, combat) = NPC_HOOKS
+        .into_iter()
+        .find(|(path, _)| *path == "tables/npc_combat.toml")
+        .unwrap();
+    let combat = combat.replacen(
+        "aggression = 'passive'\n",
+        "aggression = 'passive'\nmenu = 1\n",
+        1,
+    );
+    let mut files = NPC_HOOKS.to_vec();
+    files.extend([
+        ("tables/npc_combat.toml", combat.as_str()),
+        (
+            "tables/npc_menus.toml",
+            "[[row]]\nid = 1\nchoices = [{ control = 'store', action = 'mall' }]\n",
+        ),
+    ]);
+    for (mall, shown) in [("", true), ("mall = true\n", true), ("mall = false\n", false)] {
+        let temp = tempfile::tempdir().unwrap();
+        let start =
+            placement_start("", "").replacen("compare = 'ui'\n", &format!("{mall}compare = 'ui'\n"), 1);
+        let local = replay_files(temp.path(), &start, (None, "per_level"), &files).unwrap();
+        let mut own = Own::enter(&local);
+        let (_, zone) = local.replay.unwrap();
+        let (keeper, _) = local
+            .runtime
+            .block_on(zone_spawn(&local.server, local.world, zone, 1))
+            .unwrap();
+        own.send(cs_proto::ClientMessage::Interact(cs_proto::Interact {
+            target: keeper,
+        }));
+        let menu = own.receives(&local, "the keeper's menu", |message| match message {
+            ServerMessage::NpcMenu(menu) if menu.npc == keeper => Some((menu.menu, menu.mall_shown)),
+            _ => None,
+        });
+        assert_eq!(menu, (1, Some(shown)), "{mall:?}");
+        local.shutdown().unwrap();
+    }
+}
+
+/// Q-1793 (REF-020A, WKC-050): a start's strip entry carries its `style` (a `wkc.strip.styles` name; without one the
+/// `notice` style) and `order` into WAR-112's entry items. Q-1796: an entry without `order` takes 0, whatever
+/// NQP-050's `nqp.notice.order` is, so the entries stack in list order above the quest notices. A style the release
+/// does not name is refused, naming the item.
+#[test]
+fn q1793_strip_entries_carry_their_style_and_order_to_the_entry_items() {
+    let profile = |styles: &str, quests: &str| {
+        let source = cs_profile::MemorySource::new()
+            .with(
+                cs_profile::MANIFEST_ID,
+                "name='strip-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['quests_party_ui','wkc']",
+            )
+            .with("profile/ui/quests_party.toml", quests)
+            .with("profile/wkc.toml", format!("[wkc.strip]\nstyles={styles}\n"));
+        cs_profile::Profile::load(
+            &source,
+            &cs_profile::engine::profile_schema().unwrap(),
+            &cs_profile::engine::engine_tables().unwrap(),
+        )
+        .unwrap()
+    };
+    let entries = |strip: &str| -> Vec<super::super::start::StripEntry> {
+        toml::from_str::<toml::Table>(&format!("strip = [{strip}]"))
+            .unwrap()
+            .remove("strip")
+            .unwrap()
+            .try_into()
+            .unwrap()
+    };
+    let items = |profile: &cs_profile::Profile, strip: &str| {
+        entry_strip_items(profile, &entries(strip)).map(|items| {
+            items
+                .into_iter()
+                .map(|item| (item.key, item.style, item.order))
+                .collect::<Vec<_>>()
+        })
+    };
+    let strip = "{ title = 'Event', text = '' }, { title = 'Gold', text = 'Bonus', style = 'premium', order = 4 }, \
+                 { title = 'Later', text = '', style = 'notice' }";
+    let styles = "['quest','notice','premium']";
+    let expected = [
+        ("notice.1".to_owned(), 1, 0),
+        ("notice.2".to_owned(), 2, 4),
+        ("notice.3".to_owned(), 1, 0),
+    ];
+    assert_eq!(items(&profile(styles, ""), strip).unwrap(), expected);
+    let all = entry_strip_items(&profile(styles, ""), &entries(strip)).unwrap();
+    assert_eq!(
+        (&all[1].label, &all[1].text, all[1].minutes),
+        (
+            &cs_proto::Text::Literal("Gold".into()),
+            &cs_proto::Text::Literal("Bonus".into()),
+            None
+        )
+    );
+    // The default does not follow the quest notices' order, even at its top.
+    for quests in ["[nqp.notice]\norder = 5\n", "[nqp.notice]\norder = 65535\n"] {
+        assert_eq!(
+            items(&profile(styles, quests), strip).unwrap(),
+            expected,
+            "{quests}"
+        );
+    }
+    // Without a `notice` style, an entry without `style` takes the first, as before.
+    assert_eq!(
+        items(&profile("['premium']", ""), "{ title = 'Event', text = '' }").unwrap(),
+        [("notice.1".to_owned(), 0, 0)]
+    );
+    for (styles, strip, field) in [
+        (
+            styles,
+            "{ title = 'Event', text = '', style = 'gold' }",
+            "session.start.strip item 1: style \"gold\" is not a wkc.strip.styles name",
+        ),
+        (
+            "['notice']",
+            "{ title = 'Event', text = '' }, { title = 'Gold', text = '', style = 'premium' }",
+            "session.start.strip item 2: style \"premium\"",
+        ),
+    ] {
+        let error = items(&profile(styles, ""), strip).unwrap_err().to_string();
+        assert!(error.contains(field), "{strip}: {error}");
+    }
 }

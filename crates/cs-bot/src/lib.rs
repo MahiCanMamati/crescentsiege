@@ -1,9 +1,14 @@
 //! A headless client for scripting sessions against a real Crescent Siege server.
 
 mod chat;
+pub mod ground;
 pub mod load;
 mod m13;
+pub mod party;
+pub mod reach;
+pub mod skills;
 mod social;
+pub mod walk;
 mod world;
 
 pub use world::{LeaveAnswer, Motion, ZoneEntry};

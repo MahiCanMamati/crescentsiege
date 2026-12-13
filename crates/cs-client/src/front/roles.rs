@@ -180,6 +180,8 @@ impl FrontContent {
         let mut world: BTreeSet<_> = [
             "exit_menu",
             "helper",
+            // The template the helper's quest rows copy their track boxes from; it is never shown (NQP-048).
+            "check_button",
             crate::front::skill_window_runtime::RESET_BILL,
         ]
         .into_iter()

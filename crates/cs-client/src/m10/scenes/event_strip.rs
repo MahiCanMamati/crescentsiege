@@ -22,6 +22,7 @@ struct Entry {
     key: String,
     notice: Notice,
     serial: u64,
+    /// A client feature's item (NQP-050's quest notices, CSC-038's clan notice) rather than one of `StripItems`.
     local: bool,
     timed: Option<(Text, u32, f64)>,
 }
@@ -248,10 +249,12 @@ impl FrontRuntime {
     pub(super) fn advance_nqp_notices(&mut self) {
         let dirty = std::mem::take(&mut self.nqp.notices.dirty);
         if dirty {
+            // WKC-050 (Q-1796): by order, then the server's items above the client features' at equal order, then
+            // arrival.
             self.nqp
                 .notices
                 .entries
-                .sort_by_key(|entry| (entry.notice.order, entry.serial));
+                .sort_by_key(|entry| (entry.notice.order, entry.local, entry.serial));
         }
         if let Some(key) = &self.nqp.notices.panel
             && let Some(entry) = self.nqp.notices.entries.iter().find(|entry| &entry.key == key)
@@ -510,5 +513,116 @@ impl FrontRuntime {
 
     pub(super) fn close_nqp_notices_for_zone(&mut self) {
         self.close_nqp_notice_panel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        front::FrontRuntime,
+        session::{
+            messages::ServerMessage,
+            npc::{QuestRecord, QuestStatus, QuestUpdateReason},
+            scenes::{StripItem, StripOp, Text},
+        },
+    };
+
+    /// The keys of the strip's shown items, top first, as the layout stacks their windows from y 0 down.
+    fn stacked(front: &mut FrontRuntime) -> Vec<String> {
+        front.advance_nqp_notices();
+        let mut rows: Vec<_> = front
+            .nqp
+            .notices
+            .windows
+            .iter()
+            .filter(|(_, id)| front.ui.windows.visible().any(|(shown, _)| shown == **id))
+            .map(|(key, id)| {
+                let [_, top, _, bottom] = front.ui.windows.window(*id).unwrap().rect();
+                (top, bottom, key.clone())
+            })
+            .collect();
+        rows.sort();
+        let mut y = 0;
+        for (top, bottom, key) in &rows {
+            assert_eq!(*top, y, "{key} starts where the item above it ends");
+            y = *bottom;
+        }
+        rows.into_iter().map(|(_, _, key)| key).collect()
+    }
+
+    fn set(items: &[(&str, u8)]) -> ServerMessage {
+        ServerMessage::StripItems {
+            op: StripOp::Set,
+            items: items
+                .iter()
+                .map(|(key, order)| StripItem {
+                    key: (*key).into(),
+                    style: 1,
+                    order: *order,
+                    label: Text::Literal { text: (*key).into() },
+                    text: Text::Literal { text: String::new() },
+                    minutes: None,
+                })
+                .collect(),
+            keys: vec![],
+        }
+    }
+
+    /// WKC-050 (Q-1796): the strip stacks by `order`, then the server's `StripItems` above the client features' items
+    /// (NQP-050's quest notices, CSC-038's clan notice) at equal order, then arrival. Here the clan notice and a quest
+    /// notice arrive first at order 0, the server's items after them.
+    #[test]
+    fn wkc_050_server_items_stack_above_client_feature_items_at_equal_order() {
+        let windows = [
+            ("event_strip_quest", ""),
+            ("event_strip_notice", ""),
+            ("event_strip_clan", ""),
+        ];
+        let (mut front, _) = super::super::helper_tests::front_parts(
+            "",
+            "",
+            &[(
+                "wkc",
+                "profile/wkc.toml",
+                "[wkc.strip]\nstyles=['quest','notice','clan']\nfoldable=[]\nfold_carriers=[]\n",
+            )],
+            &[(
+                "quests",
+                "[[row]]\nid=91\ntitle='fixture.title'\nsummary='fixture.goal'\nnotice=true",
+            )],
+            &windows,
+            "",
+        );
+        front.set_clan_strip_notice(Some((2, "Clan".into(), "Meet".into())));
+        front.observe_nqp(&ServerMessage::QuestUpdate {
+            record: QuestRecord {
+                quest: 91,
+                status: QuestStatus::Active,
+                step: 0,
+                variant: 0,
+                counters: vec![],
+                completions: 0,
+                completed_at: None,
+            },
+            deleted: false,
+            reason: QuestUpdateReason::Start,
+        });
+        assert_eq!(stacked(&mut front), ["clan_notice", "quest.91"]);
+        // A server item at the client features' order goes above them although it arrived later; one at a higher
+        // order stays below them.
+        front.observe_nqp(&set(&[("first", 0), ("below", 1)]));
+        assert_eq!(stacked(&mut front), ["first", "clan_notice", "quest.91", "below"]);
+        // Server items at equal order keep their arrival order.
+        front.observe_nqp(&set(&[("second", 0)]));
+        assert_eq!(
+            stacked(&mut front),
+            ["first", "second", "clan_notice", "quest.91", "below"]
+        );
+        // A clan notice set again keeps its place below the server's items.
+        front.set_clan_strip_notice(Some((2, "Clan".into(), "Meet again".into())));
+        assert_eq!(
+            stacked(&mut front),
+            ["first", "second", "clan_notice", "quest.91", "below"]
+        );
     }
 }

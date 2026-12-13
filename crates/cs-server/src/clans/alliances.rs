@@ -108,7 +108,9 @@ impl ClanService {
             .online
             .values()
             .find(|peer| {
-                peer.entity == target && (actor.nearby.contains(&target) || target == actor.session.entity)
+                peer.entity == target
+                    && (actor.nearby.contains(&target) || target == actor.session.entity)
+                    && actor.addresses(peer)
             })
             .ok_or(SocialCode::NotFound)?;
         let to = peer.char_id;

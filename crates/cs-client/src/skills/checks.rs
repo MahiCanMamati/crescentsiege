@@ -637,23 +637,20 @@ impl FrontRuntime {
                 colour,
             } => self.skill_line(&text, &name, colour),
             Refusal::Rule { text: None, .. } => {}
-            Refusal::Code(mut code) => {
-                let alias = match code {
+            Refusal::Code(code) => {
+                // SKC-040: a client check prints `skills.messages.<check>`, keyed by the check's own name; strings
+                // are looked up by that exact key, with no fallback to another (SKC-090, Q-1759). SKC-041 keeps
+                // `bad_target` for a target that fails `affects`.
+                let code = match code {
                     SkillString::Stunned | SkillString::Silenced => SkillString::State,
                     SkillString::NotKnown => SkillString::Known,
                     SkillString::NoMp => SkillString::Mp,
                     SkillString::NoHp => SkillString::Hp,
                     SkillString::NoItem => SkillString::Item,
-                    SkillString::NoTarget | SkillString::BadTarget => SkillString::Target,
+                    SkillString::NoTarget => SkillString::Target,
                     SkillString::TooFar => SkillString::Range,
                     _ => code,
                 };
-                if !self.has_skill_line(code.id())
-                    && code.message(&self.content.profile).is_none()
-                    && (self.has_skill_line(alias.id()) || alias.message(&self.content.profile).is_some())
-                {
-                    code = alias;
-                }
                 let message = code.message(&self.content.profile);
                 if message.as_ref().is_some_and(|msg| msg.silent) {
                     return;

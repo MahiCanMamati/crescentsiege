@@ -339,6 +339,15 @@ impl WorldControls {
         }
     }
 
+    /// INP-063 (Q-1753): a stalled auto-attack steps toward the target's drawn position by `margin`: a chase
+    /// that stops `margin` nearer than the player is now, which a click move or another follow keeps out.
+    pub(crate) fn step_in(&mut self, target: EntityId, margin: f32) {
+        if let Some(position) = self.follow_positions.get(&target) {
+            let distance = xz(*position - self.mover.position).length();
+            self.chase(target, (distance - margin).max(0.0));
+        }
+    }
+
     pub(crate) fn stop_for_skill(&mut self, now: f64, messages: &mut Vec<ClientMessage>) {
         if self.mover.sitting {
             self.mover.sitting = false;

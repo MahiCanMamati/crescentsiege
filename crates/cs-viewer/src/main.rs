@@ -18,6 +18,8 @@ mod package;
 #[cfg(feature = "dev")]
 mod reload;
 mod renderer;
+mod shots;
+mod stage;
 mod stats;
 mod ui;
 
@@ -223,6 +225,13 @@ fn main() -> ExitCode {
         profile,
         grid_half_extent: settings.grid_half_extent,
         fly_speed: settings.fly_speed,
+        stage: stage::Stage::new(
+            options
+                .stage
+                .map_or(settings.stage, |stage| stage.over(settings.stage)),
+            options.stage.is_some() || settings.stage_enabled,
+        ),
+        hide_ui: options.hide_ui || settings.hide_ui,
     });
 
     if let Err(e) = window::run(window_config, &mut viewer_app) {

@@ -111,6 +111,12 @@ pub(super) struct Npc {
     /// `type`, SVD-010, or a replay placement's, REF-020A). Rules see it as `template.type`,
     /// Interact routes by it and `EntitySpawn.npc_type` carries it.
     npc_type: Option<u8>,
+    /// GM-002 `hold` (Q-1779): it takes no step of its own and is moved by nothing but its
+    /// respawn; it still turns, fights in reach and dies. Live state only, cleared at death.
+    held: bool,
+    /// GM-002 `weaken` (Q-1791): the percent (0–1000) of normal hp damage it deals; 100 is
+    /// normal. Live state only, back to 100 at death.
+    damage_percent: u16,
     /// Some for replay placements, with the value indicating whether AI is held.
     #[cfg(feature = "test-hooks")]
     replay_held: Option<bool>,
@@ -189,6 +195,8 @@ impl Npc {
             .is_none_or(|companion| companion.role != CompanionRole::Familiar)
     }
 
+    /// `melee_reach` is the profile's `npc.melee_reach`, which resolves an unset `attack_range` (Q-1781).
+    #[allow(clippy::too_many_arguments)]
     fn new(
         id: EntityId,
         definition: NpcDefinition<'_>,
@@ -197,6 +205,7 @@ impl Npc {
         heading: f32,
         tick: u64,
         hz: u16,
+        melee_reach: f64,
     ) -> Self {
         let NpcDefinition { template, combat } = definition;
         let idle_ticks = (combat.idle_time * f32::from(hz)).ceil() as u64;
@@ -219,6 +228,8 @@ impl Npc {
             heading,
             state: State::Standing,
             idle_ticks,
+            held: false,
+            damage_percent: 100,
             #[cfg(feature = "test-hooks")]
             replay_held: None,
             #[cfg(feature = "test-hooks")]
@@ -250,7 +261,7 @@ impl Npc {
                 cast_skill: combat.cast_skill,
                 special_skill: combat.special_skill,
                 heal_skill: combat.heal_skill,
-                attack_range: combat.attack_range,
+                attack_range: definition.attack_range(melee_reach),
                 search_range: combat.search_range,
                 chase_range: combat.chase_range,
                 attack_style: combat.attack_style,
@@ -277,6 +288,30 @@ impl Npc {
 
     fn returning(&self) -> bool {
         self.motion.course.as_ref().is_some_and(|course| course.returning)
+    }
+
+    /// GM-002 `hold` / `unhold` (Q-1779). A walk, chase or return under way stops where it is.
+    pub(super) fn set_held(&mut self, held: bool) {
+        self.held = held;
+        if held {
+            self.motion.course = None;
+        }
+    }
+
+    /// GM-002 `weaken <percent>` (Q-1791); 100 ends it.
+    pub(super) fn set_damage_percent(&mut self, percent: u16) {
+        self.damage_percent = percent;
+    }
+
+    /// GM-002 `weaken` (Q-1791): `hp`, the hp damage it would deal after every other step of the
+    /// damage formula, scaled to its damage percent and rounded up. A hit that would deal damage
+    /// still deals at least 1; one that would deal none deals none.
+    pub(super) fn weakened(&self, hp: u32) -> u32 {
+        if self.damage_percent == 100 || hp == 0 {
+            return hp;
+        }
+        let scaled = (u64::from(hp) * u64::from(self.damage_percent)).div_ceil(100);
+        u32::try_from(scaled).unwrap_or(u32::MAX).max(1)
     }
 
     pub(super) fn alive(&self) -> bool {
@@ -426,10 +461,20 @@ pub(crate) fn spawned_npc_view(
     definition: NpcDefinition<'_>,
     zone: cs_storage::ZoneId,
     position: [f32; 3],
+    melee_reach: f64,
 ) -> Result<super::rules::EntityView, super::rules::ViewError> {
     // Only the initial standing snapshot is used. No AI timers are advanced.
     let hz = 20;
-    let npc = Npc::new(id, definition, Origin::default(), position, 0.0, 0, hz);
+    let npc = Npc::new(
+        id,
+        definition,
+        Origin::default(),
+        position,
+        0.0,
+        0,
+        hz,
+        melee_reach,
+    );
     super::rules::npc_view(&npc, definition, zone, &Default::default(), hz)
 }
 
@@ -566,6 +611,7 @@ impl Zone {
                     heading,
                     self.tick,
                     self.hz,
+                    self.simulation.npc.melee_reach,
                 ));
             }
         }
@@ -598,6 +644,7 @@ impl Zone {
                 heading,
                 self.tick,
                 self.hz,
+                self.simulation.npc.melee_reach,
             ));
         }
         Ok(ids.collect())
@@ -624,6 +671,7 @@ impl Zone {
             heading,
             self.tick,
             self.hz,
+            self.simulation.npc.melee_reach,
         );
         npc.owner = Some(owner);
         npc.level = level;
@@ -836,9 +884,11 @@ impl Zone {
         )
         .max(0.0)
             * speed) as f32;
+        // Q-1781: rules start from the resolved range; a companion's own range, when it has one, replaces it.
+        let attack_range = definition.attack_range(self.simulation.npc.melee_reach);
         npc.tactics.attack_range = modified(
             "attack_range",
-            f64::from(companion.map_or(combat.attack_range, |c| c.stats.attack_range)),
+            f64::from(companion.map_or(attack_range, |c| c.stats.attack_range.unwrap_or(attack_range))),
         )
         .max(0.0) as f32;
         let attack_speed = effects.factor("attack_speed");

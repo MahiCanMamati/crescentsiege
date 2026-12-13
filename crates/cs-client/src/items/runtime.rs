@@ -46,7 +46,7 @@ impl FrontRuntime {
     pub(crate) fn setup_replay_hotkeys(
         &mut self,
         page: Option<u8>,
-        keys: impl Iterator<Item = (u8, u8, u32)>,
+        keys: impl Iterator<Item = (u8, u8, crate::items::hotkey::ReplayKey)>,
         skills: impl Iterator<Item = u32>,
     ) -> cs_engine::assets::Result<Vec<String>> {
         let mut keys = keys.peekable();

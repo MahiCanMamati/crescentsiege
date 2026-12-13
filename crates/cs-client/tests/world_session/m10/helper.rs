@@ -1183,6 +1183,8 @@ raise=[{control='raise',stat='power'}]
         experience: 0,
         hp_source: None,
         attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
         stats: [(1, power), (2, pool), (3, 13), (4, 7)]
             .map(|(id, value)| StatValue { id, value })
             .to_vec(),
@@ -1651,6 +1653,8 @@ fn t_hud_017_low_hp_tip_arms_when_muted_and_rearms_above_threshold() {
                     experience: 0,
                     hp_source: None,
                     attack_interval: None,
+                    attack_reach: None,
+                    attack_centre_limit: None,
                     stats: vec![],
                 },
             )],
@@ -1715,6 +1719,8 @@ min_hp_percent=50
         experience: 0,
         hp_source: None,
         attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
         stats: vec![],
     };
     let script = WorldScript::new(OWN)

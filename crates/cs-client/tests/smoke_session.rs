@@ -122,6 +122,59 @@ fn tst_042_unresolved_front_role_fails_creation_step() {
     });
 }
 
+/// TST-042 (#77): with ground the player cannot climb across the current heading within the speed run's distance
+/// and no character around, the movement-speed step turns to a heading the local movement covers in full and
+/// measures the full buffed speed on its first run.
+#[test]
+fn tst_042_speed_run_turns_away_from_ground_the_player_cannot_climb() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        // A cliff 20 m high rises over the 3 m cell from z = 81 m, across the whole field: 3 m beyond the spawn
+        // area the attack step walks to, inside the 9 m the buffed run covers straight on.
+        let terrain_id = input.join("terrain/synthetic.terrain.toml");
+        let terrain = fs::read_to_string(&terrain_id).unwrap();
+        let raised = terrain.replace("range = [0.0, 1.0]", "range = [0.0, 20.0]");
+        assert_ne!(raised, terrain, "the synthetic terrain names its height range");
+        fs::write(&terrain_id, raised).unwrap();
+        let heights: Vec<u8> = (0..33)
+            .flat_map(|z| {
+                let height: f32 = if z >= 28 { 20.0 } else { 0.0 };
+                std::iter::repeat_n(height.to_le_bytes(), 33).flatten()
+            })
+            .collect();
+        fs::write(input.join("world-inputs/height.f32"), heights).unwrap();
+
+        let report = run_case(gpu, &input, &temp);
+        let speed = &report.steps[3];
+        assert!(speed.passed, "{speed:#?}");
+        let measured = &speed.measured;
+        let heading = &measured["run_heading"];
+        assert_eq!(heading["static_checked"], true, "{heading:#}");
+        assert_eq!(heading["heading_blockers"], json!([]), "{heading:#}");
+        assert_eq!(heading["heading_reached"], true, "{heading:#}");
+        // The heading the attack step left the player facing reaches the cliff within the run's 9 m.
+        let checks = heading["heading_checks"].as_array().unwrap();
+        let first = &checks[0]["blocked_by"];
+        assert_eq!(first[0]["kind"], "terrain", "{heading:#}");
+        assert!(first[0]["metres"].as_f64().unwrap() < 9.0, "{heading:#}");
+        assert!(
+            heading["turned_degrees"].as_f64().unwrap().abs() >= 29.9,
+            "{heading:#}"
+        );
+        assert_eq!(checks.last().unwrap()["blocked_by"], json!([]), "{heading:#}");
+        // The first run is the measured one, and it never stops.
+        assert_eq!(measured["blocked_at"], Value::Null, "{measured:#}");
+        assert_eq!(measured["blocked_runs"], json!([]), "{measured:#}");
+        assert_eq!(measured["still_frames"], 0, "{measured:#}");
+        let expected = measured["expected_mps"].as_f64().unwrap();
+        assert!((expected - 4.5).abs() < 1e-4, "{measured:#}");
+        let run = measured["measured_mps"].as_f64().unwrap();
+        assert!((run - expected).abs() < 0.05, "{measured:#}");
+    });
+}
+
 fn assert_only_failed_step(report: &cs_client::capture::SmokeReport, step: usize) {
     assert!(!report.passed());
     assert!(report.session_error.is_none(), "{report:#?}");
@@ -315,6 +368,15 @@ fn tst_044_five_no_drops_warn_and_pass() {
             assert_no_drop(kill);
             assert_eq!(kill["template"], 1);
             assert!(targets.insert(kill["target"].as_u64().unwrap()));
+            // TST-042 (#83): each kill fights what the target key selected, its own choice or the key's adopted.
+            let selection = &kill["selection"];
+            assert!(selection["adopted_key_target"].is_boolean(), "{selection:#}");
+            if selection["key_pressed"] == true {
+                assert_eq!(
+                    selection["key_selected"]["entity"], kill["target"],
+                    "{selection:#}"
+                );
+            }
         }
         let named: Vec<_> = kills
             .iter()
@@ -397,6 +459,51 @@ fn tst_044_rolled_bundle_missing_from_world_fails() {
         assert!(kill["seconds_to_show"].is_null());
         assert_eq!(attack.measured["warnings"], json!([]));
         assert!(dir.join(attack.frame.as_ref().unwrap()).is_file());
+    });
+}
+
+/// TST-042 (#83): with `target_nearest_enemy` unbound, the attack step selects its target by a left click on a
+/// point where the client's own pick selects it, and the step passes.
+#[test]
+fn tst_042_attack_selects_by_a_pick_confirmed_click_without_the_target_key() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        let bindings = input.join(cs_profile::engine::controls::BINDINGS_FILE);
+        let text = fs::read_to_string(&bindings).unwrap();
+        let unbound = text.replace("[[bind]]\naction='target_nearest_enemy'\nkeys=['KeyZ']\n", "");
+        assert_ne!(unbound, text, "the synthetic bindings name target_nearest_enemy");
+        fs::write(bindings, unbound).unwrap();
+        // The synthetic model's own LOD table culls it from about 15 m: the orbit camera starts close enough for
+        // the target, 10 m from the player, to be drawn, as a player clicks the model shown.
+        let controls = input.join(cs_profile::engine::controls::CONTROLS_FILE);
+        let config = fs::read_to_string(&controls).unwrap();
+        fs::write(
+            controls,
+            format!("{config}\n[camera]\norbit.distance_start=2.0\n"),
+        )
+        .unwrap();
+
+        let report = run_case(gpu, &input, &temp);
+        let attack = &report.steps[2];
+        assert!(attack.passed, "{attack:#?}");
+        let kills = attack.measured["kills"].as_array().unwrap();
+        assert!(!kills.is_empty(), "{attack:#?}");
+        let selection = &kills[0]["selection"];
+        assert_eq!(selection["key_pressed"], false, "{selection:#}");
+        assert_eq!(selection["clicked"], true, "{selection:#}");
+        assert_eq!(selection["point_source"], "pick", "{selection:#}");
+        assert_eq!(selection["press_reached_world"], true, "{selection:#}");
+        assert_eq!(
+            selection["after_click"]["entity"], kills[0]["target"],
+            "{selection:#}"
+        );
+        let tried = selection["pick_candidates"].as_array().unwrap();
+        let last = tried.last().unwrap();
+        assert_eq!(last["point"], selection["click_point"], "{selection:#}");
+        assert_eq!(last["lands_on"], kills[0]["target"], "{selection:#}");
+        assert_eq!(last["selects"], true, "{selection:#}");
     });
 }
 
@@ -564,6 +671,10 @@ fn run_cases(gpu: &GpuDevice) {
     let run = speed["run_frames"].as_array().unwrap();
     assert_eq!(run.len(), 60);
     assert!(run.iter().all(|frame| frame["speed_factor"] == json!(1.5)));
+    // The run first turns to a heading that no living hostile character blocks.
+    let heading = &speed["run_heading"];
+    assert!(heading["clear_heading"].is_number(), "{heading}");
+    assert_eq!(heading["heading_reached"], json!(true), "{heading}");
 
     let windows = &report.steps.get(4).unwrap().measured;
     assert_eq!(windows.get("unresolved_required_controls"), Some(&json!([])));

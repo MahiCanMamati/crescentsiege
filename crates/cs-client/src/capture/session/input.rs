@@ -289,6 +289,22 @@ impl Gestures {
         self.pending.is_empty()
     }
 
+    /// Whether the input held for `tick` presses a pointer button: a press scheduled from an earlier tick, as a
+    /// `dclick`'s second press is (REF-033).
+    pub fn presses_at(&self, tick: u64) -> bool {
+        self.pending.get(&tick).is_some_and(|scheduled| {
+            scheduled.iter().any(|scheduled| {
+                matches!(
+                    scheduled,
+                    Scheduled::Event(InputEvent::MouseButton {
+                        state: ButtonState::Pressed,
+                        ..
+                    })
+                )
+            })
+        })
+    }
+
     pub fn take(&mut self, tick: u64) -> Vec<InputEvent> {
         let mut events = Vec::new();
         for scheduled in self.pending.remove(&tick).into_iter().flatten() {

@@ -637,6 +637,7 @@ impl FrontRuntime {
         {
             state.markup = true;
             state.trim_line_start = true;
+            state.cell_pitch = true;
             state.spans = spans;
             spec.line_spacing = gap;
             spec.single_line = false;
@@ -758,10 +759,20 @@ impl FrontRuntime {
             return;
         };
         window.tree.set_hidden(node, asset.is_none());
-        if let Some(node) = window.tree.node_mut(node)
-            && let NodeKind::Image { texture, .. } = &mut node.kind
-        {
-            *texture = asset;
+        // An animated image draws one of its child images per frame (LAY-002), not its own texture: bind the
+        // asset to every frame, each keeping its own texture coordinates, so the frame drawn shows it (NQP-024).
+        let frames = match window.tree.node(node) {
+            Some(image) if matches!(image.kind, NodeKind::Image { animated: true, .. }) => {
+                image.children().to_vec()
+            }
+            _ => Vec::new(),
+        };
+        for id in frames.into_iter().chain([node]) {
+            if let Some(image) = window.tree.node_mut(id)
+                && let NodeKind::Image { texture, .. } = &mut image.kind
+            {
+                texture.clone_from(&asset);
+            }
         }
     }
 

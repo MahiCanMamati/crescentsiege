@@ -1,5 +1,6 @@
 //! TST-042 player input and measurements on the capture session's live runtime.
 
+mod heading;
 mod motion;
 mod prepare;
 mod warnings;
@@ -485,16 +486,77 @@ fn role_rect(front: &mut FrontRuntime, window: &str, role: &str) -> Option<[i32;
         .flatten()
 }
 
-fn click(live: &mut Live<'_>, position: CursorPosition, button: MouseButton) -> Result<()> {
-    live.front.queue_input(InputEvent::CursorMoved(position));
+/// What a click drives: the live session in a run, a recording host in tests.
+trait ClickHost {
+    fn queue_event(&mut self, event: InputEvent);
+    /// Runs one front frame.
+    fn advance(&mut self) -> Result<()>;
+    /// REF-033: draws the world as the client displays it, for a press to pick a character against.
+    fn draw_world(&mut self) -> Result<()>;
+    /// Whether the last frame's routed input gave the world's handlers a `button` press: false when a UI window took
+    /// the press or the world's handlers were closed.
+    fn world_pressed(&self, button: MouseButton) -> bool;
+}
+
+impl ClickHost for Live<'_> {
+    fn queue_event(&mut self, event: InputEvent) {
+        self.front.queue_input(event);
+    }
+
+    fn advance(&mut self) -> Result<()> {
+        self.step()
+    }
+
+    fn draw_world(&mut self) -> Result<()> {
+        let now = self.front.front_time().now;
+        self.draw_for_press(now)
+    }
+
+    fn world_pressed(&self, button: MouseButton) -> bool {
+        let routed = &self.front.input.frame;
+        let mouse = &routed.mouse;
+        routed.world_handlers
+            && match button {
+                MouseButton::Left => mouse.left.press || mouse.left.double,
+                MouseButton::Right => mouse.right.press,
+                MouseButton::Middle => mouse.middle.press,
+                _ => false,
+            }
+    }
+}
+
+/// Clicks `button` at `position` and reports whether the press reached the world's handlers. On a `world` click,
+/// one aimed at a world character, the world is drawn, and the image discarded, right before the press, as the
+/// replay does (REF-033): picking a character tests the detail and place it was last drawn at, and this driver
+/// otherwise draws only the frames it saves.
+fn click_at(
+    host: &mut impl ClickHost,
+    position: CursorPosition,
+    button: MouseButton,
+    world: bool,
+) -> Result<bool> {
+    host.queue_event(InputEvent::CursorMoved(position));
     // UIS-020 lets the window under the previous cursor position consume this frame's mouse input.
-    live.step()?;
-    live.front
-        .queue_input(input::button(button, ButtonState::Pressed, position));
-    live.step()?;
-    live.front
-        .queue_input(input::button(button, ButtonState::Released, position));
-    live.step()
+    host.advance()?;
+    if world {
+        host.draw_world()?;
+    }
+    host.queue_event(input::button(button, ButtonState::Pressed, position));
+    host.advance()?;
+    let reached = host.world_pressed(button);
+    host.queue_event(input::button(button, ButtonState::Released, position));
+    host.advance()?;
+    Ok(reached)
+}
+
+/// Clicks a UI control.
+fn click(live: &mut Live<'_>, position: CursorPosition, button: MouseButton) -> Result<()> {
+    click_at(live, position, button, false).map(drop)
+}
+
+/// Clicks a world character at its projected `position` and reports whether the press reached the world.
+fn click_world(live: &mut Live<'_>, position: CursorPosition, button: MouseButton) -> Result<bool> {
+    click_at(live, position, button, true)
 }
 
 fn tap(live: &mut Live<'_>, key: &str) -> Result<()> {
@@ -595,5 +657,65 @@ mod tests {
                 {"window": "familiar_bar", "path": "group_layout_0/area_slot_0"}
             ])
         );
+    }
+
+    /// What a click did, in order: each queued event (`move`, `press`, `release`), each front `frame` and each
+    /// `draw`.
+    #[derive(Default)]
+    struct Clicks {
+        log: Vec<&'static str>,
+    }
+
+    impl ClickHost for Clicks {
+        fn queue_event(&mut self, event: InputEvent) {
+            self.log.push(match event {
+                InputEvent::CursorMoved(_) => "move",
+                InputEvent::MouseButton {
+                    state: ButtonState::Pressed,
+                    ..
+                } => "press",
+                InputEvent::MouseButton {
+                    state: ButtonState::Released,
+                    ..
+                } => "release",
+                _ => "other",
+            });
+        }
+
+        fn advance(&mut self) -> Result<()> {
+            self.log.push("frame");
+            Ok(())
+        }
+
+        fn draw_world(&mut self) -> Result<()> {
+            self.log.push("draw");
+            Ok(())
+        }
+
+        /// The press reaches the world on its own frame only.
+        fn world_pressed(&self, _: MouseButton) -> bool {
+            self.log.ends_with(&["press", "frame"])
+        }
+    }
+
+    /// REF-033 in the smoke run (TST-042): a click on a world character draws the world once, after the frame that
+    /// moved the cursor and right before the frame that takes the press, so that the press picks against the world
+    /// as drawn; a click on a UI control draws nothing. Where the press went is read on the press's own frame.
+    #[test]
+    fn tst_042_a_world_click_draws_the_world_right_before_its_press() -> Result<()> {
+        let at = CursorPosition { x: 40.0, y: 30.0 };
+        let mut world = Clicks::default();
+        assert!(click_at(&mut world, at, MouseButton::Left, true)?);
+        assert_eq!(
+            world.log,
+            ["move", "frame", "draw", "press", "frame", "release", "frame"]
+        );
+        let mut control = Clicks::default();
+        assert!(click_at(&mut control, at, MouseButton::Left, false)?);
+        assert_eq!(
+            control.log,
+            ["move", "frame", "press", "frame", "release", "frame"]
+        );
+        Ok(())
     }
 }

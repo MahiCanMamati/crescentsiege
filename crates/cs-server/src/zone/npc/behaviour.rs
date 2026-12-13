@@ -116,6 +116,7 @@ fn walking_goal(id: EntityId, zone: &mut Zone) -> Option<VecDeque<[f32; 2]>> {
     let movement = npc.tactics.movement;
     let settings = &zone.simulation.npc.wander;
     if movement == SpawnMove::Stand
+        || npc.held
         || npc.owner.is_some()
         || npc.target.is_some()
         || (settings.needs_search_range && npc.tactics.search_range <= 0.0)
@@ -217,7 +218,8 @@ fn walk(id: EntityId, zone: &mut Zone, step_ticks: u64) {
     let Some(npc) = zone.npcs.entities.get_mut(&id) else {
         return;
     };
-    let Some(mut course) = npc.motion.course.take() else {
+    // GM-002 (Q-1779): a held NPC drops any course and stands where it is.
+    let Some(mut course) = npc.motion.course.take().filter(|_| !npc.held) else {
         npc.transition(State::Standing, npc.idle_ticks, zone.tick);
         return;
     };
@@ -301,9 +303,11 @@ async fn engage(id: EntityId, zone: &mut Zone, state: State, step_ticks: u64) {
             && reach == ReachResult::InRange
             && flags.contains(NpcFlag::FightInRange));
 
+    // GM-002 (Q-1779): a held NPC keeps its target out of reach without a step toward it.
     if state == State::Tracing
         && reach != ReachResult::GiveUp
         && !can_fight
+        && !npc.held
         && !zone.skill_active(id, crate::data::skills::StatusState::Rooted)
     {
         if let Some(mut course) = chase_route(id, position, zone) {
@@ -384,7 +388,9 @@ pub(super) fn chase_route(id: EntityId, position: [f32; 3], zone: &Zone) -> Opti
         &zone.simulation.npc,
     );
     if npc.tactics.flags.contains(NpcFlag::GridChase) {
-        navigation::route(zone, npc, goal)
+        // Q-1753: a target just outside the confine is chased only up to its edge (WLD-060), as the
+        // straight chase below is cut there (WLD-057).
+        navigation::route(zone, npc, navigation::nearest_inside(npc.tactics.confine, goal))
     } else {
         Some(VecDeque::from([confine(
             xz(npc.position),
@@ -410,7 +416,8 @@ pub(super) fn give_up(id: EntityId, zone: &mut Zone) {
         return;
     }
     let home = xz(npc.home);
-    let points = if zone.simulation.npc.return_home {
+    // GM-002 (Q-1779): a held NPC gives up where it stands, with no return.
+    let points = if zone.simulation.npc.return_home && !npc.held {
         let goal = confine(xz(npc.position), home, npc.tactics.confine);
         Some(navigation::route(zone, npc, goal).unwrap_or_else(|| VecDeque::from([goal])))
     } else {
@@ -485,6 +492,10 @@ pub(super) fn apply_motion(zone: &mut Zone, movement: EntityMove) {
         return;
     };
     let before = npc.position;
+    // GM-002 (Q-1779): nothing moves a held NPC; its death and respawn do not come here.
+    if npc.held && movement.position != before {
+        return;
+    }
     let pace = zone.simulation.npc.pace;
     let start = npc.shown_position(zone.tick, zone.hz, pace);
     if let Some(definition) = zone.simulation.data.npc(npc.template) {

@@ -908,6 +908,9 @@ pub(super) async fn resolve_strike(attacker: EntityId, target: EntityId, action:
         return;
     };
     let mut damage = Damage::from_value(&output);
+    // GM-002 `weaken` (Q-1791): an NPC's strike deals its damage percent of the formula's hp,
+    // at least 1 when the formula gave any; before `damage_floor`.
+    damage.hp = ctx.weakened(Some(attacker), damage.hp);
     let immunity = immunity_reason(ctx, &victim);
     if immunity.is_some() {
         damage.hp = 0;
@@ -959,10 +962,15 @@ pub(super) async fn resolve_strike(attacker: EntityId, target: EntityId, action:
     });
     debug!(zone, %attacker, %target, kind = ?action.kind, action = action.number, ?grade, hp_lost = lost, reason, "strike resolved");
     ctx.record_last_striker(target, player, lost);
-    target_vitals.hp -= lost;
+    let target_hp_before = target_vitals.hp;
+    // GM-002 (Q-1779): an immortal character keeps 1 hp; the strike still shows its whole loss.
+    target_vitals.hp = ctx.damage_floor(target, target_vitals.hp - lost);
     target_vitals.mp = target_vitals.mp.saturating_sub(damage.mp);
     attacker_vitals.gain(damage.attacker_hp, damage.attacker_mp);
-    attacker_vitals.hp = attacker_vitals.hp.saturating_sub(damage.attacker_hp_loss);
+    attacker_vitals.hp = ctx.damage_floor(
+        attacker,
+        attacker_vitals.hp.saturating_sub(damage.attacker_hp_loss),
+    );
 
     let target_update = set_vitals(ctx, target, target_vitals, Some(attacker));
     let attacker_update = set_vitals(ctx, attacker, attacker_vitals, Some(attacker));
@@ -1046,7 +1054,7 @@ pub(super) async fn resolve_strike(attacker: EntityId, target: EntityId, action:
                 kind: Some(kind),
             },
         );
-        push_target_hp(ctx, attacker, target, target_vitals, target_vitals.hp + lost);
+        push_target_hp(ctx, attacker, target, target_vitals, target_hp_before);
     }
     if (target_update || stood) && target_vitals.hp != 0 {
         publish_vitals(ctx, target);

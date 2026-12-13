@@ -667,6 +667,8 @@ fn sks_057_self_stats_carry_profile_ids_and_skill_state_bits() {
         experience: 0,
         hp_source: None,
         attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
     });
     assert_eq!(
         ServerMessage::decode(stats.id(), &stats.encode(0).unwrap(), 0).unwrap(),

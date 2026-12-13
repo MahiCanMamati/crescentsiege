@@ -284,12 +284,23 @@ impl FrontRuntime {
         let profile = &self.content.profile;
         let tree = &mut window.tree;
         if let Some(table) = self.content.tables.get("world_map_pages") {
+            // HLP-060: several pages may share one group, so a group is shown when any page naming it is the
+            // selected one. Each distinct path resolves once; paths reaching the same node share its state.
+            let mut nodes = std::collections::BTreeMap::new();
+            let mut groups = std::collections::BTreeMap::<NodeId, bool>::new();
             for row in table.rows() {
-                if let Some(node) = map::column(row.get("group"))
-                    .and_then(|path| crate::m10::resolve_control_for_nation(profile, tree, MAP, path, nation))
-                {
-                    tree.set_hidden(node, map::number(row.get("id")) != Some(page.into()));
+                let Some(path) = map::column(row.get("group")) else {
+                    continue;
+                };
+                let node = *nodes.entry(path).or_insert_with(|| {
+                    crate::m10::resolve_control_for_nation(profile, tree, MAP, path, nation)
+                });
+                if let Some(node) = node {
+                    *groups.entry(node).or_default() |= map::number(row.get("id")) == Some(page.into());
                 }
+            }
+            for (node, shown) in groups {
+                tree.set_hidden(node, !shown);
             }
         }
         for row in profile.list("hlp.world_map.links").unwrap_or_default() {
@@ -757,6 +768,11 @@ z=0.0
 
     /// A runtime with the world map open in zone 14.
     fn open(helper: &str) -> FrontRuntime {
+        open_with(helper, LAYOUT, PAGES)
+    }
+
+    /// A runtime with the world map open in zone 14, with its own layout and pages.
+    fn open_with(helper: &str, layout: &str, pages: &str) -> FrontRuntime {
         let (mut front, _) = super::super::helper_tests::front_with(
             &format!(
                 "[hlp.world_map]\nfind_colours={{npc=0xff0000ff,monster=0xffff0000,chosen=0xff00ff00}}\n\
@@ -765,8 +781,8 @@ z=0.0
                  {{kind=1,image='tex/star.ktx2',size=16,button='btn_kind_1'}}]\n{helper}"
             ),
             "",
-            &[("world_map_pages", PAGES), ("world_map_finds", FINDS)],
-            &[(MAP, LAYOUT)],
+            &[("world_map_pages", pages), ("world_map_finds", FINDS)],
+            &[(MAP, layout)],
             STRINGS,
         );
         front.settings.store.login_ok(1).unwrap();
@@ -1040,5 +1056,302 @@ z=0.0
         assert_eq!(text(&front, "txt_page"), "Overview");
         point_at(&mut front, [0.5, 0.5], true, false);
         assert!(front.nqp.map.editor.is_none() && !front.map_shown("grp_note_edit"));
+    }
+
+    /// The zone page's group name is a prefix of the close-up page's, the close-up group also holds the world page's
+    /// link areas, and the link highlights (one named like the zone page's picture) sit in a later, non-page group.
+    const PREFIX_LAYOUT: &str = r#"
+[[root.children]]
+id='Group_overview'
+kind='window'
+rect=[0,0,400,300]
+[[root.children.children]]
+id='img_overview'
+kind='image'
+texture='tex/overview.ktx2'
+rect=[0,0,400,300]
+[[root.children]]
+id='Group_field'
+kind='window'
+rect=[0,0,400,300]
+[[root.children.children]]
+id='area_field'
+kind='area'
+area_kind='group'
+rect=[0,0,400,300]
+[[root.children.children]]
+id='img_field_0'
+kind='image'
+texture='tex/field-0.ktx2'
+rect=[0,0,200,300]
+[[root.children.children]]
+id='img_field_1'
+kind='image'
+texture='tex/field-1.ktx2'
+rect=[200,0,400,300]
+[[root.children]]
+id='Group_fieldvillage'
+kind='window'
+rect=[0,0,400,300]
+[[root.children.children]]
+id='area_fieldvillage'
+kind='area'
+area_kind='group'
+rect=[0,0,400,300]
+[[root.children.children]]
+id='img_village_0'
+kind='image'
+texture='tex/village-0.ktx2'
+rect=[0,0,200,300]
+[[root.children.children]]
+id='img_village_1'
+kind='image'
+texture='tex/village-1.ktx2'
+rect=[200,0,400,300]
+[[root.children.children]]
+id='area01'
+kind='area'
+area_kind='group'
+rect=[100,100,150,150]
+[[root.children.children]]
+id='area02'
+kind='area'
+area_kind='group'
+rect=[250,100,300,150]
+[[root.children]]
+id='Group_select'
+kind='window'
+rect=[0,0,400,300]
+[[root.children.children]]
+id='field'
+kind='image'
+texture='tex/select-field.ktx2'
+rect=[100,100,150,150]
+[[root.children.children.children]]
+id='img_select_field'
+kind='image'
+texture='tex/select-field-0.ktx2'
+rect=[100,100,150,150]
+[[root.children.children]]
+id='fieldvillage'
+kind='image'
+texture='tex/select-village.ktx2'
+rect=[250,100,300,150]
+[[root.children]]
+id='area_notes'
+kind='area'
+area_kind='group'
+rect=[40,40,360,260]
+[[root.children]]
+id='txt_page'
+kind='text'
+font={role='ui',size=12}
+rect=[0,0,100,20]
+"#;
+
+    const PREFIX_PAGES: &str = "
+[[row]]
+id=1
+kind='world'
+title='fx.world'
+group='Group_overview'
+list_order=0
+npc_marks=false
+[[row]]
+id=3
+kind='zone'
+title='fx.east'
+group='Group_field'
+area='Group_field/area_field'
+world=[-100.0,-50.0,100.0,50.0]
+zones=[14]
+list_order=1
+npc_marks=false
+[[row]]
+id=15
+kind='close_up'
+title='fx.close'
+group='Group_fieldvillage'
+area='Group_fieldvillage/area_fieldvillage'
+world=[-10.0,-5.0,10.0,5.0]
+zones=[14]
+list_order=2
+npc_marks=true
+";
+
+    /// The layout images the window draws, by texture.
+    fn drawn_images(front: &mut FrontRuntime) -> Vec<String> {
+        let mut list = cs_ui::draw::UiDrawList::default();
+        front.draw_ui(&mut list);
+        list.quads
+            .iter()
+            .filter_map(|quad| match &quad.texture {
+                cs_ui::draw::UiTexture::Asset(id) | cs_ui::draw::UiTexture::MappedAsset { id, .. } => {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .filter(|id| id.starts_with("tex/") && !id.starts_with("tex/find"))
+            .collect()
+    }
+
+    #[test]
+    fn hlp_060_hlp_062_each_page_draws_only_its_own_group_beside_a_group_its_name_prefixes() {
+        let mut front = open_with(
+            "open=[{zones=[14],areas=[],page=15}]\n\
+             links=[{area='Group_fieldvillage/area01',highlight='Group_select/field',page=3},\
+             {area='Group_fieldvillage/area02',highlight='Group_select/fieldvillage',page=15}]",
+            PREFIX_LAYOUT,
+            PREFIX_PAGES,
+        );
+        let shown = |front: &FrontRuntime, path: &str| {
+            let tree = front.map_tree().unwrap();
+            let node = tree
+                .find(path.split('/'))
+                .unwrap_or_else(|| panic!("{path} is in the layout"));
+            tree.is_visible(node)
+        };
+        let village = ["tex/village-0.ktx2", "tex/village-1.ktx2"];
+        let field = ["tex/field-0.ktx2", "tex/field-1.ktx2"];
+        // HLP-062: the `open` row opens the close-up page; only its group, and so only its picture, is shown.
+        assert_eq!(text(&front, "txt_page"), "Close up");
+        assert!(shown(&front, "Group_fieldvillage") && !shown(&front, "Group_field"));
+        assert!(!shown(&front, "Group_overview") && !shown(&front, "Group_select/field"));
+        assert_eq!(drawn_images(&mut front), village);
+        // The zone page, whose group name prefixes the close-up's, shows its own picture alone, and back again.
+        front.select_map_page(3);
+        assert_eq!(text(&front, "txt_page"), "East field");
+        assert!(shown(&front, "Group_field") && !shown(&front, "Group_fieldvillage"));
+        assert_eq!(drawn_images(&mut front), field);
+        front.select_map_page(15);
+        assert!(shown(&front, "Group_fieldvillage") && !shown(&front, "Group_field"));
+        assert_eq!(drawn_images(&mut front), village);
+        // HLP-063: on the world page, pointing at a link area (held by the close-up group) shows its highlight, the
+        // node named like the zone page's picture; opening the link leaves only the zone page's picture drawn.
+        front.select_map_page(1);
+        assert_eq!(drawn_images(&mut front), ["tex/overview.ktx2"]);
+        let [l, t, r, b] = front.map_rect("Group_fieldvillage/area01").unwrap();
+        let centre = [(l + r) / 2.0, (t + b) / 2.0];
+        input(&mut front, at(centre, false, false), false);
+        assert!(shown(&front, "Group_select/field") && !shown(&front, "Group_select/fieldvillage"));
+        assert_eq!(
+            drawn_images(&mut front),
+            [
+                "tex/overview.ktx2",
+                "tex/select-field.ktx2",
+                "tex/select-field-0.ktx2"
+            ]
+        );
+        input(&mut front, at(centre, true, false), false);
+        assert_eq!(text(&front, "txt_page"), "East field");
+        assert_eq!(drawn_images(&mut front), field);
+        front.select_map_page(15);
+        assert_eq!(drawn_images(&mut front), village);
+    }
+
+    #[test]
+    fn hlp_060_pages_sharing_one_group_each_show_and_draw_it() {
+        let layout = r#"
+[[root.children]]
+id='Group_overview'
+kind='window'
+rect=[0,0,400,300]
+[[root.children.children]]
+id='img_overview'
+kind='image'
+texture='tex/overview.ktx2'
+rect=[0,0,400,300]
+[[root.children]]
+id='Group_isle'
+kind='window'
+rect=[0,0,400,300]
+[[root.children.children]]
+id='area_west'
+kind='area'
+area_kind='group'
+rect=[0,0,200,300]
+[[root.children.children]]
+id='area_east'
+kind='area'
+area_kind='group'
+rect=[200,0,400,300]
+[[root.children.children]]
+id='img_isle'
+kind='image'
+texture='tex/isle.ktx2'
+rect=[0,0,400,300]
+[[root.children]]
+id='Group_other'
+kind='window'
+rect=[0,0,400,300]
+[[root.children.children]]
+id='img_other'
+kind='image'
+texture='tex/other.ktx2'
+rect=[0,0,400,300]
+[[root.children]]
+id='txt_page'
+kind='text'
+font={role='ui',size=12}
+rect=[0,0,100,20]
+"#;
+        // Pages 8 and 9 share one group, the second naming it in another letter case; page 10 comes after them.
+        let pages = "
+[[row]]
+id=1
+kind='world'
+title='fx.world'
+group='Group_overview'
+list_order=0
+npc_marks=false
+[[row]]
+id=8
+kind='zone'
+title='fx.west'
+group='Group_isle'
+area='Group_isle/area_west'
+world=[-100.0,-50.0,0.0,50.0]
+zones=[14]
+list_order=1
+npc_marks=false
+[[row]]
+id=9
+kind='zone'
+title='fx.east'
+group='GROUP_ISLE'
+area='Group_isle/area_east'
+world=[0.0,-50.0,100.0,50.0]
+zones=[15]
+list_order=2
+npc_marks=false
+[[row]]
+id=10
+kind='zone'
+title='fx.close'
+group='Group_other'
+list_order=3
+npc_marks=false
+";
+        let mut front = open_with("", layout, pages);
+        let shown = |front: &FrontRuntime, path: &str| {
+            let tree = front.map_tree().unwrap();
+            tree.find([path]).is_some_and(|node| tree.is_visible(node))
+        };
+        for (page, title, drawn) in [
+            (8, "West field", "tex/isle.ktx2"),
+            (9, "East field", "tex/isle.ktx2"),
+            (8, "West field", "tex/isle.ktx2"),
+            (10, "Close up", "tex/other.ktx2"),
+            (9, "East field", "tex/isle.ktx2"),
+            (1, "Overview", "tex/overview.ktx2"),
+        ] {
+            front.select_map_page(page);
+            assert_eq!(text(&front, "txt_page"), title);
+            let isle = matches!(page, 8 | 9);
+            assert_eq!(shown(&front, "Group_isle"), isle, "page {page}");
+            assert_eq!(shown(&front, "Group_other"), page == 10, "page {page}");
+            assert_eq!(shown(&front, "Group_overview"), page == 1, "page {page}");
+            assert_eq!(drawn_images(&mut front), [drawn], "page {page}");
+        }
     }
 }

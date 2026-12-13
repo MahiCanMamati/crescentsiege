@@ -78,7 +78,9 @@ whisper prefix and recipient. The `chat_insert_target` binding inserts a selecte
 The option button cycles the profile's views and remains available when the output is hidden.
 Fading views age lines from arrival. The resize handle changes the top and outer edge in view 0.
 The opposite lower corner stays fixed. Move, size and lock are saved in `state.windows`, while
-views and enable switches use the corresponding `interface.*` settings.
+views and enable switches use the corresponding `interface.*` settings. A saved chat or information position
+of exactly x = 0, y = 0 means the default place the registry gives, with the saved size and the same fixed corner
+(Q-1773); other windows keep (0, 0) as a real place.
 
 The chat filter matches Unicode case-folded words, ignoring spaces between letters. It masks the
 original characters, preserving spaces. The client applies newline replacement, aliases and garbling
@@ -121,8 +123,9 @@ remove the player distance limit in zones that enable it. NPC titles come from t
 NPC and monster names carried as dotted string IDs resolve through the client string catalog
 in the selected language, with the standard default-language and `[id]` fallbacks. Literal
 names are displayed as sent. Player names continue to follow the alias rules (HUD-076).
-GM information shows the entity ID and template type per Q-341. The names action applies to
-other characters' name lines. Speech balloons remain eligible while names are off.
+GM information shows the entity ID and the NPC's flag byte (HUD-073, Q-1774). No message sets
+that flag, so it shows 0 for every NPC; titles and other type rules still use the NPC's type.
+The names action applies to other characters' name lines. Speech balloons remain eligible while names are off.
 
 A chat line with a known nearby speaker in `ChatReceive.from_id` can replace that speaker's balloon.
 The rendered line's UTF-8 byte length determines its lifetime. The configured width wraps at

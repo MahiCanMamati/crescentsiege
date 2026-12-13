@@ -450,10 +450,11 @@ mod tests {
                 "nations",
                 "b5d7fdfb36385fa4d36b542a87286dc8102efc947cb2eeff7e0521742a3a5ca4",
             ),
-            // WLD-056 and WLD-070 extend the flags enum and change the compiled schema bytes.
+            // WLD-056 and WLD-070 extend the flags enum and change the compiled schema bytes;
+            // SVD-002 (Q-1781) makes `attack_range` nullable with no default.
             (
                 "npc_combat",
-                "b72cbc2fcff781012d5d2ffcc9d6520e3c850b4f8b8ba5282915bdc4d53d113e",
+                "871858da0d84f60af0c11339780b51839f208345051f17144462b77209b22732",
             ),
             (
                 "npc_shouts",

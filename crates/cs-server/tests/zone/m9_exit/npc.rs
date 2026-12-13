@@ -66,7 +66,8 @@ pub(super) async fn exercise(s: &mut Session<'_>) {
         s.despawn(special_id).await;
         return;
     };
-    let healer_combat = s.server.content().server_data.npc(healer).unwrap().combat;
+    let healer_definition = s.server.content().server_data.npc(healer).unwrap();
+    let healer_combat = healer_definition.combat;
     assert!(healer_combat.flags.contains(NpcFlag::Healer));
     let heal_skill = checked_skill(
         s,
@@ -81,7 +82,9 @@ pub(super) async fn exercise(s: &mut Session<'_>) {
     let healer_id = s.spawn(healer, [x + 2.0, y, z]).await;
     assert!(
         distance(s.actor(healer_id).await.pos(), s.actor(special_id).await.pos())
-            < f64::from(healer_combat.attack_range)
+            < f64::from(
+                healer_definition.attack_range(s.content().profile.float("npc.melee_reach").unwrap_or(3.0))
+            )
     );
     s.monster = Some(special_id);
     // WLD-074 starts the heal check when the idle delay ends. Wound the

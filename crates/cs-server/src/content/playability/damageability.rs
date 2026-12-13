@@ -79,6 +79,8 @@ pub(super) fn check(bundle: &ContentBundle, diagnostics: &mut ContentDiagnostics
     };
     let protect_nation = bundle.profile.bool("combat.protect_own_nation").unwrap_or(true);
     let damage_level_max = bundle.profile.int(DAMAGE_LEVEL_MAX).unwrap_or(10);
+    // Resolves an unset `attack_range` (Q-1781); the engine declares the key with a default.
+    let melee_reach = bundle.profile.float("npc.melee_reach").unwrap_or_default();
     let mut report = |monster_level, problem| {
         if i64::from(monster_level) <= damage_level_max {
             diagnostics.problems.push(problem);
@@ -105,7 +107,7 @@ pub(super) fn check(bundle: &ContentBundle, diagnostics: &mut ContentDiagnostics
     for ((zone, template), (definition, position)) in spawns {
         let monster_level = definition.template.level;
         let level = monster_level.clamp(1, stats.max_level());
-        let target = match spawned_npc_view(2, definition, zone, position) {
+        let target = match spawned_npc_view(2, definition, zone, position, melee_reach) {
             Ok(target) => target,
             Err(error) => {
                 report(

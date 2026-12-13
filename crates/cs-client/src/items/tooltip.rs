@@ -494,6 +494,10 @@ pub struct Tooltip {
     money_items: Vec<u32>,
     repair_cannot: Option<cs_profile::items::condition::Condition>,
     extra: ExtraCache,
+    /// Whether an item was held in the hand at the last [Self::track_drag].
+    held: bool,
+    /// Where the cursor was when the last item drag ended; no tooltip shows while it stays there (IWN-050).
+    drop_point: Option<CursorPosition>,
 }
 
 impl Tooltip {
@@ -507,6 +511,8 @@ impl Tooltip {
             limit: options.tooltip_body_limit,
             money_items: options.tooltip_money_items,
             extra: ExtraCache::default(),
+            held: false,
+            drop_point: None,
             // Engine #9 validates this shared ISV-150 key. Use the same predicate evaluator
             // here while the shared repair-rule adapter is still pending.
             repair_cannot: profile.str("repair.cannot_when").and_then(|condition| {
@@ -541,6 +547,16 @@ impl Tooltip {
         self.sources.inventory_received()
     }
 
+    /// Notes each frame whether an item is held in the hand and where the cursor is (IWN-050, Q-1804).
+    /// When a drag ends, no tooltip shows until the cursor next moves; after that it shows at once.
+    pub(crate) fn track_drag(&mut self, held: bool, cursor: Option<CursorPosition>) {
+        if std::mem::replace(&mut self.held, held) && !held {
+            self.drop_point = cursor;
+        } else if self.drop_point.is_some() && self.drop_point != cursor {
+            self.drop_point = None;
+        }
+    }
+
     pub(super) fn hide(windows: &Windows, ui: &mut WindowManager) {
         for name in [layout::INFO, layout::REPAIR] {
             if let Some(id) = windows.id(name) {
@@ -571,7 +587,8 @@ impl Tooltip {
             rules,
         } = hover;
         use cs_formats::layout::WindowStyle;
-        let Some(point) = cursor.filter(|_| ui.dragged_window().is_none()) else {
+        let Some(point) = cursor.filter(|_| ui.dragged_window().is_none() && self.drop_point.is_none())
+        else {
             return Self::hide(windows, ui);
         };
         let under_pointer = ui

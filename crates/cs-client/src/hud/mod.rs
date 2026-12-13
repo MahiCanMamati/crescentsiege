@@ -501,7 +501,7 @@ impl Hud {
             .id(WindowRole::Minimap)
             .filter(|_| self.windows.has_layout(ui, WindowRole::Minimap) && show_map)
         {
-            ui.show_without_opening(id, true);
+            ui.show_silently(id);
         }
         self.placement.reset_layout();
         self.buffs.layer_targets.clear();
@@ -576,11 +576,14 @@ impl Hud {
     fn place(&mut self, ui: &mut WindowManager, text: Text<'_>) {
         self.task
             .stretch(ui, &self.windows, text, self.settings.taskbar_exp_overlap);
-        if let (Some(hotkeys), Some(task_bar)) = (
-            self.windows.id(WindowRole::Hotkeys),
-            self.windows.id(WindowRole::TaskBar),
-        ) {
-            ui.follow_anchor(hotkeys, task_bar);
+        // Windows created before the stretch were anchored to the bar's layout width. Those that sit on the bar take
+        // their default place against the stretched bar (#84); a position the player saved is kept.
+        if let Some(task_bar) = self.windows.id(WindowRole::TaskBar) {
+            for role in [WindowRole::Hotkeys, WindowRole::Chat, WindowRole::InfoBox] {
+                if let Some(id) = self.windows.id(role) {
+                    ui.follow_anchor(id, task_bar);
+                }
+            }
         }
         self.place_windows(ui, text);
     }

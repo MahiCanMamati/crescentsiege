@@ -408,7 +408,7 @@ fn t_hud_07_plate_bands_camera_limits_rules_and_gm_information() {
             guide,
             [
                 ("Guide (7)", 0xffc0c0ff),
-                ("#22 type 5", 0xff00ff00),
+                ("#22 type 0", 0xff00ff00),
                 ("[Quartermaster]", 0xffc0c0ff)
             ]
         );

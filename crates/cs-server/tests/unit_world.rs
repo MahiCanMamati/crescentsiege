@@ -18,7 +18,7 @@ use std::net::SocketAddr;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use cs_bot::proto::{EntityId, MoveInput, MoveMode, Platform, Role, ServerMessage, TargetHp};
+use cs_bot::proto::{EnterWorld, EntityId, MoveInput, MoveMode, Platform, Role, ServerMessage, TargetHp};
 use cs_bot::{Bot, ZoneEntry};
 use cs_server::config::ServerConfig;
 use cs_server::server::{CombatTestCommand as Command, CombatTestReply as Reply, Harness};
@@ -29,12 +29,18 @@ use tokio::time::timeout;
 mod release;
 use release::{Content, REALM, Release};
 
+#[path = "unit_world/bot_roles.rs"]
+mod bot_roles;
+#[path = "unit_world/bots.rs"]
+mod bots;
 #[path = "unit_world/combat.rs"]
 mod combat;
 #[path = "unit_world/death.rs"]
 mod death;
 #[path = "unit_world/fight.rs"]
 mod fight;
+#[path = "unit_world/gm_aids.rs"]
+mod gm_aids;
 #[path = "unit_world/messages.rs"]
 mod messages;
 #[path = "unit_world/npc.rs"]
@@ -167,6 +173,8 @@ struct Arena {
     /// Each player's entity, in the order given to [`Arena::start`].
     ids: Vec<EntityId>,
     chars: Vec<CharId>,
+    /// Each player's `EnterWorld` and zone snapshot, in the order they entered.
+    entered: Vec<EnterWorld>,
     entries: Vec<ZoneEntry>,
     /// The first spawned copy of each template that a player saw on entering.
     npcs: BTreeMap<u32, EntityId>,
@@ -182,6 +190,16 @@ impl Arena {
         players: &[Player<'_>],
         edit: impl FnOnce(&mut ServerConfig),
     ) -> Self {
+        let mut arena = Self::seeded(content, players, edit).await;
+        for (index, player) in players.iter().enumerate() {
+            arena.enter(player.name, index).await;
+        }
+        arena
+    }
+
+    /// As [`Arena::start_with`], with the players' accounts and characters saved but none of them
+    /// in the world yet.
+    async fn seeded(content: Content, players: &[Player<'_>], edit: impl FnOnce(&mut ServerConfig)) -> Self {
         let release = content.build();
         let mut config = Harness::config(&release.root, REALM).unwrap();
         let world = &mut config.worlds[0];
@@ -199,15 +217,13 @@ impl Arena {
             bots: Vec::new(),
             ids: Vec::new(),
             chars: Vec::new(),
+            entered: Vec::new(),
             entries: Vec::new(),
             npcs: BTreeMap::new(),
         };
         for player in players {
             let id = arena.seed(player).await;
             arena.chars.push(id);
-        }
-        for (index, player) in players.iter().enumerate() {
-            arena.enter(player.name, index).await;
         }
         arena
     }
@@ -245,8 +261,13 @@ impl Arena {
 
     /// Log the account in and bring its character into its zone. Returns the player's index.
     async fn enter(&mut self, name: &str, character: usize) -> usize {
-        let hello = |role| Bot::hello_request("0.1.0", Platform::Linux, REALM, role);
         let from = SocketAddr::from(([203, 0, 113, 1 + self.bots.len() as u8], 1000));
+        self.enter_from(name, character, from).await
+    }
+
+    /// As [`Arena::enter`], with both connections from the client address `from`.
+    async fn enter_from(&mut self, name: &str, character: usize, from: SocketAddr) -> usize {
+        let hello = |role| Bot::hello_request("0.1.0", Platform::Linux, REALM, role);
         let mut login = self.harness.connect_from(from).unwrap();
         login.hello(hello(Role::Login)).await.unwrap().unwrap();
         login.login(name, PASSWORD).await.unwrap().unwrap();
@@ -261,6 +282,7 @@ impl Arena {
         }
         self.bots.push(bot);
         self.ids.push(entered.entity);
+        self.entered.push(entered);
         self.entries.push(entry);
         self.bots.len() - 1
     }

@@ -119,10 +119,12 @@ pub struct WorldEffects {
 ///
 /// [`Self::start`] queues one `blocking` task on the host's worker pool that opens the effect table and reads and
 /// parses each `preload` row's bundle or glow once, with the shapes of the bundles' parts. [`Self::poll`] takes its
-/// result without waiting, requests the bundles' meshes, which this holds, and reports the load ready once none of
-/// them is loading. A zone scene given it ([`super::WorldScene::use_effect_preload`]) then starts a `preload` row
-/// at once and reads nothing. An asset that fails is logged once and its rows have no visual (ENG-056); only an
-/// effect table that cannot open fails the preload, which does not fail zone entry either.
+/// result without waiting, requests the bundles' meshes and textures, which this holds, and reports the load ready
+/// once none of the meshes is loading (ENG-053: textures do not hold readiness). A zone scene given it
+/// ([`super::WorldScene::use_effect_preload`]) then starts a `preload` row at once and reads nothing, and its parts
+/// draw their own textures from their first frame rather than TEX-014's placeholder. An asset that fails is logged
+/// once and its rows have no visual (ENG-056); only an effect table that cannot open fails the preload, which does
+/// not fail zone entry either.
 #[derive(Debug)]
 pub struct EffectPreload {
     resolver: Arc<Resolver>,
@@ -133,6 +135,8 @@ pub struct EffectPreload {
     load: Option<std::sync::mpsc::Receiver<Result<PreloadedSet>>>,
     set: Option<Arc<PreloadedSet>>,
     meshes: Vec<MeshHandle>,
+    /// The preloaded bundles' frame textures and their mesh parts' shape textures (FXR-100, ENG-053).
+    textures: Images,
     progress: PreloadProgress,
 }
 
@@ -188,6 +192,7 @@ impl EffectPreload {
             load: Some(load),
             set: None,
             meshes: Vec::new(),
+            textures: Images::default(),
             progress: PreloadProgress::default(),
         }))
     }
@@ -240,6 +245,9 @@ impl EffectPreload {
                             }
                         }
                     }
+                    assets.with_request_class(crate::tasks::TaskClass::Blocking, |assets| {
+                        request_preload_textures(&mut self.textures, assets, &set);
+                    });
                     self.set = Some(Arc::new(set));
                 }
                 Some(Err(error)) => {
@@ -257,7 +265,15 @@ impl EffectPreload {
         {
             self.progress.set(PreloadProgress::READY);
         }
+        self.textures.report_stand_ins();
         self.progress.state()
+    }
+
+    /// How many of the preload's textures are still loading.
+    #[cfg(test)]
+    #[cfg(feature = "gpu")]
+    pub(crate) fn loading_textures(&self) -> usize {
+        self.textures.loading().count()
     }
 
     /// The preloaded effects, once loaded.
@@ -575,9 +591,9 @@ impl WorldEffects {
         }
         for (asset, result) in finished {
             let installed = result.and_then(|loaded| match loaded {
-                // ENG-067: an effect's textures and meshes are requested on its first use, `high`; a preloaded
-                // bundle's textures too, since the preload reads its bundles and meshes only (its meshes, requested
-                // `blocking` by the preload, keep that class).
+                // ENG-067: an effect's textures and meshes are requested on its first use, `high`. A preloaded
+                // bundle's meshes and textures were requested `blocking` by the preload and keep that class: the
+                // requests here only share them.
                 Loaded::Bundle(bundle) => assets
                     .with_request_class(crate::tasks::TaskClass::High, |assets| {
                         self.install(assets, &asset, bundle)
@@ -1088,6 +1104,29 @@ impl WorldEffects {
             .iter()
             .filter(|draw| matches!(draw, PreparedEffect::Mesh(_)))
             .count()
+    }
+
+    /// The frame texture of each primitive the gameplay effects draw this frame, in submission order, with its load
+    /// state: one still loading draws TEX-014's placeholder.
+    #[cfg(test)]
+    #[cfg(feature = "gpu")]
+    pub(in crate::scene) fn gameplay_frame_textures(
+        &self,
+        frame: EffectFrame<'_>,
+    ) -> Vec<(String, Option<cs_render::texture::LoadState>)> {
+        let mut primitives = Vec::new();
+        self.gameplay.draw_effects(frame, &mut primitives);
+        primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Quad { surface, .. }
+                | Primitive::GroundFan { surface, .. }
+                | Primitive::MeshPart { surface, .. }
+                | Primitive::GlowLayer { surface, .. } => surface.texture.as_deref(),
+                Primitive::LineTrail { .. } => None,
+            })
+            .map(|id| (id.to_owned(), self.images.state(id)))
+            .collect()
     }
 
     /// Returns motion-bound requests collected while presenting entity impacts.
@@ -1782,6 +1821,41 @@ fn request_shape_textures(images: &mut Images, assets: &mut Assets, shape: &Shap
         }
     }
     Ok(())
+}
+
+/// Requests the textures of the preloaded bundles (FXR-100: a `preload` row's assets load when the world starts;
+/// ENG-053: an effect requests its textures with its own class): each part's frame textures and the materials'
+/// textures of its mesh parts' shapes. Without them a preloaded effect would start at once (its meshes are resident)
+/// and draw its first frames with TEX-014's 1 × 1 placeholder in its parts' own blending, a flat quad (#94). A
+/// texture that cannot be requested is only logged here; the bundle's install at its first use handles it as before.
+fn request_preload_textures(images: &mut Images, assets: &mut Assets, set: &PreloadedSet) {
+    let mut ids = BTreeSet::new();
+    for (_, asset) in set.effects.assets() {
+        if let EffectAsset::Bundle(bundle) = asset {
+            ids.extend(
+                bundle
+                    .parts
+                    .iter()
+                    .flat_map(|part| part.common.frames.iter().flatten().cloned()),
+            );
+        }
+    }
+    for shape in set.meshes.values() {
+        for material in shape.mesh_asset().materials() {
+            match &material.texture {
+                TextureSource::None => {}
+                TextureSource::Single(id) => {
+                    ids.insert(id.clone());
+                }
+                TextureSource::Frames { frames, .. } => ids.extend(frames.iter().flatten().cloned()),
+            }
+        }
+    }
+    for id in ids {
+        if let Err(error) = images.request_effect_frame(assets, &id) {
+            tracing::warn!(texture = %id, %error, "preloaded effect texture could not load");
+        }
+    }
 }
 
 fn load_look_plugs(assets: &Assets) -> Result<BTreeMap<String, Arc<EffectPlug>>> {

@@ -1006,6 +1006,13 @@ impl Chat {
             let row = saved
                 .and_then(|rows| rows.get(role.name()))
                 .and_then(toml::Value::as_table);
+            // UIS-026: on the chat and message windows a saved position of exactly (0, 0) means "use the default
+            // place", as if no position were saved (Q-1773).
+            let default_place = row.is_some_and(|row| {
+                ["x", "y"]
+                    .into_iter()
+                    .all(|key| row.get(key).and_then(toml::Value::as_integer) == Some(0))
+            });
             let saved = row.map(|row| {
                 let [x, y, _, _] = region;
                 let [w, h] = size(region);
@@ -1033,6 +1040,11 @@ impl Chat {
                 let [min_w, min_h] = state.original;
                 let w = w.clamp(min_w, ((viewport[0] as f32 * max[0]).round() as i32).max(min_w));
                 let h = h.clamp(min_h, ((viewport[1] as f32 * max[1]).round() as i32).max(min_h));
+                let [x, y] = if default_place {
+                    default_origin(role, region, [w, h])
+                } else {
+                    [x, y]
+                };
                 let x = x.clamp(0, viewport[0].saturating_sub(w).max(0));
                 let y = y.clamp(0, viewport[1].saturating_sub(h).max(0));
                 state.locked = locked != 0;
@@ -1179,6 +1191,17 @@ fn set_entry(tree: &mut UiTree, id: NodeId, mut value: String, limit: u16, newli
         state.placeholder = placeholder;
         state.newline = Some(newline.to_owned());
     }
+}
+
+/// Where a window of `size` sits at the default place `region` (Q-1773): the size changes as a resize does, so the
+/// chat keeps the region's bottom-left corner and the message window its bottom-right corner.
+fn default_origin(role: WindowRole, [l, _, r, b]: Rect, [w, h]: [i32; 2]) -> [i32; 2] {
+    let x = if role == WindowRole::InfoBox {
+        r.saturating_sub(w)
+    } else {
+        l
+    };
+    [x, b.saturating_sub(h)]
 }
 
 fn size([l, t, r, b]: Rect) -> [i32; 2] {

@@ -81,6 +81,11 @@ cs-viewer config dump [--config <file>] [--set <section.key=value> ...]
   requested number of frames. It opens the requested `--zone`, or selects the
   first `mesh` asset if present. A load or rendering error produces a nonzero exit.
 - `--zone <id>` opens a row from `tables/zones.cstbl` in the window.
+- `--stage <zone|start>[:x,z][@hour]` turns the stage on: the selected model
+  stands on a zone's ground under its sky at the hour. See [Stage](#stage).
+- `--hide-ui` starts with the side panels hidden. Press `H` to show them.
+- `--capture-shots <shots.toml> --out-dir <dir>` writes scripted stage shots as
+  PNG frames without a window. See [Scripted shots](#scripted-shots).
 - `--fly-through <id|all>` renders a scripted flight off screen. Use `--frames N`
   to select a positive frame count per zone. The default is 120.
 - `--bench <id>` measures a zone fly-through off screen. It defaults to 1920×1080.
@@ -143,6 +148,34 @@ declare `looks` in the profile manifest's `parts.values`. The lists give the
 available slots and their draw order. Each defaults to an empty list, which
 uses the slots in the character descriptor in name order. Part files carry no
 slot tag, so each part picker offers all package parts.
+
+## Stage
+
+The View panel's **Stage** option shows the selected mesh or character on a
+zone's terrain instead of the grid and plain background. **Off** keeps the plain
+preview. **Zone** draws the zone's terrain, objects, sky, sun, moon, fog,
+lighting and character shadows with the world renderer, at the chosen hour.
+
+- **Zone**: **Start** is the profile's start zone: the zone of the first
+  `characters.start` record that is in the zones table, else the zone with the
+  lowest ID.
+- **Position**: the ground point in metres. **Start point** returns to the
+  start record's position, or to the terrain's centre.
+- **Hour**: 0 to 24. The stage holds this hour.
+- **Weather**: off uses the zone's base weather; on uses its first preset with
+  rain, snow or petals.
+
+The model stands at the terrain height under the point. Orbit and free-fly
+cameras work as in the preview. `F` frames the model on the stage. With the
+stage on, **Grid** shows the zone's cell grid.
+
+Set the stage from the command line with `--stage <zone|start>[:x,z][@hour]`,
+for example `--stage start`, `--stage 21:512,340` or `--stage 21:512,340@18.5`.
+A part left out keeps its `viewer.stage_*` value. `--stage` cannot be combined
+with `--zone`.
+
+Press `H` to hide or show the side panels so the 3D view fills the window. Use
+`--hide-ui` or `viewer.hide_ui = true` to start with them hidden.
 
 ## World mode
 
@@ -348,6 +381,46 @@ voices. A zone sound asset without a sound-table row uses ID zero.
 `window.width` and `window.height`. The command prints a summary with asset
 successes, failures and PNG count, and exits nonzero if any asset fails.
 
+### Scripted shots
+
+`--capture-shots <shots.toml> --out-dir <dir>` renders each shot of a shot file
+on the stage, without a window, panels, grid or cursor. Frames are 1920×1080
+PNGs at 60 frames per second by default. Each frame is one fixed step of game
+time, so the output does not depend on the machine's speed. Shot `<name>`
+writes `<dir>/<name>/00000.png`, `00001.png` and so on.
+
+```text
+cs-viewer <store-dir> --unsigned --capture-shots shots.toml --out-dir frames
+ffmpeg -framerate 60 -i frames/monster/%05d.png -pix_fmt yuv420p monster.mp4
+```
+
+The file sets optional `width`, `height` and `fps`, then one `[[shot]]` table per
+shot:
+
+- `name`: the shot's folder. The default is `shot-01`, `shot-02` and so on.
+- `stage`: `zone` (default: the start zone), `position = [x, z]` (default: the
+  start point or the terrain's centre), `hour` (default 12) and `weather`
+  (default off).
+- `model`: either `asset`, a mesh or character asset, or a player model given
+  as `race`, `class`, `face`, `hair` and `equipment`, a list of
+  `{ slot, item }`. A player model is dressed from the looks row of its race and
+  class with the worn items, as the game dresses one. Without `face` and `hair`
+  the model has no head and no hair, as a character with neither would.
+  `heading` turns the model, in degrees.
+- `clips`: clip indices of the character asset, played in order. A step with
+  `seconds` plays that long, looping as authored. A step without `seconds`
+  plays the clip once through at its authored rate. `hold` then keeps the last
+  pose for that many seconds; use it for death clips.
+- `seconds`: the shot's length. The default is the length of the clip steps.
+  The last step's pose holds to the end.
+- `camera`: framed on the model's bounds. `distance` multiplies the framing
+  distance (default 1), `height` places the eye that many metres above the
+  model's ground point, `yaw` is the start angle in degrees around the model
+  (0 is in front) and `orbit` turns the camera in degrees per second (default
+  0, still).
+
+`crates/cs-viewer/examples/shots.toml` is a commented sample.
+
 ### Screenshot capture (REF-010, REF-013, REF-020)
 
 A viewer capture can place multiple assets in one scene. Supply the camera
@@ -445,6 +518,7 @@ turns counter-clockwise seen from above.
 | `Tab` | Toggle between Orbit and Free-Fly (preserves eye & view direction) | Toggle between Free-Fly and Orbit |
 | `F` | Frame current asset bounds (or default origin bounds) | Frame current asset bounds |
 | `C` | Save camera state to TOML | Save camera state to TOML |
+| `H` | Hide or show the side panels | Hide or show the side panels |
 
 ### Camera TOML format
 
@@ -485,6 +559,12 @@ variables, then repeatable `--set section.key=value` flags.
 | `pack.max_packages_per_release` | `64` |
 | `viewer.grid_half_extent` | `20` |
 | `viewer.fly_speed` | `5.0` |
+| `viewer.stage` | `"off"` (`"zone"` turns the stage on) |
+| `viewer.stage_zone` | `0` (the start zone) |
+| `viewer.stage_position` | `""` (`"x,z"` in metres; empty is the start point or the terrain's centre) |
+| `viewer.stage_hour` | `12.0` (0 to 24) |
+| `viewer.stage_weather` | `false` |
+| `viewer.hide_ui` | `false` |
 
 
 ## Frame-time benchmark

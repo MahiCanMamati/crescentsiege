@@ -149,15 +149,18 @@ impl ClanService {
         let target = state
             .online
             .values()
-            .find(|peer| match q.target {
-                Some(entity) => {
-                    peer.entity == entity
-                        && (actor.nearby.contains(&entity) || entity == actor.session.entity)
-                }
-                None => q
-                    .name
-                    .as_ref()
-                    .is_some_and(|name| fold_name(name) == fold_name(&peer.name())),
+            .find(|peer| {
+                actor.addresses(peer)
+                    && match q.target {
+                        Some(entity) => {
+                            peer.entity == entity
+                                && (actor.nearby.contains(&entity) || entity == actor.session.entity)
+                        }
+                        None => q
+                            .name
+                            .as_ref()
+                            .is_some_and(|name| fold_name(name) == fold_name(&peer.name())),
+                    }
             })
             .ok_or(SocialCode::Offline)?;
         if target.state.borrow().hp == 0 {

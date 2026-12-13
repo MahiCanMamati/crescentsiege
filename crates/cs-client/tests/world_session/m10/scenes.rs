@@ -143,6 +143,8 @@ fn t_blc_05_queue_fades_positions_and_character_restart() {
         experience: 250,
         hp_source: None,
         attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
     };
     let script = || {
         WorldScript::new(OWN)

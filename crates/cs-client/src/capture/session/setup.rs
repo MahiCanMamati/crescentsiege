@@ -22,12 +22,25 @@ pub(super) struct Clan {
     #[serde(default)]
     pub points: u64,
     pub cloak: Option<Cloak>,
+    /// Q-1806: a path in the reference repository to a PNG of `clans.symbol.size`, the clan's approved symbol.
+    pub symbol: Option<String>,
 }
 
 impl Clan {
     pub fn validate(&self) -> Result<()> {
         if self.grade == Some(0) || self.tier == Some(0) {
             return Err("clan.grade and clan.type must be positive".into());
+        }
+        // Q-1806: the symbol is a file the reference repository holds, named from its root.
+        if let Some(symbol) = &self.symbol
+            && (symbol.is_empty()
+                || std::path::Path::new(symbol).is_absolute()
+                || symbol.starts_with(['/', '\\']))
+        {
+            return Err(format!(
+                "clan.symbol {symbol:?} must be a path relative to the reference repository's root"
+            )
+            .into());
         }
         if let Some(cloak) = &self.cloak {
             cloak.id()?;

@@ -13,7 +13,7 @@
 //! | [`EnumIndex`] | `enum` | `u16` index |
 //! | [`FlagBits`] | `flags` | `u64` bits |
 //! | [`Elems<T>`] | `array<T, N>`, `list<T>` | [`ElemsView`] |
-//! | [`Nullable<C>`] | a nullable column of cell type `C` | `Option<…>` |
+//! | [`Nullable<C>`] | a nullable (or, TBL-011, non-nullable) column of cell type `C` | `Option<…>` |
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -38,7 +38,8 @@ pub enum BindError {
         /// The column's type.
         found: String,
     },
-    /// A nullable column bound without [`Nullable`], or the reverse.
+    /// A nullable column bound without [`Nullable`]. (`nullable: false` is no longer produced: [`Nullable`]
+    /// binds non-nullable columns too, TBL-011, Q-1785.)
     #[error("column `{column}` is {}nullable; bind it {}", if *nullable { "" } else { "not " }, if *nullable { "with Nullable<_>" } else { "without Nullable<_>" })]
     Nullability {
         /// The column.
@@ -296,7 +297,8 @@ impl<'t, T: ItemKind> ElemsView<'t, T> {
     }
 }
 
-/// Cell type for nullable columns: reads `None` for null.
+/// Cell type for nullable columns: reads `None` for null. It also binds a non-nullable column of the same
+/// type, which a profile may restate an engine's nullable column as (TBL-011); every cell then reads `Some`.
 #[derive(Debug, Clone, Copy)]
 pub struct Nullable<C>(PhantomData<fn() -> C>);
 
@@ -333,12 +335,8 @@ impl<C: CellKind> Bindable for Nullable<C> {
                 found: column.ty.to_string(),
             });
         }
-        if !column.nullable {
-            return Err(BindError::Nullability {
-                column: column.name.clone(),
-                nullable: false,
-            });
-        }
+        // TBL-011: a profile may restate a nullable engine column as non-nullable, so a binding for a
+        // nullable column also accepts a non-nullable one, whose every cell reads as `Some`.
         Ok(())
     }
     fn read(table: &Table, column: usize, row: usize) -> Self::Out<'_> {

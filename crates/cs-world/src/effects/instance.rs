@@ -578,3 +578,269 @@ impl<R> EffectRuntime<R> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cs_formats::effect::{
+        BillboardMode, BillboardPart, Effect, EffectPart, EmitKind, FaceCamera, GroundPart, MeshPart,
+        PartCommon, PartKind, ParticlePart,
+    };
+    use cs_formats::mesh::BlendFactor;
+    use glam::{Mat3, Vec3};
+
+    use super::*;
+    use crate::effects::billboard::BillboardTuning;
+    use crate::effects::mesh_part::{MeshTuning, tests::fixture};
+    use crate::effects::part::{PartFactories, board_frame};
+    use crate::effects::{EffectCamera, EffectDetail, EffectSurface, FlatGround, Primitive};
+
+    const START: f32 = 0.05;
+    const FADE_IN: f32 = 0.1;
+    /// Blended and fogged, not the zero state of a part that was never configured (FXF-011).
+    const STATE: u8 = 0b0010_0001;
+    const KEYS: [[u8; 4]; 2] = [[200, 120, 40, 90], [30, 60, 90, 120]];
+
+    fn common(frames: &[&str], frame_rate: f32) -> PartCommon {
+        PartCommon {
+            state: STATE,
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::One,
+            start_time: START,
+            life: 1.0,
+            fade_in: FADE_IN,
+            fade_out: 0.2,
+            hide_time: 0.0,
+            show_time: 0.0,
+            offset: [0.0; 3],
+            velocity: [0.0; 3],
+            acceleration: [0.0; 3],
+            spin: [0.0; 3],
+            frame_rate,
+            frame_flags: 1,
+            frames: frames.iter().map(|frame| Some((*frame).to_owned())).collect(),
+        }
+    }
+
+    /// One part of each kind, each starting after a delay and fading in.
+    fn bundle() -> Effect {
+        let particle = ParticlePart {
+            max_particles: 4,
+            burst: 1,
+            emit_kind: EmitKind::Spread,
+            flags: 1,
+            size_min: 0.5,
+            size_max: 0.5,
+            life_min: 0.4,
+            life_max: 0.4,
+            box_min: [0.0; 3],
+            box_max: [0.0; 3],
+            emit_interval: 0.0,
+            spread: 0.0,
+            gather_point: [0.0; 3],
+            emit_direction: [0.0, 1.0, 0.0],
+            speed: 1.0,
+            particle_spin: 0.0,
+            gravity: 0.0,
+            texture_spin: 0.0,
+            grow: [0.0; 2],
+            keys: KEYS.to_vec(),
+            emitter_shape: None,
+            emitter_rate: 0.0,
+        };
+        let billboard = BillboardPart {
+            board_count: 2,
+            mode: BillboardMode::Facing,
+            flags: 0,
+            width: 2.0,
+            height: 1.5,
+            camera_pull: 0.0,
+            grow: [0.5, 0.5],
+            grow_acceleration: [0.0; 2],
+            orientation: Mat3::IDENTITY.to_cols_array(),
+            turn_rate: 0.0,
+            turn_axis: [0.0; 3],
+        };
+        let mesh = MeshPart {
+            shape: "meshes/shape".into(),
+            shape_rate: 0.0,
+            flags: 0,
+            face_camera: FaceCamera::None,
+            uv_scroll: [0.0; 2],
+            base_scale: [1.0; 3],
+            grow: [0.0; 3],
+            grow_acceleration: [0.0; 3],
+        };
+        let ground = GroundPart {
+            size: [2.0, 2.0],
+            grow: [0.0; 2],
+            lift: 0.0,
+            flags: 0,
+        };
+        Effect {
+            life: 0.0,
+            speed: 0.0,
+            shake_delay: 0.0,
+            forward: 1,
+            flags: 0,
+            parts: vec![
+                EffectPart {
+                    common: common(&["fx/spark"], 0.0),
+                    kind: PartKind::Particle(particle),
+                },
+                EffectPart {
+                    common: common(&["fx/burst_a", "fx/burst_b"], 12.0),
+                    kind: PartKind::Billboard(billboard),
+                },
+                EffectPart {
+                    common: common(&[], 0.0),
+                    kind: PartKind::Mesh(mesh),
+                },
+                EffectPart {
+                    common: common(&["fx/ring"], 0.0),
+                    kind: PartKind::Ground(ground),
+                },
+            ],
+        }
+    }
+
+    fn surface_of(primitive: &Primitive) -> &EffectSurface {
+        match primitive {
+            Primitive::Quad { surface, .. }
+            | Primitive::GroundFan { surface, .. }
+            | Primitive::MeshPart { surface, .. }
+            | Primitive::GlowLayer { surface, .. } => surface,
+            Primitive::LineTrail { .. } => panic!("no part draws a line trail"),
+        }
+    }
+
+    /// FXR-015, FXR-021, FXR-022, FXR-035, FXR-044, FXR-052, FXR-062, FXR-070 (#94): no part kind draws before it
+    /// starts, after the instance's start and through its start delay, not even in the draw pass's refresh; from its
+    /// first drawn frame on, every primitive of every kind carries its part's own state bits and blend factors, a
+    /// texture from its own frames (a mesh part's from its shape) and the colour its fade or keys give, never a
+    /// default.
+    #[test]
+    fn t_fxr_03_every_part_kind_draws_its_own_blend_texture_and_colour_from_its_first_frame() {
+        let shape = fixture(false);
+        let factories = PartFactories {
+            billboard: BillboardTuning::default().factory(),
+            mesh_part: MeshTuning::default()
+                .factory(move |id| (id == "meshes/shape").then(|| Arc::clone(&shape))),
+            ..PartFactories::default()
+        };
+        let asset = Arc::new(bundle());
+        let mut runtime = EffectRuntime::<()>::new(7).with_factories(factories);
+        let instance = runtime
+            .spawn_request(Arc::clone(&asset), (), |placement| {
+                placement.position = Vec3::new(0.0, 0.0, -6.0);
+            })
+            .unwrap();
+        let camera = EffectCamera {
+            eye: Vec3::new(0.0, 1.0, 4.0),
+            look_at: Vec3::new(0.0, 0.0, -6.0),
+            direction: Vec3::NEG_Z,
+            rotation: Mat3::IDENTITY,
+            near: 0.1,
+            vertical_fov: 1.0,
+            far: 100.0,
+            aspect: None,
+        };
+        let ground = FlatGround {
+            height: 0.0,
+            lift: 0.0,
+        };
+        let frame = EffectFrame {
+            camera: &camera,
+            ground: &ground,
+            detail: EffectDetail::Full,
+        };
+
+        // Started, not yet updated: every part is ready and draws nothing.
+        instance.refresh(frame);
+        let mut primitives = Vec::new();
+        instance.draw(frame, &mut primitives);
+        assert_eq!(primitives, [], "drawn before the instance's first update");
+
+        let dt = 1.0 / 60.0;
+        let mut first_frames = [None::<usize>; 4];
+        let mut delay_end = None;
+        for step in 1..=30 {
+            instance.update(dt, frame, f32::INFINITY);
+            instance.refresh(frame);
+            primitives.clear();
+            instance.draw(frame, &mut primitives);
+            if instance.clock() < START {
+                assert_eq!(primitives, [], "step {step} drew during the parts' start delay");
+                continue;
+            }
+            delay_end.get_or_insert(step);
+            for (index, part) in instance.parts().iter().enumerate() {
+                if part.state().life == PartLife::Live && first_frames[index].is_none() {
+                    first_frames[index] = Some(step);
+                }
+            }
+            let mut drawn = [false; 4];
+            for primitive in &primitives {
+                let (index, alpha) = match primitive {
+                    Primitive::Quad {
+                        is_particle: true,
+                        vertices,
+                        ..
+                    } => {
+                        let colour = vertices[0].colour;
+                        assert!(KEYS.contains(&colour), "step {step}: particle colour {colour:?}");
+                        assert!(vertices.iter().all(|vertex| vertex.colour == colour));
+                        (0, None)
+                    }
+                    Primitive::Quad { vertices, .. } => {
+                        assert!(vertices.iter().all(|vertex| vertex.colour[..3] == [255; 3]));
+                        (1, Some(vertices[0].colour[3]))
+                    }
+                    Primitive::MeshPart { alpha, .. } => (2, Some(*alpha)),
+                    Primitive::GroundFan { vertices, .. } => {
+                        assert!(vertices.iter().all(|vertex| vertex.colour[..3] == [255; 3]));
+                        (3, Some(vertices[0].colour[3]))
+                    }
+                    other => panic!("step {step}: unexpected primitive {other:?}"),
+                };
+                drawn[index] = true;
+                let common = &asset.parts[index].common;
+                let state = instance.parts()[index].state();
+                assert_eq!(
+                    state.life,
+                    PartLife::Live,
+                    "step {step}: part {index} drew while not live"
+                );
+                let surface = surface_of(primitive);
+                assert_eq!(
+                    (surface.state, surface.src_factor, surface.dst_factor),
+                    (common.state, common.src_factor, common.dst_factor),
+                    "step {step}: part {index} drew with another blend or state"
+                );
+                let texture = surface.texture.as_deref();
+                let expected = match index {
+                    1 => board_frame(common, state.clock).and_then(|i| common.frames[i].as_deref()),
+                    2 => match primitive {
+                        Primitive::MeshPart { part: 0, .. } => Some("textures/a0"),
+                        _ => Some("textures/b0"),
+                    },
+                    _ => common.frames[0].as_deref(),
+                };
+                assert_eq!(texture, expected, "step {step}: part {index}'s texture");
+                if let Some(alpha) = alpha {
+                    let fraction = (state.clock / FADE_IN).min(1.0);
+                    assert_eq!(
+                        alpha,
+                        (fraction * 255.0) as u8,
+                        "step {step}: part {index}'s fade at k = {}",
+                        state.clock
+                    );
+                }
+            }
+            assert_eq!(drawn, [true; 4], "step {step}: a started kind drew nothing");
+        }
+        // Every kind started on the first step past the delay.
+        assert_eq!(first_frames, [delay_end; 4]);
+    }
+}

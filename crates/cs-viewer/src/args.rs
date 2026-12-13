@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use cs_pack_core::{AssetId, Channel};
 use cs_platform::window::PixelSize;
 
+use crate::stage::{StageSpec, StageZone};
+
 /// Usage text printed for `--help` or CLI errors.
 pub const USAGE: &str = "\
 Usage: cs-viewer <store-dir> --realm-file <file.csrealm> [--channel <ch>] [OPTIONS]
@@ -26,6 +28,9 @@ Options:
   --camera <file>               load camera state from TOML file (also target path for 'C' save)
   --smoke-test <frames>         render <frames> frames and exit
   --zone <id>                   open a zone in the window
+  --stage <zone|start>[:x,z][@hour]
+                                show the selected model on a zone's ground under its sky at an hour
+  --hide-ui                     start with the side panels hidden (H toggles them)
   --fly-through <id|all>        render a scripted world fly-through without a window
   --sound-log <id>              log a headless fly-through to CSV (--out <file>, or stdout)
   --bench <id>                  benchmark the scripted fly-through for a zone
@@ -45,6 +50,8 @@ Options:
   --ui-scale <1..3|auto>        override layout ui.scale in steps of 0.25 (auto uses 1 off screen)
   --highlight-ids[=<pattern>]  outline and label control IDs (case-insensitive * and ? wildcards)
   --capture <file> --out <png>   reproduce a capture without a window
+  --capture-shots <shots.toml> --out-dir <dir>
+                                write scripted stage shots as PNG frames without a window
   --run-captures <dir> --report <out-dir> [--filter <id-prefix>]
                                 compare reference captures and write reports
   --profile-set <key=value>     override a validated profile value (repeatable)
@@ -54,7 +61,7 @@ Options:
 ";
 
 /// Parsed command-line options for running the viewer (excluding the `config` subcommand).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Options {
     /// Content store directory containing `blobs/` and `channels/`.
     pub store_dir: Option<PathBuf>,
@@ -73,6 +80,10 @@ pub struct Options {
     pub headless: Option<Headless>,
     pub stats_file: Option<PathBuf>,
     pub zone: Option<u32>,
+    /// `--stage`: turns the stage on, with these settings over `viewer.stage_*`.
+    pub stage: Option<StageArg>,
+    /// `--hide-ui`: start with the side panels hidden.
+    pub hide_ui: bool,
     /// Optional explicit configuration file path.
     pub config: Option<PathBuf>,
     /// Repeatable `--set section.key=value` configuration overrides (ARCH-060).
@@ -80,6 +91,35 @@ pub struct Options {
     pub profile_overrides: Vec<String>,
     /// Print help and exit 0.
     pub help: bool,
+}
+
+/// `--stage <zone|start>[:x,z][@hour]`. A part left out keeps its `viewer.stage_*` setting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StageArg {
+    pub zone: StageZone,
+    pub position: Option<[f32; 2]>,
+    pub hour: Option<f64>,
+}
+
+impl StageArg {
+    fn parse(value: &str) -> Result<Self, String> {
+        let (zone, position, hour) = crate::stage::parse_stage_arg(value)?;
+        Ok(Self { zone, position, hour })
+    }
+
+    /// The configured stage with this argument's parts over it.
+    pub fn over(self, configured: StageSpec) -> StageSpec {
+        StageSpec {
+            zone: self.zone,
+            position: self.position.or(match self.zone {
+                // A different zone does not keep a point configured for the configured zone.
+                zone if zone == configured.zone => configured.position,
+                _ => None,
+            }),
+            hour: self.hour.unwrap_or(configured.hour),
+            weather: configured.weather,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +139,10 @@ pub enum Headless {
         out: Option<PathBuf>,
     },
     RenderAll {
+        out_dir: PathBuf,
+    },
+    Shots {
+        file: PathBuf,
         out_dir: PathBuf,
     },
     RenderLayouts(LayoutPreview),
@@ -244,6 +288,7 @@ where
     let mut ui_scale = None;
     let mut highlight_ids = None;
     let mut capture = None;
+    let mut capture_shots = None;
     let mut run_captures = None;
     let mut report = None;
     let mut filter = None;
@@ -273,6 +318,14 @@ where
                 }
                 "--unsigned" => {
                     options.unsigned = true;
+                    continue;
+                }
+                "--hide-ui" => {
+                    options.hide_ui = true;
+                    continue;
+                }
+                "--stage" => {
+                    options.stage = Some(StageArg::parse(&next_utf8(&mut iter, "--stage")?)?);
                     continue;
                 }
                 "--content" => {
@@ -315,6 +368,10 @@ where
                 }
                 "--capture" => {
                     capture = Some(next_path(&mut iter, "--capture")?);
+                    continue;
+                }
+                "--capture-shots" => {
+                    capture_shots = Some(next_path(&mut iter, "--capture-shots")?);
                     continue;
                 }
                 "--run-captures" => {
@@ -436,6 +493,17 @@ where
                             return Err("--realm-file needs a path".to_owned());
                         }
                         options.realm_file = Some(PathBuf::from(value));
+                        continue;
+                    }
+                    if let Some(value) = other.strip_prefix("--capture-shots=") {
+                        if value.is_empty() {
+                            return Err("--capture-shots needs a path".to_owned());
+                        }
+                        capture_shots = Some(PathBuf::from(value));
+                        continue;
+                    }
+                    if let Some(value) = other.strip_prefix("--stage=") {
+                        options.stage = Some(StageArg::parse(value)?);
                         continue;
                     }
                     if let Some(value) = other.strip_prefix("--zone=") {
@@ -560,8 +628,20 @@ where
         } else {
             None
         };
+        let (render_all, out_dir) = match (capture_shots, render_all, out_dir) {
+            (Some(file), false, Some(out_dir)) => {
+                if render_layouts || capture.is_some() || out.is_some() || run_captures.is_some() {
+                    return Err("--capture-shots cannot be combined with another headless mode".into());
+                }
+                options.headless = Some(Headless::Shots { file, out_dir });
+                (false, None)
+            }
+            (Some(_), ..) => return Err("use --capture-shots with --out-dir and without --render-all".into()),
+            (None, render_all, out_dir) => (render_all, out_dir),
+        };
+        let shots = options.headless.take();
         options.headless = match (render_all, render_layouts, capture, out, out_dir, run_captures, report, filter) {
-            (false, false, None, None, None, None, None, None) => None,
+            (false, false, None, None, None, None, None, None) => shots,
             (true, false, None, None, Some(out_dir), None, None, None) => Some(Headless::RenderAll { out_dir }),
             (false, false, Some(file), Some(out), None, None, None, None) => Some(Headless::Capture { file, out }),
             (false, false, None, None, None, Some(dir), Some(report), filter) => Some(Headless::RunCaptures { dir, report, filter }),
@@ -640,9 +720,19 @@ where
             return Err("--stats-file requires the window, --bench-scene or a timed --bench".into());
         }
         if options.headless.is_some()
-            && (options.smoke_test.is_some() || options.camera.is_some() || options.zone.is_some())
+            && (options.smoke_test.is_some()
+                || options.camera.is_some()
+                || options.zone.is_some()
+                || options.stage.is_some()
+                || options.hide_ui)
         {
-            return Err("headless modes cannot be combined with --camera, --smoke-test or --zone".into());
+            return Err(
+                "headless modes cannot be combined with --camera, --smoke-test, --zone, --stage or --hide-ui"
+                    .into(),
+            );
+        }
+        if options.zone.is_some() && options.stage.is_some() {
+            return Err("--zone opens a zone without a model; use --stage to show a model in a zone".into());
         }
         if render_layouts && options.realm_file.is_none() {
             options.unsigned = true;
@@ -1089,5 +1179,197 @@ mod tests {
                 OsString::from("log.level=warn"),
             ]
         );
+    }
+
+    // Issue #82: `--stage <zone|start>[:x,z][@hour]` and `--hide-ui` open the window with the stage on and the side
+    // panels hidden; a part left out of `--stage` keeps its configured value. Neither combines with a headless mode,
+    // and `--stage` does not combine with `--zone`.
+    #[test]
+    fn viewer_stage_and_hide_ui_flags_parse_and_exclude_headless_modes() {
+        let parsed = parse(args(&[
+            "store",
+            "--unsigned",
+            "--stage",
+            "21:512,340@6.5",
+            "--hide-ui",
+        ]))
+        .unwrap();
+        assert_eq!(
+            parsed.stage,
+            Some(StageArg {
+                zone: StageZone::Id(21),
+                position: Some([512.0, 340.0]),
+                hour: Some(6.5),
+            })
+        );
+        assert!(parsed.hide_ui);
+        let parsed = parse(args(&["--content", "dir", "--stage=start", "--smoke-test", "3"])).unwrap();
+        let stage = parsed.stage.unwrap();
+        assert_eq!(
+            stage,
+            StageArg {
+                zone: StageZone::Start,
+                position: None,
+                hour: None
+            }
+        );
+        assert!(!parsed.hide_ui);
+
+        let configured = StageSpec {
+            zone: StageZone::Id(21),
+            position: Some([1.0, 2.0]),
+            hour: 20.0,
+            weather: true,
+        };
+        assert_eq!(
+            StageArg {
+                zone: StageZone::Id(21),
+                position: None,
+                hour: None
+            }
+            .over(configured),
+            configured
+        );
+        assert_eq!(
+            StageArg {
+                zone: StageZone::Id(5),
+                position: None,
+                hour: Some(3.0)
+            }
+            .over(configured),
+            StageSpec {
+                zone: StageZone::Id(5),
+                position: None,
+                hour: 3.0,
+                weather: true
+            }
+        );
+        assert_eq!(
+            StageArg {
+                zone: StageZone::Start,
+                position: Some([7.0, 8.0]),
+                hour: None
+            }
+            .over(configured),
+            StageSpec {
+                zone: StageZone::Start,
+                position: Some([7.0, 8.0]),
+                hour: 20.0,
+                weather: true
+            }
+        );
+
+        for list in [
+            &["store", "--unsigned", "--stage"][..],
+            &["store", "--unsigned", "--stage", "0"],
+            &["store", "--unsigned", "--stage=21@25"],
+            &["store", "--unsigned", "--stage", "21:1"],
+            &["store", "--unsigned", "--stage", "21", "--zone", "21"],
+            &["store", "--unsigned", "--stage", "21", "--fly-through", "21"],
+            &[
+                "store",
+                "--unsigned",
+                "--hide-ui",
+                "--render-all",
+                "--out-dir",
+                "pngs",
+            ],
+        ] {
+            assert!(parse(args(list)).is_err(), "{list:?}");
+        }
+    }
+
+    // Issue #82: `--capture-shots <file> --out-dir <dir>` is a headless mode of its own: it needs the output folder
+    // and combines with no other headless mode, window option or stage flag.
+    #[test]
+    fn viewer_capture_shots_parses_as_a_headless_mode() {
+        let parsed = parse(args(&[
+            "store",
+            "--unsigned",
+            "--capture-shots",
+            "shots.toml",
+            "--out-dir",
+            "frames",
+        ]))
+        .unwrap();
+        assert_eq!(
+            parsed.headless,
+            Some(Headless::Shots {
+                file: "shots.toml".into(),
+                out_dir: "frames".into(),
+            })
+        );
+        let parsed = parse(args(&[
+            "--content",
+            "dir",
+            "--capture-shots=s.toml",
+            "--out-dir",
+            "f",
+        ]))
+        .unwrap();
+        assert!(matches!(parsed.headless, Some(Headless::Shots { .. })));
+        for list in [
+            &["store", "--unsigned", "--capture-shots", "s.toml"][..],
+            &[
+                "store",
+                "--unsigned",
+                "--capture-shots",
+                "s.toml",
+                "--out-dir",
+                "f",
+                "--render-all",
+            ],
+            &[
+                "store",
+                "--unsigned",
+                "--capture-shots",
+                "s.toml",
+                "--out-dir",
+                "f",
+                "--capture",
+                "c.toml",
+            ],
+            &[
+                "store",
+                "--unsigned",
+                "--capture-shots",
+                "s.toml",
+                "--out-dir",
+                "f",
+                "--fly-through",
+                "1",
+            ],
+            &[
+                "store",
+                "--unsigned",
+                "--capture-shots",
+                "s.toml",
+                "--out-dir",
+                "f",
+                "--stage",
+                "1",
+            ],
+            &[
+                "store",
+                "--unsigned",
+                "--capture-shots",
+                "s.toml",
+                "--out-dir",
+                "f",
+                "--hide-ui",
+            ],
+            &[
+                "store",
+                "--unsigned",
+                "--capture-shots",
+                "s.toml",
+                "--out-dir",
+                "f",
+                "--smoke-test",
+                "2",
+            ],
+        ] {
+            assert!(parse(args(list)).is_err(), "{list:?}");
+        }
     }
 }

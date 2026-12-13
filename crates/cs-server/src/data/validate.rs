@@ -334,10 +334,14 @@ fn check_combat_row(row: RowRef<'_>, problems: &mut Vec<ContentProblem>) {
                 "object requires peaceful aggression",
             );
         }
+        // An unset `attack_range` stands for `npc.melee_reach` + `body_radius` (Q-1781).
         if flags.contains("healer")
-            && !["search_range", "attack_range"]
-                .into_iter()
-                .any(|column| matches!(row.get(column), Some(Value::F32(range)) if range > 0.0))
+            && !matches!(row.get("search_range"), Some(Value::F32(range)) if range > 0.0)
+            && !match row.get("attack_range") {
+                Some(Value::Null) => true,
+                Some(Value::F32(range)) => range > 0.0,
+                _ => false,
+            }
         {
             row_problem(
                 problems,

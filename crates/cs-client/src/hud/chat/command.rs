@@ -78,6 +78,14 @@ pub(super) fn expand(
     zone: u16,
     target: Option<&str>,
 ) -> Option<String> {
+    // A fixed template (no placeholder, `invisible on`) keeps only its command word when the player typed an
+    // argument: the explicit argument replaces the template's own, so `/invisible off` sends `invisible off`.
+    if !invocation.rest.is_empty()
+        && !template.contains('{')
+        && let Some(command) = template.split(' ').find(|word| !word.is_empty())
+    {
+        return Some(format!("{command} {}", invocation.rest));
+    }
     let word = |index| invocation.words.get(index).map(String::as_str);
     let mut result = String::new();
     let mut tail = template;
@@ -101,4 +109,45 @@ pub(super) fn expand(
     }
     result.push_str(tail);
     Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(rest: &str) -> Invocation {
+        Invocation {
+            action: Action::GmTemplate,
+            argument: None,
+            words: rest
+                .split(' ')
+                .filter(|word| !word.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            rest: rest.to_owned(),
+        }
+    }
+
+    #[test]
+    fn inp_123_fixed_gm_template_passes_an_explicit_argument_through() {
+        // The typed argument replaces a fixed template's own: `/invisible off` is not sent as `invisible on`.
+        assert_eq!(
+            expand("invisible on", &typed("off"), 1, None).as_deref(),
+            Some("invisible off")
+        );
+        // Without one the fixed template is sent as written.
+        assert_eq!(
+            expand("invisible on", &typed(""), 1, None).as_deref(),
+            Some("invisible on")
+        );
+        // A template with placeholders still takes only the words it names.
+        assert_eq!(
+            expand("time {1}", &typed("12 30"), 1, None).as_deref(),
+            Some("time 12")
+        );
+        assert_eq!(
+            expand("goto {zone} {x} {z}", &typed("4 5"), 7, None).as_deref(),
+            Some("goto 7 4 5")
+        );
+    }
 }

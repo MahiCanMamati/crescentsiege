@@ -544,7 +544,8 @@ fn t_skc_04_place_count_mouse_and_validate_mixed_slots() {
         slot,
     );
     assert_eq!(saved(&mut front), ["skill:30"]);
-    assert_eq!(bar_text(&front, "layout_b", "count"), "8");
+    // SKC-032, IWN-091 (Q-1756): the default `total` counts the non-worn places: the bag's 3, not the worn 5.
+    assert_eq!(bar_text(&front, "layout_b", "count"), "3");
     let area = group_node(&front, "layout_b", "slot_0");
     let name_text = |front: &FrontRuntime| {
         let tree = window_tree(front, BAR);

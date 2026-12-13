@@ -292,8 +292,9 @@ impl EffectiveTables {
     ///
     /// A profile schema for an engine table is the table's full schema: it must keep every engine column
     /// with the same type (including attributes such as bounds, enum names and `max_len`), the same key flag
-    /// and the same nullability. It may add columns anywhere, change an engine column's default, and reorder
-    /// columns. The profile schema is then the effective schema.
+    /// and the same nullability, except that it may restate a nullable engine column as non-nullable
+    /// (TBL-011, Q-1785). It may add columns anywhere, change an engine column's default, and reorder columns. The
+    /// profile schema is then the effective schema.
     ///
     /// # Errors
     /// Every refused profile schema, with its table name.
@@ -477,7 +478,7 @@ fn check_extension(table: &str, engine: &Schema, profile: &Schema) -> Vec<TableS
                 table: table.to_owned(),
                 column: col.name.clone(),
             }),
-            Some(p) if p.ty != col.ty || p.key != col.key || p.nullable != col.nullable => {
+            Some(p) if !keeps_engine_column(col, p) => {
                 out.push(TableSchemaError::ChangedType {
                     table: table.to_owned(),
                     column: col.name.clone(),
@@ -499,6 +500,13 @@ fn check_extension(table: &str, engine: &Schema, profile: &Schema) -> Vec<TableS
     out
 }
 
+/// Whether a profile column keeps an engine column (TBL-011, Q-1785): the same type, attributes and key flag, and the
+/// same nullability, except that a nullable engine column may be restated as non-nullable (a narrowing: every
+/// row then holds a value of the engine's type). The reverse stays refused. Defaults may differ.
+fn keeps_engine_column(engine: &ColumnDef, profile: &ColumnDef) -> bool {
+    profile.ty == engine.ty && profile.key == engine.key && (engine.nullable || !profile.nullable)
+}
+
 /// A column's type for a message. When both types print the same (they differ only in attributes such as
 /// bounds or enum names), the attributes are shown too.
 fn describe(col: &ColumnDef, other: &ColumnDef) -> String {
@@ -514,4 +522,117 @@ fn describe(col: &ColumnDef, other: &ColumnDef) -> String {
         s.push_str(", nullable");
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    use cs_formats::table::{ColumnType, FloatType, KeyRef, Lookup, ScalarType, Value, source};
+
+    use super::*;
+    use crate::engine::{engine_tables, npcs::NPC_COMBAT};
+
+    /// The engine's `npc_combat` columns with `column` changed by `edit`.
+    fn restated(column: &str, edit: impl FnOnce(&mut ColumnDef)) -> Schema {
+        let engine = engine_tables().unwrap();
+        let mut columns = engine.get(NPC_COMBAT).unwrap().columns().to_vec();
+        edit(columns.iter_mut().find(|c| c.name == column).unwrap());
+        Schema::new(columns).unwrap()
+    }
+
+    fn build(profile: Schema) -> Result<EffectiveTables, Vec<(String, TableSchemaError)>> {
+        EffectiveTables::build(
+            &engine_tables().unwrap(),
+            BTreeMap::from([(NPC_COMBAT.to_owned(), profile)]),
+        )
+    }
+
+    fn f32_range(min: f64, max: f64) -> ColumnType {
+        ColumnType::Scalar(ScalarType::Float {
+            ty: FloatType::F32,
+            min: Some(min),
+            max: Some(max),
+        })
+    }
+
+    /// TBL-011: a profile may restate the nullable engine column `npc_combat.attack_range` (f32, 0–200) as
+    /// non-nullable with a default of 2.0. The table compiled with it opens, and a row without a value reads
+    /// the default.
+    #[test]
+    fn tbl_011_nullable_engine_column_restated_non_nullable_loads() {
+        let engine = engine_tables().unwrap();
+        assert!(
+            engine
+                .get(NPC_COMBAT)
+                .unwrap()
+                .column("attack_range")
+                .unwrap()
+                .nullable
+        );
+        let schema = restated("attack_range", |c| {
+            *c = ColumnDef::new("attack_range", f32_range(0.0, 200.0)).with_default(2.0);
+        });
+        let tables = build(schema).unwrap();
+        let effective = tables.get(NPC_COMBAT).unwrap();
+        assert_eq!(effective.origin, TableOrigin::Extended);
+        assert!(!effective.schema.column("attack_range").unwrap().nullable);
+
+        let compiled = source::compile_with_schema(
+            &effective.schema,
+            "tables/npc_combat.toml",
+            b"[[row]]\nid = 1\n[[row]]\nid = 2\nattack_range = 6.5\n",
+            &|_: &str, _: KeyRef<'_>| Lookup::Found,
+            &Default::default(),
+        )
+        .unwrap();
+        let table = tables.open(NPC_COMBAT, &compiled.bytes).unwrap();
+        let range = |id: u32| table.get(id).unwrap().get("attack_range");
+        assert_eq!(range(1), Some(Value::F32(2.0)));
+        assert_eq!(range(2), Some(Value::F32(6.5)));
+    }
+
+    /// TBL-011: a non-nullable engine column restated as nullable is still refused.
+    #[test]
+    fn tbl_011_non_nullable_engine_column_restated_nullable_is_refused() {
+        for column in ["attack_interval", "hp_max"] {
+            let errors = build(restated(column, |c| c.nullable = true)).unwrap_err();
+            assert!(
+                matches!(
+                    &errors[..],
+                    [(table, TableSchemaError::ChangedType { column: changed, profile, .. })]
+                        if table == NPC_COMBAT && changed == column && profile.contains("nullable")
+                ),
+                "{column}: {errors:?}"
+            );
+        }
+    }
+
+    /// TBL-011: a type or range change of a nullable engine column is still refused, whether the profile keeps
+    /// it nullable or restates it non-nullable.
+    #[test]
+    fn tbl_011_nullable_engine_column_type_or_range_change_is_refused() {
+        let f64_column = ColumnType::Scalar(ScalarType::Float {
+            ty: FloatType::F64,
+            min: Some(0.0),
+            max: Some(200.0),
+        });
+        for ty in [f32_range(0.0, 300.0), f32_range(1.0, 200.0), f64_column] {
+            for nullable in [true, false] {
+                let schema = restated("attack_range", |c| {
+                    c.ty = ty.clone();
+                    c.nullable = nullable;
+                    c.default = (!nullable).then(|| 2.0.into());
+                });
+                let errors = build(schema).unwrap_err();
+                assert!(
+                    matches!(
+                        &errors[..],
+                        [(_, TableSchemaError::ChangedType { column, .. })] if column == "attack_range"
+                    ),
+                    "{ty:?}, nullable {nullable}: {errors:?}"
+                );
+            }
+        }
+    }
 }

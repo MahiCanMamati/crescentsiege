@@ -65,7 +65,8 @@ impl Windows {
                         | WindowRole::InfoBox
                 ) && self.has_layout(windows, role)
                 {
-                    windows.show_without_opening(id, true);
+                    // In role order, so a later window draws over an earlier one (UIS-024, Q-1778).
+                    windows.show_silently(id);
                 }
             }
         }

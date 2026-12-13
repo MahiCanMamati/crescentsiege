@@ -34,6 +34,14 @@ pub(super) fn visible_to(invisible: bool, viewer: GmLevel) -> bool {
     !invisible || viewer > GmLevel::Player
 }
 
+/// GM-002 (Q-1765): whether a trade, party or clan request from a requester of GM level `requester`
+/// may reach a character, `target_invisible` when that character is an invisible GM. A requester
+/// who cannot see the target is refused as if it were not there, so the request does not reveal
+/// it; GMs of level 1 and up are never refused for this reason. The rule is [`visible_to`]'s.
+pub(crate) fn addressable(target_invisible: bool, requester: GmLevel) -> bool {
+    visible_to(target_invisible, requester)
+}
+
 impl EntityRef<'_> {
     pub(super) fn alive(&self) -> bool {
         match self {

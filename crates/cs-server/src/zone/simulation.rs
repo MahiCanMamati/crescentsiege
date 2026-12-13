@@ -93,6 +93,9 @@ struct SessionDirectory {
     /// while their offline write waited; the session it registers holds them.
     selecting_war_awards: HashMap<(WorldId, CharId), Vec<super::war_hooks::HeldWarAward>>,
     offline_kills: HashMap<(WorldId, CharId), Vec<u32>>,
+    /// REF-020A (Q-1801): quests a character's next login counts as already offered (NQS-051), set by a replay
+    /// before the character enters; the session that login registers takes them.
+    offered_on_login: HashMap<(WorldId, CharId), std::collections::BTreeSet<u32>>,
 }
 
 /// Test gates that hold a war kill award's offline write and a character selection, to force the
@@ -563,6 +566,23 @@ impl Simulation {
         selection
     }
 
+    /// REF-020A (Q-1801): `quests` count as already offered for the character's next login, so NQS-051's automatic
+    /// offer skips them until the login after it. Replay and test builds only.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn offer_on_next_login(
+        &self,
+        world: WorldId,
+        id: CharId,
+        quests: impl IntoIterator<Item = u32>,
+    ) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        sessions
+            .offered_on_login
+            .entry((world, id))
+            .or_default()
+            .extend(quests);
+    }
+
     pub(crate) fn selecting_or_present(&self, world: WorldId, id: CharId) -> bool {
         let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         // Registration replaces the selection marker with a session under the same lock.
@@ -645,6 +665,8 @@ impl Simulation {
                 mp_max: 0,
             })),
             sent_attack_interval: Arc::default(),
+            sent_attack_reach: Arc::default(),
+            sent_attack_centre_limit: Arc::default(),
             live: Arc::new(Mutex::new(LiveSession {
                 event_answer: Default::default(),
                 event_runs: VecDeque::new(),
@@ -653,7 +675,10 @@ impl Simulation {
                 event_login: false,
                 quest_checks: Default::default(),
                 quest_kills: sessions.selecting.remove(&selection.key).unwrap_or_default(),
-                offered_quests: Default::default(),
+                offered_quests: sessions
+                    .offered_on_login
+                    .remove(&selection.key)
+                    .unwrap_or_default(),
                 phase: Phase::Loading,
                 gm: GmState {
                     level,
@@ -661,6 +686,7 @@ impl Simulation {
                     // own level (2) or above enters as after `invisible on`, so a session never
                     // starts hidden without the command to undo it.
                     invisible: self.gm_start_invisible && level >= GmLevel::GameMaster,
+                    immortal: false,
                     speed: 1.0,
                     revocations: 0,
                 },
@@ -993,6 +1019,8 @@ enum Phase {
 pub(super) struct GmState {
     pub(super) level: GmLevel,
     pub(super) invisible: bool,
+    /// GM-002 `immortal` (Q-1779): off at the session's start, never stored.
+    pub(super) immortal: bool,
     pub(super) speed: f32,
     pub(super) revocations: u64,
 }
@@ -1080,7 +1108,20 @@ pub(crate) struct ZoneSession {
     party_vitals: Arc<Mutex<Vitals>>,
     /// The last `SelfStats.attack_interval` sent in this world session (Q-1539), kept across zones.
     sent_attack_interval: Arc<Mutex<Option<f32>>>,
+    /// The last `SelfStats.attack_reach` sent in this world session (Q-1753); every zone entry sends it again.
+    sent_attack_reach: Arc<Mutex<Option<f32>>>,
+    /// The last `SelfStats.attack_centre_limit` sent in this world session (Q-1780), as `sent_attack_reach`.
+    sent_attack_centre_limit: Arc<Mutex<Option<f32>>>,
     live: Arc<Mutex<LiveSession>>,
+}
+
+/// The `SelfStats` presence rule of Q-1753 and Q-1780: with `entry` the current value, otherwise the current
+/// value only when it differs from the last one sent; either way the current value is recorded as sent.
+fn entry_or_change(sent: &Mutex<Option<f32>>, current: Option<f32>, entry: bool) -> Option<f32> {
+    let mut sent = sent.lock().unwrap_or_else(PoisonError::into_inner);
+    let changed = entry || *sent != current;
+    *sent = current;
+    current.filter(|_| changed)
 }
 
 impl std::fmt::Debug for ZoneSession {
@@ -1224,6 +1265,21 @@ impl ZoneSession {
         })
     }
 
+    /// specs/32 "Stats" (Q-1753): what an outgoing `SelfStats.attack_reach` carries, given the character's
+    /// current wire reach. With `entry` (the first `SelfStats` after entering the world or a zone) it is always
+    /// the current value; otherwise it is present only when it differs from the last one sent. Either way the
+    /// current value is recorded as sent.
+    pub(crate) fn attack_reach_change(&self, current: Option<f32>, entry: bool) -> Option<f32> {
+        entry_or_change(&self.sent_attack_reach, current, entry)
+    }
+
+    /// specs/32 "Stats" (Q-1780): what an outgoing `SelfStats.attack_centre_limit` carries, on the same
+    /// occasions as `attack_reach` ([`Self::attack_reach_change`]): always after an entry, otherwise only when
+    /// it differs from the last one sent. 0 (off) is a value like any other.
+    pub(crate) fn attack_centre_limit_change(&self, current: Option<f32>, entry: bool) -> Option<f32> {
+        entry_or_change(&self.sent_attack_centre_limit, current, entry)
+    }
+
     pub(crate) fn send_party(&self, message: ServerMessage) {
         self.output.send(Role::World, message);
     }
@@ -1265,6 +1321,15 @@ impl ZoneSession {
 
     pub(crate) fn invisible(&self) -> bool {
         self.live().gm.invisible
+    }
+
+    /// GM-002 `immortal` (Q-1779): no damage takes this session's character below 1 hp.
+    pub(crate) fn immortal(&self) -> bool {
+        self.live().gm.immortal
+    }
+
+    pub(crate) fn set_immortal(&self, immortal: bool) {
+        self.live().gm.immortal = immortal;
     }
 
     pub(crate) fn resident_zone(&self) -> Option<ZoneId> {

@@ -441,7 +441,8 @@ impl Plates {
         }
     }
 
-    /// An NPC's GM line (with `gm_view`) and title line, both by its type (Q-1749: the assigned type first).
+    /// An NPC's GM line (with `gm_view`) and title line. The GM line's `{type}` is the NPC's flag byte
+    /// ([`npc_flag`], Q-1774); the title line follows its type (Q-1749: the assigned type first).
     fn npc_lines(
         &self,
         text: Text<'_>,
@@ -455,7 +456,7 @@ impl Plates {
         if gm_view {
             let info = text.hud(
                 HudString::GmNpc,
-                &[("id", uint(entity.id)), ("type", uint(npc_type))],
+                &[("id", uint(entity.id)), ("type", uint(npc_flag(entity)))],
             );
             lines.push(line(info, &self.info_style, 0xff00ff00));
         }
@@ -587,6 +588,12 @@ pub(crate) fn npc_type(entity: &Entity, tables: &BTreeMap<String, Table>) -> Opt
     effective_npc_type(entity.npc_type, template(entity, tables))
 }
 
+/// HUD-073 (Q-1774): an NPC's flag byte, the GM line's `{type}`. No message sets it, so it is 0 for every NPC; its
+/// template or assigned type never stands in for it.
+const fn npc_flag(_entity: &Entity) -> u8 {
+    0
+}
+
 /// `npc_type` before the entity exists: the assigned type `assigned`, else the template row's `type`.
 pub(crate) fn effective_npc_type(
     assigned: Option<u8>,
@@ -675,6 +682,11 @@ mod type_tests {
     const NEUTRAL: u32 = 0xffc0c0ff;
 
     fn content() -> FrontContent {
+        content_typed(0)
+    }
+
+    /// The fixture with the NPC template's `type` set to `template_type`.
+    fn content_typed(template_type: u8) -> FrontContent {
         let tables = engine_tables().unwrap();
         let source = MemorySource::new()
             .with(
@@ -693,7 +705,7 @@ mod type_tests {
             templates.push_row(
                 RowInput::new(())
                     .with("id", 1u32)
-                    .with("type", 0u8)
+                    .with("type", template_type)
                     .with("title", "hud.fixture.title")
             )
         );
@@ -815,8 +827,8 @@ mod type_tests {
     }
 
     /// Q-1749 (MSG-001 `EntitySpawn.npc_type`, HUD-070, HUD-011): the type a spawn assigns an NPC replaces its
-    /// template's in the plate's relation (here the neutral name colour), the GM line and the title types; a later
-    /// spawn without it goes back to the template's type.
+    /// template's in the plate's relation (here the neutral name colour) and the title types; a later spawn without
+    /// it goes back to the template's type. The GM line's `{type}` stays the flag byte, 0 (Q-1774).
     #[test]
     fn q_1749_plates_prefer_the_assigned_npc_type_until_a_spawn_without_it() {
         let content = content();
@@ -830,7 +842,7 @@ mod type_tests {
         world.store.set_npc_type(NPC, Some(5));
         assert_eq!(
             plate(&content, &catalog, &world),
-            (NEUTRAL, vec!["#5 type 5".to_owned(), "[Keeper]".to_owned()])
+            (NEUTRAL, vec!["#5 type 0".to_owned(), "[Keeper]".to_owned()])
         );
         assert!(world.observe(&npc_spawn(), &content, 1.0));
         assert_eq!(world.store.get(NPC).unwrap().npc_type, None);
@@ -841,8 +853,8 @@ mod type_tests {
     }
 
     /// Q-1749 (MSG-001 `EntitySpawn.npc_type`, ENT-014, HUD-011, HUD-070): a spawn carrying `npc_type` gives the NPC
-    /// that type, which its plate's relation, GM line and title follow; a re-spawn of the same id without it replaces
-    /// the record in place and goes back to the template's type.
+    /// that type, which its plate's relation and title follow (the GM line's `{type}` is the flag byte, Q-1774); a
+    /// re-spawn of the same id without it replaces the record in place and goes back to the template's type.
     #[test]
     fn q_1749_a_typed_spawn_sets_the_plate_type_and_a_spawn_without_it_resets_it() {
         let content = content();
@@ -856,13 +868,42 @@ mod type_tests {
         assert_eq!(world.store.get(NPC).unwrap().npc_type, Some(5));
         assert_eq!(
             plate(&content, &catalog, &world),
-            (NEUTRAL, vec!["#5 type 5".to_owned(), "[Keeper]".to_owned()])
+            (NEUTRAL, vec!["#5 type 0".to_owned(), "[Keeper]".to_owned()])
         );
         assert!(world.observe(&npc_spawn(), &content, 2.0));
         assert_eq!(world.store.get(NPC).unwrap().npc_type, None);
         assert_eq!(
             plate(&content, &catalog, &world),
             (ENEMY, vec!["#5 type 0".to_owned()])
+        );
+    }
+
+    /// HUD-073 (Q-1774): in GM view the NPC info line's `{type}` is the NPC's flag byte, 0 since no message sets it,
+    /// whatever the template's type or a Q-1749 assigned type; the title line still follows the NPC's type.
+    #[test]
+    fn q_1774_gm_line_type_is_the_flag_byte_while_the_title_follows_the_type() {
+        let catalog = catalog();
+        // Template type 5 (a title type): title shown, GM TYPE 0.
+        let content = content_typed(5);
+        let mut typed = world(&content);
+        assert_eq!(npc_type(typed.store.get(NPC).unwrap(), &content.tables), Some(5));
+        assert_eq!(
+            plate(&content, &catalog, &typed),
+            (NEUTRAL, vec!["#5 type 0".to_owned(), "[Keeper]".to_owned()])
+        );
+        // An assigned type 3 (not a title type) over template type 5: no title, GM TYPE still 0.
+        typed.store.set_npc_type(NPC, Some(3));
+        assert_eq!(
+            plate(&content, &catalog, &typed),
+            (ENEMY, vec!["#5 type 0".to_owned()])
+        );
+        // An assigned type 5 over template type 0: title shown, GM TYPE 0.
+        let content = content_typed(0);
+        let mut assigned = world(&content);
+        assigned.store.set_npc_type(NPC, Some(5));
+        assert_eq!(
+            plate(&content, &catalog, &assigned),
+            (NEUTRAL, vec!["#5 type 0".to_owned(), "[Keeper]".to_owned()])
         );
     }
 }

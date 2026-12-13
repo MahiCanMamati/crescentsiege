@@ -116,6 +116,11 @@ pub struct UiRenderer {
     gpu: GpuDevice,
     pipeline: wgpu::RenderPipeline,
     scene_pipeline: wgpu::RenderPipeline,
+    /// The coverage pass's sources; its pipeline is built on first use (Q-1767).
+    pipeline_layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
+    options: RenderOptions,
+    coverage: Option<UiCoveragePipeline>,
     layout: wgpu::BindGroupLayout,
     point: wgpu::Sampler,
     linear: wgpu::Sampler,
@@ -168,59 +173,14 @@ impl UiRenderer {
             label: Some("UI quads"),
             source: wgpu::ShaderSource::Wgsl(include_str!("quad.wgsl").into()),
         });
-        let blend = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::SrcAlpha,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let mut pipeline_desc = wgpu::RenderPipelineDescriptor {
-            label: Some("screen UI"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: INSTANCE_STRIDE as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Uint32, 4 => Float32x4],
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: options.multisampling.sample_count(),
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: options.color_pipeline.scene_format(),
-                    blend: Some(wgpu::BlendState {
-                        color: blend,
-                        alpha: blend,
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        };
-        let pipeline = device.create_render_pipeline(&pipeline_desc);
-        pipeline_desc.label = Some("character UI");
-        pipeline_desc.depth_stencil = Some(wgpu::DepthStencilState {
-            format: crate::passes::DEPTH_FORMAT,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
-            stencil: Default::default(),
-            bias: Default::default(),
-        });
-        let scene_pipeline = device.create_render_pipeline(&pipeline_desc);
+        let pipeline = quad_pipeline(device, &pipeline_layout, &shader, options, QuadPipeline::Screen);
+        let scene_pipeline = quad_pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            options,
+            QuadPipeline::Character,
+        );
 
         let sampler = |filter| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -292,6 +252,10 @@ impl UiRenderer {
             gpu: gpu.clone(),
             pipeline,
             scene_pipeline,
+            pipeline_layout,
+            shader,
+            options,
+            coverage: None,
             layout,
             point: sampler(wgpu::FilterMode::Nearest),
             linear: sampler(wgpu::FilterMode::Linear),
@@ -300,6 +264,27 @@ impl UiRenderer {
             failed_checker,
             atlases: GlyphAtlases::default(),
         })
+    }
+
+    /// Q-1767 (REF-034): the pipeline that draws the screen UI's coverage, built on first use so that frames that
+    /// never ask for coverage pay nothing. It draws the same quads as [`PreparedUi::draw`] but composites alpha with
+    /// "over" (`a + a_dst * (1 - a)`), so over a transparent scene the alpha left is the UI's own coverage: 1 where
+    /// any opaque UI pixel is drawn, even under a translucent one, and 0 where nothing is.
+    pub fn coverage_pipeline(&mut self) -> Result<UiCoveragePipeline, UiError> {
+        if let Some(pipeline) = &self.coverage {
+            return Ok(pipeline.clone());
+        }
+        self.gpu.check_health()?;
+        let pipeline = UiCoveragePipeline(quad_pipeline(
+            self.gpu.device(),
+            &self.pipeline_layout,
+            &self.shader,
+            self.options,
+            QuadPipeline::Coverage,
+        ));
+        self.gpu.check_health()?;
+        self.coverage = Some(pipeline.clone());
+        Ok(pipeline)
     }
 
     /// Invalidate CPU and GPU atlas contents when this renderer cannot finish its work.
@@ -493,6 +478,96 @@ impl UiRenderer {
     }
 }
 
+/// The three uses of the UI quad shader.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuadPipeline {
+    /// The screen UI after the world (REN-030).
+    Screen,
+    /// Character UI inside the scene, after each character.
+    Character,
+    /// The screen UI's coverage over a transparent scene (Q-1767).
+    Coverage,
+}
+
+fn quad_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    options: RenderOptions,
+    kind: QuadPipeline,
+) -> wgpu::RenderPipeline {
+    let blend = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    };
+    let (label, alpha) = match kind {
+        QuadPipeline::Screen => ("screen UI", blend),
+        QuadPipeline::Character => ("character UI", blend),
+        QuadPipeline::Coverage => (
+            "screen UI coverage",
+            wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        ),
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: INSTANCE_STRIDE as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Uint32, 4 => Float32x4],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: (kind == QuadPipeline::Character).then(|| wgpu::DepthStencilState {
+            format: crate::passes::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: options.multisampling.sample_count(),
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: options.color_pipeline.scene_format(),
+                blend: Some(wgpu::BlendState { color: blend, alpha }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Q-1767 (REF-034): the pipeline [`UiRenderer::coverage_pipeline`] builds.
+#[derive(Debug, Clone)]
+pub struct UiCoveragePipeline(wgpu::RenderPipeline);
+
+/// Q-1767 (REF-034): the screen UI's coverage, one alpha byte per pixel, top to bottom: 255 where the UI is opaque,
+/// 0 where it draws nothing, and between where it is translucent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiCoverageImage {
+    pub size: PixelSize,
+    pub alpha: Vec<u8>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum TextureKey<'a> {
     Asset(&'a str),
@@ -552,6 +627,11 @@ impl PreparedUi {
         self.draw_range(pass, &self.pipeline, 0..self.overlay_end);
     }
 
+    /// Q-1767 (REF-034): draw the same screen quads as [`Self::draw`] with the coverage pipeline.
+    pub fn draw_coverage(&self, pass: &mut wgpu::RenderPass<'_>, pipeline: &UiCoveragePipeline) {
+        self.draw_range(pass, &pipeline.0, 0..self.overlay_end);
+    }
+
     fn draw_range(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -603,6 +683,27 @@ impl OffscreenTarget {
             ui.draw(pass);
         })
     }
+
+    /// Q-1767 (REF-034): render only the screen UI over a transparent scene and read back its alpha, the UI's
+    /// coverage. This replaces the target's image: read the frame back first.
+    pub fn read_ui_coverage(
+        &mut self,
+        ui: &PreparedUi,
+        pipeline: &UiCoveragePipeline,
+    ) -> Result<UiCoverageImage, RenderError> {
+        self.render(wgpu::Color::TRANSPARENT, |pass| ui.draw_coverage(pass, pipeline))?;
+        let image = self.read_back()?;
+        Ok(UiCoverageImage {
+            size: PixelSize::new(image.width, image.height),
+            alpha: image
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[.., alpha]| alpha)
+                .collect(),
+        })
+    }
 }
 
 impl WindowRenderer {
@@ -623,7 +724,59 @@ impl WindowRenderer {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "gpu")]
+    use super::{PixelSize, UiRenderer};
     use super::{UiTextureChoice, UiTextureState, choose_ui_texture};
+    #[cfg(feature = "gpu")]
+    use crate::{ColourPipeline, GpuDevice, OffscreenTarget, RenderOptions};
+    #[cfg(feature = "gpu")]
+    use cs_ui::draw::{UiDrawList, UiFilter, UiQuad, UiTexture};
+
+    /// Q-1767 (REF-034): the coverage pass gives alpha 255 under an opaque UI rectangle, also where a translucent
+    /// one is drawn over it, a translucent alpha where only the translucent one is, and 0 where no UI is drawn.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn q1767_coverage_pass_is_opaque_under_ui_and_empty_elsewhere() {
+        let gpu = GpuDevice::headless().unwrap();
+        let size = PixelSize::new(8, 2);
+        let quad = |left: f32, right: f32, colour: u32| UiQuad {
+            texture: UiTexture::Solid,
+            rect: [left, 0.0, right, 2.0],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            colour,
+            filter: UiFilter::Point,
+        };
+        let list = UiDrawList {
+            quads: vec![quad(0.0, 4.0, 0xffff_ffff), quad(2.0, 6.0, 0x80ff_ffff)],
+            ..Default::default()
+        };
+        for color_pipeline in [ColourPipeline::Gamma, ColourPipeline::Linear] {
+            let options = RenderOptions {
+                color_pipeline,
+                ..Default::default()
+            };
+            let mut target = OffscreenTarget::with_device(&gpu, size, options).unwrap();
+            let mut renderer = UiRenderer::new(&gpu, options).unwrap();
+            let ui = renderer.prepare(size, &list, |_| None).unwrap();
+            let pipeline = renderer.coverage_pipeline().unwrap();
+            let coverage = target.read_ui_coverage(&ui, &pipeline).unwrap();
+            assert_eq!(coverage.size, size);
+            let row = |y: usize| coverage.alpha[y * 8..(y + 1) * 8].to_vec();
+            for y in 0..2 {
+                let row = row(y);
+                assert_eq!(
+                    row[..4],
+                    [255; 4],
+                    "{color_pipeline:?}: opaque UI, alone and under a translucent one"
+                );
+                assert!(
+                    row[4..6].iter().all(|alpha| (1..255).contains(alpha)),
+                    "{color_pipeline:?}: translucent UI alone is see-through: {row:?}"
+                );
+                assert_eq!(row[6..], [0; 2], "{color_pipeline:?}: no UI");
+            }
+        }
+    }
 
     const MODES: [bool; 2] = [false, true];
 

@@ -35,7 +35,8 @@ pub(in crate::zone) struct Stats {
     pub(in crate::zone) attack: u32,
     pub(in crate::zone) defence: u32,
     pub(in crate::zone) resists: Vec<u16>,
-    pub(in crate::zone) attack_range: f32,
+    /// The kind's or rule's range; `None` uses the template's resolved `attack_range` (SVD-002, Q-1781).
+    pub(in crate::zone) attack_range: Option<f32>,
     pub(in crate::zone) attack_interval: f32,
     pub(in crate::zone) search_range: f32,
     pub(in crate::zone) speed: f32,
@@ -145,7 +146,7 @@ impl Kind {
                     )
                 })
                 .collect(),
-            attack_range: fallback(self.attack_range, npc.combat.attack_range),
+            attack_range: (self.attack_range != 0.0).then_some(self.attack_range),
             attack_interval: fallback(self.attack_interval, npc.combat.attack_interval),
             search_range: fallback(self.search_range, npc.combat.search_range),
             speed: fallback(self.speed, npc.template.run_speed),

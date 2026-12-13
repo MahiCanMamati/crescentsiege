@@ -52,8 +52,9 @@ async fn wld_021_default_npc_wanders_chases_returns_heals_attacks_dies_and_respa
             (1, "nation = 2\nrun_speed = 2.0"),
             (2, "walk_speed = 12.0"),
         ]))
+        // The chase below is built on a 2 m attack range (unset resolves to 3.5 m, Q-1781).
         .combat(&rows(&[
-            (1, "mp_max = 10\nchase_range = 5.0"),
+            (1, "mp_max = 10\nchase_range = 5.0\nattack_range = 2.0"),
             (2, "idle_time = 0.1"),
         ]))
         .zone(
@@ -1533,7 +1534,8 @@ async fn wld_068_untargeted_npc_takes_the_attacker_and_retarget_rule_keeps_or_sw
 #[tokio::test]
 async fn wld_069_npc_striker_uses_the_reach_test_and_npc_leash() {
     let _timed = Timed::start("wld_069_npc");
-    let peaceful = "aggression = 'peaceful'";
+    // A 2 m attack range set explicitly (unset now resolves to 3.5 m, Q-1781).
+    let peaceful = "aggression = 'peaceful'\nattack_range = 2.0";
     // A 1 m player fight radius (0.5 × the 2 m attack range), `react_max` 9 m, `chase_range` 30 m.
     let content = struck_content()
         .part("npc", "react_fight_factor = 0.5\n")
@@ -1568,7 +1570,7 @@ async fn wld_069_npc_striker_uses_the_reach_test_and_npc_leash() {
                 (12, 22.0, 30.0),
                 (3, 60.0, 10.0),
                 (13, 65.0, 50.0),
-                (14, 13.5, 50.0),
+                (14, 16.0, 50.0),
                 (5, 10.0, 70.0),
             ])
         ));
@@ -1616,7 +1618,8 @@ async fn wld_069_npc_striker_uses_the_reach_test_and_npc_leash() {
         )
     );
 
-    // 3.5 m away but outside template 4's confine: reach result −1 gives up and returns home.
+    // 6 m away and 4 m outside template 4's confine, more than its 3.5 m reach (Q-1753): reach
+    // result −1 gives up and returns home.
     arena.npc_strike(arena.npc(14).await, arena.npc(4).await).await;
     let gave_up = arena.brain(4).await;
     assert_eq!(
@@ -1631,6 +1634,69 @@ async fn wld_069_npc_striker_uses_the_reach_test_and_npc_leash() {
         (brain.state, brain.target, brain.delay),
         ("tracing", Some(arena.ids[0]), 0)
     );
+    arena.stop().await;
+}
+
+/// WLD-060 (Q-1753): the confine row gives up only on a target outside the confine by more than
+/// the NPC's reach (here `npc.melee_reach` 3 m + `body_radius` 0.5 m), measured to the nearest
+/// point of the confine. A player striking from 2 m outside the edge is tested by the later rows:
+/// the NPC chases up to the edge and no further, strikes back from there, keeps its target and is
+/// not healed (no WLD-061 return). A player 4 m outside makes it give up and go home, healed.
+#[tokio::test]
+async fn wld_060_q_1753_confined_npc_strikes_back_within_its_reach_of_the_edge_and_gives_up_beyond() {
+    let _timed = Timed::start("wld_060_q_1753");
+    // Each NPC is confined to a 4 m square around its spawn, with a 6 m attack range.
+    let fighter = "aggression = 'passive'\nattack_range = 6.0\nattack_interval = 0.5";
+    let content = ai()
+        .part("npc", "chase_gap = 0.0\n")
+        .templates(&rows(&[
+            (1, "nation = 2\nrun_speed = 2.0"),
+            (2, "nation = 2\nrun_speed = 2.0"),
+        ]))
+        .combat(&rows(&[(1, fighter), (2, fighter)]))
+        .zone(
+            "
+[[spawn]]
+template = 1
+position = [10.0, 0.0, 10.0]
+heading = 0.0
+confine = [8.0, 8.0, 12.0, 12.0]
+
+[[spawn]]
+template = 2
+position = [10.0, 0.0, 40.0]
+heading = 0.0
+confine = [8.0, 38.0, 12.0, 42.0]
+",
+        );
+    let arena = Arena::start(content, &[player("Near", 14.0, 10.0), player("Far", 16.0, 40.0)]).await;
+    let (near, far) = (arena.ids[0], arena.ids[1]);
+
+    // 2 m outside the edge x = 12, within the 3.5 m margin: it keeps the target, runs to the
+    // edge and stops there, and strikes from inside.
+    arena.strike(0, 1).await;
+    arena.strike(1, 2).await;
+    let mut furthest = 0.0_f32;
+    for _ in 0..100 {
+        arena.tick(1).await;
+        let brain = arena.brain(1).await;
+        assert_eq!((brain.target, brain.returning), (Some(near), false), "{brain:?}");
+        furthest = furthest.max(brain.position[0]);
+    }
+    assert_eq!(furthest, 12.0, "the chase stops at the confine's edge");
+    assert_eq!(arena.brain(1).await.position, [12.0, 0.0, 10.0]);
+    let (hp, _, _) = arena.player_vitals(0).await;
+    assert!(hp < 100, "the NPC struck back from inside: {hp}");
+    assert_eq!(arena.vitals(1).await.hp, 99, "no return, so no return_heal");
+
+    // 4 m outside, beyond the margin: it gave up, went home and was healed (WLD-061).
+    let brain = arena.brain(2).await;
+    assert_eq!(
+        (brain.target, brain.position, brain.state),
+        (None, [10.0, 0.0, 40.0], "standing")
+    );
+    assert_eq!(arena.vitals(2).await.hp, 100);
+    assert_eq!(arena.player_vitals(1).await.0, 100, "{far}");
     arena.stop().await;
 }
 
@@ -1649,9 +1715,9 @@ const GUARD_KIND: &str = "[[row]]\nid = 1\nkey = 'test_guard'\nrole = 'guard'\nt
 #[tokio::test]
 async fn fms_033_monster_reacts_to_a_companion_strike_as_to_a_player_strike() {
     let _timed = Timed::start("fms_033");
-    let peaceful = "aggression = 'peaceful'";
-    // The default 2 m attack range and fight factor 2 (a 4 m player fight radius), the default
-    // 30 m `chase_range`, `react_max` 9 m.
+    let peaceful = "aggression = 'peaceful'\nattack_range = 2.0";
+    // A 2 m attack range (set: unset resolves to 3.5 m, Q-1781) and fight factor 2 (a 4 m player
+    // fight radius), the default 30 m `chase_range`, `react_max` 9 m.
     let content = struck_content()
         .file("tables/companion_kinds.toml", GUARD_KIND)
         .templates(&rows(&[
@@ -1796,7 +1862,8 @@ async fn wld_069_struck_idle_npc_fights_in_factor_range_traces_under_react_max_o
         .flat_map(|i| (16..=24).map(move |j| (i, j)))
         .filter(|&(i, j)| i == 46 || i == 54 || j == 16 || j == 24)
         .collect();
-    let peaceful = "aggression = 'peaceful'";
+    // A 2 m attack range set explicitly (unset now resolves to 3.5 m, Q-1781).
+    let peaceful = "aggression = 'peaceful'\nattack_range = 2.0";
     let content = struck_content()
         .grid(grid(64, 64, &wall))
         .part(
@@ -1820,8 +1887,8 @@ async fn wld_069_struck_idle_npc_fights_in_factor_range_traces_under_react_max_o
             (4, peaceful),
             (5, "aggression = 'peaceful'\nattack_range = 6.0"),
             (6, peaceful),
-            (7, "aggression = 'peaceful'\nidle_time = 0.1"),
-            (8, "aggression = 'peaceful'\nflags = ['grid_chase']"),
+            (7, "aggression = 'peaceful'\nidle_time = 0.1\nattack_range = 2.0"),
+            (8, "aggression = 'peaceful'\nflags = ['grid_chase']\nattack_range = 2.0"),
         ]))
         .zone(&format!(
             "{}[[spawn]]\ntemplate = 7\nposition = [40.0, 0.0, 40.0]\nheading = 0.0\nmove = 'wander'\n",

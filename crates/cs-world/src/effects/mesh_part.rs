@@ -343,7 +343,7 @@ impl PartBehavior for MeshPart {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
     use cs_formats::effect::{Effect, EffectPart, PartCommon, PartKind};
@@ -361,7 +361,7 @@ mod tests {
     use crate::effects::part::{EffectFrame, PartFactories};
     use crate::effects::{EffectCamera, EffectDetail, FlatGround};
 
-    fn fixture(animated: bool) -> Arc<MeshShape> {
+    pub(in crate::effects) fn fixture(animated: bool) -> Arc<MeshShape> {
         shape_fixture(animated, false)
     }
 

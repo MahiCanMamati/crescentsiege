@@ -202,7 +202,7 @@ fn press(front: &mut FrontRuntime, clock: &mut FrameLoop, picks: &mut ShapePicks
 
 // ZON-031, ZON-032, ENT-020, ENT-120, INP-051, INP-060, INP-065, MAP-553 (Q-1610): the shape stays hidden and
 // unpickable until the object NPC's spawn links it; then it is shown, no character model or placeholder stands
-// for the NPC, a left press on the shape targets the NPC by its template name, and a right press within
+// for the NPC, a left press on the shape targets the NPC without a target bar (HUD-052, Q-1784), and a right press within
 // interact.object_factor × (r_player + r_object) sends `Interact` for it.
 #[test]
 fn zon_031_object_npc_with_a_null_look_is_drawn_named_and_used_through_its_linked_shape() {
@@ -274,11 +274,8 @@ fn zon_031_object_npc_with_a_null_look_is_drawn_named_and_used_through_its_linke
 
     press(&mut front, &mut clock, &mut picks, MouseButton::Left);
     assert_eq!(front.world_target(), Some(Selection::Entity(NPC)));
-    assert!(target_bar(&front).visible());
-    assert_eq!(
-        target_control(&front, "text_target").text.as_deref(),
-        Some("Synthetic Gate")
-    );
+    // HUD-052 (Q-1784): the selection stands, but a selection linked to a zone object shows no target bar.
+    assert!(!target_bar(&front).visible());
 
     let own = store(&front).own_entity().unwrap().motion.displayed.position;
     let reach = 2.0

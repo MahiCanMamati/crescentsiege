@@ -104,6 +104,7 @@ impl Zone {
                 heading,
                 self.tick,
                 self.hz,
+                self.simulation.npc.melee_reach,
             );
             npc.wave = Some(war);
             self.insert_npc(npc);

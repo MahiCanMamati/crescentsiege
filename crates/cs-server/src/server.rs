@@ -215,6 +215,19 @@ impl Server {
         }
     }
 
+    /// Sets the running `mall.enabled` (MCS-081's `mall_shown`) without a profile change, as a profile
+    /// reload sets it, for an embedded reference replay server (REF-020A, Q-1770). Call it before
+    /// any character enters: open mall windows are not closed. `false` when not serving.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn set_mall_enabled_for_test(&self, enabled: bool) -> bool {
+        let Some(simulation) = &self.simulation else {
+            return false;
+        };
+        simulation.mall.set_enabled(enabled);
+        true
+    }
+
     /// Subscribes to each NPC kill's drop outcome in every zone (Q-1240: TST-042 step 3 reads it
     /// from the embedded server). Outcomes sent before the call are not replayed.
     #[cfg(feature = "test-hooks")]

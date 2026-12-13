@@ -1467,6 +1467,7 @@ impl Storage for SqliteStorage {
                      pos_z = CASE WHEN item_revision = ?14 THEN ?4 ELSE pos_z END,
                      heading = CASE WHEN item_revision = ?14 THEN ?5 ELSE heading END,
                      level = CASE WHEN item_revision = ?14 THEN ?6 ELSE level END,
+                     class = CASE WHEN item_revision = ?14 THEN COALESCE(?22, class) ELSE class END,
                      experience = CASE WHEN item_revision = ?14 THEN ?7 ELSE experience END,
                      hp = CASE WHEN item_revision = ?14 THEN ?8 ELSE hp END,
                      mp = CASE WHEN item_revision = ?14 THEN ?9 ELSE mp END,
@@ -1503,6 +1504,7 @@ impl Storage for SqliteStorage {
                     state.standing.title,
                     state.standing.standing_flags,
                     state.standing.month_period,
+                    state.class,
                 ],
             )
             .map_err(map_sqlite_err)?;

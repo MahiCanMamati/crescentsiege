@@ -772,6 +772,18 @@ pub fn seed_grade(
     Ok(Some(requests::grade_of(&settings, &rules, &clan, members)))
 }
 
+/// REF-020A (Q-1806): the approved symbol a start's `[clan]` `symbol` gives the seeded clan: the image (top-to-bottom
+/// RGBA) as an upload would store it (CSS-086), version 1, refused unless it is `clans.symbol.size`. The seed then
+/// writes it with the clan's record as `cs_storage::clans::Request::Change` does.
+pub fn seed_symbol(
+    profile: &cs_profile::Profile,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+) -> Result<store::ClanSymbol, String> {
+    symbols::Settings::load(profile).seed(width, height, pixels)
+}
+
 fn social_clan_place(place: u16) -> u8 {
     // Q: CSS-092 stores u16 places, but MSG-001 can only display places 1–255 in the tag.
     u8::try_from(place).unwrap_or_default()

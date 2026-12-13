@@ -1087,7 +1087,7 @@ async fn check_bundle(
     for _ in 0..15 * ticks_per_second {
         let tick_start = a.trace.len();
         realm.tick().await;
-        a.sync_with_ticks(realm, false).await;
+        a.sync(realm).await;
         let remaining = a.trace[tick_start..].iter().rev().find_map(|msg| match msg {
             ServerMessage::LootContents(items) if items.bundle == bundle => Some(Some(items)),
             ServerMessage::LootClosed(closed) if closed.bundle == bundle => {
@@ -1304,7 +1304,7 @@ async fn loot(realm: &Realm, setup: &Setup, a: &mut Peer, gm: &mut Peer, familia
             _ => None,
         })
         .await;
-        a.sync_with_ticks(realm, false).await;
+        a.sync(realm).await;
 
         let trace = &a.trace[start..];
         assert!(

@@ -198,6 +198,15 @@ pub fn read(bytes: &[u8]) -> Result<WindowRegistry, Error> {
     Ok(windows)
 }
 
+/// The registry's window names in the order the document first names them (UIS-026, Q-1778). [`read`] keys
+/// windows by name; this keeps the file order a restore follows.
+pub fn file_order(bytes: &[u8]) -> Result<Vec<String>, Error> {
+    let windows: BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny> = toml::from_slice(bytes)?;
+    let mut names: Vec<_> = windows.into_keys().collect();
+    names.sort_by_key(|name| name.span().start);
+    Ok(names.into_iter().map(toml::Spanned::into_inner).collect())
+}
+
 /// Read a complete package's registry and resolve centring controls in every referenced layout.
 pub fn read_with_layouts(
     bytes: &[u8],

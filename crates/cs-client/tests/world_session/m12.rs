@@ -186,6 +186,8 @@ fn t_wkc_04_points_standing_and_board_exchanges() {
                     experience: u64::MAX,
                     hp_source: Some(11),
                     attack_interval: None,
+                    attack_reach: None,
+                    attack_centre_limit: None,
                 },
             ),
             (

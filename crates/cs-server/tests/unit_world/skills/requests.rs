@@ -796,3 +796,227 @@ async fn sks_025_reset_keeps_casts_and_cooldowns_and_forgets_page_skills() {
     assert_eq!(skill_failure(&mut bot, 4).await, SkillCode::Cooldown);
     harness.shutdown().await.unwrap();
 }
+
+/// [`release`] with levels 1 to 9 for GM `level` and no `level_rewards`, so a level change leaves
+/// the pools as they are.
+fn levelled_release() -> Release {
+    let levels: String = (1..=9)
+        .map(|level| format!("[[row]]\nlevel = {level}\nexperience = {}\n", 100 * level))
+        .collect();
+    release_with(&[("tables/levels.toml", &levels)])
+}
+
+/// Drop the connection without `Logout`, as a killed client does, and wait until the server has
+/// released the account: its departure's final save has finished.
+async fn dropped(harness: &Harness, bot: Bot, account: &str) {
+    drop(bot);
+    let id = harness
+        .storage()
+        .get_account_by_name(account)
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let sessions = harness.server().sessions().unwrap();
+    timeout(WATCHDOG, async {
+        match sessions.claim(id).await {
+            Ok(lease) => drop(lease),
+            Err(existing) => existing.wait_finished().await,
+        }
+    })
+    .await
+    .expect("the server did not release the dropped account");
+}
+
+/// Log back in and enter: the character's class and level as `EnterWorld` gives them, and the
+/// `SkillPoints { enter }` of its zone entry.
+async fn relogged(harness: &Harness, account: &str, id: CharId) -> (Bot, (u16, u16), ServerMessage) {
+    let mut bot = session(harness, account).await;
+    let entered = bot.select_character(id.0).await.unwrap();
+    let entry = bot.zone_ready(entered.zone).await.unwrap();
+    let own = (entered.self_state.class, entered.self_state.level);
+    (bot, own, entry.skill_state.last().unwrap().clone())
+}
+
+/// What storage holds of a character: class, level, free skill points (stat 31) and pages.
+async fn stored(harness: &Harness, id: CharId) -> (u16, u16, Vec<StoredStat>, cs_storage::SkillPoints) {
+    let saved = harness
+        .storage()
+        .load_character(id)
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    (
+        saved.class,
+        saved.state.level,
+        saved.state.stats,
+        saved.state.skill_points,
+    )
+}
+
+/// GM `level`, `class` and `skillpoints` on a class 1 character, then a spend on page 3, the
+/// page of class 2: level 7, class 2, 14 free points and page 3 at 1. Returns the GM's bot and
+/// the player's.
+async fn changed_by_gm(harness: &Harness, gm_id: CharId, player_id: CharId) -> (Bot, Bot) {
+    let (mut observer, _, _) = join(harness, "Warden", gm_id).await;
+    let (mut bot, _, entry) = join(harness, "Changer", player_id).await;
+    assert_eq!(
+        entry.skill_state.last(),
+        Some(&expected_points(
+            SkillPointsReason::Enter,
+            20,
+            &[(1, 0), (2, 0), (4, 0), (5, 0)]
+        ))
+    );
+    gm(&mut observer, "level 7 Changer", true).await;
+    gm(&mut observer, "class 2 Changer", true).await;
+    gm(&mut observer, "skillpoints 15 Changer", true).await;
+    bot.skill_point_spend(3, 1).unwrap();
+    let spent = world_message(&mut bot, |message| match message {
+        ServerMessage::SkillPoints(points) if points.reason == SkillPointsReason::Spend => Some(points),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        ServerMessage::SkillPoints(spent),
+        expected_points(SkillPointsReason::Spend, 14, &[(3, 1)])
+    );
+    (observer, bot)
+}
+
+/// The state [`changed_by_gm`] leaves, stored and seen again after a relog.
+async fn keeps_gm_changes(harness: &Harness, player_id: CharId) -> Bot {
+    assert_eq!(
+        stored(harness, player_id).await,
+        (2, 7, vec![StoredStat { id: 31, value: 14 }], [(3, 1)].into())
+    );
+    let (bot, own, points) = relogged(harness, "Changer", player_id).await;
+    assert_eq!(own, (2, 7));
+    assert_eq!(points, expected_points(SkillPointsReason::Enter, 14, &[(3, 1)]));
+    bot
+}
+
+/// GM-002, CHA-005 (engine #96): a class set by GM `class` is saved with the level. After GM
+/// `level`, `class` and `skillpoints` and a spend on the new class's page, a session dropped
+/// without `Logout` saves them all: storage holds the class, the level, the free pool and the
+/// page totals, and the relogged character enters with them.
+#[tokio::test]
+async fn gm_002_cha_005_gm_class_level_and_skill_points_survive_a_drop_and_relog() {
+    let _timed = Timed::start("gm_002_cha_005_drop");
+    let release = levelled_release();
+    let harness = server(&release).await;
+    let state = || CharacterState {
+        stats: vec![StoredStat { id: 31, value: 20 }],
+        ..CharacterState::default()
+    };
+    let player_id = seed_player(&harness, "Changer", GmLevel::Player, state()).await;
+    let gm_id = seed_player(&harness, "Warden", GmLevel::Administrator, state()).await;
+    let (_observer, bot) = changed_by_gm(&harness, gm_id, player_id).await;
+    dropped(&harness, bot, "Changer").await;
+    let bot = keeps_gm_changes(&harness, player_id).await;
+    // A second drop without any change keeps them too.
+    dropped(&harness, bot, "Changer").await;
+    keeps_gm_changes(&harness, player_id).await;
+    harness.shutdown().await.unwrap();
+}
+
+/// GM-002, CHA-005 (engine #96): the same after a death. Killed and revived, then dropped: the
+/// class, level, free pool and pages are kept. Killed and dropped while dead, then relogged and
+/// revived, then dropped again: kept again.
+#[tokio::test]
+async fn gm_002_cha_005_gm_class_survives_death_revive_drop_and_relog() {
+    let _timed = Timed::start("gm_002_cha_005_death");
+    let release = levelled_release();
+    let harness = server(&release).await;
+    let state = || CharacterState {
+        stats: vec![StoredStat { id: 31, value: 20 }],
+        ..CharacterState::default()
+    };
+    let player_id = seed_player(&harness, "Changer", GmLevel::Player, state()).await;
+    let gm_id = seed_player(&harness, "Warden", GmLevel::Administrator, state()).await;
+    let (mut observer, mut bot) = changed_by_gm(&harness, gm_id, player_id).await;
+    gm(&mut observer, "kill Changer", true).await;
+    world_message(&mut bot, |message| {
+        matches!(message, ServerMessage::Death(_)).then_some(())
+    })
+    .await;
+    bot.respawn_request().unwrap();
+    world_message(&mut bot, |message| {
+        matches!(message, ServerMessage::Respawn(_)).then_some(())
+    })
+    .await;
+    dropped(&harness, bot, "Changer").await;
+    let mut bot = keeps_gm_changes(&harness, player_id).await;
+
+    // Dead across the relog: killed, dropped, back in and revived, dropped again.
+    gm(&mut observer, "kill Changer", true).await;
+    world_message(&mut bot, |message| {
+        matches!(message, ServerMessage::Death(_)).then_some(())
+    })
+    .await;
+    dropped(&harness, bot, "Changer").await;
+    let mut bot = keeps_gm_changes(&harness, player_id).await;
+    bot.respawn_request().unwrap();
+    world_message(&mut bot, |message| {
+        matches!(message, ServerMessage::Respawn(_)).then_some(())
+    })
+    .await;
+    dropped(&harness, bot, "Changer").await;
+    keeps_gm_changes(&harness, player_id).await;
+    harness.shutdown().await.unwrap();
+}
+
+/// SKS-024, CHA-005 (engine #96): a class bought at an NPC (`ClassChange`) is saved with the
+/// money it took: after a drop without `Logout` the relogged character is of the new class.
+#[tokio::test]
+async fn sks_024_cha_005_an_npc_class_change_survives_a_drop_and_relog() {
+    let _timed = Timed::start("sks_024_cha_005_drop");
+    let release = release();
+    let harness = server(&release).await;
+    let player_id = seed_player(
+        &harness,
+        "Changer",
+        GmLevel::Player,
+        CharacterState {
+            stats: vec![StoredStat { id: 31, value: 20 }],
+            money: 100,
+            ..CharacterState::default()
+        },
+    )
+    .await;
+    let (mut bot, _, entry) = join(&harness, "Changer", player_id).await;
+    let direct = entry
+        .npcs()
+        .find(|spawn| spawn.template == 2 && spawn.position[0] == 6.0)
+        .unwrap()
+        .id;
+    bot.send(ClientMessage::Interact(Interact { target: direct }))
+        .unwrap();
+    world_message(&mut bot, |message| {
+        matches!(message, ServerMessage::ClassChangeOffer(_)).then_some(())
+    })
+    .await;
+    bot.class_change(direct, 2).unwrap();
+    let result = world_message(&mut bot, |message| match message {
+        ServerMessage::ClassChangeResult(result) => Some(result),
+        _ => None,
+    })
+    .await;
+    assert_eq!((result.code, result.class), (ClassChangeResultCode::Ok, 2));
+    dropped(&harness, bot, "Changer").await;
+
+    let saved = harness
+        .storage()
+        .load_character(player_id)
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((saved.class, saved.state.money), (2, 80));
+    let (_bot, own, points) = relogged(&harness, "Changer", player_id).await;
+    assert_eq!(own, (2, 3));
+    assert_eq!(points, expected_points(SkillPointsReason::Enter, 20, &[(3, 0)]));
+    harness.shutdown().await.unwrap();
+}

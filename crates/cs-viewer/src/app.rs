@@ -8,7 +8,7 @@ use std::time::Duration;
 use cs_engine::assets::{Assets, Result, RuntimeProfile};
 use cs_engine::scene::camera::{Aabb, Camera, CameraMode};
 use cs_engine::scene::{
-    CLEAR, DebugViews, Object, Preview, SceneRenderer, View, WorldEntry, WorldFrame, WorldScene,
+    CLEAR, DebugViews, Object, Placement, Preview, SceneRenderer, View, WorldEntry, WorldFrame, WorldScene,
     zones_for_release,
 };
 use cs_platform::clock::{FrameTimer, monotonic_now};
@@ -25,6 +25,7 @@ use crate::browser::AssetCatalog;
 use crate::controller;
 use crate::package::OpenedPackage;
 use crate::renderer::Overlay;
+use crate::stage::{Stage, StageContext};
 use crate::ui::{self, EguiBridge};
 
 const SMOKE_TEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -48,6 +49,8 @@ pub struct ViewerAppConfig {
     pub profile: RuntimeProfile,
     pub grid_half_extent: i32,
     pub fly_speed: f32,
+    pub stage: Stage,
+    pub hide_ui: bool,
 }
 
 /// The windowed `cs-viewer` application.
@@ -78,6 +81,14 @@ pub struct ViewerApp {
     smoke_test: Option<u64>,
     grid_half_extent: i32,
     fly_speed: f32,
+    /// The stage for the previewed model; zone mode (`world`) takes precedence over it.
+    stage: Stage,
+    /// The stage was on at the last sync, so the object stands on its ground.
+    staged: bool,
+    /// Frame the object on the stage at the next sync (a new selection).
+    stage_reframe: bool,
+    /// The side panels are hidden so the 3D view fills the window (`H`).
+    hide_ui: bool,
     frame_timer: FrameTimer,
     last_dt_secs: f32,
     pending_dt: Duration,
@@ -145,6 +156,10 @@ impl ViewerApp {
             smoke_test: cfg.smoke_test,
             grid_half_extent: cfg.grid_half_extent,
             fly_speed: cfg.fly_speed,
+            stage: cfg.stage,
+            staged: false,
+            stage_reframe: false,
+            hide_ui: cfg.hide_ui,
             frame_timer: FrameTimer::with_max_step(cfg.max_step),
             last_dt_secs: 1.0 / 60.0,
             pending_dt: Duration::ZERO,
@@ -219,6 +234,9 @@ impl ViewerApp {
             None => (None, None),
         };
         crate::reload::log_changes(&self.package.resolver, &resolver);
+        // The stage zone holds the old assets' resources; the next sync enters it again.
+        self.stage.leave();
+        self.stage_reframe = true;
         self.package.resolver = resolver;
         self.assets = Some(assets);
         self.catalog = catalog;
@@ -280,6 +298,13 @@ impl ViewerApp {
                 .map(|error| error.to_string());
             return;
         }
+        if self.stage.world().is_some()
+            && let Some(object) = &self.current
+        {
+            crate::stage::frame_object(&mut self.camera, object);
+            self.status_message = Some("Framed bounds".to_owned());
+            return;
+        }
         let bounds = self
             .current
             .as_ref()
@@ -302,6 +327,7 @@ impl ViewerApp {
                 self.current = Some(preview.into());
                 if !self.preserve_camera {
                     self.camera.frame_bounds(bounds);
+                    self.stage_reframe = true;
                 }
                 self.preserve_camera = false;
                 self.status_message = None;
@@ -336,8 +362,59 @@ impl ViewerApp {
         .map_err(|error| format!("zone {id}: {error}"))?;
         self.catalog.clear_selection();
         self.current = None;
+        self.stage.leave();
+        self.staged = false;
         self.preserve_camera = false;
         self.status_message = None;
+        Ok(())
+    }
+
+    /// Enters, moves or leaves the stage for the View panel's stage settings and places the previewed object on its
+    /// ground. Zone mode keeps the stage idle. A stage that fails is turned off, with the error.
+    fn sync_stage(&mut self, size: PixelSize, options: RenderOptions) -> std::result::Result<(), String> {
+        if self.world.is_some() {
+            return Ok(());
+        }
+        let (Some(assets), Some(zones)) = (self.assets.as_mut(), self.zones.as_ref()) else {
+            if self.stage.enabled {
+                self.stage.enabled = false;
+                return Err("the stage needs the package's zones table".to_owned());
+            }
+            return Ok(());
+        };
+        if !self.stage.enabled {
+            self.stage.leave();
+            if std::mem::take(&mut self.staged)
+                && let Some(object) = self.current.as_mut()
+            {
+                // Back on the plain preview: the object stands at the origin again.
+                object.placement = Placement::default();
+                self.camera.frame_bounds(object.preview.bounds());
+            }
+            return Ok(());
+        }
+        let reframe = std::mem::take(&mut self.stage_reframe) || !self.staged;
+        let synced = self.stage.sync(
+            StageContext {
+                zones,
+                assets,
+                options,
+                size,
+            },
+            &mut self.camera,
+            self.current.as_mut(),
+            reframe,
+        );
+        if let Err(error) = synced {
+            self.stage.enabled = false;
+            self.stage.leave();
+            if let Some(object) = self.current.as_mut() {
+                object.placement = Placement::default();
+            }
+            self.staged = false;
+            return Err(format!("stage: {error}"));
+        }
+        self.staged = true;
         Ok(())
     }
 
@@ -423,6 +500,7 @@ impl ViewerApp {
                     }
                     KeyCode::KeyF => self.frame_current_asset(),
                     KeyCode::KeyC => self.save_camera(),
+                    KeyCode::KeyH => self.hide_ui = !self.hide_ui,
                     _ => {}
                 }
             }
@@ -484,14 +562,20 @@ impl App for ViewerApp {
         if let Some(assets) = &self.assets
             && !size.is_empty()
         {
-            let tick = tick_scene(
-                assets,
-                &mut self.camera,
-                self.world.as_mut(),
-                self.current.as_mut_slice(),
-                (size, self.debug),
-                step.dt.min(self.max_step),
-            );
+            let dt = step.dt.min(self.max_step);
+            let tick = if self.world.is_none() && self.stage.world().is_some() {
+                self.stage
+                    .tick(assets, &mut self.camera, self.current.as_mut_slice(), size, dt)
+            } else {
+                tick_scene(
+                    assets,
+                    &mut self.camera,
+                    self.world.as_mut(),
+                    self.current.as_mut_slice(),
+                    (size, self.debug),
+                    dt,
+                )
+            };
             if let Err(error) = tick {
                 if let Some(id) = self.world.as_ref().map(WorldScene::id) {
                     return self.fail(ctx, format!("zone {id}: {error}"));
@@ -624,6 +708,13 @@ impl App for ViewerApp {
             tracing::warn!(%error, "could not reload developer package");
             self.status_message = Some(error.to_string());
         }
+        if let Err(error) = self.sync_stage(size, options) {
+            if self.smoke_test.is_some() {
+                return self.fail(ctx, error);
+            }
+            tracing::warn!(%error, "stage failed");
+            self.status_message = Some(error);
+        }
         let (Some(assets), Some(renderer), Some(egui), Some(overlay)) = (
             &mut self.assets,
             &mut self.renderer,
@@ -642,6 +733,9 @@ impl App for ViewerApp {
         let full_output = egui.run(elapsed, self.last_dt_secs, |ui| {
             if self.stats_level != 0 {
                 self.stats_window.draw(ui, self.stats_level);
+            }
+            if self.hide_ui {
+                return;
             }
             actions = ui::draw_viewer_ui(
                 ui,
@@ -666,8 +760,13 @@ impl App for ViewerApp {
                     Preview::Character(character) => Some(character.as_mut()),
                     Preview::Geometry(_) => None,
                 });
-            character_action =
-                controller::draw_preview_controls(ui, &mut self.debug, character, &assets.part_ids);
+            character_action = controller::draw_preview_controls(
+                ui,
+                &mut self.debug,
+                self.zones.as_ref().map(|zones| (&mut self.stage, zones)),
+                character,
+                &assets.part_ids,
+            );
         });
         if let Some(error) = world_control_error {
             self.status_message = Some(error.to_string());
@@ -691,6 +790,17 @@ impl App for ViewerApp {
             match draw_world(world, size, assets, &mut self.camera) {
                 Ok(prepared) => prepared,
                 Err(error) => return self.fail(ctx, format!("zone {id}: {error}")),
+            }
+        } else if self.stage.world().is_some() {
+            match self.stage.draw(
+                assets,
+                &mut self.camera,
+                self.current.as_mut_slice(),
+                size,
+                self.debug.grid,
+            ) {
+                Ok(prepared) => prepared,
+                Err(error) => return self.fail(ctx, format!("stage: {error}")),
             }
         } else {
             let view = View::preview(&self.camera, size, dt, self.debug);
@@ -754,6 +864,7 @@ impl App for ViewerApp {
 
     fn stopping(&mut self) {
         self.world = None;
+        self.stage.leave();
         self.current = None;
         self.assets = None;
         self.renderer = None;
@@ -830,6 +941,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use cs_engine::scene::character::CharacterAction;
     use cs_pack_core::{AssetKind, Limits};
     use cs_platform::config::LoadOptions;
     use cs_render::GpuDevice;
@@ -904,6 +1016,107 @@ mod tests {
                 "frame {frame}: the draw advanced the character"
             );
         }
+    }
+
+    // Issue #82: a previewed character's drawn pose follows its playback. A playing clip's pose changes as the tick
+    // advances it; Pause holds it; a scrub to another frame and a switch to another clip change it.
+    #[test]
+    fn viewer_character_pose_follows_play_pause_scrub_and_clip() {
+        const DT: Duration = Duration::from_millis(37);
+        let size = PixelSize::new(96, 128);
+        let folder = tempfile::tempdir().unwrap();
+        cs_testdata::generate(folder.path()).unwrap();
+        let package = crate::package::open_folder(folder.path(), Limits::default()).unwrap();
+        let config = crate::config::registry()
+            .unwrap()
+            .load_with_env(LoadOptions::default(), &BTreeMap::new(), &[])
+            .unwrap();
+        let settings = crate::config::ViewerSettings::from_config(&config)
+            .unwrap()
+            .render_settings();
+        let profile = RuntimeProfile::load(&package.resolver, &[]).unwrap();
+        let gpu = GpuDevice::headless().unwrap();
+        let mut assets = Assets::new(gpu.clone(), Arc::clone(&package.resolver), profile, &settings).unwrap();
+        let mut renderer = crate::headless::HeadlessRenderer::new(&gpu, &assets, &settings, size).unwrap();
+        let id = "characters/hero/hero.cschr".parse().unwrap();
+        let preview = Preview::load(&mut assets, &id, AssetKind::Character).unwrap();
+        let mut camera = Camera::default();
+        camera.frame_bounds(preview.bounds());
+        let mut objects = vec![Object::from(preview)];
+        fn character(objects: &mut [Object]) -> &mut cs_engine::scene::character::Character {
+            match &mut objects[0].preview {
+                Preview::Character(character) => character,
+                Preview::Geometry(_) => unreachable!("a character preview"),
+            }
+        }
+        // Only the skinned pose moves the picture: no cloak simulation.
+        character(&mut objects).cloaks = false;
+        character(&mut objects).hold_preview();
+        let mut image = |assets: &Assets, objects: &mut [Object]| {
+            let view = View::preview(&camera, size, Duration::ZERO, DebugViews::default());
+            renderer.render(assets, objects, &view).unwrap().rgba
+        };
+        let ticks = |assets: &Assets, objects: &mut [Object], count: usize| {
+            for _ in 0..count {
+                let mut camera = camera.clone();
+                tick_scene(
+                    assets,
+                    &mut camera,
+                    None,
+                    objects,
+                    (size, DebugViews::default()),
+                    DT,
+                )
+                .unwrap();
+            }
+        };
+
+        assert!(character(&mut objects).playing(), "a new preview plays");
+        let start = image(&assets, &mut objects);
+        ticks(&assets, &mut objects, 8);
+        let played = image(&assets, &mut objects);
+        assert_ne!(start, played, "the playing clip's pose did not change");
+
+        character(&mut objects)
+            .apply(&mut assets, CharacterAction::PlayPause)
+            .unwrap();
+        assert!(!character(&mut objects).playing(), "Play/Pause did not pause");
+        let frame = character(&mut objects).frame();
+        let paused = image(&assets, &mut objects);
+        ticks(&assets, &mut objects, 8);
+        assert_eq!(character(&mut objects).frame(), frame, "a paused clip advanced");
+        assert_eq!(image(&assets, &mut objects), paused, "a paused pose moved");
+
+        let main = character(&mut objects).main();
+        let clip = character(&mut objects).clips().get(main).cloned().unwrap();
+        let scrub = |assets: &mut Assets, objects: &mut [Object], frame: f32| {
+            character(objects)
+                .apply(assets, CharacterAction::Scrub(frame))
+                .unwrap();
+            ticks(assets, objects, 1);
+        };
+        scrub(&mut assets, &mut objects, clip.start);
+        let first = image(&assets, &mut objects);
+        scrub(&mut assets, &mut objects, f32::midpoint(clip.start, clip.end));
+        let middle = image(&assets, &mut objects);
+        assert_ne!(first, middle, "a scrub to another frame kept the pose");
+
+        let other = (0..character(&mut objects).clips().clips().len())
+            .find(|&index| index != main)
+            .unwrap();
+        character(&mut objects)
+            .apply(&mut assets, CharacterAction::PlayPause)
+            .unwrap();
+        character(&mut objects)
+            .apply(&mut assets, CharacterAction::Clip(other))
+            .unwrap();
+        ticks(&assets, &mut objects, 8);
+        assert_eq!(character(&mut objects).main(), other);
+        assert_ne!(
+            image(&assets, &mut objects),
+            middle,
+            "a clip switch kept the pose"
+        );
     }
 
     // REN-061: every mesh and character of a folder package renders to PNGs without a window, one per mesh and one

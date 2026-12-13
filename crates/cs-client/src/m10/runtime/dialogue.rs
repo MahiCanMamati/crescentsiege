@@ -638,7 +638,9 @@ impl FrontRuntime {
         self.ui
             .windows
             .add_layout_style(window, cs_formats::layout::WindowStyle::NeverFocus);
-        self.ui.windows.show(window, true);
+        // UIS-023 "shown by the engine" (Q-1787): no other window hides and focus stays where it is; the popup
+        // still goes in front by its own `always_on_top`.
+        self.ui.windows.show_without_opening(window, true);
         if let Some(popup) = self.ui.windows.window(window) {
             let [left, top, right, bottom] = popup.rect();
             let [width, height] = self.ui.windows.viewport().map(|side| side as i32);

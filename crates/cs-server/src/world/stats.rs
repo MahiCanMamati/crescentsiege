@@ -746,6 +746,12 @@ impl Stats {
             // The current value; senders keep it only when it differs from the last one sent
             // (ZoneSession::attack_interval_change).
             attack_interval: wire_attack_interval(derived.attack_interval),
+            // Q-1753: the reach WLD-080's strike test uses, statuses included; kept only when it differs from
+            // the last one sent, and after each entry (ZoneSession::attack_reach_change).
+            attack_reach: wire_attack_reach(derived.attack_reach),
+            // Q-1780: the centre limit of the same test (0 = off), on the same occasions as the reach
+            // (ZoneSession::attack_centre_limit_change).
+            attack_centre_limit: wire_attack_centre_limit(derived.attack_centre_limit),
         };
         let spawn = EntitySpawn {
             id: entity,
@@ -849,6 +855,20 @@ pub(crate) fn wire_attack_interval(seconds: f64) -> Option<f32> {
     (!seconds.is_nan()).then(|| seconds.clamp(0.1, 600.0) as f32)
 }
 
+/// specs/32 `SelfStats.attack_reach` (Q-1753): the `derive_stats` reach with its statuses, in metres. Statuses
+/// keep it at 0 or more (WLD-080); the wire carries 0 – 100 m, so a longer reach is sent as 100 (Q-1762) and the
+/// client never falls back to the weapon's reach for it. Only a value that isn't a number is left out.
+pub(crate) fn wire_attack_reach(metres: f64) -> Option<f32> {
+    (!metres.is_nan()).then(|| metres.clamp(0.0, 100.0) as f32)
+}
+
+/// specs/32 `SelfStats.attack_centre_limit` (Q-1780): the `derive_stats` centre limit in metres, 0 = off
+/// (WLD-080). `derive_stats` already keeps it to 0 – 1,000 m; the clamp here only guards the wire range, and only
+/// a value that isn't a number is left out.
+pub(crate) fn wire_attack_centre_limit(metres: f64) -> Option<f32> {
+    (!metres.is_nan()).then(|| metres.clamp(0.0, 1_000.0) as f32)
+}
+
 fn wire_number(value: &Value) -> Option<i32> {
     match value {
         Value::Int(value) => Some((*value).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32),
@@ -942,6 +962,31 @@ mod tests {
         // A result that isn't a number keeps derive_stats' value.
         assert_eq!(final_attack_interval(0.25, f64::NAN, 1.0), 0.25);
         assert_eq!(final_attack_interval(0.25, 0.25, f64::NAN), 0.25);
+    }
+
+    #[test]
+    fn q_1753_q_1762_wire_attack_reach_clamps_to_the_wire_range() {
+        for metres in [0.0, 2.0, 3.5, 100.0] {
+            assert_eq!(wire_attack_reach(metres), Some(metres as f32), "{metres}");
+        }
+        for metres in [100.01, 250.0, f64::INFINITY] {
+            assert_eq!(wire_attack_reach(metres), Some(100.0), "{metres}");
+        }
+        assert_eq!(wire_attack_reach(-0.5), Some(0.0));
+        assert_eq!(wire_attack_reach(f64::NAN), None);
+    }
+
+    #[test]
+    fn q_1780_wire_attack_centre_limit_clamps_to_the_wire_range() {
+        for metres in [0.0, 5.85, 15.0, 1_000.0] {
+            assert_eq!(wire_attack_centre_limit(metres), Some(metres as f32), "{metres}");
+        }
+        for metres in [1_000.5, 1e9, f64::INFINITY] {
+            assert_eq!(wire_attack_centre_limit(metres), Some(1_000.0), "{metres}");
+        }
+        assert_eq!(wire_attack_centre_limit(-0.5), Some(0.0));
+        assert_eq!(wire_attack_centre_limit(f64::NEG_INFINITY), Some(0.0));
+        assert_eq!(wire_attack_centre_limit(f64::NAN), None);
     }
 
     #[test]

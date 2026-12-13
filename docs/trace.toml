@@ -68,8 +68,15 @@ tested = [
 
 [id."ARCH-031"]
 file = "02-architecture.md"
-implemented = ["crates/cs-pack/src/build.rs", "crates/cs-pack-core/src/package.rs"]
+implemented = ["crates/cs-pack/src/build.rs", "crates/cs-pack-core/src/package.rs", "crates/cs-pack/src/parallel.rs", "crates/cs-pack/src/cache.rs"]
 tested = [
+    "cs-pack::cli::build_tests::t_arch_02_parallel_and_serial_builds_are_byte_identical",
+    "cs-pack::cli::build_tests::t_arch_02_cold_warm_and_no_cache_builds_are_byte_identical",
+    "cs-pack::cli::build_tests::arch_031_parallel_build_reports_the_first_error_in_input_order",
+    "cs-pack::cli::build_tests::corrupt_cache_entries_are_ignored_and_rewritten",
+    "cs-pack::cli::build_tests::changed_sources_and_settings_miss_the_cache",
+    "cs-pack::parallel::tests::arch_031_ordered_commits_in_index_order",
+    "cs-pack::parallel::tests::arch_031_ordered_stops_at_the_first_error_in_index_order",
     "cs-testdata/tests/synthetic_package.rs::t_arch_031_two_generations_are_byte_identical",
     "cs-pack-core/tests/release_model.rs::t_arch_02_reproducible_package_release_and_verified_reads",
     "cs-pack-core/tests/package_model.rs::t_pkg_02_deduplicates_and_builds_identical_files_regardless_of_asset_order",
@@ -898,8 +905,8 @@ tested = ["cs-profile/tests/t_tbl_02.rs::t_tbl_02_profile_adds_a_column_and_a_ta
 
 [id."TBL-011"]
 file = "11-tables.md"
-implemented = ["crates/cs-profile/src/tables.rs", "crates/cs-pack/src/tables.rs"]
-tested = ["cs-profile/tests/t_tbl_02.rs::t_tbl_02_changing_an_engine_column_type_is_refused", "cs-profile/tests/t_tbl_02.rs::t_tbl_02_removing_an_engine_column_is_refused"]
+implemented = ["crates/cs-profile/src/tables.rs", "crates/cs-pack/src/tables.rs", "crates/cs-formats/src/table/typed.rs"]
+tested = ["cs-profile/tests/t_tbl_02.rs::t_tbl_02_changing_an_engine_column_type_is_refused", "cs-profile/tests/t_tbl_02.rs::t_tbl_02_removing_an_engine_column_is_refused", "cs-profile::tables::tests::tbl_011_nullable_engine_column_restated_non_nullable_loads", "cs-profile::tables::tests::tbl_011_non_nullable_engine_column_restated_nullable_is_refused", "cs-profile::tables::tests::tbl_011_nullable_engine_column_type_or_range_change_is_refused", "cs-formats/tests/reader.rs::typed_columns", "cs-server/tests/server_data/mod.rs::tbl_011_profile_restates_attack_range_non_nullable"]
 
 [id."TBL-013"]
 file = "11-tables.md"
@@ -1125,6 +1132,7 @@ implemented = [
     "crates/cs-ui/src/text/measure.rs",
     "crates/cs-ui/src/text/font.rs::line_feed_height",
     "crates/cs-ui/src/text/font.rs::cell_metrics",
+    "crates/cs-ui/src/controls/text.rs::draw",
 ]
 tested = [
     "cs-testdata::front::fonts::tests::t_str_05_point_sizes_cell_metrics_and_integer_advances",
@@ -1132,6 +1140,7 @@ tested = [
     "cs-testdata::front::fonts::tests::t_str_05_cell_em_rounds_before_scaling",
     "cs-ui::text::font::tests::str_025_a_cell_never_measures_taller_than_its_pixel_size",
     "cs-ui/tests/controls.rs::q1637_a_13_px_multiline_control_at_10_pt_draws_one_line",
+    "cs-ui/tests/controls.rs::str_025_cell_pitch_advances_multiline_text_by_the_cell_instead_of_the_line_feed",
 ]
 
 [id."STR-026"]
@@ -1412,6 +1421,7 @@ tested = [
     "cs-formats/tests/shape_evaluation.rs::mesh_045_distance_follows_keyed_root_under_identity_placement",
     "cs-render/tests/world_objects.rs::mesh_045_zone_shapes_use_the_configured_sphere_scale",
     "cs-render/tests/material_profile.rs::classic_profile_defaults_and_overrides",
+    "cs-render/tests/world_objects.rs::mesh_045_movable_parts_away_from_the_root_are_drawn_in_view", # REF-020A anvil
 ]
 
 [file."15-characters.md"]
@@ -2103,8 +2113,8 @@ source = "auto"
 # Q-1740: the fall window is inclusive; a fall time of 0 turns it off, even at the same server tick.
 [id."ZON-102"]
 file = "17-zones.md"
-implemented = ["crates/cs-server/src/zone/content.rs"]
-tested = ["cs-server::zone::content::tests::zon_102_walkable_moves_stay_on_the_terrain_near_the_ground_and_through_no_front_face", "cs-server/tests/unit_server/zones.rs::zon_102_a_move_through_a_wall_is_corrected_and_a_game_master_is_exempt", "cs-server::wld_010_zon_102_the_fall_window_lasts_fall_time_after_the_last_grounded_input"]
+implemented = ["crates/cs-server/src/zone/content.rs", "crates/cs-bot/src/ground.rs::ZoneGround::walkable"]
+tested = ["cs-server::zone::content::tests::zon_102_walkable_moves_stay_on_the_terrain_near_the_ground_and_through_no_front_face", "cs-server/tests/unit_server/zones.rs::zon_102_a_move_through_a_wall_is_corrected_and_a_game_master_is_exempt", "cs-server::wld_010_zon_102_the_fall_window_lasts_fall_time_after_the_last_grounded_input", "cs-bot::ground::tests::zon_102_a_step_through_a_wall_from_its_front_is_refused", "cs-bot::walk::tests::zon_102_a_walker_never_sends_a_step_its_ground_refuses", "cs-server/tests/unit_world/bots.rs::srv_010_wld_010_load_bots_never_repeat_a_refused_step_or_become_speed_suspects"]
 source = "auto"
 
 [id."ZON-103"]
@@ -6545,7 +6555,10 @@ implemented = [
     "crates/cs-world/src/effects/instance.rs::draw",
     "crates/cs-world/src/effects/part.rs::draw",
 ]
-tested = ["cs-world/tests/effects.rs::t_fxr_03_parts_start_blink_stop_restart_and_reset"]
+tested = [
+    "cs-world/tests/effects.rs::t_fxr_03_parts_start_blink_stop_restart_and_reset",
+    "cs-world::effects::instance::tests::t_fxr_03_every_part_kind_draws_its_own_blend_texture_and_colour_from_its_first_frame", # #94
+]
 
 [id."FXR-016"]
 file = "24-effects-runtime.md"
@@ -6786,7 +6799,10 @@ implemented = [
     "crates/cs-render/src/testing/cpu_reference/effects.rs",
     "crates/cs-world/src/effects/mod.rs",
 ]
-tested = ["cs-world::effects::tests::flat_ground_exposes_lifted_and_standing_heights"]
+tested = [
+    "cs-world::effects::tests::flat_ground_exposes_lifted_and_standing_heights",
+    "cs-world::effects::instance::tests::t_fxr_03_every_part_kind_draws_its_own_blend_texture_and_colour_from_its_first_frame", # #94
+]
 source = "auto"
 
 [id."FXR-071"]
@@ -7095,6 +7111,7 @@ implemented = [
     "crates/cs-world/src/effects/table.rs",
     "crates/cs-world/src/effects/table.rs::PreloadedEffects",
     "crates/cs-engine/src/scene/world/effects.rs::EffectPreload",
+    "crates/cs-engine/src/scene/world/effects.rs::request_preload_textures", # #94
     "crates/cs-engine/src/scene/world/effects/loader.rs::EffectTasks",
 ]
 tested = [
@@ -7103,6 +7120,7 @@ tested = [
     "cs-engine::scene::world::tests::eng_067_an_effect_first_used_in_play_starts_on_the_frame_its_mesh_is_resident",
     "cs-engine::scene::world::tests::eng_067_textures_not_ready_do_not_delay_the_start",
     "cs-engine::scene::world::tests::eng_067_preload_rows_are_loaded_by_the_end_of_the_zone_entry_loading_screen",
+    "cs-engine::scene::world::tests::fxr_100_a_preloaded_effect_draws_its_own_textures_from_its_first_frame", # #94
 ]
 
 [id."FXR-101"]
@@ -7505,6 +7523,7 @@ implemented = [
     "crates/cs-client/src/hud/runtime_text.rs::blank",
     "crates/cs-client/src/hud/notices.rs::update_notices",
     "crates/cs-client/src/hud/target.rs::target_frame",
+    "crates/cs-client/src/m10/runtime/dialogue.rs::advance_nqp_dialogue",
 ]
 tested = [
     "cs-ui/tests/core_windows.rs::t_uis_023_window_styles_apply_on_open_refocus_and_hide_all",
@@ -7519,12 +7538,27 @@ tested = [
     "cs-client::hud::runtime_text::tests::uis_023_bound_text_outside_hud_001_starts_blank_and_kept_controls_keep_layout_text",
     "cs-client::hud::runtime_text::tests::uis_023_profile_named_fields_start_blank_and_the_others_keep_layout_text",
     "cs-client/tests/hud_core.rs::uis_023_hide_all_a_new_target_shows_the_target_bar_and_the_same_target_does_not",
+    "cs-client::front::nqp_runtime::helper_tests::uis_023_the_engine_shown_popup_hides_no_window_and_keeps_focus", # Q-1787
 ]
 
 [id."UIS-024"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/windows.rs::hide", "crates/cs-ui/src/controls/mod.rs"]
-tested = ["cs-ui/tests/core_windows.rs::t_uis_023_window_styles_apply_on_open_refocus_and_hide_all"]
+# Q-1778: a silent show (HUD start-up in role order, the minimap at entry, a window the per-character restore shows)
+# goes in front of the windows already shown; the hide-all restore keeps show_without_opening and its replayed order.
+implemented = [
+    "crates/cs-ui/src/windows.rs::hide",
+    "crates/cs-ui/src/controls/mod.rs",
+    "crates/cs-ui/src/windows.rs::show_silently",
+    "crates/cs-ui/src/windows.rs::restore_fields",
+    "crates/cs-client/src/hud/windows.rs::create",
+    "crates/cs-client/src/hud/mod.rs::enter",
+]
+tested = [
+    "cs-ui/tests/core_windows.rs::t_uis_023_window_styles_apply_on_open_refocus_and_hide_all",
+    "cs-ui::windows::tests::uis_024_silent_shows_stack_each_in_front_and_clicks_still_raise",
+    "cs-client/tests/hud_core/chat_acceptance.rs::uis_024_hotkey_bar_starts_in_front_of_the_overlapping_chat_window",
+    "cs-client/tests/input_routing.rs::uis_024_restore_keeps_the_start_up_order_of_windows_already_shown",
+]
 
 [id."UIS-025"]
 file = "26-ui-system.md"
@@ -7533,8 +7567,12 @@ tested = ["cs-ui/tests/core_windows.rs::t_uis_023_window_styles_apply_on_open_re
 
 [id."UIS-026"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/windows.rs::saved_windows", "crates/cs-ui/src/windows.rs::restore_fields", "crates/cs-client/src/front/window_settings.rs::restore_registered_windows", "crates/cs-client/src/front/window_settings.rs::save_registered_windows", "crates/cs-ui/src/windows.rs::restore_position", "crates/cs-client/src/m13/familiars/views.rs"]
-tested = ["cs-client/tests/input_routing.rs::t_uis_026_registered_windows_restore_sparse_character_state_and_save_changes", "cs-ui::windows::tests::sparse_saved_bounds_keep_scaled_controls_on_resize", "cs-ui::windows::tests::anchored_group_uses_its_nation_and_keeps_the_saved_axis", "cs-ui::windows::tests::explicit_handle_release_saves_both_position_axes_for_resize"]
+# Q-1773: on the chat and message windows a saved (0, 0) means the default place, keeping the saved size and the
+# corner a resize keeps (chat/window.rs::restore, default_origin); every other window keeps (0, 0) as a real place.
+# Q-1778: saved rows apply in registry (file) order (registry.rs::file_order, kept as the profile's window_order); a
+# window the restore shows goes in front, one already shown keeps its place.
+implemented = ["crates/cs-formats/src/layout/registry.rs::file_order", "crates/cs-profile/src/engine/front.rs::validate_files", "crates/cs-ui/src/windows.rs::saved_windows", "crates/cs-ui/src/windows.rs::restore_fields", "crates/cs-client/src/front/window_settings.rs::restore_registered_windows", "crates/cs-client/src/front/window_settings.rs::save_registered_windows", "crates/cs-ui/src/windows.rs::restore_position", "crates/cs-client/src/m13/familiars/views.rs", "crates/cs-client/src/hud/chat/window.rs::restore", "crates/cs-client/src/hud/chat/window.rs::default_origin"]
+tested = ["cs-client/tests/input_routing.rs::t_uis_026_registered_windows_restore_sparse_character_state_and_save_changes", "cs-ui::windows::tests::sparse_saved_bounds_keep_scaled_controls_on_resize", "cs-ui::windows::tests::anchored_group_uses_its_nation_and_keeps_the_saved_axis", "cs-ui::windows::tests::explicit_handle_release_saves_both_position_axes_for_resize", "cs-client/tests/hud_core/chat_acceptance.rs::uis_026_chat_and_info_box_saved_at_zero_take_their_default_place", "cs-client/tests/hud_core/chat_acceptance.rs::uis_026_chat_and_info_box_saved_at_zero_keep_the_saved_size", "cs-client/tests/hud_core/chat_acceptance.rs::uis_026_chat_and_info_box_keep_a_saved_place_with_one_zero_axis", "cs-client/tests/hud_core/chat_acceptance.rs::uis_026_other_windows_keep_a_saved_zero_position", "cs-client/tests/input_routing.rs::uis_026_restore_shows_saved_rows_in_registry_file_order", "cs-ui::windows::tests::uis_026_restore_raises_only_the_windows_it_shows"]
 
 [id."UIS-027"]
 file = "26-ui-system.md"
@@ -7612,7 +7650,7 @@ tested = ["cs-ui/tests/controls.rs::t_uis_011_list_row_edges_and_scrollbar"]
 [id."UIS-039"]
 file = "26-ui-system.md"
 implemented = ["crates/cs-ui/src/controls/tree.rs", "crates/cs-ui/src/controls/mod.rs::mouse_tree"]
-tested = ["cs-ui/tests/controls.rs::t_uis_02_tree_controls", "cs-ui/tests/controls.rs::t_nqp_06_tree_leaf_toggle_draws_and_takes_clicks"]
+tested = ["cs-ui/tests/controls.rs::t_uis_02_tree_controls", "cs-ui/tests/controls.rs::t_nqp_06_tree_leaf_toggle_draws_and_takes_clicks", "cs-ui/tests/controls.rs::t_nqp_048_tree_row_metrics_and_trailing_button"]
 
 [id."UIS-040"]
 file = "26-ui-system.md"
@@ -7943,7 +7981,11 @@ tested = [
 [id."INP-052"]
 file = "27-input-camera.md"
 implemented = ["crates/cs-client/src/world/pick.rs::character", "crates/cs-client/src/world/pick.rs::model_hits", "crates/cs-client/src/world/pick.rs::part_hit"]
-tested = ["cs-client/tests/world_session.rs::t_inp_05_cursor_pick_order_and_exclusions"]
+tested = [
+    "cs-client/tests/world_session.rs::t_inp_05_cursor_pick_order_and_exclusions",
+    "cs-client::front::pick::audit_tests::inp_052_a_right_press_talks_to_an_npc_without_a_collision_part", # #91
+    "cs-client::front::pick::audit_tests::inp_052_a_right_press_tests_players_against_their_collision_part_only", # Q-1782
+]
 
 [id."INP-053"]
 file = "27-input-camera.md"
@@ -7998,6 +8040,10 @@ implemented = [
     "crates/cs-client/src/world/pick.rs::attackable",
     "crates/cs-profile/src/engine/controls.rs::register_profile",
     "crates/cs-client/src/world/pick.rs::lose_target",
+    "crates/cs-client/src/world/pick.rs::stall",
+    "crates/cs-client/src/world/pick.rs::own_attack_result",
+    "crates/cs-client/src/world/controls.rs::step_in",
+    "crates/cs-profile/src/engine/server.rs::register_world_profile",
 ]
 tested = [
     "cs-client/tests/world_session/input_playtest.rs::inp_063_approaches_a_moving_target_and_stops_in_reach",
@@ -8014,15 +8060,36 @@ tested = [
     "cs-client::world::controls::tests::q_1560_a_standing_approach_turns_smoothly_and_a_click_move_keeps_its_line",
     "cs-client::world::pick::attack_distance_tests::q_1562_the_approach_reaches_a_high_ledge_at_horizontal_reach_and_the_attackable_test_stays_horizontal",
     "cs-client::front::pick::audit_tests::q_1606_a_despawned_living_target_prints_attack_stop_at_once",
+    "cs-client::front::pick::audit_tests::q_1753_a_stall_resends_attack_start_once_and_steps_in_by_the_margin",
+    "cs-client::front::pick::audit_tests::q_1753_an_own_attack_result_within_the_span_holds_the_resend",
+    "cs-client::front::pick::audit_tests::q_1753_zero_stall_intervals_never_resend",
+    "cs-client::front::pick::audit_tests::q_1753_a_second_stalled_span_resends_once_more",
+    "cs-client::front::pick::audit_tests::q_1753_an_unattackable_target_gets_no_resend",
+    "cs-profile/tests/server_profile.rs::wld_120_world_keys_load_defaults_and_reject_invalid_values",
 ]
 
 [id."INP-064"]
 file = "27-input-camera.md"
-implemented = ["crates/cs-client/src/world/pick.rs::attack_distance", "crates/cs-client/src/world/pick.rs::scripted_attack_distance"]
+implemented = [
+    "crates/cs-client/src/world/pick.rs::attack_distance",
+    "crates/cs-client/src/world/pick.rs::scripted_attack_distance",
+    "crates/cs-client/src/world/entities.rs::apply",
+    "crates/cs-client/src/net/mapping.rs::received",
+    "crates/cs-bot/src/reach.rs::Reach::approach", # Q-1780: load bots cap the approach at the centre limit
+    "crates/cs-bot/src/reach.rs::Reach::take_centre_limit", # Q-1780
+    "crates/cs-bot/src/walk.rs::Walker::self_stats", # Q-1780
+]
 tested = [
+    "cs-client::front::pick::attack_distance_tests::q_1753_the_reach_clamp_uses_the_last_self_stats_attack_reach",
+    "cs-bot::reach::tests::inp_064_q_1780_the_approach_stays_inside_the_centre_limit",
+    "cs-server/tests/unit_world/bots.rs::srv_010_wld_080_q_1780_a_bot_strikes_a_held_monster_inside_the_centre_limit",
+    "cs-client::net::mapping::tests::q_1539_self_stats_preserves_the_optional_attack_interval",
     "cs-client/tests/world_session.rs::t_inp_06_itm_041_map_314_client_enforces_horizontal_weapon_reach",
     "cs-client::world::pick::attack_distance_tests::t_tst_044_falls_back_to_the_server_player_radius_without_a_reach_radius",
     "cs-client/tests/world_session/input_playtest.rs::t_inp_08_distant_ctrl_press_and_double_click_follow_before_attacking",
+    "cs-client::front::pick::attack_distance_tests::inp_064_q_1780_the_reach_clamp_stays_inside_the_centre_limit", # Q-1780
+    "cs-client::front::pick::attack_distance_tests::inp_064_q_1780_the_approach_stops_inside_the_centre_limit", # Q-1780
+    "cs-client::net::mapping::tests::inp_064_q_1780_self_stats_maps_the_attack_centre_limit", # Q-1780
 ]
 
 [id."INP-065"]
@@ -8037,6 +8104,7 @@ tested = [
     "cs-client::front::pick::audit_tests::q_1595_a_stunned_right_press_opens_a_corpse",
     "cs-client::front::pick::audit_tests::q_1595_a_right_press_during_the_own_skill_action_interacts",
     "cs-client::front::pick::audit_tests::q_1613_a_far_object_prints_its_kinds_far_row",
+    "cs-client::front::pick::audit_tests::inp_052_a_right_press_talks_to_an_npc_without_a_collision_part", # #91
 ]
 
 [id."INP-066"]
@@ -8568,6 +8636,7 @@ implemented = [
 tested = [
     "cs-client/tests/hud_core/chat_acceptance.rs::t_inp_13_box_priority_ime_always_bindings_escape_and_gm_templates",
     "cs-client/tests/hud_core/chat_acceptance.rs::t_inp_123_free_factor_needs_the_free_camera_and_gm_commands_need_level_one",
+    "cs-client::hud::chat::command::tests::inp_123_fixed_gm_template_passes_an_explicit_argument_through",
 ]
 
 [id."INP-140"]
@@ -9851,8 +9920,11 @@ tested = ["cs-client/tests/hud_core.rs::t_hud_21_placement_drag_toggles_and_task
 
 [id."HUD-031"]
 file = "29-hud.md"
-implemented = ["crates/cs-profile/src/engine/ui_bindings/hud.rs", "crates/cs-client/src/hud/task_bar.rs::stretch"]
-tested = ["cs-client/tests/hud_core.rs::t_hud_21_placement_drag_toggles_and_task_actions"]
+implemented = ["crates/cs-profile/src/engine/ui_bindings/hud.rs", "crates/cs-client/src/hud/task_bar.rs::stretch", "crates/cs-client/src/hud/mod.rs::place"]
+tested = [
+    "cs-client/tests/hud_core.rs::t_hud_21_placement_drag_toggles_and_task_actions",
+    "cs-client/tests/hud_core/chat_acceptance.rs::hud_031_chat_and_info_box_default_to_the_stretched_task_bar_edges", # #84
+]
 
 [id."HUD-032"]
 file = "29-hud.md"
@@ -9980,6 +10052,7 @@ implemented = [
 tested = [
     "cs-client/tests/world_session.rs::t_hud_05_target_bar_requests_smoothing_and_lines",
     "cs-client/tests/world_session.rs::q_1606_a_dying_target_keeps_its_bar_until_its_corpse_then_prints_attack_stop",
+    "cs-client/tests/world_session/object_npcs.rs::zon_031_object_npc_with_a_null_look_is_drawn_named_and_used_through_its_linked_shape", # Q-1784
 ]
 
 [id."HUD-053"]
@@ -10072,8 +10145,9 @@ tested = [
 
 [id."HUD-073"]
 file = "29-hud.md"
-implemented = ["crates/cs-client/src/hud/plates.rs::name_line", "crates/cs-client/src/hud/plates.rs::colour_mark"]
-tested = ["cs-client/tests/world_text/acceptance.rs::t_hud_07_plate_bands_camera_limits_rules_and_gm_information"]
+# Q-1774: the GM NPC line's `{type}` is the NPC's flag byte, 0 since no message sets it; the title line keeps the type.
+implemented = ["crates/cs-client/src/hud/plates.rs::name_line", "crates/cs-client/src/hud/plates.rs::colour_mark", "crates/cs-client/src/hud/plates.rs::npc_lines", "crates/cs-client/src/hud/plates.rs::npc_flag"]
+tested = ["cs-client/tests/world_text/acceptance.rs::t_hud_07_plate_bands_camera_limits_rules_and_gm_information", "cs-client::hud::plates::type_tests::q_1774_gm_line_type_is_the_flag_byte_while_the_title_follows_the_type"]
 
 [id."HUD-074"]
 file = "29-hud.md"
@@ -10251,7 +10325,12 @@ implemented = [
     "crates/cs-client/src/hud/chat/window.rs::sync_pointer",
     "crates/cs-ui/src/windows.rs::mouse_in_window",
 ]
-tested = ["cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_output_views_resize_filters_history_and_repeat", "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_chat_handles_snap_and_info_docks", "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_view_hit_control_limits_mouse_capture_and_passes_empty_output"]
+tested = [
+    "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_output_views_resize_filters_history_and_repeat",
+    "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_chat_handles_snap_and_info_docks",
+    "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_view_hit_control_limits_mouse_capture_and_passes_empty_output",
+    "cs-client/tests/hud_core/chat_acceptance.rs::hud_108_chat_and_info_box_drags_move_and_save_them_and_a_resize_keeps_them", # #84
+]
 
 [id."HUD-109"]
 file = "29-hud.md"
@@ -10341,8 +10420,14 @@ implemented = [
     "crates/cs-client/src/hud/chat/window.rs::render",
     "crates/cs-client/src/hud/chat/mod.rs::information",
     "crates/cs-client/src/hud/chat/window.rs::align_windows",
+    "crates/cs-client/src/hud/mod.rs::place",
 ]
-tested = ["cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_output_views_resize_filters_history_and_repeat", "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_chat_handles_snap_and_info_docks"]
+tested = [
+    "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_output_views_resize_filters_history_and_repeat",
+    "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_chat_handles_snap_and_info_docks",
+    "cs-client/tests/hud_core/chat_acceptance.rs::hud_031_chat_and_info_box_default_to_the_stretched_task_bar_edges", # #84
+    "cs-client/tests/hud_core/chat_acceptance.rs::hud_108_chat_and_info_box_drags_move_and_save_them_and_a_resize_keeps_them", # #84
+]
 
 [id."HUD-121"]
 file = "29-hud.md"
@@ -11113,6 +11198,7 @@ tested = [
     "cs-client/tests/world_session/object_npcs.rs::ent_120_npc_with_an_unlisted_template_is_picked_and_used_through_its_linked_shape",
     "cs-client/tests/world_session/linked_pick.rs::ent_120_lookless_npc_is_picked_through_the_triangles_its_rendered_object_draws",
     "cs-client/tests/world_session/linked_pick.rs::ent_120_unlisted_template_npc_is_picked_through_the_triangles_its_rendered_object_draws",
+    "cs-client/tests/net_session/reference.rs::ref_033_entity_click_presses_the_zone_object_of_an_npc_out_of_view", # REF-020A anvil
 ]
 
 [id."ENT-121"]
@@ -12102,13 +12188,14 @@ tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_05_status_tabs_pa
 
 [id."IWN-050"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-client/src/items/tooltip.rs::present", "crates/cs-client/src/items/tooltip.rs::hovered", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info"]
-tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part"]
+# Q-1804: after an item drag ends, no tooltip shows until the cursor next moves; then it shows at once.
+implemented = ["crates/cs-client/src/items/tooltip.rs::present", "crates/cs-client/src/items/tooltip.rs::hovered", "crates/cs-client/src/items/tooltip.rs::track_drag", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info"]
+tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves"]
 
 [id."IWN-051"]
 file = "2C-item-windows.md"
 implemented = ["crates/cs-client/src/items/tooltip.rs::item", "crates/cs-client/src/items/tooltip.rs::tooltip_extra", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info", "crates/cs-profile/src/engine/items_ui/rows.rs"]
-tested = ["cs-client::items::tooltip::tests::t_iwn_06_extra_uses_instance_identity_language_and_tail_order", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_051_line_breaks_in_a_row_start_new_lines"]
+tested = ["cs-client::items::tooltip::tests::t_iwn_06_extra_uses_instance_identity_language_and_tail_order", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_051_line_breaks_in_a_row_start_new_lines", "cs-client::items::tooltip::tests::iwn_053_description_lines_are_centred_in_a_box_sized_by_the_longest_line"]
 
 [id."IWN-052"]
 file = "2C-item-windows.md"
@@ -12118,7 +12205,7 @@ tested = ["cs-client::items::tooltip::tests::t_iwn_06_context_limits_gold_and_fo
 [id."IWN-053"]
 file = "2C-item-windows.md"
 implemented = ["crates/cs-client/src/items/tooltip/layout.rs::paint"]
-tested = ["cs-client::items::tooltip::tests::t_iwn_06_context_limits_gold_and_four_corners"]
+tested = ["cs-client::items::tooltip::tests::t_iwn_06_context_limits_gold_and_four_corners", "cs-client::items::tooltip::tests::iwn_053_description_lines_are_centred_in_a_box_sized_by_the_longest_line"]
 
 [id."IWN-054"]
 file = "2C-item-windows.md"
@@ -12290,8 +12377,8 @@ tested = [
 
 [id."IWN-091"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-client/src/items/hotkey.rs::count", "crates/cs-client/src/items/hotkey.rs::refresh", "crates/cs-client/src/items/hotkey.rs::carried", "crates/cs-client/src/skills/window/rules.rs::carried_places"]
-tested = ["cs-client::items::hotkey::tests::iwn_091_item_slots_read_the_shared_carried_walk_without_the_worn_area", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_11_item_counts_use_and_disabled_look", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_11_use_skill_handoff_first_count_and_mirroring"]
+implemented = ["crates/cs-client/src/items/hotkey.rs::count", "crates/cs-client/src/items/hotkey.rs::held_count", "crates/cs-client/src/items/hotkey.rs::refresh", "crates/cs-client/src/items/hotkey.rs::carried", "crates/cs-client/src/skills/window/rules.rs::carried_places"]
+tested = ["cs-client::items::hotkey::tests::iwn_091_item_slots_read_the_shared_carried_walk_without_the_worn_area", "cs-client::items::hotkey::tests::q1756_skc_032_skill_slot_count_follows_count_mode", "cs-client::items::hotkey::tests::q1756_iwn_091_item_slot_count_is_unchanged_in_both_modes", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_11_item_counts_use_and_disabled_look", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_11_use_skill_handoff_first_count_and_mirroring", "cs-client/tests/world_session/item_windows/skill_hotbar.rs::t_skc_04_place_count_mouse_and_validate_mixed_slots"]
 
 [id."IWN-092"]
 file = "2C-item-windows.md"
@@ -12483,6 +12570,7 @@ implemented = [
     "crates/cs-client/src/skills/hotbar.rs::draw_skill_icon",
     "crates/cs-client/src/items/hotkey.rs::refresh",
     "crates/cs-client/src/items/hotkey.rs::count",
+    "crates/cs-client/src/items/hotkey.rs::held_count",
     "crates/cs-client/src/items/hotkey.rs::draw",
     "crates/cs-profile/src/engine/skills_ui/mod.rs::Options",
     "crates/cs-profile/src/engine/skills_ui/mod.rs::Settings",
@@ -12490,6 +12578,8 @@ implemented = [
 tested = [
     "cs-client::items::hotkey::tests::hotkey_draw_orders_cooldown_frame_mouse_and_text",
     "cs-client::items::hotkey::tests::iwn_091_item_slots_read_the_shared_carried_walk_without_the_worn_area",
+    "cs-client::items::hotkey::tests::q1756_skc_032_skill_slot_count_follows_count_mode",
+    "cs-client/tests/world_session/item_windows/skill_hotbar.rs::t_skc_04_place_count_mouse_and_validate_mixed_slots",
     "cs-client/tests/world_session/item_windows/skill_effects.rs::t_skc_032_skill_icons_share_the_configured_uv",
     "cs-client/tests/world_session/item_windows/skill_effects.rs::t_skc_032_frame_over_slots_draws_between_pies_and_slot_text",
     "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_11_item_counts_use_and_disabled_look",
@@ -12692,7 +12782,10 @@ source = "auto"
 [id."SKC-055"]
 file = "2D-skills.md"
 implemented = ["crates/cs-client/src/skills/cast.rs::SkillFailed"]
-tested = ["cs-client/tests/world_session/casting.rs::t_skc_06_failure_interruption_and_request_timeout"]
+tested = [
+    "cs-client/tests/world_session/casting.rs::t_skc_06_failure_interruption_and_request_timeout",
+    "cs-client/tests/world_session/casting.rs::skc_055_an_own_failure_ends_the_ground_aim_of_another_trigger",
+]
 
 [id."SKC-056"]
 file = "2D-skills.md"
@@ -13051,8 +13144,13 @@ file = "2E-npc-quest-party.md"
 implemented = [
     "crates/cs-client/src/m10/runtime/dialogue.rs::nqp_portrait",
     "crates/cs-client/src/m10/runtime/dialogue.rs::advance_nqp_dialogue",
+    "crates/cs-client/src/m10/runtime.rs::nqp_texture",
 ]
-tested = ["cs-client::front::nqp_runtime::helper_tests::nqp_024_popup_portrait_shows_first_then_second_for_one_frame_each"]
+tested = [
+    "cs-client::front::nqp_runtime::helper_tests::nqp_024_popup_portrait_shows_first_then_second_for_one_frame_each",
+    "cs-client::front::nqp_runtime::helper_tests::nqp_024_an_animated_portrait_image_shows_the_portrait_in_every_frame", # Q-1788
+    "cs-client::front::nqp_runtime::helper_tests::nqp_024_a_plain_portrait_image_keeps_its_own_texture_binding", # Q-1788
+]
 
 [id."NQP-025"]
 file = "2E-npc-quest-party.md"
@@ -13195,14 +13293,21 @@ tested = [
 file = "2E-npc-quest-party.md"
 implemented = [
     "crates/cs-client/src/m10/runtime/journal.rs",
+    "crates/cs-client/src/m10/runtime/journal.rs::draw_nqp_journal", # Q-1807
+    "crates/cs-client/src/m10/runtime/journal.rs::heading_buttons", # Q-1807
+    "crates/cs-ui/src/controls/tree.rs::rows", # Q-1807
     "crates/cs-profile/src/engine/ui_bindings/foundation.rs",
 ]
-source = "auto"
 tested = [
     "cs-client/tests/world_session/m10/audit.rs::t_nqp_06_guide_pages_forward_and_can_disable_title_actions",
     "cs-client::front::nqp_runtime::quests::journal::tests::nqp_048_journal_talk_is_personalised",
     "cs-client::front::nqp_runtime::quests::journal::tests::nqp_048_guide_page_and_level_fill_int_slots",
+    "cs-client::front::nqp_runtime::quests::journal::tests::nqp_048_journal_row_template_stays_hidden",
     "cs-client/tests/world_session/m10/audit.rs::t_nqp_06_guide_search_without_hits_after_hits_shows_nothing_stale",
+    "cs-client::front::nqp_runtime::quests::journal::tests::q1807_quest_rows_step_26_px_with_heading_button_indent_and_track_box", # Q-1807
+    "cs-client::front::nqp_runtime::quests::journal::tests::q1807_heading_button_is_the_expanded_picture_else_role_1", # Q-1807
+    "cs-client::front::nqp_runtime::quests::journal::tests::q1807_track_box_click_tracks_and_double_click_opens_the_viewer", # Q-1807
+    "cs-ui/tests/controls.rs::t_nqp_048_tree_row_metrics_and_trailing_button", # Q-1807
 ]
 
 
@@ -13211,16 +13316,25 @@ file = "2E-npc-quest-party.md"
 implemented = [
     "crates/cs-client/src/m10/runtime/journal.rs::draw_nqp_tracker",
     "crates/cs-client/src/m10/runtime/journal.rs::toggle_nqp_track",
+    "crates/cs-client/src/m10/runtime/journal.rs::restore_replay_tracker",
+    "crates/cs-client/src/m10/runtime/quests.rs::refresh_nqp_records",
     "crates/cs-ui/src/controls/tree.rs::rows",
     "crates/cs-profile/src/engine/ui_bindings/foundation.rs",
 ]
-source = "auto"
-tested = ["cs-client/tests/world_session/m10.rs::t_nqp_06_quest_snapshot_fills_journal_and_queues_the_greeting", "cs-ui/tests/controls.rs::t_nqp_06_tree_leaf_toggle_draws_and_takes_clicks"]
+tested = [
+    "cs-client/tests/world_session/m10.rs::t_nqp_06_quest_snapshot_fills_journal_and_queues_the_greeting",
+    "cs-ui/tests/controls.rs::t_nqp_06_tree_leaf_toggle_draws_and_takes_clicks",
+    "cs-client/tests/world_session/m10/audit.rs::t_nqp_049_tracker_titles_preserve_character_boundaries_and_font_pitch",
+    "cs-client::front::nqp_runtime::quests::journal::tests::q1799_tracker_title_is_a_text_line_beside_its_fold_button", # Q-1799
+    "cs-client::front::nqp_runtime::quests::journal::tests::q1799_restored_quests_start_folded", # Q-1799
+    "cs-client::front::nqp_runtime::quests::journal::tests::q1799_tracker_is_placed_by_the_layout_root_height", # Q-1799
+]
 
 [id."NQP-050"]
 file = "2E-npc-quest-party.md"
-implemented = ["crates/cs-client/src/m10/runtime/quests.rs::nqp_quest_notices", "crates/cs-client/src/m10/scenes/event_strip.rs::observe_nqp_notice_strip"]
-tested = ["cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_order_panel_fold_join_and_quest_ownership"]
+# Q-1775: `nqp.notice.style` defaults to the index of "quest" in `wkc.strip.styles` (0 without one); an explicit value wins.
+implemented = ["crates/cs-client/src/m10/runtime/quests.rs::nqp_quest_notices", "crates/cs-client/src/m10/scenes/event_strip.rs::observe_nqp_notice_strip", "crates/cs-client/src/m10/runtime/quests.rs::nqp_notice_style"]
+tested = ["cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_order_panel_fold_join_and_quest_ownership", "cs-client::front::nqp_runtime::quests::tests::q_1775_quest_strip_style_defaults_to_the_quest_entry_of_the_strip_styles"]
 
 [id."NQP-051"]
 file = "2E-npc-quest-party.md"
@@ -13655,9 +13769,11 @@ tested = [
 
 [id."CSC-051"]
 file = "2F-clans-social.md"
-implemented = ["crates/cs-client/src/m11/clan_runtime.rs"]
+# Q-1806: a `ClanInfo` that changes the clan's alliance while an alliance page is shown asks for the list again.
+implemented = ["crates/cs-client/src/m11/clan_runtime.rs", "crates/cs-client/src/m11/clan_page.rs::clan_alliance_changed"]
 tested = [
     "cs-client::m11::clan_runtime::tests::t_csc_051_alliance_invitation_uses_chief_name_and_invite_id",
+    "cs-client::m11::clan_runtime::tests::csc_051_alliance_change_requests_the_list_again_while_a_page_is_shown",
 ]
 
 [id."CSC-055"]
@@ -14094,8 +14210,10 @@ tested = ["cs-client/tests/world_session/m12_wave_c.rs::t_wkc_08_castle_owner_us
 [id."WKC-050"]
 file = "2G-war-king-siege.md"
 implemented = ["crates/cs-profile/src/engine/ui_bindings/foundation.rs", "crates/cs-client/src/m10/scenes/event_strip.rs"]
-tested = ["cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_order_panel_fold_join_and_quest_ownership"]
-source = "auto"
+tested = [
+    "cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_order_panel_fold_join_and_quest_ownership",
+    "cs-client::front::nqp_runtime::notices::tests::wkc_050_server_items_stack_above_client_feature_items_at_equal_order", # Q-1796
+]
 
 [id."WKC-051"]
 file = "2G-war-king-siege.md"
@@ -14674,7 +14792,11 @@ source = "auto"
 [id."HLP-060"]
 file = "2H-helper-guide.md"
 implemented = ["crates/cs-profile/src/engine/ui_bindings/foundation.rs", "crates/cs-client/src/m10/helper/world_map.rs"]
-tested = ["cs-client::front::nqp_runtime::world_map::tests::hlp_060_hlp_064_pages_show_their_group_and_the_list_orders_and_wraps"]
+tested = [
+    "cs-client::front::nqp_runtime::world_map::tests::hlp_060_hlp_064_pages_show_their_group_and_the_list_orders_and_wraps",
+    "cs-client::front::nqp_runtime::world_map::tests::hlp_060_hlp_062_each_page_draws_only_its_own_group_beside_a_group_its_name_prefixes",
+    "cs-client::front::nqp_runtime::world_map::tests::hlp_060_pages_sharing_one_group_each_show_and_draw_it",
+]
 
 [id."HLP-061"]
 file = "2H-helper-guide.md"
@@ -16436,8 +16558,12 @@ file = "32-messages.md"
 # Q-1718: `EventEffect` (0x0312, S->C, reliable, in_world/entering/zone_loading): id EntityId, event string<64>.
 # Q-1749: `EntitySpawn` (0x0303) gains a trailing `npc_type option<u8>` after `arrival`, for npc and monster
 # kinds only (check_entity_spawn refuses it on other kinds, on encode and decode).
+# Q-1753: `SelfStats` (0x030A) gains a trailing `attack_reach option<f32>` (0 - 100 m, finite) after
+# `attack_interval`; the schema range checks it on encode and decode.
+# Q-1780: `SelfStats` (0x030A) gains a trailing `attack_centre_limit option<f32>` (0 - 1,000 m, 0 = off, finite)
+# after `attack_reach`; the schema range checks it on encode and decode.
 implemented = ["crates/cs-proto/protocol/messages.toml", "crates/cs-proto/protocol/codegen.rs", "crates/cs-proto/build.rs", "crates/cs-proto/src/constraints.rs::check_entity_spawn", "crates/cs-client/src/hud/plates.rs::npc_type", "crates/cs-client/src/hud/plates.rs::effective_npc_type", "crates/cs-world/src/entities/mod.rs::set_npc_type", "crates/cs-client/src/world/entities.rs::resolve", "crates/cs-client/src/net/mapping.rs::spawn", "crates/cs-client/src/world/entities.rs::apply"]
-tested = ["cs-proto/tests/m5_messages.rs::msg_001_percentages_are_checked_on_encode_and_decode", "cs-proto/tests/combat_messages.rs::msg_001_combat_rejects_invalid_percent_and_nonfinite_respawn_placement", "cs-proto/tests/m10_messages.rs::t_msg_01_50_60_77_m10_round_trips_at_bounds", "cs-proto/tests/m11_messages.rs::t_msg_01_40_m11_round_trips_at_wire_bounds", "cs-proto/tests/m13_messages.rs::t_msg_01_64_68_73_77_m13_round_trips_at_bounds", "cs-proto/tests/round_trip.rs::t_msg_01_every_message_round_trips_random_valid_values", "cs-proto/tests/round_trip.rs::msg_001_unreliable_messages_are_exactly_the_specified_set", "cs-proto/tests/schema.rs::t_msg_01_strategy_generator_covers_every_schema_type", "cs-proto/tests/m5_messages.rs::q_1473_entity_spawn_arrival_is_trailing_and_player_only", "cs-proto/tests/m5_messages.rs::q_1749_entity_spawn_npc_type_is_trailing_and_npc_or_monster_only", "cs-proto/tests/m5_messages.rs::q_1539_self_stats_attack_interval_is_bounded_and_trailing", "cs-proto/tests/m10_messages.rs::q_1503_npc_dialog_fallback_title_is_trailing", "cs-proto/tests/m10_messages.rs::q_1498_quest_reward_national_points_is_added_last", "cs-server/tests/zone/network.rs::q_1473_entry_spawns_carry_enter_and_walking_into_range_none", "cs-proto/tests/item_messages.rs::isv_083_service_effect_wire_shape_seed_and_bounds", "cs-server/tests/unit_session.rs::t_msg_33_skill_cast_power_over_100_closes_the_connection", "cs-proto/tests/m5_messages.rs::q_1718_event_effect_wire_shape_states_seed_and_bounds", "cs-client::net::mapping::tests::fxr_098_q_1718_event_effect_maps_to_a_world_event_in_its_three_states", "cs-client::hud::plates::type_tests::q_1749_plates_prefer_the_assigned_npc_type_until_a_spawn_without_it", "cs-client::front::pick::audit_tests::q_1749_interaction_prefers_the_assigned_npc_type", "cs-client::world::entities::npc_type_tests::q_1749_spawn_traits_prefer_the_assigned_npc_type", "cs-client::net::mapping::tests::q_1749_maps_the_wire_npc_type_with_and_without_it", "cs-client::hud::plates::type_tests::q_1749_a_typed_spawn_sets_the_plate_type_and_a_spawn_without_it_resets_it", "cs-client/tests/net_session/reference.rs::ref_020a_typed_npc_hooks_reach_the_character_client_npc_type"]
+tested = ["cs-proto/tests/m5_messages.rs::msg_001_percentages_are_checked_on_encode_and_decode", "cs-proto/tests/combat_messages.rs::msg_001_combat_rejects_invalid_percent_and_nonfinite_respawn_placement", "cs-proto/tests/m10_messages.rs::t_msg_01_50_60_77_m10_round_trips_at_bounds", "cs-proto/tests/m11_messages.rs::t_msg_01_40_m11_round_trips_at_wire_bounds", "cs-proto/tests/m13_messages.rs::t_msg_01_64_68_73_77_m13_round_trips_at_bounds", "cs-proto/tests/round_trip.rs::t_msg_01_every_message_round_trips_random_valid_values", "cs-proto/tests/round_trip.rs::msg_001_unreliable_messages_are_exactly_the_specified_set", "cs-proto/tests/schema.rs::t_msg_01_strategy_generator_covers_every_schema_type", "cs-proto/tests/m5_messages.rs::q_1473_entity_spawn_arrival_is_trailing_and_player_only", "cs-proto/tests/m5_messages.rs::q_1749_entity_spawn_npc_type_is_trailing_and_npc_or_monster_only", "cs-proto/tests/m5_messages.rs::q_1539_self_stats_attack_interval_is_bounded_and_trailing", "cs-proto/tests/m5_messages.rs::q_1753_self_stats_attack_reach_is_bounded_and_trailing", "cs-proto/tests/m5_messages.rs::q_1780_self_stats_attack_centre_limit_is_bounded_and_trailing", "cs-server/tests/unit_items/inventory.rs::q_1753_self_stats_attack_reach_on_entry_and_after_each_change", "cs-server/tests/unit_world/skills/statuses.rs::q_1753_a_status_that_changes_attack_reach_sends_it", "cs-server::world::stats::tests::q_1753_q_1762_wire_attack_reach_clamps_to_the_wire_range", "cs-proto/tests/m10_messages.rs::q_1503_npc_dialog_fallback_title_is_trailing", "cs-proto/tests/m10_messages.rs::q_1498_quest_reward_national_points_is_added_last", "cs-server/tests/zone/network.rs::q_1473_entry_spawns_carry_enter_and_walking_into_range_none", "cs-proto/tests/item_messages.rs::isv_083_service_effect_wire_shape_seed_and_bounds", "cs-server/tests/unit_session.rs::t_msg_33_skill_cast_power_over_100_closes_the_connection", "cs-proto/tests/m5_messages.rs::q_1718_event_effect_wire_shape_states_seed_and_bounds", "cs-client::net::mapping::tests::fxr_098_q_1718_event_effect_maps_to_a_world_event_in_its_three_states", "cs-client::hud::plates::type_tests::q_1749_plates_prefer_the_assigned_npc_type_until_a_spawn_without_it", "cs-client::front::pick::audit_tests::q_1749_interaction_prefers_the_assigned_npc_type", "cs-client::world::entities::npc_type_tests::q_1749_spawn_traits_prefer_the_assigned_npc_type", "cs-client::net::mapping::tests::q_1749_maps_the_wire_npc_type_with_and_without_it", "cs-client::net::mapping::tests::inp_064_q_1780_self_stats_maps_the_attack_centre_limit", "cs-client::hud::plates::type_tests::q_1749_a_typed_spawn_sets_the_plate_type_and_a_spawn_without_it_resets_it", "cs-client/tests/net_session/reference.rs::ref_020a_typed_npc_hooks_reach_the_character_client_npc_type"]
 
 [id."MSG-002"]
 file = "32-messages.md"
@@ -16952,8 +17078,8 @@ tested = ["cs-server/tests/acceptance.rs::t_srv_01_refuses_missing_profile_decla
 
 [id."SRV-010"]
 file = "40-server.md"
-implemented = ["crates/cs-server/src/net/mod.rs::serve_all", "crates/cs-server/src/zone/simulation.rs", "crates/cs-server/src/config.rs::to_platform", "crates/cs-server/src/logging.rs", "crates/cs-server/src/zone/simulation.rs::log_tick", "crates/cs-bot/src/load.rs", "crates/cs-bot/examples/load.rs", "crates/cs-testdata/src/main.rs", "tools/soak/make-bundle.sh", "tools/soak/run-soak.sh", "tools/soak/sample.sh", "tools/soak/analyse.py"]
-tested = ["cs-server/tests/zone/network.rs::t_arch_07_t_srv_04_slow_storage_and_per_tick_input_cap", "cs-server/tests/unit_server/runtime.rs::srv_010_arch_080_each_zone_ticks_on_its_own_and_never_waits_for_a_connection", "cs-server/tests/unit_server/ops_log.rs::ops_srv_010_a_stalled_log_file_never_stalls_a_zone_tick", "cs-server::config::tests::ops_srv_010_q_1682_log_queue_keys_have_their_defaults_and_ranges", "cs-server::logging::tests::q_1682_a_full_audit_queue_waits_and_drops_nothing_while_ordinary_lines_drop", "cs-server::zone::simulation::tests::srv_010_tick_event_is_opt_in_at_debug_and_carries_duration_and_budget", "cs-bot::load::tests::srv_010_load_args_require_an_explicit_address_and_default_to_fifty_bots_for_five_minutes", "cs-bot::load::tests::srv_010_durations_take_units", "cs-bot::load::tests::srv_010_bots_step_at_their_speed_inside_the_area_and_pick_the_nearest_target", "cs-bot::load::tests::srv_010_tick_lines_give_per_zone_percentiles_and_warnings_are_grouped", "cs-bot::load::tests::srv_010_percentiles_use_the_nearest_rank", "cs-bot::load::tests::srv_010_proc_readings_give_memory_and_cpu_use", "cs-bot::load::tests::srv_010_spread_sources_are_distinct_loopback_addresses", "cs-bot::load::tests::srv_010_soak_args_set_the_cycle_gates_and_per_zone_areas", "cs-bot::load::tests::srv_010_soak_sessions_jitter_around_their_means_and_some_drop", "cs-server/tests/ops/moderation.rs::moderation_audit_lines_are_never_dropped_from_full_log_queues", "cs-bot::load::tests::srv_010_login_latencies_report_count_and_percentiles_in_milliseconds", "cs-testdata::main::tests::srv_010_smoke_writes_the_playable_fixture_to_the_given_folder"]
+implemented = ["crates/cs-server/src/net/mod.rs::serve_all", "crates/cs-server/src/zone/simulation.rs", "crates/cs-server/src/config.rs::to_platform", "crates/cs-server/src/logging.rs", "crates/cs-server/src/zone/simulation.rs::log_tick", "crates/cs-bot/src/load.rs", "crates/cs-bot/examples/load.rs", "crates/cs-testdata/src/main.rs", "tools/soak/make-bundle.sh", "tools/soak/run-soak.sh", "tools/soak/sample.sh", "tools/soak/analyse.py", "crates/cs-bot/src/walk.rs", "crates/cs-bot/src/ground.rs", "crates/cs-bot/src/reach.rs", "crates/cs-bot/src/party.rs", "crates/cs-bot/src/skills.rs"]
+tested = ["cs-server/tests/zone/network.rs::t_arch_07_t_srv_04_slow_storage_and_per_tick_input_cap", "cs-server/tests/unit_server/runtime.rs::srv_010_arch_080_each_zone_ticks_on_its_own_and_never_waits_for_a_connection", "cs-server/tests/unit_server/ops_log.rs::ops_srv_010_a_stalled_log_file_never_stalls_a_zone_tick", "cs-server::config::tests::ops_srv_010_q_1682_log_queue_keys_have_their_defaults_and_ranges", "cs-server::logging::tests::q_1682_a_full_audit_queue_waits_and_drops_nothing_while_ordinary_lines_drop", "cs-server::zone::simulation::tests::srv_010_tick_event_is_opt_in_at_debug_and_carries_duration_and_budget", "cs-bot::load::tests::srv_010_load_args_require_an_explicit_address_and_default_to_fifty_bots_for_five_minutes", "cs-bot::load::tests::srv_010_durations_take_units", "cs-bot::load::tests::srv_010_bots_step_at_their_speed_inside_the_area_and_pick_the_nearest_target", "cs-bot::load::tests::srv_010_tick_lines_give_per_zone_percentiles_and_warnings_are_grouped", "cs-bot::load::tests::srv_010_percentiles_use_the_nearest_rank", "cs-bot::load::tests::srv_010_proc_readings_give_memory_and_cpu_use", "cs-bot::load::tests::srv_010_spread_sources_are_distinct_loopback_addresses", "cs-bot::load::tests::srv_010_soak_args_set_the_cycle_gates_and_per_zone_areas", "cs-bot::load::tests::srv_010_soak_sessions_jitter_around_their_means_and_some_drop", "cs-server/tests/ops/moderation.rs::moderation_audit_lines_are_never_dropped_from_full_log_queues", "cs-bot::load::tests::srv_010_login_latencies_report_count_and_percentiles_in_milliseconds", "cs-testdata::main::tests::srv_010_smoke_writes_the_playable_fixture_to_the_given_folder", "cs-bot::load::tests::srv_010_spread_offsets_give_each_load_process_its_own_sources", "cs-bot::load::tests::srv_010_target_ground_and_release_options_parse_and_refuse_bad_values", "cs-bot::load::tests::srv_010_help_names_the_new_options_and_the_coordinate_convention", "cs-bot::walk::tests::srv_010_targets_pick_the_nearest_live_monster_enemy_player_or_template_in_the_area", "cs-bot::walk::tests::srv_010_a_player_hunting_walker_closes_strikes_and_counts_player_strikes", "cs-bot::walk::tests::srv_010_a_server_placement_centres_the_area_on_the_new_point_and_a_gate_trip_keeps_the_zone_area", "cs-server/tests/unit_world/bots.rs::srv_010_wld_010_load_bots_walk_sloped_ground_at_its_height", "cs-server/tests/unit_world/bots.rs::srv_010_player_targets_strike_the_other_nation_in_a_war_zone", "cs-server/tests/unit_world/bots.rs::srv_010_two_load_runs_with_spread_offsets_both_log_in", "cs-bot::walk::tests::wld_010_a_refused_walker_turns_away_rests_and_never_resends_the_refused_step", "cs-bot::walk::tests::wld_010_a_walker_refused_twice_at_a_point_walks_back_the_way_it_came", "cs-bot::walk::tests::wld_012_a_walker_corrected_often_stands_still_until_the_window_passes", "cs-bot::walk::tests::zon_102_a_walker_never_sends_a_step_its_ground_refuses", "cs-bot::walk::tests::wld_010_a_walker_refused_on_the_way_to_its_target_gives_it_up", "cs-bot::walk::tests::wld_080_inp_064_a_walker_closes_into_the_servers_reach_before_it_strikes", "cs-bot::walk::tests::inp_063_a_stalled_walker_resends_attack_start_and_steps_in", "cs-server/tests/unit_world/bots.rs::srv_010_wld_010_load_bots_never_repeat_a_refused_step_or_become_speed_suspects", "cs-server/tests/unit_world/bots.rs::srv_010_wld_080_a_melee_bot_closes_into_the_servers_reach_and_strikes", "cs-bot::load::tests::srv_010_party_and_revive_options_parse_and_refuse_bad_values", "cs-bot::party::tests::nqs_060_bots_split_into_full_parties_in_order", "cs-bot::party::tests::nqs_061_the_first_bot_invites_the_others_who_accept_only_its_invitation", "cs-bot::party::tests::nqs_062_the_leader_retries_non_members_and_stops_when_full", "cs-bot::party::tests::nqs_061_the_outside_character_is_asked_every_30_s_until_it_joins", "cs-bot::party::tests::nqs_063_the_party_is_re_formed_when_its_leader_leaves", "cs-bot::walk::tests::wld_097_a_dead_bot_always_asks_to_respawn_and_revive_adds_the_walk_back", "cs-bot::walk::tests::srv_010_a_hunt_lasts_while_strikes_land_or_the_bot_gets_nearer", "cs-bot::walk::tests::wld_097_a_revived_bot_walks_back_to_its_area_and_strikes_again", "cs-bot::walk::tests::nqs_061_a_walker_carries_its_partys_messages_and_keeps_it_through_death", "cs-server/tests/unit_world/bots.rs::srv_010_nqs_061_wld_097_load_bots_form_a_party_with_an_outside_character_and_revive", "cs-server/tests/unit_world/bots.rs::srv_010_a_bot_strikes_a_gm_spawned_monster_of_its_target_template", "cs-server/tests/unit_world/bots.rs::srv_010_wld_080_a_ranged_bot_keeps_its_distance_from_a_large_target", "cs-bot::skills::tests::sks_032_a_cast_is_aimed_as_the_skills_aim_says", "cs-bot::skills::tests::sks_037_the_rotation_takes_skills_in_turn_as_cooldowns_and_mana_allow", "cs-bot::skills::tests::sks_031_refused_casts_back_off_and_are_logged_and_counted", "cs-bot::skills::tests::sks_034_a_running_main_cast_holds_the_next_one_back", "cs-bot::skills::tests::nqs_065_the_heal_goes_to_the_lowest_member_under_the_threshold", "cs-bot::skills::tests::sks_022_skill_tabs_spend_the_free_points_page_by_page", "cs-bot::skills::tests::srv_010_codes_read_as_snake_case", "cs-bot::walk::tests::srv_010_a_large_target_whose_body_reaches_into_the_area_is_picked", "cs-bot::walk::tests::wld_097_a_summoned_bot_revives_back_to_the_summoned_place", "cs-bot::walk::tests::sks_032_a_hunting_bot_casts_its_skills_in_turn_aimed_by_their_data", "cs-bot::walk::tests::nqs_065_a_healer_heals_the_lowest_member_under_the_threshold_else_strikes", "cs-bot::walk::tests::sks_022_a_bot_spends_free_points_by_its_skill_tabs", "cs-bot::load::tests::srv_010_role_options_parse_and_refuse_bad_values", "cs-server/tests/unit_world/bot_roles.rs::srv_010_nqs_065_summoned_casters_and_a_healer_fight_a_held_boss_and_revive_back", "cs-server/tests/unit_world/bot_roles.rs::sks_022_a_load_bot_spends_skill_points_and_casts_the_skill_they_open", "cs-bot::load::tests::srv_010_party_invite_lists_and_party_join_parse_and_refuse_bad_values", "cs-bot::party::tests::nqs_060_outside_characters_each_take_a_place_and_joiners_form_no_party", "cs-bot::party::tests::nqs_061_the_leader_invites_several_outside_characters_until_each_joins", "cs-bot::party::tests::nqs_062_a_joining_bot_accepts_only_its_named_leader", "cs-server/tests/unit_world/bot_roles.rs::srv_010_nqs_065_bots_of_two_processes_form_one_party_and_heal_across_it", "cs-bot::load::tests::srv_010_speed_zero_and_hold_position_stand_still", "cs-server/tests/unit_world/bot_roles.rs::sks_035_srv_010_healers_stand_still_while_their_group_heal_is_cast"]
 
 [id."SRV-011"]
 file = "40-server.md"
@@ -17118,8 +17244,8 @@ tested = ["cs-server/tests/world/network.rs::t_cha_01_and_03_creation_tables_sta
 
 [id."CHA-005"]
 file = "42-characters.md"
-implemented = ["crates/cs-storage/src/model.rs", "crates/cs-storage/src/migrations.rs", "crates/cs-server/src/world/session.rs::save_state", "crates/cs-server/src/zone/skills/persistence.rs"]
-tested = ["cs-server/tests/world/network.rs::t_ses_02_duplicate_world_session_saves_before_a_second_entry", "cs-server/tests/world/network.rs::zone_admission_publishes_population_snapshots_and_periodic_saves", "cs-storage/tests/migrations.rs::migrations_fresh_idempotent_and_refuse_newer"]
+implemented = ["crates/cs-storage/src/model.rs", "crates/cs-storage/src/migrations.rs", "crates/cs-server/src/world/session.rs::save_state", "crates/cs-server/src/zone/skills/persistence.rs", "crates/cs-storage/src/sqlite.rs::save_character_state", "crates/cs-server/src/zone/mod.rs::persistent_state"]
+tested = ["cs-server/tests/world/network.rs::t_ses_02_duplicate_world_session_saves_before_a_second_entry", "cs-server/tests/world/network.rs::zone_admission_publishes_population_snapshots_and_periodic_saves", "cs-storage/tests/migrations.rs::migrations_fresh_idempotent_and_refuse_newer", "cs-storage::sqlite::character_tests::cha_005_state_save_writes_the_class_with_the_level", "cs-server/tests/unit_world/skills/requests.rs::gm_002_cha_005_gm_class_level_and_skill_points_survive_a_drop_and_relog", "cs-server/tests/unit_world/skills/requests.rs::gm_002_cha_005_gm_class_survives_death_revive_drop_and_relog", "cs-server/tests/unit_world/skills/requests.rs::sks_024_cha_005_an_npc_class_change_survives_a_drop_and_relog"]
 
 [id."CHA-008"]
 file = "42-characters.md"
@@ -17163,7 +17289,7 @@ tested = ["cs-server/tests/zone/network.rs::t_wld_02_two_hundred_pinned_tls_bots
 [id."WLD-010"]
 file = "43-world.md"
 implemented = ["crates/cs-server/src/zone/movement.rs", "crates/cs-server/src/zone/live.rs::move_to", "crates/cs-server/src/zone/input.rs", "crates/cs-server/src/zone/live.rs::movement_locked", "crates/cs-server/src/zone/live.rs::note_movement_lock", "crates/cs-server/src/zone/skills/statuses.rs::change_statuses", "crates/cs-server/src/zone/social/rooms.rs::join_room"]
-tested = ["cs-server::t_wld_01_legal_speed_sequences_and_bunched_reports", "cs-server/tests/zone/network.rs::t_wld_01_minute_of_jittered_loopback_reports_per_speed_scenario", "cs-server/tests/zone/network.rs::t_wld_01_walks_off_ledges_and_rejects_rising_or_overlong_falls", "cs-server/tests/zone/network.rs::wld_010_live_movement_locks_and_gm_level_apply_without_reentry", "cs-server/tests/zone/network.rs::wld_010_five_second_load_does_not_grant_movement_distance", "cs-server::wld_010_lock_applies_only_after_the_speed_grace", "cs-server/tests/unit_world/zones.rs::t_wld_01_stun_keeps_in_flight_reports_and_corrects_after_the_speed_grace", "cs-server/tests/unit_server/social_services.rs::t_css_15_rooms_passwords_spam_kick_and_close", "cs-server::wld_010_stalled_tick_accepts_the_walk_done_meanwhile", "cs-server::wld_010_stall_past_the_allowance_counts_only_the_allowance", "cs-server::wld_010_normal_ticks_keep_the_tick_bound", "cs-server::wld_010_zero_stall_allowance_restores_the_tick_bound", "cs-server::wld_010_placement_restarts_the_stall_clock", "cs-server/tests/unit_world/zones.rs::wld_010_stalled_tick_counts_the_clock_up_to_the_stall_allowance", "cs-server/tests/unit_world/zones.rs::wld_010_zero_stall_allowance_keeps_the_tick_bound", "cs-server::wld_010_inp_003_turbo_applies_from_the_gm_level", "cs-server::wld_010_a_revoked_gm_speed_leaves_no_grace_and_keeps_the_sequence", "cs-server::wld_010_a_report_of_exactly_the_allowed_distance_is_accepted", "cs-server::wld_010_zon_102_the_fall_window_lasts_fall_time_after_the_last_grounded_input"]
+tested = ["cs-server::t_wld_01_legal_speed_sequences_and_bunched_reports", "cs-server/tests/zone/network.rs::t_wld_01_minute_of_jittered_loopback_reports_per_speed_scenario", "cs-server/tests/zone/network.rs::t_wld_01_walks_off_ledges_and_rejects_rising_or_overlong_falls", "cs-server/tests/zone/network.rs::wld_010_live_movement_locks_and_gm_level_apply_without_reentry", "cs-server/tests/zone/network.rs::wld_010_five_second_load_does_not_grant_movement_distance", "cs-server::wld_010_lock_applies_only_after_the_speed_grace", "cs-server/tests/unit_world/zones.rs::t_wld_01_stun_keeps_in_flight_reports_and_corrects_after_the_speed_grace", "cs-server/tests/unit_server/social_services.rs::t_css_15_rooms_passwords_spam_kick_and_close", "cs-server::wld_010_stalled_tick_accepts_the_walk_done_meanwhile", "cs-server::wld_010_stall_past_the_allowance_counts_only_the_allowance", "cs-server::wld_010_normal_ticks_keep_the_tick_bound", "cs-server::wld_010_zero_stall_allowance_restores_the_tick_bound", "cs-server::wld_010_placement_restarts_the_stall_clock", "cs-server/tests/unit_world/zones.rs::wld_010_stalled_tick_counts_the_clock_up_to_the_stall_allowance", "cs-server/tests/unit_world/zones.rs::wld_010_zero_stall_allowance_keeps_the_tick_bound", "cs-server::wld_010_inp_003_turbo_applies_from_the_gm_level", "cs-server::wld_010_a_revoked_gm_speed_leaves_no_grace_and_keeps_the_sequence", "cs-server::wld_010_a_report_of_exactly_the_allowed_distance_is_accepted", "cs-server::wld_010_zon_102_the_fall_window_lasts_fall_time_after_the_last_grounded_input", "cs-bot::ground::tests::wld_010_zone_ground_is_the_terrain_height_or_a_surface_within_step_up", "cs-bot::ground::tests::wld_010_a_missing_release_is_an_error_naming_the_path", "cs-bot::walk::tests::wld_010_walkers_report_the_ground_height_of_every_point_they_walk_to", "cs-bot::walk::tests::wld_010_a_corrected_walker_stands_at_the_corrected_point_and_walks_on_elsewhere", "cs-server/tests/unit_world/bots.rs::srv_010_wld_010_load_bots_walk_sloped_ground_at_its_height", "cs-bot::ground::tests::zon_102_a_step_through_a_wall_from_its_front_is_refused", "cs-bot::walk::tests::wld_010_a_refused_walker_turns_away_rests_and_never_resends_the_refused_step", "cs-bot::walk::tests::wld_010_a_walker_refused_twice_at_a_point_walks_back_the_way_it_came", "cs-bot::walk::tests::wld_010_a_walker_refused_on_the_way_to_its_target_gives_it_up", "cs-bot::walk::tests::zon_102_a_walker_never_sends_a_step_its_ground_refuses", "cs-server/tests/unit_world/bots.rs::srv_010_wld_010_load_bots_never_repeat_a_refused_step_or_become_speed_suspects"]
 
 [id."WLD-011"]
 file = "43-world.md"
@@ -17173,7 +17299,7 @@ tested = ["cs-server::wld_011_flushes_the_latest_report_at_the_tick_limit", "cs-
 [id."WLD-012"]
 file = "43-world.md"
 implemented = ["crates/cs-server/src/zone/movement.rs", "crates/cs-server/src/zone/live.rs"]
-tested = ["cs-server/tests/zone/network.rs::t_wld_12_suspect_kick_and_gm_turbo", "cs-server/tests/zone/network.rs::t_wld_01_steady_speeder_is_logged_with_default_grace", "cs-server/tests/unit_world/zones.rs::wld_012_counted_corrections_kick_and_grace_after_placement_and_correction", "cs-server::correction_grace_after_placement_and_previous_correction", "cs-server::wld_012_corrections_count_within_the_suspect_window"]
+tested = ["cs-server/tests/zone/network.rs::t_wld_12_suspect_kick_and_gm_turbo", "cs-server/tests/zone/network.rs::t_wld_01_steady_speeder_is_logged_with_default_grace", "cs-server/tests/unit_world/zones.rs::wld_012_counted_corrections_kick_and_grace_after_placement_and_correction", "cs-server::correction_grace_after_placement_and_previous_correction", "cs-server::wld_012_corrections_count_within_the_suspect_window", "cs-bot::walk::tests::wld_012_a_walker_corrected_often_stands_still_until_the_window_passes", "cs-server/tests/unit_world/bots.rs::srv_010_wld_010_load_bots_never_repeat_a_refused_step_or_become_speed_suspects"]
 
 [id."WLD-013"]
 file = "43-world.md"
@@ -17205,10 +17331,13 @@ file = "43-world.md"
 implemented = ["crates/cs-server/src/zone/npc/mod.rs", "crates/cs-server/src/zone/npc/search.rs::run", "crates/cs-server/src/zone/simulation.rs"]
 tested = ["cs-server/tests/zone/npc_ai.rs::t_wld_18_seeded_wander_and_chase_replay_message_stream", "cs-server/tests/zone/network.rs::t_wld_18_npc_startup_replays_with_configured_seed", "cs-server/tests/unit_world/npc.rs::wld_024_same_seed_and_inputs_replay_the_same_messages_and_another_seed_differs"]
 
+# Q-1753: a repeated `AttackStart` on the target already under auto-attack changes nothing (no message, no swing,
+# no reset of the interval): `request` keeps the selection, `attacking` and `last_swing` as they are.
 [id."WLD-030"]
 file = "43-world.md"
 implemented = [
     "crates/cs-server/src/zone/npc/combat.rs::check_swing_ready",
+    "crates/cs-server/src/zone/npc/combat.rs::request", # Q-1753: a repeated AttackStart changes nothing
     "crates/cs-server/src/zone/input.rs",
     "crates/cs-client/src/world/pick.rs::sync_attack",
 ]
@@ -17216,6 +17345,7 @@ tested = [
     "cs-server/tests/zone/combat.rs::t_wld_12_seeded_swings_reach_interval_immunity_and_refusals",
     "cs-server/tests/zone/progression.rs::t_wld_04_seeded_fight_death_respawn_regeneration_and_level_up",
     "cs-client/tests/world_session.rs::t_inp_06_attack_changes_wait_for_the_debounce_and_use_latest_range",
+    "cs-server/tests/unit_world/combat.rs::wld_030_q_1753_a_repeated_attack_start_keeps_the_swing_interval",
 ]
 
 [id."WLD-031"]
@@ -17342,10 +17472,15 @@ file = "43-world.md"
 implemented = ["crates/cs-server/src/zone/npc/navigation.rs::find_route"]
 tested = ["cs-server::t_wld_07_astar_never_cuts_blocked_corners_and_breaks_ties_by_row"]
 
+# Q-1753: the confine row gives up only when the target is outside the confine by more than the NPC's reach (r for
+# ranged, npc.melee_reach + body_radius for melee). "Outside by" is the horizontal distance from the target to the
+# nearest point of the confine rectangle (the only confine shape SVD-010 spawns have). Within that margin the later
+# rows decide; the chase is cut at the edge (WLD-057), and a grid chase routes to the confine point nearest its
+# chase point. SKS-081's caster test (cast_reach) keeps the plain confine row: a cast's range has no reach margin.
 [id."WLD-060"]
 file = "43-world.md"
-implemented = ["crates/cs-server/src/zone/npc/navigation.rs::reach_at", "crates/cs-server/src/zone/npc/settings.rs::distance"]
-tested = ["cs-server::t_wld_09_reach_results_for_both_styles_and_nearest_chase_slots", "cs-server::t_wld_09_q1455_horizontal_distance_ignores_height", "cs-server/tests/zone/npc_ai.rs::t_wld_09_q1455_horizontal_npc_distance_finds_a_player_below", "cs-profile/tests/server_profile.rs::wld_060_q1455_npc_distance_default_override_and_refusal", "cs-server/tests/unit_world/npc.rs::wld_057_confine_cuts_steps_at_its_edge_and_refuses_wander_goals_outside", "cs-server::sks_081_caster_reach_tests_the_confine_before_the_cast_range", "cs-server/tests/unit_world/fight.rs::wld_060_q_1561_npc_chase_and_reach_keep_the_body_radius"]
+implemented = ["crates/cs-server/src/zone/npc/navigation.rs::reach_at", "crates/cs-server/src/zone/npc/settings.rs::distance", "crates/cs-server/src/zone/npc/mod.rs::refresh_npc_statuses", "crates/cs-server/src/zone/npc/navigation.rs::outside_by", "crates/cs-server/src/zone/npc/navigation.rs::nearest_inside", "crates/cs-server/src/zone/npc/behaviour.rs::chase_route"]
+tested = ["cs-server::q_1753_outside_by_is_the_distance_to_the_confine_rectangle", "cs-server/tests/unit_world/npc.rs::wld_060_q_1753_confined_npc_strikes_back_within_its_reach_of_the_edge_and_gives_up_beyond", "cs-server/tests/unit_world/npc.rs::wld_069_npc_striker_uses_the_reach_test_and_npc_leash", "cs-server::t_wld_09_reach_results_for_both_styles_and_nearest_chase_slots", "cs-server::t_wld_09_q1455_horizontal_distance_ignores_height", "cs-server/tests/zone/npc_ai.rs::t_wld_09_q1455_horizontal_npc_distance_finds_a_player_below", "cs-profile/tests/server_profile.rs::wld_060_q1455_npc_distance_default_override_and_refusal", "cs-server/tests/unit_world/npc.rs::wld_057_confine_cuts_steps_at_its_edge_and_refuses_wander_goals_outside", "cs-server::sks_081_caster_reach_tests_the_confine_before_the_cast_range", "cs-server/tests/unit_world/fight.rs::wld_060_q_1561_npc_chase_and_reach_keep_the_body_radius", "cs-server::q_1781_unset_attack_range_is_melee_reach_plus_body_radius", "cs-server/tests/unit_world/gm_aids.rs::q_1781_a_monster_without_attack_range_strikes_back_held_and_free"]
 
 [id."WLD-061"]
 file = "43-world.md"
@@ -17461,10 +17596,21 @@ file = "43-world.md"
 implemented = ["crates/cs-server/src/zone/npc/combat.rs::tick_regen"]
 tested = ["cs-server/tests/zone/combat.rs::t_wld_12_npc_regeneration_uses_its_interval_and_combat_window", "cs-server/tests/unit_world/fight.rs::wld_078_npc_regeneration_adds_the_rule_amounts_each_interval_up_to_the_maxima"]
 
+# Q-1753: the `attack_reach` this test uses (derive_stats with statuses) goes to the client as SelfStats.attack_reach,
+# in the first SelfStats after entering the world or a zone and then only when it changed (INP-064's clamp). A reach
+# the wire cannot carry is clamped to 0 – 100 m (Q-1762: over 100 m after statuses is sent as 100); only a NaN is left out.
+# Q-1780: the positive `attack_centre_limit` of the same test goes as SelfStats.attack_centre_limit (0 = off, clamped to
+# 0 – 1,000 m) on the occasions of attack_reach; load bots cap their approach at that limit − combat.approach_margin.
 [id."WLD-080"]
 file = "43-world.md"
 implemented = [
     "crates/cs-server/src/zone/npc/combat.rs::check_swing_ready",
+    "crates/cs-server/src/world/stats.rs::wire_attack_reach", # Q-1753
+    "crates/cs-server/src/zone/simulation.rs::attack_reach_change", # Q-1753
+    "crates/cs-server/src/zone/live.rs::send_vitals", # Q-1753
+    "crates/cs-server/src/world/stats.rs::wire_attack_centre_limit", # Q-1780
+    "crates/cs-server/src/zone/simulation.rs::attack_centre_limit_change", # Q-1780
+    "crates/cs-server/src/zone/npc/combat/test_hooks.rs::run", # Q-1780: SwingPause
     "crates/cs-server/src/zone/npc/mod.rs::shown_position",
     "crates/cs-server/src/zone/skills/casting.rs::swings_paused",
     "crates/cs-server/src/zone/npc/pace.rs::Pace::load",
@@ -17478,6 +17624,8 @@ implemented = [
     "crates/cs-server/src/zone/live.rs::apply_move",
     "crates/cs-server/src/data/tables.rs::NpcTemplate::strike_radius",
     "crates/cs-server/src/zone/npc/mod.rs::Npc::spawn",
+    "crates/cs-bot/src/reach.rs",
+    "crates/cs-bot/src/walk.rs::Walker::hunt",
 ]
 tested = [
     "cs-server/tests/unit_world/combat.rs::wld_080_q_1560_reach_tests_measure_the_paced_point_under_distance",
@@ -17494,6 +17642,20 @@ tested = [
     "cs-client/tests/world_session/input_playtest.rs::t_inp_08_distant_ctrl_press_and_double_click_follow_before_attacking",
     "cs-server/tests/unit_world/combat.rs::wld_080_q_1561_players_strike_to_the_reach_radius_else_the_body_radius",
     "cs-server::q_1561_strike_radius_is_the_reach_radius_else_the_body_radius",
+    "cs-server/tests/unit_items/inventory.rs::q_1753_self_stats_attack_reach_on_entry_and_after_each_change",
+    "cs-server/tests/unit_world/skills/statuses.rs::q_1753_a_status_that_changes_attack_reach_sends_it",
+    "cs-server::world::stats::tests::q_1753_q_1762_wire_attack_reach_clamps_to_the_wire_range",
+    "cs-bot::reach::tests::wld_080_inp_064_the_approach_stops_inside_the_servers_reach",
+    "cs-bot::reach::tests::wld_080_reach_settings_come_from_the_profile",
+    "cs-client::front::pick::attack_distance_tests::inp_064_q_1780_the_approach_stops_inside_the_centre_limit", # Q-1780: the client approaches inside the centre limit
+    "cs-bot::walk::tests::wld_080_inp_064_a_walker_closes_into_the_servers_reach_before_it_strikes",
+    "cs-bot::walk::tests::inp_063_a_stalled_walker_resends_attack_start_and_steps_in",
+    "cs-server/tests/unit_world/bots.rs::srv_010_wld_080_a_melee_bot_closes_into_the_servers_reach_and_strikes",
+    "cs-server/tests/unit_world/bots.rs::srv_010_wld_080_a_ranged_bot_keeps_its_distance_from_a_large_target",
+    "cs-server/tests/unit_items/inventory.rs::q_1780_self_stats_attack_centre_limit_on_entry_and_after_each_change",
+    "cs-server::world::stats::tests::q_1780_wire_attack_centre_limit_clamps_to_the_wire_range",
+    "cs-bot::reach::tests::inp_064_q_1780_the_approach_stays_inside_the_centre_limit",
+    "cs-server/tests/unit_world/bots.rs::srv_010_wld_080_q_1780_a_bot_strikes_a_held_monster_inside_the_centre_limit",
 ]
 
 [id."WLD-081"]
@@ -17579,7 +17741,7 @@ tested = ["cs-server/tests/zone/combat.rs::t_wld_19_high_level_monster_finds_cha
 [id."WLD-097"]
 file = "43-world.md"
 implemented = ["crates/cs-server/src/zone/respawn.rs::respawn_destination", "crates/cs-server/src/zone/respawn.rs::prepare_respawn", "crates/cs-client/src/world/pick.rs::attackable", "crates/cs-server/src/zone/live.rs::move_interest_after_respawn", "crates/cs-server/src/zone/live.rs::add_interest_as", "crates/cs-server/src/zone/respawn.rs::arrival_protection", "crates/cs-server/src/zone/respawn.rs::ProtectOn", "crates/cs-server/src/zone/mod.rs::enter"]
-tested = ["cs-server/tests/zone/death.rs::t_wld_15_all_distinct_respawn_source_orders", "cs-server/tests/zone/death.rs::t_wld_15_protection_and_regen_context", "cs-server/tests/zone/death.rs::t_wld_16_death_and_respawn_rule_inputs_and_fallbacks", "cs-client/tests/world_session/input_playtest.rs::t_inp_06_switch_on_prints_unreachable_after_attack_start", "cs-server/tests/zone/death.rs::q_1473_arrival_marks_only_respawn_entry_and_zone_change_spawns", "cs-server/tests/zone/death.rs::t_wld_15_q1468_enter_and_zone_change_protect_but_a_warp_and_unlisted_respawn_do_not", "cs-profile/tests/server_profile.rs::wld_097_q1468_protect_on_default_override_and_refusal"]
+tested = ["cs-server/tests/zone/death.rs::t_wld_15_all_distinct_respawn_source_orders", "cs-server/tests/zone/death.rs::t_wld_15_protection_and_regen_context", "cs-server/tests/zone/death.rs::t_wld_16_death_and_respawn_rule_inputs_and_fallbacks", "cs-client/tests/world_session/input_playtest.rs::t_inp_06_switch_on_prints_unreachable_after_attack_start", "cs-server/tests/zone/death.rs::q_1473_arrival_marks_only_respawn_entry_and_zone_change_spawns", "cs-server/tests/zone/death.rs::t_wld_15_q1468_enter_and_zone_change_protect_but_a_warp_and_unlisted_respawn_do_not", "cs-profile/tests/server_profile.rs::wld_097_q1468_protect_on_default_override_and_refusal", "cs-server/tests/unit_world/bots.rs::srv_010_nqs_061_wld_097_load_bots_form_a_party_with_an_outside_character_and_revive"]
 
 # Q-1724: "within `regen.combat_window`" means less than the window has passed since the last strike (the end
 # is excluded), so a window of 0 never sets the combat flag (combat.rs `recent`).
@@ -17665,8 +17827,8 @@ tested = ["cs-server/tests/chat_gm/network.rs::t_gm_01_and_t_ses_04_command_leve
 
 [id."GM-002"]
 file = "44-gm-commands.md"
-implemented = ["crates/cs-server/src/gm/mod.rs", "crates/cs-server/src/gm/line.rs", "crates/cs-server/src/zone/gm.rs", "crates/cs-server/src/ops/live.rs", "crates/cs-server/src/zone/familiars/gm.rs", "crates/cs-server/src/world/mod.rs::z_sign", "crates/cs-client/src/capture/session/smoke/prepare.rs::monster", "crates/cs-client/src/capture/session/live.rs::setup_external", "crates/cs-client/src/m10/helper/world_map/notes.rs::map_gm_move", "crates/cs-server/src/zone/inventory/stat_reset.rs::gm_stat_reset", "crates/cs-server/src/zone/simulation.rs::register_session"]
-tested = ["cs-server/tests/chat_gm/network.rs::t_gm_01_every_command_level_parse_failure_and_higher_target", "cs-server::gm_001_level_three_forms_are_unknown_below_level_three_whatever_the_arguments", "cs-server::gm_002_q_1578_statpoints_takes_a_pool_and_an_optional_name_at_level_two", "cs-server/tests/unit_server/gm.rs::gm_002_wld_094_q_1578_level_raising_applies_level_rewards_as_levelling_does", "cs-server/tests/unit_server/gm.rs::gm_002_q_1578_statpoints_sets_the_free_stat_point_pool_from_gm_level_two", "cs-server/tests/chat_gm/network.rs::t_gm_01_and_t_ses_04_command_levels_effects_and_audit", "cs-server/tests/zone/skill_requests.rs::t_gm_01_skill_commands_apply_and_audit_over_tls", "cs-server/tests/ops/network.rs::gm_002_shutdown_refuses_a_signal_started_countdown", "cs-server/tests/chat_gm/network.rs::gm_002_q_1350_where_and_goto_use_the_displayed_z", "cs-client/tests/smoke_session.rs::t_tst_03_smoke_session", "cs-client/tests/net_session/reference.rs::gm_002_external_capture_sends_displayed_z_at_full_precision", "cs-client/tests/world_session/m10/helper.rs::hlp_069_world_map_gm_move_sends_displayed_z_truncated_to_tenths", "cs-server::gm_002_q_1603_exp_and_statreset_arguments_at_level_two", "cs-server/tests/unit_server/gm.rs::gm_002_wld_094_wld_095_q_1603_exp_drives_the_level_up_path_as_a_kill_does", "cs-server/tests/unit_server/gm.rs::gm_002_nqs_091_q_1603_statreset_resets_at_price_zero_with_no_npc", "cs-server/tests/unit_server/gm.rs::gm_002_q_1585_start_invisible_hides_an_entering_gm_from_players_only", "cs-server/tests/unit_server/gm.rs::gm_002_q_1585_without_start_invisible_an_entering_gm_is_visible", "cs-server/tests/unit_server/gm.rs::gm_002_q_1632_start_invisible_leaves_a_level_one_gm_visible", "cs-server/tests/ops/moderation.rs::moderation_drill_report_mute_kick_detain_ban_live_and_offline_leave_their_audit_trail", "cs-server/tests/ops/moderation.rs::moderation_item_dispute_the_item_log_traces_an_item_across_owners", "cs-server/tests/unit_server/moderation_lists.rs::gm_002_gm_010_mute_reaches_an_online_peer_of_the_same_level_but_not_a_higher_one"]
+implemented = ["crates/cs-server/src/gm/mod.rs", "crates/cs-server/src/gm/line.rs", "crates/cs-server/src/zone/gm.rs", "crates/cs-server/src/ops/live.rs", "crates/cs-server/src/zone/familiars/gm.rs", "crates/cs-server/src/world/mod.rs::z_sign", "crates/cs-client/src/capture/session/smoke/prepare.rs::monster", "crates/cs-client/src/capture/session/live.rs::setup_external", "crates/cs-client/src/m10/helper/world_map/notes.rs::map_gm_move", "crates/cs-server/src/zone/inventory/stat_reset.rs::gm_stat_reset", "crates/cs-server/src/zone/simulation.rs::register_session", "crates/cs-server/src/zone/entity.rs::addressable", "crates/cs-server/src/zone/inventory/trade.rs::check_trade_ask", "crates/cs-server/src/world/party/invites.rs::check_invite", "crates/cs-server/src/clans/requests.rs::addresses", "crates/cs-server/src/zone/gm.rs::gm_hold", "crates/cs-server/src/zone/gm.rs::damage_floor", "crates/cs-server/src/zone/npc/behaviour.rs", "crates/cs-server/src/zone/npc/combat.rs::resolve_strike", "crates/cs-server/src/zone/skills/effects.rs::periodic_effect", "crates/cs-server/src/zone/gm.rs::gm_weaken", "crates/cs-server/src/zone/gm.rs::weakened", "crates/cs-server/src/zone/npc/mod.rs::weakened", "crates/cs-server/src/zone/npc/death.rs::kill_with_source", "crates/cs-server/src/zone/skills/effects.rs::land_vitals"]
+tested = ["cs-server/tests/chat_gm/network.rs::t_gm_01_every_command_level_parse_failure_and_higher_target", "cs-server::gm_001_level_three_forms_are_unknown_below_level_three_whatever_the_arguments", "cs-server::gm_002_q_1578_statpoints_takes_a_pool_and_an_optional_name_at_level_two", "cs-server/tests/unit_server/gm.rs::gm_002_wld_094_q_1578_level_raising_applies_level_rewards_as_levelling_does", "cs-server/tests/unit_server/gm.rs::gm_002_q_1578_statpoints_sets_the_free_stat_point_pool_from_gm_level_two", "cs-server/tests/chat_gm/network.rs::t_gm_01_and_t_ses_04_command_levels_effects_and_audit", "cs-server/tests/zone/skill_requests.rs::t_gm_01_skill_commands_apply_and_audit_over_tls", "cs-server/tests/ops/network.rs::gm_002_shutdown_refuses_a_signal_started_countdown", "cs-server/tests/chat_gm/network.rs::gm_002_q_1350_where_and_goto_use_the_displayed_z", "cs-client/tests/smoke_session.rs::t_tst_03_smoke_session", "cs-client/tests/net_session/reference.rs::gm_002_external_capture_sends_displayed_z_at_full_precision", "cs-client/tests/world_session/m10/helper.rs::hlp_069_world_map_gm_move_sends_displayed_z_truncated_to_tenths", "cs-server::gm_002_q_1603_exp_and_statreset_arguments_at_level_two", "cs-server/tests/unit_server/gm.rs::gm_002_wld_094_wld_095_q_1603_exp_drives_the_level_up_path_as_a_kill_does", "cs-server/tests/unit_server/gm.rs::gm_002_nqs_091_q_1603_statreset_resets_at_price_zero_with_no_npc", "cs-server/tests/unit_server/gm.rs::gm_002_q_1585_start_invisible_hides_an_entering_gm_from_players_only", "cs-server/tests/unit_server/gm.rs::gm_002_q_1585_without_start_invisible_an_entering_gm_is_visible", "cs-server/tests/unit_server/gm.rs::gm_002_q_1632_start_invisible_leaves_a_level_one_gm_visible", "cs-server/tests/ops/moderation.rs::moderation_drill_report_mute_kick_detain_ban_live_and_offline_leave_their_audit_trail", "cs-server/tests/ops/moderation.rs::moderation_item_dispute_the_item_log_traces_an_item_across_owners", "cs-server/tests/unit_server/moderation_lists.rs::gm_002_gm_010_mute_reaches_an_online_peer_of_the_same_level_but_not_a_higher_one", "cs-server/tests/unit_server/gm_hidden.rs::gm_002_q_1765_trade_ask_to_an_invisible_gm_is_refused_to_players_only", "cs-server/tests/unit_server/gm_hidden.rs::gm_002_q_1765_trade_ask_reaches_a_visible_gm", "cs-server/tests/unit_server/gm_hidden.rs::gm_002_q_1765_party_invite_to_an_invisible_gm_is_refused_to_players_only", "cs-server/tests/unit_server/gm_hidden.rs::gm_002_q_1765_party_invite_reaches_a_visible_gm", "cs-server/tests/unit_server/gm_hidden.rs::gm_002_q_1765_clan_invite_to_an_invisible_gm_is_refused_to_players_only", "cs-server/tests/unit_server/gm_hidden.rs::gm_002_q_1765_clan_invite_reaches_a_visible_gm", "cs-server/tests/unit_server/gm_hidden.rs::gm_002_q_1765_clan_war_naming_an_invisible_gm_is_refused_to_players_only", "cs-server/tests/unit_server/gm_hidden.rs::gm_002_q_1765_clan_war_naming_a_visible_gm_reaches_it", "cs-server::gm_002_q_1779_hold_unhold_and_immortal_parse_at_level_two", "cs-server/tests/unit_server/gm.rs::t_gm_01_hold_unhold_and_immortal_need_level_two_and_every_use_is_audited", "cs-server/tests/unit_world/gm_aids.rs::t_gm_02_a_held_monster_keeps_its_place_strikes_in_reach_and_moves_after_unhold", "cs-server/tests/unit_world/gm_aids.rs::t_gm_02_an_immortal_character_keeps_1_hp_until_kill_and_not_after_relogging", "cs-server/tests/unit_world/skills/effects.rs::t_gm_02_an_immortal_character_keeps_1_hp_against_skills_and_over_time", "cs-server::gm_002_q_1791_weaken_takes_a_percent_in_0_to_1000_at_level_two", "cs-server/tests/unit_world/gm_aids.rs::t_gm_02_q_1791_weaken_scales_a_monsters_strikes_rounding_up_to_at_least_1", "cs-server/tests/unit_world/gm_aids.rs::t_gm_02_q_1791_weaken_scales_a_monsters_skill_damage", "cs-server/tests/unit_world/gm_aids.rs::t_gm_02_q_1791_weaken_scales_the_damage_over_time_a_monster_applied", "cs-server/tests/unit_world/gm_aids.rs::t_gm_02_q_1791_weaken_ends_when_the_monster_dies_or_despawns", "cs-server/tests/unit_world/gm_aids.rs::t_gm_01_q_1791_weaken_needs_a_selected_npc_and_a_percent_in_range", "cs-server/tests/unit_world/skills/requests.rs::gm_002_cha_005_gm_class_level_and_skill_points_survive_a_drop_and_relog", "cs-server/tests/unit_world/skills/requests.rs::gm_002_cha_005_gm_class_survives_death_revive_drop_and_relog"]
 
 [id."GM-003"]
 file = "44-gm-commands.md"
@@ -17694,6 +17856,7 @@ tested = [
     "cs-server::admin::operator::tests::gm_003_q_1700_the_operator_is_named_by_uid_and_name",
     "cs-server::logging::tests::gm_003_q_1700_admin_audit_lines_name_the_os_user",
     "cs-server/tests/ops/moderation.rs::moderation_a_gm_command_burst_over_the_rate_limit_is_answered_and_audited",
+    "cs-server/tests/unit_server/gm.rs::t_gm_01_hold_unhold_and_immortal_need_level_two_and_every_use_is_audited",
 ]
 
 [id."GM-010"]
@@ -18375,7 +18538,7 @@ tested = ["cs-profile/tests/skill_server.rs::diagnostics_identify_row_and_column
 [id."SKS-020"]
 file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/known.rs::skill_known", "crates/cs-server/src/zone/skills/checks.rs::cast_check"]
-tested = ["cs-server::t_sks_02_known_evaluates_current_class_level_page_and_quest", "cs-server::t_sks_02_rule_host_applies_skill_and_quest_overrides"]
+tested = ["cs-server::t_sks_02_known_evaluates_current_class_level_page_and_quest", "cs-server::t_sks_02_rule_host_applies_skill_and_quest_overrides", "cs-server/tests/unit_world/skills/learned.rs::sks_020_031_032_hotkey_casts_of_learned_area_skills_damage_npcs"]
 
 # Q-1691 (spec 09118d9): points on a page with no skill_pages row go back to the free pool when the character is loaded, logged once.
 [id."SKS-021"]
@@ -18386,7 +18549,7 @@ tested = ["cs-server::t_sks_02_skill_requests_over_tls", "cs-storage/tests/stora
 [id."SKS-022"]
 file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/known.rs::skill_point_spend", "crates/cs-server/src/zone/skills/requests.rs::spend_skill_points"]
-tested = ["cs-server::t_sks_02_spending_checks_return_authoritative_values", "cs-server::t_sks_02_skill_requests_over_tls"]
+tested = ["cs-server::t_sks_02_spending_checks_return_authoritative_values", "cs-server::t_sks_02_skill_requests_over_tls", "cs-server/tests/unit_world/bot_roles.rs::sks_022_a_load_bot_spends_skill_points_and_casts_the_skill_they_open"]
 
 [id."SKS-023"]
 file = "47-skills-server.md"
@@ -18397,7 +18560,7 @@ tested = ["cs-server::t_sks_02_skill_requests_over_tls", "cs-server::t_sks_13_sh
 [id."SKS-024"]
 file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/requests.rs::class_offer", "crates/cs-server/src/zone/skills/requests.rs::send_offer", "crates/cs-server/src/zone/skills/requests.rs::NpclessOffer", "crates/cs-server/src/zone/skills/requests.rs::checked_class_change", "crates/cs-server/src/zone/skills/requests.rs::install_class"]
-tested = ["cs-server::t_sks_02_skill_requests_over_tls", "cs-server/tests/zone/dialogues.rs::q_1529_npcless_class_offer_stands_in_for_the_npc_check", "cs-server/tests/unit_world/skills/requests.rs::sks_021_024_025_points_resets_and_class_changes"]
+tested = ["cs-server::t_sks_02_skill_requests_over_tls", "cs-server/tests/zone/dialogues.rs::q_1529_npcless_class_offer_stands_in_for_the_npc_check", "cs-server/tests/unit_world/skills/requests.rs::sks_021_024_025_points_resets_and_class_changes", "cs-server/tests/unit_world/skills/requests.rs::sks_024_cha_005_an_npc_class_change_survives_a_drop_and_relog"]
 
 [id."SKS-025"]
 file = "47-skills-server.md"
@@ -18413,12 +18576,12 @@ tested = ["cs-server::t_sks_04_fire_ticks_background_range_and_cooldowns", "cs-s
 # The background cast lock awaits the server skill flag.
 file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/checks.rs::cast_check", "crates/cs-server/src/zone/skills/checks.rs::check_cast_requirements", "crates/cs-server/src/zone/skills/casting.rs::prepare_cast", "crates/cs-server/src/zone/skills/casting.rs::pending", "crates/cs-server/src/data/skills.rs::load"]
-tested = ["cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-server::sks_031_step_7_follows_q_1023", "cs-server::t_sks_13_cast_rules_fall_back_and_see_server_inventory_and_form", "cs-server::t_sks_04_q_1262_locks_background_refuses_background_skills", "cs-profile::q_1262_skills_flags_include_locks_background", "cs-server/tests/unit_world/skills/casting.rs::sks_031_a_sitting_caster_stands_up_to_cast"]
+tested = ["cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-server::sks_031_step_7_follows_q_1023", "cs-server::t_sks_13_cast_rules_fall_back_and_see_server_inventory_and_form", "cs-server::t_sks_04_q_1262_locks_background_refuses_background_skills", "cs-profile::q_1262_skills_flags_include_locks_background", "cs-server/tests/unit_world/skills/casting.rs::sks_031_a_sitting_caster_stands_up_to_cast", "cs-server/tests/unit_world/skills/learned.rs::sks_020_031_032_hotkey_casts_of_learned_area_skills_damage_npcs"]
 
 [id."SKS-032"]
 file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/checks.rs::aim_target", "crates/cs-server/src/zone/skills/checks.rs::relation_from", "crates/cs-server/src/zone/skills/checks.rs::affects", "crates/cs-server/src/zone/skills/checks.rs::check_aim"]
-tested = ["cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-server::t_sks_07_area_centres_radius_ties_order_caps_and_immunity", "cs-server/tests/zone/skills_cast.rs::t_skc_05_q_1434_party_pick_takes_the_caster_without_a_party", "cs-server/tests/unit_world/skills/casting.rs::sks_031_032_040_check_order_aim_affects_codes_and_dead_item_costs", "cs-server/tests/unit_world/skills/effects.rs::sks_051_052_053_068_area_ties_immunity_spells_and_death_by_a_skill", "cs-server/tests/unit_world/skills/casting.rs::sks_032_q_1434_party_pick_takes_the_caster_without_a_party"]
+tested = ["cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-server::t_sks_07_area_centres_radius_ties_order_caps_and_immunity", "cs-server/tests/zone/skills_cast.rs::t_skc_05_q_1434_party_pick_takes_the_caster_without_a_party", "cs-server/tests/unit_world/skills/casting.rs::sks_031_032_040_check_order_aim_affects_codes_and_dead_item_costs", "cs-server/tests/unit_world/skills/effects.rs::sks_051_052_053_068_area_ties_immunity_spells_and_death_by_a_skill", "cs-server/tests/unit_world/skills/casting.rs::sks_032_q_1434_party_pick_takes_the_caster_without_a_party", "cs-server/tests/unit_world/skills/learned.rs::sks_020_031_032_hotkey_casts_of_learned_area_skills_damage_npcs"]
 
 [id."SKS-033"]
 file = "47-skills-server.md"
@@ -18455,6 +18618,7 @@ tested = [
     "cs-server/tests/unit_world/skills/casting.rs::sks_035_moving_interrupts_only_cancel_on_move_casts_beyond_the_tolerance",
     "cs-server/tests/unit_world/skills/casting.rs::sks_035_a_target_leaving_interest_or_despawning_ends_only_its_casts",
     "cs-server/tests/unit_world/skills/casting.rs::sks_035_058_a_cast_begun_while_silenced_is_not_interrupted_by_that_silence",
+    "cs-server/tests/unit_world/bot_roles.rs::sks_035_srv_010_healers_stand_still_while_their_group_heal_is_cast",
 ]
 
 [id."SKS-036"]
@@ -18774,8 +18938,8 @@ tested = ["cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-ser
 
 [id."NQS-005"]
 file = "48-npc-quest-party-server.md"
-implemented = ["crates/cs-server/src/zone/events/quests.rs::relevant_quests", "crates/cs-server/src/zone/events/quests.rs::event_quest_list"]
-tested = ["cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::t_nqs_01_quest_priority_and_single_offer_shortcut", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_005_006_quest_list_choices_are_checked_and_single_use", "cs-server::nqs_005_npc_first_and_the_single_quest_shortcut", "cs-server/tests/unit_server/quests.rs::nqs_005_pending_first_needs_a_ready_step_at_this_npc_and_talk_quests_without_arg_has_no_more"]
+implemented = ["crates/cs-server/src/zone/events/quests.rs::relevant_quests", "crates/cs-server/src/zone/events/quests.rs::event_quest_list"] # Q-1760: relevant_quests also serves the quest helper's list of every giver
+tested = ["cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::t_nqs_01_quest_priority_and_single_offer_shortcut", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_005_006_quest_list_choices_are_checked_and_single_use", "cs-server::nqs_005_npc_first_and_the_single_quest_shortcut", "cs-server/tests/unit_server/quests.rs::nqs_005_pending_first_needs_a_ready_step_at_this_npc_and_talk_quests_without_arg_has_no_more", "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc"]
 
 [id."NQS-006"]
 file = "48-npc-quest-party-server.md"
@@ -18931,14 +19095,14 @@ tested = ["cs-server::t_nqs_09_invitation_checks_formation_and_reservations", "c
 [id."NQS-061"]
 file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-server/src/world/party/invites.rs::invite", "crates/cs-server/src/world/party/invites.rs::has_room", "crates/cs-server/src/world/party/invites.rs::check_rules", "crates/cs-server/src/world/party/invites.rs::check_invite", "crates/cs-server/src/world/party/invites.rs::check_busy", "crates/cs-server/src/zone/entity.rs::party_busy"]
-tested = ["cs-server::t_nqs_09_invitation_checks_formation_and_reservations", "cs-server::t_nqs_09_decline_timeout_transfer_and_grace", "cs-server/tests/zone/party.rs::t_nqs_09_q_1441_busy_zone_before_level_and_unreserved_invitations", "cs-profile/tests/quests_party.rs::nqs_061_q_1441_reserve_invites_is_a_world_switch_defaulting_true", "cs-server/tests/unit_server/parties.rs::nqs_061_an_invitation_names_the_player_by_its_current_name", "cs-server/tests/unit_server/parties.rs::nqs_061_an_invitee_with_a_trade_open_is_busy"]
+tested = ["cs-server::t_nqs_09_invitation_checks_formation_and_reservations", "cs-server::t_nqs_09_decline_timeout_transfer_and_grace", "cs-server/tests/zone/party.rs::t_nqs_09_q_1441_busy_zone_before_level_and_unreserved_invitations", "cs-profile/tests/quests_party.rs::nqs_061_q_1441_reserve_invites_is_a_world_switch_defaulting_true", "cs-server/tests/unit_server/parties.rs::nqs_061_an_invitation_names_the_player_by_its_current_name", "cs-server/tests/unit_server/parties.rs::nqs_061_an_invitee_with_a_trade_open_is_busy", "cs-server/tests/unit_world/bots.rs::srv_010_nqs_061_wld_097_load_bots_form_a_party_with_an_outside_character_and_revive"]
 
 [id."NQS-062"]
 file = "48-npc-quest-party-server.md"
 # Q-1729: a leader that promotes another member while `party.members_invite` is off stops being eligible under
 # NQS-061 step 2; its pending invitations are withdrawn at the promotion and their answers ignored (no `PartyRefused`).
 implemented = ["crates/cs-server/src/world/party/invites.rs::answer", "crates/cs-server/src/world/party/invites.rs::accept", "crates/cs-server/src/world/party/invites.rs::expire_invites", "crates/cs-server/src/world/party/mod.rs::copy", "crates/cs-server/src/world/party/invites.rs::check_busy"]
-tested = ["cs-server::t_nqs_09_invitation_checks_formation_and_reservations", "cs-server::t_nqs_09_decline_timeout_transfer_and_grace", "cs-server/tests/zone/party.rs::t_nqs_09_q_1441_busy_zone_before_level_and_unreserved_invitations", "cs-server::nqs_060_062_063_formation_acceptance_and_management", "cs-server::nqs_062_064_declines_zone_change_grace_and_expiry", "cs-server::nqs_062_joiner_notice_reaches_every_waiting_member", "cs-server/tests/unit_server/parties.rs::nqs_062_063_a_disband_keeps_other_invitations", "cs-server/tests/unit_server/parties.rs::nqs_062_an_inviter_leaving_its_party_loses_its_invitations", "cs-server/tests/unit_server/parties.rs::nqs_062_063_q_1729_a_promotion_withdraws_the_old_leaders_invitations", "cs-server/tests/unit_server/parties.rs::nqs_062_084_party_rules_see_the_characters_as_they_are_now", "cs-server/tests/unit_server/parties.rs::nqs_062_063_a_promotion_keeps_other_inviters_invitations"]
+tested = ["cs-server::t_nqs_09_invitation_checks_formation_and_reservations", "cs-server::t_nqs_09_decline_timeout_transfer_and_grace", "cs-server/tests/zone/party.rs::t_nqs_09_q_1441_busy_zone_before_level_and_unreserved_invitations", "cs-server::nqs_060_062_063_formation_acceptance_and_management", "cs-server::nqs_062_064_declines_zone_change_grace_and_expiry", "cs-server::nqs_062_joiner_notice_reaches_every_waiting_member", "cs-server/tests/unit_server/parties.rs::nqs_062_063_a_disband_keeps_other_invitations", "cs-server/tests/unit_server/parties.rs::nqs_062_an_inviter_leaving_its_party_loses_its_invitations", "cs-server/tests/unit_server/parties.rs::nqs_062_063_q_1729_a_promotion_withdraws_the_old_leaders_invitations", "cs-server/tests/unit_server/parties.rs::nqs_062_084_party_rules_see_the_characters_as_they_are_now", "cs-server/tests/unit_server/parties.rs::nqs_062_063_a_promotion_keeps_other_inviters_invitations", "cs-server/tests/unit_world/bots.rs::srv_010_nqs_061_wld_097_load_bots_form_a_party_with_an_outside_character_and_revive"]
 
 [id."NQS-063"]
 file = "48-npc-quest-party-server.md"
@@ -18955,7 +19119,7 @@ file = "48-npc-quest-party-server.md"
 # Q-1732: every update, `PartyVitals` included, reaches a member only after its `PartyInfo` copy; a member online again
 # within its grace but still entering gets its first `PartyVitals` after the copy it is sent once in its zone.
 implemented = ["crates/cs-server/src/world/party/mod.rs::updates", "crates/cs-server/src/world/party/mod.rs::member_info", "crates/cs-server/src/world/party/mod.rs::set_layers"]
-tested = ["cs-server::t_nqs_09_party_vitals_coalesce_and_positions_exclude_receiver", "cs-server::t_nqs_10_party_chat_scopes_transfer_and_state_bits", "cs-server::t_sks_15_party_status_layers_expiry_cure_and_death", "cs-server::nqs_065_066_068_069_chat_scopes_loot_mode_and_state_bits", "cs-server::nqs_065_vitals_coalesce_and_positions", "cs-server::t_msg_55_joiner_order_race_300_and_dropped_vitals_keep_the_copy", "cs-server/tests/unit_world/skills/statuses.rs::sks_070_nqs_065_a_joiner_sees_the_layers_already_on", "cs-server/tests/unit_server/parties.rs::nqs_065_q_1732_a_returning_member_gets_no_vitals_before_its_party_info"]
+tested = ["cs-server::t_nqs_09_party_vitals_coalesce_and_positions_exclude_receiver", "cs-server::t_nqs_10_party_chat_scopes_transfer_and_state_bits", "cs-server::t_sks_15_party_status_layers_expiry_cure_and_death", "cs-server::nqs_065_066_068_069_chat_scopes_loot_mode_and_state_bits", "cs-server::nqs_065_vitals_coalesce_and_positions", "cs-server::t_msg_55_joiner_order_race_300_and_dropped_vitals_keep_the_copy", "cs-server/tests/unit_world/skills/statuses.rs::sks_070_nqs_065_a_joiner_sees_the_layers_already_on", "cs-server/tests/unit_server/parties.rs::nqs_065_q_1732_a_returning_member_gets_no_vitals_before_its_party_info", "cs-server/tests/unit_world/bot_roles.rs::srv_010_nqs_065_summoned_casters_and_a_healer_fight_a_held_boss_and_revive_back", "cs-server/tests/unit_world/bot_roles.rs::srv_010_nqs_065_bots_of_two_processes_form_one_party_and_heal_across_it"]
 
 [id."NQS-066"]
 file = "48-npc-quest-party-server.md"
@@ -20671,10 +20835,14 @@ file = "4G-server-data.md"
 implemented = ["crates/cs-profile/src/engine/npcs.rs::template_columns", "crates/cs-profile/src/engine/npcs.rs::table_role", "crates/cs-server/src/data/tables.rs::NpcTemplates", "crates/cs-server/src/data/validate.rs::check_template_row"]
 tested = ["cs-profile/tests/npc_tables.rs::four_builtin_tables_compile_from_both_source_forms", "cs-profile/tests/npc_tables.rs::svd_001_q_1561_reach_radius_is_nullable_and_bounded", "cs-pack/tests/cli.rs::t_svd_02_build_checks_npc_tables_and_assigns_their_roles", "cs-server::q_1561_strike_radius_is_the_reach_radius_else_the_body_radius", "cs-server::q_1561_reach_radius_out_of_range_or_mistyped_is_refused", "cs-server::q_1561_load_check_reports_a_reach_radius_outside_0_to_100", "cs-server/tests/server_data/mod.rs::t_svd_02_and_03_load_all_fields_in_hosted_release"]
 
+# Q-1781 (spec 1855117): `attack_range` has no default; unset resolves to npc.melee_reach + body_radius in the
+# server (NpcDefinition::attack_range), so a chasing melee NPC stands within its range. Rule modifiers start
+# from the resolved value; a companion kind's own range still replaces it. An unset range satisfies SVD-004's
+# healer check (positive under the default keys).
 [id."SVD-002"]
 file = "4G-server-data.md"
-implemented = ["crates/cs-profile/src/engine/npcs.rs::combat_columns", "crates/cs-profile/src/engine/npcs.rs::validate_compiled_references", "crates/cs-server/src/data/validate.rs::check_rows"]
-tested = ["cs-profile/tests/npc_tables.rs::four_builtin_tables_compile_from_both_source_forms", "cs-pack/tests/cli.rs::t_svd_02_build_checks_npc_tables_and_assigns_their_roles", "cs-server::t_svd_02_rejects_npc_combat_with_wrong_role_or_no_counterpart_table"]
+implemented = ["crates/cs-profile/src/engine/npcs.rs::combat_columns", "crates/cs-profile/src/engine/npcs.rs::validate_compiled_references", "crates/cs-server/src/data/validate.rs::check_rows", "crates/cs-server/src/data/mod.rs::attack_range", "crates/cs-server/src/data/tables.rs::NpcCombatTable"]
+tested = ["cs-profile/tests/npc_tables.rs::four_builtin_tables_compile_from_both_source_forms", "cs-pack/tests/cli.rs::t_svd_02_build_checks_npc_tables_and_assigns_their_roles", "cs-server::t_svd_02_rejects_npc_combat_with_wrong_role_or_no_counterpart_table", "cs-profile/tests/npc_tables.rs::svd_002_q_1781_attack_range_accepts_no_value", "cs-server::q_1781_unset_attack_range_is_melee_reach_plus_body_radius", "cs-server/tests/unit_world/gm_aids.rs::q_1781_a_monster_without_attack_range_strikes_back_held_and_free"]
 
 [id."SVD-003"]
 file = "4G-server-data.md"
@@ -20861,8 +21029,8 @@ tested = ["cs-proto/tests/messages.rs::tst_003_prelogin_fuzz_seeds_are_encoded_p
 
 [id."TST-004"]
 file = "60-testing.md"
-implemented = ["crates/cs-client/tests/net_session/harness.rs", "crates/cs-server/src/server/harness.rs::Harness", "crates/cs-net/src/testing.rs", "crates/cs-bot/src/lib.rs::from_connection"]
-tested = ["cs-client/tests/net_session/hud.rs::t_hud_20_t_ent_16_live_fight_death_and_respawn", "cs-server/tests/unit_harness.rs::tst_004_login_world_list_ticket_and_enter_world", "cs-server/tests/unit_harness.rs::tst_004_movement_is_relayed_to_an_observer_on_stepped_ticks", "cs-server/tests/unit_harness.rs::tst_004_say_reaches_the_zone_cleaned_and_not_another_zone", "cs-server/tests/unit_harness.rs::tst_004_one_strike_reports_the_result_and_the_target_hp", "cs-server/tests/unit_harness.rs::tst_004_walking_into_a_warp_changes_zone_and_saves_the_destination", "cs-server/tests/unit_harness.rs::tst_004_logout_despawns_saves_and_allows_reentry", "cs-server/tests/unit_harness.rs::tst_007_harness_steps_ticks_and_clocks_and_admits_by_peer", "cs-bot::tests::tst_007_bot_runs_over_an_in_memory_connection", "cs-bot::tests::tst_007_bot_runs_over_any_byte_stream"]
+implemented = ["crates/cs-client/tests/net_session/harness.rs", "crates/cs-server/src/server/harness.rs::Harness", "crates/cs-net/src/testing.rs", "crates/cs-bot/src/lib.rs::from_connection", "crates/cs-server/tests/zone/m13_exit/mod.rs::Peer::receive_with_ticks"]
+tested = ["cs-client/tests/net_session/hud.rs::t_hud_20_t_ent_16_live_fight_death_and_respawn", "cs-server/tests/zone/m13_exit/mod.rs::m13_exit_replay_drops_only_abandoned_barrier_answers", "cs-server/tests/zone/m13_exit/familiars.rs::t_fms_12_m13_exit_bot_session", "cs-server/tests/unit_harness.rs::tst_004_login_world_list_ticket_and_enter_world", "cs-server/tests/unit_harness.rs::tst_004_movement_is_relayed_to_an_observer_on_stepped_ticks", "cs-server/tests/unit_harness.rs::tst_004_say_reaches_the_zone_cleaned_and_not_another_zone", "cs-server/tests/unit_harness.rs::tst_004_one_strike_reports_the_result_and_the_target_hp", "cs-server/tests/unit_harness.rs::tst_004_walking_into_a_warp_changes_zone_and_saves_the_destination", "cs-server/tests/unit_harness.rs::tst_004_logout_despawns_saves_and_allows_reentry", "cs-server/tests/unit_harness.rs::tst_007_harness_steps_ticks_and_clocks_and_admits_by_peer", "cs-bot::tests::tst_007_bot_runs_over_an_in_memory_connection", "cs-bot::tests::tst_007_bot_runs_over_any_byte_stream"]
 
 [id."TST-005"]
 file = "60-testing.md"
@@ -20988,12 +21156,15 @@ implemented = [
     "crates/cs-client/src/capture/session/smoke/mod.rs",
     "crates/cs-client/src/capture/session/smoke/mod.rs::run_smoke",
     "crates/cs-client/src/capture/session/smoke/motion.rs::attack",
+    "crates/cs-client/src/capture/session/smoke/motion.rs::measure_speed_skill", # #77: blocked_at, retries
+    "crates/cs-client/src/capture/session/smoke/heading.rs",
     "crates/cs-client/src/capture/session/smoke/warnings.rs",
     "crates/cs-client/src/hud/windows.rs",
     "crates/cs-testdata/src/smoke.rs",
     "crates/cs-client/src/capture/session/smoke/windows.rs::open",
     "crates/cs-client/src/capture/session/smoke/prepare.rs",
     "crates/cs-client/src/capture/session/live.rs",
+    "crates/cs-client/src/world/press_point.rs",
 ]
 tested = [
     "cs-client::capture::session::smoke::tests::step_five_fails_when_the_first_run_cell_is_missing",
@@ -21007,6 +21178,25 @@ tested = [
     "cs-client/tests/world_session/m10/helper.rs::t_hlp_03_subbar_window_buttons_toggle_like_their_keys",
     "cs-client::capture::session::smoke::warnings::tests::q1534_tst_042_rule_fallbacks_and_unresolved_paths_fail_the_step",
     "cs-client::capture::session::smoke::warnings::tests::q1534_tst_042_other_events_do_not_fail_the_step",
+    "cs-client::capture::session::smoke::heading::tests::tst_042_run_heading_keeps_a_clear_current_heading",
+    "cs-client::capture::session::smoke::heading::tests::tst_042_run_heading_turns_to_the_nearest_clear_candidate",
+    "cs-client::capture::session::smoke::heading::tests::tst_042_run_heading_reports_none_when_every_candidate_is_blocked",
+    "cs-client::capture::session::smoke::heading::tests::tst_042_run_heading_block_kinds_follow_the_collision_lists",
+    # #77: the clear heading also checks the static world with the mover's own step, and a stopped run is reported.
+    "cs-client::capture::session::smoke::heading::tests::tst_042_run_heading_static_world_blocks_where_the_mover_stops",
+    "cs-client::capture::session::smoke::heading::tests::tst_042_run_heading_turns_away_from_a_wall_without_characters",
+    "cs-client::capture::session::smoke::heading::tests::tst_042_run_stop_is_the_first_unheld_frame_without_movement",
+    "cs-client::capture::session::smoke::heading::tests::tst_042_run_heading_avoids_a_stopped_runs_heading",
+    "cs-client/tests/smoke_session.rs::tst_042_speed_run_turns_away_from_ground_the_player_cannot_climb", # #77
+    "cs-client::capture::session::smoke::tests::tst_042_a_world_click_draws_the_world_right_before_its_press",
+    "cs-client::capture::session::smoke::motion::tests::tst_042_failed_selection_names_the_key_point_press_and_result",
+    "cs-client::capture::session::smoke::motion::tests::tst_042_failed_selection_tells_a_taken_press_and_a_missing_point",
+    "cs-client::capture::session::smoke::motion::tests::tst_042_failed_selection_names_the_pick_point_and_its_search",
+    "cs-client::front::pick::press_point::tests::tst_042_press_point_selects_a_model_shorter_than_its_table_height",
+    "cs-client::front::pick::press_point::tests::tst_042_press_point_skips_points_a_nearer_character_takes",
+    "cs-client::front::pick::press_point::tests::tst_042_press_point_skips_points_under_a_window",
+    "cs-client/tests/smoke_session.rs::tst_042_attack_selects_by_a_pick_confirmed_click_without_the_target_key",
+    "cs-client::front::pick::press_point::tests::tst_042_attack_adopts_the_monster_the_target_key_selects", # #83
 ]
 
 [id."TST-043"]
@@ -21305,6 +21495,13 @@ implemented = [
     "crates/cs-client/src/capture/session/server.rs::send_entry_strip", # Q-1735: a start's strip items
     "crates/cs-client/src/capture/session/start.rs::FamiliarStart",
     "crates/cs-client/src/capture/session/start.rs::StripEntry",
+    "crates/cs-client/src/capture/session/server.rs::entry_strip_items", # Q-1793: an entry's style and order; Q-1796: default order 0
+    "crates/cs-client/src/capture/session/start.rs::Tracker", # Q-1793
+    "crates/cs-client/src/capture/session/start.rs::validate_client", # Q-1793, Q-1794: tracker max and window IDs
+    "crates/cs-client/src/capture/session/live.rs::apply_window_order", # Q-1794
+    "crates/cs-client/src/m10/runtime/journal.rs::restore_replay_tracker", # Q-1793: kept in quests.tracked, the restore marked done
+    "crates/cs-ui/src/windows.rs::bring_to_front", # Q-1794: raised without a focus change
+    "crates/cs-ui/src/windows.rs::registered", # Q-1794
     "crates/cs-storage/src/storage.rs::seed_item_storage",
     "crates/cs-storage/src/sqlite/inventory.rs::write_seeded_storage",
     "crates/cs-server/src/content.rs::experience_at_percent",
@@ -21332,12 +21529,22 @@ implemented = [
     "crates/cs-client/src/capture/session/server.rs::alliance_tier",
     "crates/cs-client/src/capture/session/server.rs::party_invite_pacing", # NQS-061: the start's party at the invite interval
     "crates/cs-server/src/server/replay_state.rs::set_party_status_for_test", # SKS-070 layer, NQS-065 PartyStatus
-    "crates/cs-server/src/server/replay_state.rs::quest_menu_for_test", # NQS-005 list, at an NPC or NPC-less
+    "crates/cs-server/src/server/replay_state.rs::quest_menu_for_test", # NQS-005 list at an NPC; Q-1760: NPC-less, the quest helper's list of every giver
     "crates/cs-server/src/zone/replay_state.rs",
     "crates/cs-server/src/zone/skills/statuses.rs::replay_layer",
     "crates/cs-server/src/zone/events/quests.rs::npc_quest_list", # shared with the talk path
-    "crates/cs-server/src/zone/events/quests.rs::npcless_quest_list",
-    "crates/cs-client/src/capture/session/server.rs::spawn", # a placement's type and a dead placement's held corpse
+    "crates/cs-server/src/zone/events/quests.rs::npcless_quest_list", # Q-1760: every giver's relevant quests, the greeting's text only
+    "crates/cs-server/src/zone/events/quests.rs::relevant_quests", # Q-1760: Giver::Any, active quests included
+    "crates/cs-server/src/zone/events/quests/state.rs::giver_fits", # Q-1760: a giver entry of any template
+    "crates/cs-client/src/capture/session/server.rs::spawn", # a placement's type; a dead placement spawns held and alive (Q-1764)
+    "crates/cs-client/src/capture/session/server.rs::kill_corpse", # Q-1764: the dead placement's kill, with Q-1749's note
+    "crates/cs-client/src/capture/session/live.rs::corpse_kill_time", # Q-1764: corpse.remain / 2 before the first step naming it, else at setup
+    "crates/cs-client/src/capture/session/live.rs::due_corpses", # Q-1764: on the clock of the steps and server events
+    "crates/cs-client/src/capture/session/live.rs::selecting_clicks", # Q-1766: a selecting click 0.3 s before an rclick on an npc placement, not before the previous step
+    "crates/cs-client/src/capture/session/live.rs::selecting_plays", # Q-1766: skipped while the NPC is the character's target
+    "crates/cs-client/src/capture/session/live.rs::due_inputs", # Q-1766: the click just before its rclick, with no step index or report record
+    "crates/cs-client/src/capture/session/live.rs::kill_corpse", # Q-1749: waits for the corpse in view, else notes it
+    "crates/cs-client/src/capture/session/model.rs::entities", # the placements a step names
     "crates/cs-client/src/capture/session/server.rs::kill_npc", # die of a placed NPC, credited to a character
     "crates/cs-client/src/capture/session/server.rs::quest_npc", # quest_menu's NPC by template
     "crates/cs-client/src/capture/session/server.rs::hook_refusal", # a replay hook's refusal, by its kind
@@ -21349,9 +21556,29 @@ implemented = [
     "crates/cs-client/src/capture/session/server.rs::corpse_out_of_view", # Q-1749: a corpse beyond view is noted, not waited for
     "crates/cs-client/src/capture/session/server.rs::npc_alive", # Q-1749: quest_menu opens at a live placement
     "crates/cs-client/src/capture/session/server.rs::quest_template", # Q-1750: quest_menu ids are engine template ids, refused when absent
-    "crates/cs-client/src/capture/session/live.rs::setup",
+    "crates/cs-client/src/capture/session/live.rs::setup", # Q-1761: a gm character sends `invisible off` before the first event
+    "crates/cs-client/src/capture/session/start.rs::entry_visibility", # Q-1761: unless the start gives `invisible = true`
+    "crates/cs-client/src/capture/session/server.rs::spawn_new", # Q-1761: placed monsters are held, so they never attack on their own
+    "crates/cs-client/src/capture/session/start.rs::start_time", # Q-1768: the stated time_of_day, else 12:00 with a setup note
+    "crates/cs-client/src/capture/session/live.rs::start_hour", # Q-1768: the hour the setup sets on the server and the scene
+    "crates/cs-client/src/capture/session/start.rs::mall_enabled", # Q-1770: on unless the start gives `mall = false`
+    "crates/cs-client/src/capture/session/server.rs::open", # Q-1770: sets the replay server's mall.enabled before entry
+    "crates/cs-server/src/server.rs::set_mall_enabled_for_test", # Q-1770: the running mall.enabled, as a profile reload sets it
+    "crates/cs-client/src/capture/session/live.rs::start_weather", # Q-1802: without weather, one clear change at t = 0
+    "crates/cs-client/src/capture/session/live.rs::clear_weather", # Q-1802: the zone's base preset at intensity 0; a locked zone is noted
+    "crates/cs-client/src/front/screens/world.rs::session_weather_presets", # Q-1802
+    "crates/cs-client/src/capture/session/server.rs::replay_config", # Q-1802: the fixed world.simulation_seed, noted in the report
+    "crates/cs-client/src/capture/session/live.rs::replay_key", # Q-1803: a hotkey entry's skill or item
+    "crates/cs-client/src/items/hotkey.rs::setup_replay", # Q-1803: an item entry as the restore places it; one not carried is noted
+    "crates/cs-client/src/capture/session/live.rs::receive_until", # Q-1805: the start party reaches the client before the hold ends
+    "crates/cs-client/src/m10/npc/party_board/runtime.rs::hold_replay_recruit", # Q-1805: no recruit opening for the start party
+    "crates/cs-client/src/capture/session/server.rs::clan_symbol", # Q-1806: a reference-repository PNG of clans.symbol.size
+    "crates/cs-client/src/capture/session/server.rs::change_clan", # Q-1806: the seeded clan's record written whole
+    "crates/cs-server/src/clans/mod.rs::seed_symbol", # Q-1806: the approved symbol, version 1
 ]
 tested = [
+    "cs-client::capture::session::start::tests::q1761_gm_character_enters_visible_unless_the_start_keeps_it_invisible",
+    "cs-client::capture::session::server::setup_tests::q1761_placed_monsters_do_not_attack_on_their_own",
     "cs-client::capture::session::setup::tests::q1747_room_join_takes_an_optional_password",
     "cs-client/tests/net_session/reference.rs::q1745_setup_without_first_session_closes_the_entry_warning_box",
     "cs-client/tests/net_session/reference.rs::t_ref_02_replays_storage_seed_and_ref_020a_single_capture",
@@ -21396,6 +21623,15 @@ tested = [
     "cs-client::capture::session::server::setup_tests::q1733_nation_by_id_or_name",
     "cs-client::capture::session::server::setup_tests::q1734_durability_max_other_than_the_release_is_noted",
     "cs-client::capture::session::server::setup_tests::q1734_listed_first_login_quest_keeps_its_state",
+    "cs-client::capture::session::server::setup_tests::q1800_a_quest_listed_as_none_has_no_record", # Q-1800, Q-1801
+    "cs-server/tests/unit_server/quests.rs::q1801_offer_on_next_login_hook_skips_those_automatic_offers", # Q-1801
+    "cs-client::capture::session::live::tests::q1802_start_without_weather_sets_the_base_preset_at_intensity_zero", # Q-1802
+    "cs-client::capture::session::server::setup_tests::q1802_replay_server_runs_with_a_fixed_simulation_seed", # Q-1802
+    "cs-client::capture::session::live::tests::q1803_hotkey_entries_give_a_skill_or_an_item", # Q-1803
+    "cs-client::items::hotkey::tests::q1803_replay_item_entries_go_on_the_bar_as_the_restore_puts_them", # Q-1803
+    "cs-client::front::nqp_runtime::helper_tests::q1805_the_start_party_forms_without_the_recruit_opening", # Q-1805
+    "cs-client::capture::session::server::setup_tests::q1806_clan_symbol_is_the_approved_symbol_version_one", # Q-1806
+    "cs-server::clans::symbols::tests::q1806_seeded_symbol_is_version_one_of_the_profile_size", # Q-1806
     "cs-client::capture::session::start::tests::q1733_reads_nation_forms_and_a_start_war",
     "cs-client::capture::session::setup::tests::q1733_placement_and_provisions_take_a_nation_name",
     "cs-client::capture::session::model::tests::q1731_negative_frame_times_are_refused",
@@ -21413,6 +21649,12 @@ tested = [
     "cs-client::capture::session::start::tests::q1735_reads_strip_items_and_the_familiar_record",
     "cs-client::capture::session::server::setup_tests::q1735_worn_familiar_gets_the_server_record_with_kind_defaults_or_the_start_values",
     "cs-client/tests/net_session/reference.rs::q1735_start_strip_items_reach_the_client_at_entry",
+    "cs-client::capture::session::start::tests::q1793_q1794_reads_strip_style_tracker_and_window_order", # Q-1793, Q-1794
+    "cs-client::capture::session::start::tests::q1793_q1794_client_fields_are_checked_against_the_release", # Q-1793, Q-1794
+    "cs-client::capture::session::server::setup_tests::q1793_strip_entries_carry_their_style_and_order_to_the_entry_items", # Q-1793, Q-1796
+    "cs-client::front::nqp_runtime::quests::journal::tests::q1793_replay_tracker_restores_the_quests_and_minimizes_as_btn_mini", # Q-1793
+    "cs-client::capture::session::live::tests::q1794_window_order_puts_the_listed_windows_in_front_in_order", # Q-1794
+    "cs-ui::windows::tests::bring_to_front_orders_the_listed_windows_and_keeps_focus", # Q-1794
     "cs-server::server::replay::tests::ref_020a_replay_hook_error_kind_maps_the_zone_errors",
     "cs-client::capture::session::setup::tests::ref_020a_placed_player_events_need_a_player_placement",
     "cs-client::capture::session::server::setup_tests::ref_020a_trade_events_are_the_placed_player_requests",
@@ -21428,6 +21670,8 @@ tested = [
     "cs-server/tests/unit_server/replay_state.rs::ref_020a_quest_menu_hook_sends_the_npc_and_npcless_quest_lists",
     "cs-server/tests/unit_server/replay_state.rs::ref_020a_quest_menu_hook_follows_the_one_quest_shortcut_at_an_npc_only",
     "cs-server/tests/unit_server/replay_state.rs::ref_020a_quest_menu_hook_refuses_bad_input",
+    "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc", # Q-1760
+    "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_refuses_a_character_with_no_relevant_quest", # Q-1760
     "cs-server/tests/zone/replay.rs::kill_npc_for_test", # kill_npc_for_test
     "cs-server/tests/zone/replay.rs::kill_npc_for_test_keeps_a_held_corpse_until_release", # held corpse until release_npc_for_test
     "cs-server/tests/zone/replay.rs::spawn_npc_typed_for_test", # spawn_npc_typed_for_test
@@ -21444,6 +21688,21 @@ tested = [
     "cs-client::capture::session::server::setup_tests::ref_020a_quest_menu_sends_the_greeting_quest_list",
     "cs-client/tests/net_session/reference.rs::ref_020a_setup_hook_events_reach_the_character_client",
     "cs-client::capture::session::server::setup_tests::ref_020a_corpse_beyond_the_view_range_is_noted_not_waited_for",
+    "cs-client::capture::session::server::setup_tests::q1764_dead_placement_is_alive_until_its_kill", # Q-1764
+    "cs-client::capture::session::live::tests::q1764_corpse_no_step_names_is_killed_at_setup", # Q-1764
+    "cs-client::capture::session::live::tests::q1764_corpse_is_killed_half_the_corpse_time_before_its_step", # Q-1764
+    "cs-client::capture::session::live::tests::q1764_corpse_step_too_early_is_killed_at_setup", # Q-1764
+    "cs-client::capture::session::live::tests::q1764_corpse_first_naming_step_counts", # Q-1764
+    "cs-client::capture::session::live::tests::q1764_corpse_time_zero_kills_at_the_step", # Q-1764
+    "cs-client::capture::session::live::tests::q1764_corpse_is_alive_until_its_kill_tick", # Q-1764
+    "cs-client::capture::session::live::tests::q1766_selecting_click_is_scheduled_earlier_at_the_rclick_point_for_npcs_only", # Q-1766
+    "cs-client::capture::session::live::tests::q1766_selecting_click_is_skipped_when_the_npc_is_the_target", # Q-1766
+    "cs-client::capture::session::live::tests::q1766_selecting_click_keeps_step_indices_and_labels", # Q-1766
+    "cs-client::capture::session::start::tests::q1768_start_without_time_of_day_starts_at_noon_with_a_note", # Q-1768
+    "cs-client::capture::session::start::tests::q1768_stated_time_of_day_is_kept_without_a_note", # Q-1768
+    "cs-client::capture::session::live::tests::q1768_replay_start_hour_is_noon_unless_stated", # Q-1768
+    "cs-client::capture::session::start::tests::q1770_mall_is_on_unless_the_start_gives_false", # Q-1770
+    "cs-client::capture::session::server::setup_tests::q1770_replay_npc_menu_shows_the_mall_unless_the_start_turns_it_off", # Q-1770
     "cs-client::capture::session::server::setup_tests::q_1750_quest_menu_template_the_release_lacks_is_refused_naming_it",
     "cs-client::capture::session::server::setup_tests::ref_020a_typed_zone_spawn_reaches_the_client_with_its_npc_type", # Q-1749: typed adoption
     "cs-client::capture::session::server::setup_tests::ref_020a_party_status_that_changes_nothing_is_skipped_with_a_note", # Q-1749 (3), (4)
@@ -21487,8 +21746,23 @@ tested = ["cs-client::capture::session::model::tests::t_ref_02_timed_mask_uses_e
 
 [id."REF-033"]
 file = "61-reference-captures.md"
-implemented = ["crates/cs-client/src/capture/session/mod.rs::execute", "crates/cs-client/src/capture/session/live.rs::drive", "crates/cs-client/src/capture/session/input.rs", "crates/cs-client/src/capture/session/live.rs::window_refusal", "crates/cs-client/src/capture/session/arrive.rs", "crates/cs-client/src/capture/session/live.rs::settle"]
+implemented = [
+    "crates/cs-client/src/capture/session/mod.rs::execute",
+    "crates/cs-client/src/capture/session/live.rs::drive",
+    "crates/cs-client/src/capture/session/input.rs",
+    "crates/cs-client/src/capture/session/live.rs::window_refusal",
+    "crates/cs-client/src/capture/session/arrive.rs",
+    "crates/cs-client/src/capture/session/live.rs::settle",
+    "crates/cs-client/src/front/screens/world.rs::visible_entity_point",
+    "crates/cs-client/src/capture/session/live.rs::tick_presses", # a tick whose input presses a pointer button
+    "crates/cs-client/src/capture/session/live.rs::on_displayed_frame", # the world drawn once before that input, so the press picks against drawn characters
+    "crates/cs-client/src/capture/session/live.rs::draw_for_press", # the draw, discarded: no report or recorder frame
+    "crates/cs-client/src/world/pick.rs::linked_object_point", # REF-020A anvil: a linked character is pressed on its zone object
+]
 tested = [
+    "cs-client::front::screens::world::entity_point_tests::ref_033_a_tall_entity_is_pressed_on_its_visible_part",
+    "cs-client/tests/net_session/reference.rs::ref_033_entity_click_selects_an_npc_drawn_through_its_zone_object", # REF-020A anvil
+    "cs-client/tests/net_session/reference.rs::ref_033_entity_click_presses_the_zone_object_of_an_npc_out_of_view", # REF-020A anvil
     "cs-client/tests/net_session/reference.rs::t_ref_02_records_and_replays_a_live_session_with_named_windows",
     "cs-client/tests/net_session/reference.rs::t_ref_02_replays_timed_setup_and_each_listed_still",
     "cs-client::capture::session::model::tests::t_ref_02_q1003_steps_take_effect_from_the_next_frame",
@@ -21506,12 +21780,54 @@ tested = [
     "cs-client/tests/net_session/reference.rs::ref_020a_setup_party_of_eight_forms_before_the_capture",
     "cs-client::capture::session::server::setup_tests::ref_020a_party_of_eight_forms_at_the_server_invite_interval",
     "cs-client::capture::session::server::setup_tests::ref_020a_trade_events_are_the_placed_player_requests",
+    "cs-client::capture::session::live::tests::ref_033_only_a_pointer_press_needs_a_drawn_frame", # press picks on a drawn frame
+    "cs-client::capture::session::live::tests::ref_033_a_tick_draws_once_before_a_due_pointer_press_and_never_without_one", # once per tick, before the input
 ]
 
 [id."REF-034"]
 file = "61-reference-captures.md"
-implemented = ["crates/cs-client/src/capture/session/report.rs::frame", "crates/cs-client/src/capture/session/report.rs::finish", "crates/cs-engine/src/capture/images.rs", "crates/cs-client/src/capture/session/report.rs::arrive"]
-tested = ["cs-client::capture::session::report::tests::t_ref_02_slow_motion_uses_a_forward_alignment_window", "cs-client/tests/net_session/reference.rs::t_ref_02_replays_recorded_manifest_shape_with_timed_masks", "cs-client::capture::session::report::tests::q1746_motion_checkpoint_across_an_arrival_waits_then_aligns", "cs-client/tests/net_session/reference.rs::q1746_world_arrive_aligns_the_frames_after_it_on_the_runs_own_arrival"]
+implemented = [
+    "crates/cs-client/src/capture/session/report.rs::frame",
+    "crates/cs-client/src/capture/session/report.rs::finish",
+    "crates/cs-engine/src/capture/images.rs",
+    "crates/cs-client/src/capture/session/report.rs::arrive",
+    # Q-1767: a `compare = "ui"` frame masks the window pixels the run's UI leaves see-through (UI_SEE_THROUGH) and
+    # fails a window less than half opaque (UI_MISSING); the replay renders the UI coverage pass only for those frames.
+    "crates/cs-client/src/capture/session/report.rs::UiLayer", # Q-1767
+    "crates/cs-client/src/capture/session/report.rs::region_labels", # Q-1767
+    "crates/cs-client/src/capture/session/report.rs::wants_ui_coverage", # Q-1767
+    "crates/cs-client/src/capture/render.rs::ReportPasses", # Q-1767
+    "crates/cs-render/src/ui/mod.rs::coverage_pipeline", # Q-1767
+    "crates/cs-render/src/ui/mod.rs::read_ui_coverage", # Q-1767
+    # Q-1769: pixels with run UI alpha at least 0.9 (coverage byte 230 and up) are scored; UI_MISSING fails a window the
+    # recorded frame shows that the run does not have open, or that has coverage on under 5% of its rectangle.
+    "crates/cs-client/src/capture/session/report.rs::WindowCoverage", # Q-1769
+    "crates/cs-client/src/capture/session/report.rs::score", # Q-1769
+    "crates/cs-client/src/capture/session/report.rs::recorded_windows", # Q-1769
+    # Q-1771: a capture's `capture.toml` may list `windows = [...]` (registry names, all frames); recording.json's
+    # per-frame list takes precedence, and without either list the run's open windows stand in.
+    "crates/cs-engine/src/capture/model.rs::Capture", # Q-1771
+    "crates/cs-client/src/capture/session/model.rs::Manifest", # Q-1771
+    "crates/cs-client/src/capture/session/report.rs::compare", # Q-1771
+]
+tested = [
+    "cs-client::capture::session::report::tests::t_ref_02_slow_motion_uses_a_forward_alignment_window",
+    "cs-client/tests/net_session/reference.rs::t_ref_02_replays_recorded_manifest_shape_with_timed_masks",
+    "cs-client::capture::session::report::tests::q1746_motion_checkpoint_across_an_arrival_waits_then_aligns",
+    "cs-client/tests/net_session/reference.rs::q1746_world_arrive_aligns_the_frames_after_it_on_the_runs_own_arrival",
+    "cs-client::capture::session::report::tests::q1767_see_through_window_pixels_are_not_scored", # Q-1767
+    "cs-client::capture::session::report::tests::q1767_non_ui_compare_is_unchanged", # Q-1767
+    "cs-client::capture::session::report::tests::q1767_ui_compare_reports_see_through_masks_and_ui_missing", # Q-1767
+    "cs-render::ui::tests::q1767_coverage_pass_is_opaque_under_ui_and_empty_elsewhere", # Q-1767 (gpu feature)
+    "cs-client::capture::session::report::tests::q1769_pixels_from_ui_alpha_0_9_are_scored", # Q-1769
+    "cs-client::capture::session::report::tests::q1769_translucent_window_passes_and_an_empty_one_fails_ui_missing", # Q-1769
+    "cs-client::capture::session::report::tests::q1769_window_under_5_percent_covered_fails_ui_missing", # Q-1769
+    "cs-client::capture::session::report::tests::q1769_window_the_recorded_frame_shows_and_the_run_does_not_open_fails_ui_missing", # Q-1769
+    "cs-client::capture::session::report::tests::q1769_report_fails_a_recorded_window_the_run_does_not_open", # Q-1769
+    "cs-engine::capture::model::tests::q1771_capture_lists_the_windows_its_frames_show", # Q-1771
+    "cs-client::capture::session::model::tests::q1771_session_and_setup_manifests_carry_the_windows_list", # Q-1771
+    "cs-client::capture::session::report::tests::q1771_report_takes_the_capture_windows_where_recording_json_does_not_list_the_frame", # Q-1771
+]
 
 [file."70-hosting.md"]
 side = "server"

@@ -263,7 +263,7 @@ fn t_skc_05_ordered_checks_and_class_message() {
             script = script.at(0, event);
         }
         let source = source(
-            r#"[messages.no_mp]
+            r#"[messages.mp]
 by_class=[{classes=[1],string='skills.class_mp'}]
 colour=0xff112233
 "#,
@@ -427,6 +427,8 @@ fn t_skc_05_repeat_is_silent_and_light_check_reacts_to_vitals() {
                 experience: 0,
                 hp_source: None,
                 attack_interval: None,
+                attack_reach: None,
+                attack_centre_limit: None,
             },
         )
         .at(
@@ -459,6 +461,8 @@ fn t_skc_05_repeat_is_silent_and_light_check_reacts_to_vitals() {
                         experience: 0,
                         hp_source: None,
                         attack_interval: None,
+                        attack_reach: None,
+                        attack_centre_limit: None,
                     },
                 ),
             ],
@@ -1870,6 +1874,8 @@ fn self_buff_session(busy: bool) -> (FrontRuntime, FrameLoop, Recording) {
         experience: 0,
         hp_source: None,
         attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
         stats: vec![cs_client::session::messages::StatValue {
             id: SPEED_STAT,
             value: 150,
@@ -2458,4 +2464,69 @@ fn ent_050_moving_ends_a_cast_action_on_the_main_controller() {
         clips.index_of("run").unwrap(),
         "starting to move ends the cast action on the main controller"
     );
+}
+
+#[test]
+fn skc_055_an_own_failure_ends_the_ground_aim_of_another_trigger() {
+    // A background cast is refused while the player aims a ground skill on another hotkey: its presentation stops,
+    // and the aiming (marker and circles) ends with it instead of staying on the ground.
+    let script = world().on_send(
+        ClientMessage::TargetHpRequest { target: 1 },
+        [(
+            0,
+            ServerMessage::SkillFailed {
+                seq: Some(1),
+                cast: None,
+                skill: 3,
+                code: SkillCode::NoTarget,
+                detail: None,
+                caster: None,
+            },
+        )],
+    );
+    let source = source("[aim]\nmarker_effect=42");
+    let (mut front, mut clock, log) = movement_session_from(script, &source, |content| {
+        content.tables.insert(
+            "skills".into(),
+            table(
+                "skills",
+                vec![
+                    row(2)
+                        .with("aim", "ground")
+                        .with("aim_radius", 3.0)
+                        .with("target_effect", 5u32),
+                    row(3)
+                        .with("aim", "around_self")
+                        .with("cast_slot", "background")
+                        .with("cast_time", 1.0),
+                ],
+            ),
+        );
+    });
+    let mut picks = PickFixture::default();
+    step_player(&mut front, &mut clock);
+    front.request_cast(3, None);
+    target_step(&mut front, &mut clock, &mut picks);
+    assert_eq!(casts(&log), [request(1, 3, None)]);
+    front.request_cast(2, None);
+    target_step(&mut front, &mut clock, &mut picks);
+    let aim = front.ground_aim().unwrap();
+    assert_eq!((aim.effect, aim.fixed_at), (5, None));
+    let mut visuals = front.take_skill_visuals();
+    front
+        .send_world(ClientMessage::TargetHpRequest { target: 1 })
+        .unwrap();
+    for _ in 0..3 {
+        target_step(&mut front, &mut clock, &mut picks);
+    }
+    visuals.extend(front.take_skill_visuals());
+    assert!(front.ground_aim().is_none());
+    assert!(matches!(
+        visuals.as_slice(),
+        [CastVisual::Stop {
+            flight_only: false,
+            ..
+        }]
+    ));
+    assert_eq!(casts(&log).len(), 1);
 }

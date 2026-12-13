@@ -425,6 +425,11 @@ impl FrontRuntime {
                 });
                 if let Some(token) = token {
                     self.stop_skill(token, false);
+                    // SKC-055: an own failure ends aiming and its circle effects, also when the aim being picked
+                    // is not this cast's own (a ground pick started while the refused cast was waiting).
+                    if failed == own {
+                        self.cancel_skill_pick();
+                    }
                 }
             }
             ServerMessage::SkillInterrupted { caster, cast, .. } => {

@@ -1,0 +1,43 @@
+# Sample shot file for `cs-viewer --capture-shots <file> --out-dir <dir>`.
+# Each [[shot]] writes <dir>/<name>/00000.png, 00001.png, ... at `fps` frames per second of game time.
+# Encode a shot with, for example: ffmpeg -framerate 60 -i <dir>/<name>/%05d.png -pix_fmt yuv420p <name>.mp4
+
+width = 1920
+height = 1080
+fps = 60
+
+[[shot]]
+name = "monster"
+# The stage: zone ID (default: the profile's start zone), ground point [x, z] in metres (default: the start point,
+# else the terrain's centre), hour 0 to 24 (default 12) and weather on or off (default off).
+stage = { hour = 17.5 }
+# A mesh or character asset; heading in degrees (0 faces +Z).
+model = { asset = "monsters/example/example.cschr", heading = 0 }
+# Clip indices of the character asset, in order. `seconds` plays (looping as authored) that long; without it the
+# clip plays once through. `hold` then keeps the last pose that many seconds, as a death clip should.
+clips = [{ clip = 0, seconds = 2 }, { clip = 4 }, { clip = 5 }, { clip = 10, hold = 2 }]
+# Framed on the model's bounds: `distance` times the framing distance, eye `height` metres above the ground
+# (default: a slightly raised view), start `yaw` in degrees around the model (0 = in front), `orbit` in degrees per
+# second (0 = still).
+camera = { distance = 1.2, height = 1.6, yaw = 30, orbit = 6 }
+
+[[shot]]
+name = "player"
+# `seconds` sets the shot's length; the last clip holds its pose to the end.
+seconds = 8
+stage = { zone = 21, position = [512.0, 340.0], hour = 9, weather = true }
+camera = { distance = 1.0, yaw = -20, orbit = 10 }
+clips = [{ clip = 0, seconds = 3 }, { clip = 2 }]
+
+[shot.model]
+# A player model dressed as the game dresses one: race and class pick the looks row, then face, hair and the worn
+# items by equipment slot.
+race = 1
+class = 1
+face = 1
+hair = 1
+equipment = [
+    { slot = 1, item = 1001 },
+    { slot = 4, item = 1004 },
+    { slot = 6, item = 1006 },
+]

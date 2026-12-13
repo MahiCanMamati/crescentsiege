@@ -976,6 +976,8 @@ fn self_stats(hp: u32, experience: u64) -> ServerMessage {
         experience,
         hp_source: None,
         attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
     }
 }
 
@@ -1427,10 +1429,13 @@ title='tracker.short'
         .unwrap()
         .children()
         .iter()
+        // Each title is a text template copy (Q-1799); the quests start folded, so only titles show.
         .filter_map(|&id| {
             let node = tree.node(id)?;
-            let label = tree.node(*node.children().first()?)?;
-            (!node.hidden).then_some((label.text.as_deref()?, node.rect[1]))
+            let cs_formats::layout::NodeKind::Text(_) = node.kind else {
+                return None;
+            };
+            (!node.hidden).then_some((node.text.as_deref()?, node.rect[1]))
         })
         .collect();
     assert_eq!(

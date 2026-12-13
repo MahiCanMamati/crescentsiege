@@ -95,7 +95,7 @@ pub(super) fn front_with(
     windows: &[(&str, &str)],
     strings: &str,
 ) -> (FrontRuntime, Rc<RefCell<Vec<Request>>>) {
-    front_parts(helper, journal, None, tables, windows, strings)
+    front_parts(helper, journal, &[], tables, windows, strings)
 }
 
 /// As [`front`], with a companions profile file (`profile/ui/companions.toml`) as well.
@@ -104,13 +104,21 @@ fn front_companions(
     companions: &str,
     tables: &[(&str, &str)],
 ) -> (FrontRuntime, Rc<RefCell<Vec<Request>>>) {
-    front_parts(helper, "", Some(companions), tables, &[], "")
+    front_parts(
+        helper,
+        "",
+        &[("companions_ui", "profile/ui/companions.toml", companions)],
+        tables,
+        &[],
+        "",
+    )
 }
 
-fn front_parts(
+/// As [`front_with`], with further profile parts: (part, file, contents).
+pub(super) fn front_parts(
     helper: &str,
     journal: &str,
-    companions: Option<&str>,
+    extra: &[(&str, &str, &str)],
     tables: &[(&str, &str)],
     windows: &[(&str, &str)],
     strings: &str,
@@ -120,21 +128,20 @@ fn front_parts(
         .iter()
         .map(|(name, _)| format!("[{name}]\nlayout='ui/{name}.cslayout'\n"))
         .collect();
-    let parts = if companions.is_some() {
-        "'helper_ui','quests_party_ui','companions_ui'"
-    } else {
-        "'helper_ui','quests_party_ui'"
-    };
+    let parts: String = extra.iter().map(|(part, _, _)| format!(",'{part}'")).collect();
     let mut source = MemorySource::new()
         .with(
             MANIFEST_ID,
-            format!("name='helper-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=[{parts}]"),
+            format!(
+                "name='helper-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\n\
+                 values=['helper_ui','quests_party_ui'{parts}]"
+            ),
         )
         .with("profile/ui/helper.toml", helper)
         .with("profile/ui/quests_party.toml", journal)
         .with(cs_formats::layout::registry::ASSET_ID, registry);
-    if let Some(companions) = companions {
-        source = source.with("profile/ui/companions.toml", companions);
+    for (_, file, contents) in extra {
+        source = source.with(*file, *contents);
     }
     let profile = Profile::load(&source, &profile_schema().unwrap(), &schema).unwrap();
     let mut content = FrontContent::empty(profile.clone()).unwrap();
@@ -537,6 +544,144 @@ first='tex/portrait-only.ktx2'
 }
 
 #[test]
+fn nqp_024_an_animated_portrait_image_shows_the_portrait_in_every_frame() {
+    // Q-1788: an animated `img_npc` draws its child images as frames (LAY-002), so the portrait goes to each
+    // frame, which keeps its own texture coordinates; the authored frame textures are not drawn.
+    let messages = "[[row]]\nid=1\nevent='fixture_two'\nspeaker='popup'\nportraits=[{nation=1,portrait=3}]\n\
+                    text='fx.one'\ntime=5.0\npriority=1\n";
+    let portraits = "[[row]]\nid=3\nfirst='tex/portrait-first.ktx2'\nsecond='tex/portrait-second.ktx2'\n";
+    let popup = "[[root.children]]\nid='img_npc'\nkind='image'\nrect=[0,0,40,40]\nanimated=true\nfps=0.5\n\
+                 [[root.children.children]]\nid='frame_a'\nkind='image'\nrect=[0,0,40,40]\n\
+                 texture='tex/authored-a.ktx2'\nuv=[0,0,40,40]\n\
+                 [[root.children.children]]\nid='frame_b'\nkind='image'\nrect=[0,0,40,40]\n\
+                 texture='tex/authored-b.ktx2'\nuv=[40,0,80,40]\n\
+                 [[root.children]]\nid='txt_talk'\nkind='text'\nrect=[50,0,300,40]\nfont={role='ui',size=12}\n";
+    let (mut front, _) = front_with(
+        "",
+        "[nqp.dialogue]\nportrait_frame=0.25",
+        &[("helper_messages", messages), ("portraits", portraits)],
+        &[("quest_popup", popup)],
+        "'fx.one'='Hello'",
+    );
+    front.ui.windows.create("quest_popup", 1).unwrap();
+    // The image is shown, and each frame (texture, uv) as the animation would draw it.
+    let frames = |front: &FrontRuntime| {
+        let id = front.ui.windows.named_window("quest_popup").unwrap();
+        let tree = &front.ui.windows.window(id).unwrap().tree;
+        let image = tree.node(tree.find(["img_npc"]).unwrap()).unwrap();
+        let frames: Vec<_> = image
+            .children()
+            .iter()
+            .map(|&child| match &tree.node(child).unwrap().kind {
+                NodeKind::Image { texture, uv, .. } => (texture.clone(), *uv),
+                _ => unreachable!(),
+            })
+            .collect();
+        (!image.hidden, frames)
+    };
+    let at = |front: &mut FrontRuntime, now: f64| {
+        front.time.now = now;
+        front.advance_nqp_dialogue();
+        frames(front)
+    };
+    let both = |asset: &str| {
+        (
+            true,
+            vec![
+                (Some(asset.to_owned()), [0.0, 0.0, 40.0, 40.0]),
+                (Some(asset.to_owned()), [40.0, 0.0, 80.0, 40.0]),
+            ],
+        )
+    };
+    front.enqueue_helper_event("fixture_two", None);
+    assert_eq!(at(&mut front, 10.0), both("tex/portrait-first.ktx2"));
+    assert_eq!(at(&mut front, 10.3), both("tex/portrait-second.ktx2"));
+    assert_eq!(at(&mut front, 10.6), both("tex/portrait-first.ktx2"));
+}
+
+#[test]
+fn nqp_024_a_plain_portrait_image_keeps_its_own_texture_binding() {
+    // A non-animated `img_npc` shows the portrait itself; its child images are left as authored.
+    let messages = "[[row]]\nid=1\nevent='fixture_one'\nspeaker='popup'\nportraits=[{nation=1,portrait=4}]\n\
+                    text='fx.one'\ntime=5.0\npriority=1\n";
+    let portraits = "[[row]]\nid=4\nfirst='tex/portrait-only.ktx2'\n";
+    let popup = "[[root.children]]\nid='img_npc'\nkind='image'\nrect=[0,0,40,40]\n\
+                 texture='tex/authored-plain.ktx2'\nuv=[0,0,40,40]\n\
+                 [[root.children.children]]\nid='frame_a'\nkind='image'\nrect=[0,0,8,8]\n\
+                 texture='tex/authored-overlay.ktx2'\n\
+                 [[root.children]]\nid='txt_talk'\nkind='text'\nrect=[50,0,300,40]\nfont={role='ui',size=12}\n";
+    let (mut front, _) = front_with(
+        "",
+        "",
+        &[("helper_messages", messages), ("portraits", portraits)],
+        &[("quest_popup", popup)],
+        "'fx.one'='Hello'",
+    );
+    front.ui.windows.create("quest_popup", 1).unwrap();
+    front.time.now = 10.0;
+    front.enqueue_helper_event("fixture_one", None);
+    front.advance_nqp_dialogue();
+    let id = front.ui.windows.named_window("quest_popup").unwrap();
+    let tree = &front.ui.windows.window(id).unwrap().tree;
+    let texture = |path: &str| {
+        let node = tree.node(tree.find([path]).unwrap()).unwrap();
+        match &node.kind {
+            NodeKind::Image { texture, uv, .. } => (!node.hidden, texture.clone(), *uv),
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(
+        texture("img_npc"),
+        (
+            true,
+            Some("tex/portrait-only.ktx2".to_owned()),
+            [0.0, 0.0, 40.0, 40.0]
+        )
+    );
+    let frame = tree.find(["img_npc", "frame_a"]).unwrap();
+    assert!(matches!(
+        &tree.node(frame).unwrap().kind,
+        NodeKind::Image { texture: Some(texture), .. } if texture == "tex/authored-overlay.ktx2"
+    ));
+}
+
+#[test]
+fn uis_023_the_engine_shown_popup_hides_no_window_and_keeps_focus() {
+    // Q-1787: a helper message shows `quest_popup` without UIS-023 opening steps (1) and (3); an open
+    // `hides_others` window stays open and focused, and the popup still goes in front by `always_on_top`.
+    use cs_formats::layout::WindowStyle;
+    let messages =
+        "[[row]]\nid=1\nevent='fixture_one'\nspeaker='popup'\ntext='fx.one'\ntime=5.0\npriority=1\n";
+    let popup =
+        "[[root.children]]\nid='txt_talk'\nkind='text'\nrect=[50,0,300,40]\nfont={role='ui',size=12}\n";
+    let service =
+        "[[root.children]]\nid='txt_body'\nkind='text'\nrect=[0,0,100,20]\nfont={role='ui',size=12}\n";
+    let (mut front, _) = front_with(
+        "",
+        "",
+        &[("helper_messages", messages)],
+        &[("quest_popup", popup), ("fixture_service", service)],
+        "'fx.one'='Hello'",
+    );
+    let popup = front.ui.windows.create("quest_popup", 1).unwrap();
+    let service = front.ui.windows.create("fixture_service", 1).unwrap();
+    front
+        .ui
+        .windows
+        .add_layout_style(service, WindowStyle::HidesOthers);
+    front.ui.windows.add_layout_style(popup, WindowStyle::AlwaysOnTop);
+    assert!(front.ui.windows.show(service, true));
+    assert_eq!(front.ui.windows.focused(), Some(service));
+    front.time.now = 10.0;
+    front.enqueue_helper_event("fixture_one", None);
+    front.advance_nqp_dialogue();
+    assert!(front.quest_popup_open());
+    let visible: Vec<_> = front.ui.windows.visible().map(|(id, _)| id).collect();
+    assert_eq!(visible, [popup, service]);
+    assert_eq!(front.ui.windows.focused(), Some(service));
+}
+
+#[test]
 fn nqp_091_every_named_string_has_an_english_default_with_an_empty_profile() {
     let (front, _) = front("", "", &[]);
     let codes = |prefix: &str, codes: &[&str]| {
@@ -718,4 +863,65 @@ fn nqp_091_every_named_string_has_an_english_default_with_an_empty_profile() {
         })
         .collect();
     assert!(missing.is_empty(), "no English default: {missing:?}");
+}
+
+/// Q-1805 (REF-020A): a replay's start party forms with NQP-066's recruit opening held: reaching `recruit_at` while
+/// the hold is on opens no party dialog and sends no board query. Once released, a member who joins during the steps
+/// opens it as usual.
+#[cfg(feature = "dev")]
+#[test]
+fn q1805_the_start_party_forms_without_the_recruit_opening() {
+    use crate::session::npc::{Member, PartyLootMode};
+    let member = |id: u64, name: &str, leader: bool| ServerMessage::PartyMember {
+        member: Member {
+            id,
+            entity: None,
+            name: name.into(),
+            leader,
+            level: 9,
+            class: 1,
+            race: 1,
+            nation: 1,
+            hp: 80,
+            hp_max: 100,
+            mp: 20,
+            mp_max: 40,
+            zone: 14,
+            online: true,
+        },
+    };
+    let queries = |sent: &Rc<RefCell<Vec<Request>>>| {
+        sent.borrow()
+            .iter()
+            .filter(|request| matches!(request, Request::BoardQuery { .. }))
+            .count()
+    };
+    for (recruit_at, held) in [(2, false), (2, true), (3, true)] {
+        let (mut front, sent) = front("", &format!("[nqp.party]\nrecruit_at = {recruit_at}\n"), &[]);
+        front.hold_replay_recruit(held);
+        front.observe_party(&ServerMessage::PartyInfo {
+            party: 8,
+            leader: 1,
+            loot: PartyLootMode::Taker,
+            max_size: 8,
+        });
+        front.observe_party(&member(1, "Player", true));
+        front.observe_party(&member(70, "Scout", false));
+        assert_eq!(front.hud_party().0, 2);
+        assert_eq!(
+            queries(&sent),
+            usize::from(!held),
+            "recruit_at {recruit_at}, held {held}: the start party opens the board only without the hold"
+        );
+        if recruit_at == 3 {
+            // The start's party is whole; a member joining during the steps opens the board.
+            front.hold_replay_recruit(false);
+            front.observe_party(&member(71, "Courier", false));
+            assert_eq!(
+                queries(&sent),
+                1,
+                "a member joining after the start opens the board"
+            );
+        }
+    }
 }

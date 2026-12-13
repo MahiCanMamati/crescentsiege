@@ -21,8 +21,12 @@ use cs_profile::{
     engine::{fonts, hud::HudSettings},
     settings_schema::Schema,
 };
+use cs_proto::EntityId;
 use cs_render::GpuDevice;
-use cs_ui::placement::UiScale;
+use cs_ui::{
+    placement::UiScale,
+    windows::{UiWindow, WindowManager},
+};
 use cs_world::environment::WeatherState;
 use toml::Value;
 
@@ -31,6 +35,7 @@ use crate::{
         FrontOptions, FrontRuntime, Screen, ScreenAction, messages::Credential, roles::FrontContent,
         session::SessionPort, stub::find_zone,
     },
+    items::hotkey::ReplayKey,
     net::{NetSessionPort, realm_tls},
     session::{
         messages::{ClientMessage, ServerMessage, state_bits},
@@ -40,16 +45,22 @@ use crate::{
         flags::{FlagError, SettingFlags},
         store::SettingsStore,
     },
+    world::pick::Selection,
 };
 
 use super::{
-    super::{Content, fonts::FontOverride, render::Renderer, scene::Scene},
+    super::{
+        Content,
+        fonts::FontOverride,
+        render::{Renderer, ReportPasses},
+        scene::Scene,
+    },
     Recorder, Target, arrive, input,
     model::{self, Action, ArrivalKind, Direction, Recording},
-    report::{Report, Window},
-    server::{EventContext, Placed},
+    report::{Report, Run, Window},
+    server::{Embedded, EventContext, Placed},
     setup::{self, Event, PlacementKind, TimedEvent},
-    start::{Camera, Equipment, Id, Slot, StartScreen, WeatherChange, Zone, clockwise_radians},
+    start::{Camera, Equipment, Hotkey, Slot, Start, StartScreen, WeatherChange, Zone, clockwise_radians},
     traffic::{self, Connection, Link, Port},
 };
 
@@ -78,6 +89,9 @@ pub(super) struct Live<'a> {
     hour: Option<f64>,
     environment_set: bool,
     placed: BTreeMap<String, Placed>,
+    /// REF-020A (Q-1764): the `dead` placements still alive, by the recorded time the replay kills each, in setup
+    /// order.
+    corpses: Vec<(f64, String)>,
     /// Q-1726: a first session keeps what the release opens on entry.
     first_session: bool,
     /// Q-1728: the status warning boxes (IWN-033, such as the National Point box) a first session showed.
@@ -167,12 +181,27 @@ impl<'a> Live<'a> {
         };
         options.startup.developer = true;
         let mut front = FrontRuntime::new(options, profile, Ok(content), Box::new(Port(link.clone())))?;
+        if let Some(recording) = recording {
+            // Q-1793, Q-1794: the client-side start fields are checked against the release before the replay logs in.
+            let max = front
+                .content
+                .profile
+                .int("nqp.tracker.max")
+                .unwrap_or(4)
+                .clamp(1, 16) as usize;
+            recording
+                .manifest
+                .session
+                .start
+                .validate_client(max, |name| front.ui.windows.registered(name))?;
+        }
         front.install_settings_store(store);
         let renderer = Renderer::new(source, gpu, &front, size, |key| front.current_setting(key))?;
         let rate = recording.map_or(super::smoke::RATE, |recording| recording.manifest.session.rate);
         let step = (1.0 / rate).to_string().parse()?;
         let clock = FrameLoop::new(FrameClock::new(Duration::from_millis(100), Some(step)), true);
         let start = recording.map(|recording| &recording.manifest.session.start);
+        let hour = start_hour(start, &mut notes);
         Ok(Self {
             front,
             renderer,
@@ -180,16 +209,12 @@ impl<'a> Live<'a> {
             link,
             rate,
             notes,
-            weather: start
-                .map(|start| start.weather.clone())
-                .unwrap_or_default()
-                .into_iter(),
+            weather: start_weather(start).into_iter(),
             target,
-            hour: start
-                .and_then(|start| start.time_of_day)
-                .map(|seconds| f64::from(seconds) / 3600.0),
+            hour,
             environment_set: false,
             placed: BTreeMap::new(),
+            corpses: Vec::new(),
             first_session: start.is_some_and(|start| start.character.first_session == Some(true)),
             first_session_boxes: BTreeSet::new(),
         })
@@ -402,7 +427,7 @@ impl<'a> Live<'a> {
         }
         self.front.queue_action(ScreenAction::SelectStart);
         self.until("world arrival", world_ready)?;
-        self.setup(recording)?;
+        self.setup(recording, 0.0)?;
         let clock = arrive::Clock::new(&recording.steps, self.rate, arrive::ARRIVE_WAIT);
         self.apply_environment(0, &clock)?;
         Ok(())
@@ -463,15 +488,13 @@ impl<'a> Live<'a> {
     }
 
     pub fn save_frame(&mut self, path: &Path) -> Result<()> {
-        let time = self.front.front_time().now;
-        let frame =
-            self.renderer
-                .frame_with_categories(&mut self.front, None, time, (time, 0.0), false, false)?;
+        let frame = self.render(self.front.front_time().now, ReportPasses::default())?;
         cs_engine::capture::images::write_png(path, &frame.image)?;
         Ok(())
     }
 
-    fn setup(&mut self, recording: &Recording) -> Result<()> {
+    /// Applies the start state when the character is in the world at recorded time `t`.
+    fn setup(&mut self, recording: &Recording, t: f64) -> Result<()> {
         let start = &recording.manifest.session.start;
         if let Target::Embedded(server) = self.target
             && !start.notices.is_empty()
@@ -520,6 +543,12 @@ impl<'a> Live<'a> {
         if let Some(hour) = self.hour {
             self.environment_command(&format!("time {hour}"))?;
         }
+        // Q-1761: a `gm` character enters visible, unless the start keeps its entry invisibility. The setup runs once
+        // in the world, before the first server event fires.
+        if let Some((line, note)) = character.entry_visibility() {
+            self.environment_command(line)?;
+            self.notes.push(note);
+        }
         let player = self
             .front
             .world_player()
@@ -561,13 +590,7 @@ impl<'a> Live<'a> {
         self.notes.extend(
             self.front.setup_replay_hotkeys(
                 start.hotkey_page,
-                start.hotkeys.iter().filter_map(|hotkey| {
-                    hotkey
-                        .skill
-                        .as_ref()
-                        .and_then(Id::number)
-                        .map(|skill| (hotkey.page, hotkey.slot, skill))
-                }),
+                start.hotkeys.iter().filter_map(replay_key),
                 start
                     .skills
                     .iter()
@@ -596,9 +619,9 @@ impl<'a> Live<'a> {
             }
         }
         for hotkey in &start.hotkeys {
-            if let Some(item) = &hotkey.item {
+            if let Some(item) = hotkey.item.as_ref().filter(|item| item.number().is_none()) {
                 self.notes.push(format!(
-                    "hotkey page {} slot {}: item {item:?} on the bar is not seeded",
+                    "hotkey page {} slot {}: unmapped item id {item:?}; left off (Q-1803)",
                     hotkey.page, hotkey.slot
                 ));
             }
@@ -612,6 +635,11 @@ impl<'a> Live<'a> {
                     .position;
                 // NQS-061: the server ignores an invitation sent within `party.invite_interval` of the last one.
                 let mut pacing = server.party_invite_pacing();
+                // Q-1805: the start's party is start state; forming it does not open NQP-066's recruit dialog.
+                let party = server.players.values().filter(|bot| bot.party).count();
+                if party > 0 {
+                    self.front.hold_replay_recruit(true);
+                }
                 for (id, bot) in &server.players {
                     self.placed.insert(id.clone(), Placed::player(bot));
                     if bot.party {
@@ -632,6 +660,22 @@ impl<'a> Live<'a> {
                         )?;
                     }
                 }
+                if party > 0 {
+                    // The character leads the party, so the client has it once it lists every member and itself.
+                    // The client takes the queued party messages on network steps, which play no frame.
+                    let formed = self.receive_until(|front| front.hud_party().0 > party);
+                    self.front.hold_replay_recruit(false);
+                    if !formed {
+                        return Err("session timed out waiting for the start's party in the client".into());
+                    }
+                }
+                // REF-020A (Q-1764): a `dead` placement is killed as late as it can be, so the client's own corpse
+                // time (`entities.corpse.remain`) has not removed it by the first step that names it.
+                let remain = self
+                    .front
+                    .world_entities()
+                    .map(|store| store.settings().corpse_remain)
+                    .unwrap_or(0.0);
                 for placement in start
                     .placements
                     .iter()
@@ -640,30 +684,13 @@ impl<'a> Live<'a> {
                     let npc = server
                         .spawn(placement, position, heading)
                         .map_err(|error| format!("placement {:?}: {error}", placement.id))?;
-                    // REF-020A (Q-1749): a corpse is in place once the character's client has its death, which it
-                    // gets only when the corpse is within the character's view range; one beyond it is noted.
-                    let unseen = placement
-                        .dead
-                        .then(|| server.corpse_out_of_view(&placement.id, position, &npc))
-                        .flatten();
-                    if let Some(note) = unseen {
-                        self.notes.push(note);
-                    } else if placement.dead {
-                        let id = npc.id;
-                        self.link.borrow_mut().wait_for_world(
-                            &format!("placement {:?}'s corpse", placement.id),
-                            |message| {
-                                Ok(match message {
-                                    ServerMessage::Death { id: dead, .. } => *dead == id,
-                                    ServerMessage::EntitySpawn {
-                                        id: spawned, state, ..
-                                    } => *spawned == id && state & state_bits::DEAD != 0,
-                                    _ => false,
-                                })
-                            },
-                        )?;
-                    }
                     self.placed.insert(placement.id.clone(), npc);
+                    if placement.dead {
+                        match corpse_kill_time(&placement.id, &recording.steps, remain, t) {
+                            Some(kill) => self.corpses.push((kill, placement.id.clone())),
+                            None => self.kill_corpse(server, &placement.id)?,
+                        }
+                    }
                 }
             }
             Target::External(_)
@@ -684,7 +711,34 @@ impl<'a> Live<'a> {
             self.notes
                 .push("npcs scenario setup is unavailable for this replay".into());
         }
+        if let Some(tracker) = &start.tracker {
+            // Q-1793 (NQP-049): the tracker as the per-character restore leaves it.
+            self.front
+                .restore_replay_tracker(&tracker.quests, tracker.minimized);
+        }
+        // Q-1794: the saved window order, after the start-up restore and before the first step.
+        self.notes.extend(apply_window_order(
+            &mut self.front.ui.windows,
+            &start.window_order,
+        ));
         Ok(())
+    }
+
+    /// Lets the client take the server messages it has, on network steps that play no frame, until `ready` holds;
+    /// `false` when it does not within [`TIMEOUT`].
+    fn receive_until(&mut self, mut ready: impl FnMut(&FrontRuntime) -> bool) -> bool {
+        let deadline = Instant::now() + TIMEOUT;
+        while !ready(&self.front) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            let time = self.front.front_time();
+            self.renderer
+                .scene
+                .step_front(&mut self.front, FrameStep::Network, time);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        true
     }
 
     // Preserve standalone recording against a caller-supplied, precreated character.
@@ -799,7 +853,9 @@ impl<'a> Live<'a> {
             .is_some_and(|weather| clock.tick(weather.t).is_some_and(|due| due <= tick))
         {
             let Some(weather) = self.weather.next() else { break };
-            if weather.preset != 0 {
+            if weather.preset == 0 {
+                self.clear_weather()?;
+            } else {
                 self.environment_command(&format!("weather {} {}", weather.preset, weather.amount))?;
                 self.renderer.scene.session_environment(
                     None,
@@ -810,6 +866,56 @@ impl<'a> Live<'a> {
                 )?;
             }
         }
+        Ok(())
+    }
+
+    /// REF-020A (Q-1802): the clear weather a start without `weather` (or with type 0) gets at t = 0: the entered
+    /// zone's base preset at intensity 0, on the server (the GM `weather` command) and the scene. A zone whose weather
+    /// is locked keeps its lock, which is noted.
+    fn clear_weather(&mut self) -> Result<()> {
+        let Some((presets, locked)) = self.renderer.scene.session_weather_presets()? else {
+            self.notes
+                .push("clear weather (Q-1802): no zone entered to set it in".into());
+            return Ok(());
+        };
+        match clear_weather(&presets, locked) {
+            Ok(weather) => {
+                self.environment_command(&format!("weather {} 0", weather.preset))?;
+                self.renderer.scene.session_environment(None, Some(weather))?;
+            }
+            Err(note) => self.notes.push(note),
+        }
+        Ok(())
+    }
+
+    /// REF-020A (Q-1764): kills the `dead` placement `id`. Q-1749: the corpse is in place once the character's client
+    /// has its death, which it gets only when the corpse is within the character's view range; one beyond it is
+    /// noted.
+    fn kill_corpse(&mut self, server: &Embedded, id: &str) -> Result<()> {
+        let corpse = self
+            .placed
+            .get(id)
+            .ok_or_else(|| format!("placement {id:?} was not placed"))?;
+        let character = world_ready(&mut self.front)
+            .then(|| self.front.world_player())
+            .flatten()
+            .map(|player| (player.zone, player.position));
+        let Some(note) = server.kill_corpse(id, corpse, character)? else {
+            let npc = corpse.id;
+            return self
+                .link
+                .borrow_mut()
+                .wait_for_world(&format!("placement {id:?}'s corpse"), |message| {
+                    Ok(match message {
+                        ServerMessage::Death { id: dead, .. } => *dead == npc,
+                        ServerMessage::EntitySpawn {
+                            id: spawned, state, ..
+                        } => *spawned == npc && state & state_bits::DEAD != 0,
+                        _ => false,
+                    })
+                });
+        };
+        self.notes.push(note);
         Ok(())
     }
 
@@ -999,6 +1105,9 @@ impl<'a> Live<'a> {
     ) -> Result<()> {
         let mut gestures = input::Gestures::default();
         let mut steps = recording.steps.iter().enumerate().peekable();
+        // REF-030 (Q-1766): the selecting clicks the replay plays before `rclick` steps on NPCs; not steps of their own.
+        let selecting = selecting_clicks(&recording.steps, &recording.manifest.session.start.placements);
+        let mut selecting = selecting.iter().peekable();
         let mut traffic = recording.traffic.iter().peekable();
         let mut server_events = recording
             .manifest
@@ -1081,32 +1190,15 @@ impl<'a> Live<'a> {
                     format!("server_events entry {} at t={}: {error}", index + 1, event.t)
                 })?;
             }
+            // REF-020A (Q-1764): a corpse due at this tick, on the clock of the steps and server events.
+            if let Target::Embedded(server) = self.target {
+                for (t, id) in due_corpses(&mut self.corpses, &clock, tick) {
+                    self.kill_corpse(server, &id)
+                        .map_err(|error| format!("the corpse kill at t={t}: {error}"))?;
+                }
+            }
             // Network responses are applied at F4, before gesture targets are resolved at F5.
-            let mut due = Vec::new();
-            while let Some(&(index, step)) = steps.peek() {
-                if let Action::Arrive { what } = step.action {
-                    // REF-033 (Q-1746): what follows waits for the run's own arrival, for at most the bound.
-                    if clock.settled(index) {
-                        steps.next();
-                        continue;
-                    }
-                    if clock.overdue(tick) {
-                        return Err(format!(
-                            "session failed at steps.toml step {} (arrive {}, t = {}): the client drew no first {} \
-                             frame within {} s",
-                            index + 1,
-                            what.name(),
-                            step.t,
-                            what.name(),
-                            arrive::ARRIVE_WAIT.as_secs()
-                        )
-                        .into());
-                    }
-                    break;
-                }
-                if clock.input_tick(index, step.t).is_none_or(|due| due > tick) {
-                    break;
-                }
+            let due = due_inputs(&mut steps, &mut selecting, &clock, tick, |index, step| {
                 while let Some(row) = traffic.next_if(|row| row.t < step.t) {
                     // Q-998: traffic before the session's zero is context only, never waited for.
                     if row.t >= 0.0 && row.direction == Direction::In && traffic::gate(&row.message) {
@@ -1119,72 +1211,19 @@ impl<'a> Live<'a> {
                 if let Some(report) = report.as_mut() {
                     report.action(index, tick);
                 }
-                due.push((index, step));
-                steps.next();
-            }
+                Ok(())
+            })?;
             let mut reported = Vec::new();
-            let mut host = InputFrame {
-                front: &mut self.front,
-                scene: &self.renderer.scene,
-                input: Some(|front: &mut FrontRuntime| {
-                    front.sync_story_windows();
-                    for (index, step) in due {
-                        let entity_point = |name: &str| -> Result<_> {
-                            let entity = self
-                                .placed
-                                .get(name)
-                                .and_then(|placed| front.world_entities()?.get(placed.id))
-                                .ok_or_else(|| format!("placement {name:?} is outside the visible world"))?;
-                            let [x, y] = self
-                                .renderer
-                                .scene
-                                .session_entity_point(entity)
-                                .ok_or_else(|| format!("placement {name:?} is outside the viewport"))?;
-                            Ok(cs_platform::input::CursorPosition {
-                                x: f64::from(x),
-                                y: f64::from(y),
-                            })
-                        };
-                        let hidden = gestures
-                            .schedule(
-                                &step.action,
-                                input::Controls {
-                                    windows: &front.ui.windows,
-                                    messages: &front.ui.messages,
-                                    ids: Some((&front.content.profile, &front.content.tables)),
-                                },
-                                entity_point,
-                                tick,
-                                self.rate,
-                            )
-                            .map_err(|error| {
-                                let refused = window_refusal(front, &error.to_string());
-                                format!("step {} ({:?}): {error}{refused}", index + 1, step.action)
-                            })?;
-                        // REF-033 (Q-1735): a named control not shown at the step is reported, not failed; the step
-                        // pressed its window pixel.
-                        for input::Hidden {
-                            reason,
-                            pixel: [x, y],
-                        } in hidden
-                        {
-                            let refused = window_refusal(front, &reason);
-                            reported.push(format!(
-                                "step {} ({:?}): {reason}{refused}; pressed the step's pixel [{x}, {y}]",
-                                index + 1,
-                                step.action
-                            ));
-                        }
-                    }
-                    for event in gestures.take(tick) {
-                        front.queue_input(event);
-                    }
-                    Ok(())
-                }),
-                result: Ok(()),
-            };
-            self.clock.run(&mut host);
-            host.result?;
+            // REF-033: a press acts on the frame the client displays. The replay draws only the frames it compares or
+            // records, and a character's pick detail is set where it is drawn, so on a tick whose input presses a
+            // pointer button the world is drawn first, once, as it stands after the previous tick's update and this
+            // tick's server events: the frame the window would show when the press arrives. The image is discarded.
+            on_displayed_frame(
+                self,
+                tick_presses(&due, &gestures, tick),
+                |session| session.draw_for_press(tick as f64 / session.rate),
+                |session| session.play_input(due, &mut gestures, &mut reported, tick),
+            )?;
             self.notes.append(&mut reported);
             self.link.borrow().check_connection()?;
             let arrived = setup_on_arrival && world_ready(&mut self.front);
@@ -1225,7 +1264,13 @@ impl<'a> Live<'a> {
                     while self.front.poll_world().is_some() {}
                     windows = layout_windows(&self.front);
                 }
-                let rendered = self.image(tick, report.wants_categories())?;
+                let rendered = self.image(
+                    tick,
+                    ReportPasses {
+                        world_categories: report.wants_categories(),
+                        ui_coverage: report.wants_ui_coverage(),
+                    },
+                )?;
                 let vary = if no_start_stats {
                     self.vital_masks()
                 } else {
@@ -1233,14 +1278,17 @@ impl<'a> Live<'a> {
                 };
                 report.frame(
                     tick,
-                    &rendered.image,
-                    rendered.categories.as_ref(),
-                    &windows,
-                    &vary,
+                    Run {
+                        image: &rendered.image,
+                        categories: rendered.categories.as_ref(),
+                        ui_coverage: rendered.ui_coverage.as_ref(),
+                        windows: &windows,
+                        vary: &vary,
+                    },
                 )?;
             }
             if let Some(recorder) = recorder.as_mut().filter(|writer| writer.wants(tick)) {
-                recorder.frame(tick, self.image(tick, false)?.image, &windows)?;
+                recorder.frame(tick, self.image(tick, ReportPasses::default())?.image, &windows)?;
             }
             let weather_tail = weather_end.and_then(|t| clock.tick(t)).unwrap_or_default();
             if clock
@@ -1248,6 +1296,7 @@ impl<'a> Live<'a> {
                 .is_some_and(|end| tick >= ((end * self.rate).ceil() as u64).max(weather_tail))
                 && steps.peek().is_none()
                 && server_events.peek().is_none()
+                && self.corpses.is_empty()
                 && gestures.is_empty()
                 && !report
                     .as_ref()
@@ -1262,6 +1311,88 @@ impl<'a> Live<'a> {
         Err("session exceeded the fixed frame limit".into())
     }
 
+    /// REF-033: plays the input `due` at `tick` through the front's frame: each step's gesture is scheduled at F5,
+    /// against the front as it stands, and what `gestures` holds for the tick is queued. A named control not shown
+    /// is pushed to `reported` (Q-1735).
+    fn play_input(
+        &mut self,
+        due: Vec<Due<'_>>,
+        gestures: &mut input::Gestures,
+        reported: &mut Vec<String>,
+        tick: u64,
+    ) -> Result<()> {
+        let mut host = InputFrame {
+            front: &mut self.front,
+            scene: &self.renderer.scene,
+            input: Some(|front: &mut FrontRuntime| {
+                front.sync_story_windows();
+                for due in due {
+                    // REF-030 (Q-1766): the selecting click plays only while its NPC is not the character's
+                    // target, as it stands at the click's own tick.
+                    if let Due::Select(click) = due
+                        && !selecting_plays(
+                            front.world_target(),
+                            self.placed.get(&click.entity).map(|placed| placed.id),
+                        )
+                    {
+                        continue;
+                    }
+                    let entity_point = |name: &str| -> Result<_> {
+                        let entity = self
+                            .placed
+                            .get(name)
+                            .and_then(|placed| front.world_entities()?.get(placed.id))
+                            .ok_or_else(|| format!("placement {name:?} is outside the visible world"))?;
+                        let [x, y] = self
+                            .renderer
+                            .scene
+                            .session_entity_point(entity)
+                            .ok_or_else(|| format!("placement {name:?} is outside the viewport"))?;
+                        Ok(cs_platform::input::CursorPosition {
+                            x: f64::from(x),
+                            y: f64::from(y),
+                        })
+                    };
+                    let hidden = gestures
+                        .schedule(
+                            due.action(),
+                            input::Controls {
+                                windows: &front.ui.windows,
+                                messages: &front.ui.messages,
+                                ids: Some((&front.content.profile, &front.content.tables)),
+                            },
+                            entity_point,
+                            tick,
+                            self.rate,
+                        )
+                        .map_err(|error| {
+                            let refused = window_refusal(front, &error.to_string());
+                            format!("{}: {error}{refused}", due.label())
+                        })?;
+                    // REF-033 (Q-1735): a named control not shown at the step is reported, not failed; the step
+                    // pressed its window pixel.
+                    for input::Hidden {
+                        reason,
+                        pixel: [x, y],
+                    } in hidden
+                    {
+                        let refused = window_refusal(front, &reason);
+                        reported.push(format!(
+                            "{}: {reason}{refused}; pressed the step's pixel [{x}, {y}]",
+                            due.label()
+                        ));
+                    }
+                }
+                for event in gestures.take(tick) {
+                    front.queue_input(event);
+                }
+                Ok(())
+            }),
+            result: Ok(()),
+        };
+        self.clock.run(&mut host);
+        host.result
+    }
     /// REF-033 (Q-1746): the run drew its own first world or zone frame at `tick`. Settles the awaited `arrive` step of
     /// that kind, if any, on the replay's clock and in the report, and notes both arrival times.
     fn settle(
@@ -1292,7 +1423,7 @@ impl<'a> Live<'a> {
     /// A character-select recording's character has arrived in the world at `t`: apply the start state and
     /// return the deadline for closing entry scenes (Q-1005).
     fn arrive(&mut self, recording: &Recording, t: f64) -> Result<Option<f64>> {
-        self.setup(recording)?;
+        self.setup(recording, t)?;
         let deadline = first_world_checkpoint(&recording.checkpoints, t);
         if deadline.is_some_and(|deadline| t < deadline) {
             self.skip_entry_scene(t);
@@ -1320,10 +1451,24 @@ impl<'a> Live<'a> {
         }
     }
 
-    fn image(&mut self, tick: u64, world_categories: bool) -> Result<super::super::render::Rendered> {
-        let time = tick as f64 / self.rate;
+    /// REF-033: draws the world as it stands at `time` for a press to pick against, and discards the image. Picking
+    /// a character tests the detail it was last drawn at, which only a draw sets. Nothing is drawn off the world
+    /// screen, where a press picks no character; the report and the recorder get no frame from it. The replay draws
+    /// at a tick's time; the smoke run (TST-042) at the front's own time, before a click on a world character.
+    pub(super) fn draw_for_press(&mut self, time: f64) -> Result<()> {
+        if self.front.screen() == Screen::World {
+            drop(self.render(time, ReportPasses::default())?);
+        }
+        Ok(())
+    }
+
+    fn image(&mut self, tick: u64, passes: ReportPasses) -> Result<super::super::render::Rendered> {
+        self.render(tick as f64 / self.rate, passes)
+    }
+
+    fn render(&mut self, time: f64, passes: ReportPasses) -> Result<super::super::render::Rendered> {
         self.renderer
-            .frame_with_categories(&mut self.front, None, time, (time, 0.0), false, world_categories)
+            .frame_with_categories(&mut self.front, None, time, (time, 0.0), false, passes)
     }
 }
 
@@ -1413,6 +1558,42 @@ fn window_refusal(front: &FrontRuntime, reason: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Q-1794 (REF-020A): a start's `window_order`, front first: the listed windows go in front of the others in that
+/// order, without a focus change. `always_on_top` windows stay in front of them (UIS-022, UIS-024 keep them there at
+/// every raise); the notes name a listed window that is not shown, and a listed order those windows change.
+fn apply_window_order(windows: &mut WindowManager, names: &[String]) -> Vec<String> {
+    let mut notes = Vec::new();
+    let mut ids = Vec::new();
+    for name in names {
+        match windows
+            .named_window(name)
+            .filter(|&id| windows.window(id).is_some_and(UiWindow::visible))
+        {
+            Some(id) => ids.push(id),
+            None => notes.push(format!(
+                "window_order: {name:?} is not shown before the first step, so its place is not set (Q-1794)"
+            )),
+        }
+    }
+    windows.bring_to_front(&ids);
+    let placed: Vec<_> = windows
+        .visible()
+        .filter(|(id, _)| ids.contains(id))
+        .map(|(id, _)| id)
+        .collect();
+    if placed != ids {
+        let placed: Vec<_> = placed
+            .iter()
+            .filter_map(|&id| windows.window(id).map(UiWindow::name))
+            .collect();
+        notes.push(format!(
+            "window_order: always_on_top windows stay in front of the others (UIS-022); the listed windows stand \
+             {placed:?}, front first (Q-1794)"
+        ));
+    }
+    notes
+}
+
 /// The visible registry windows drawn from a layout: the UI layer the report scores (REF-034).
 fn layout_windows(front: &FrontRuntime) -> Vec<Window> {
     front
@@ -1480,6 +1661,251 @@ fn hold_while_entering(
 /// time, and the world is not asked about then.
 fn still_holds(in_world: bool, timed_still: bool, arrival: impl FnOnce() -> Arrival) -> bool {
     in_world && timed_still && arrival() == Arrival::Entering
+}
+
+/// REF-020A (Q-1764): the recorded time at which the replay kills the `dead` placement `id`, set up at recorded time
+/// `setup`: `remain` (the client's `entities.corpse.remain`) / 2 seconds before the first step that names it. None,
+/// a kill at setup, when no step names it or that time is not after setup.
+fn corpse_kill_time(id: &str, steps: &[model::Step], remain: f32, setup: f64) -> Option<f64> {
+    let first = steps
+        .iter()
+        .find(|step| step.action.entities().any(|entity| entity == id))?;
+    let kill = first.t - f64::from(remain) / 2.0;
+    (kill > setup).then_some(kill)
+}
+
+/// REF-020A (Q-1764): takes from `corpses` those due at `tick`, on the clock of the steps and server events.
+fn due_corpses(corpses: &mut Vec<(f64, String)>, clock: &arrive::Clock, tick: u64) -> Vec<(f64, String)> {
+    let (due, later) = std::mem::take(corpses)
+        .into_iter()
+        .partition(|(t, _)| clock.tick(*t).is_some_and(|due| due <= tick));
+    *corpses = later;
+    due
+}
+
+/// REF-030 (Q-1766): how long before an `rclick` on an NPC its selecting click plays, in recorded seconds.
+const SELECT_LEAD: f64 = 0.3;
+
+/// REF-030 (Q-1766): the selecting `click` the replay plays before an `rclick` step that names an `npc` placement.
+/// It is internal: it has no step index, no report step record and no checkpoint label of its own, and `steps.toml`'s
+/// steps (with what they name, such as Q-1764's first naming step) stay as written.
+#[derive(Debug)]
+struct Selecting {
+    /// The `rclick` step's index in `steps.toml`.
+    step: usize,
+    /// The recorded time the click plays at.
+    t: f64,
+    /// The `npc` placement the `rclick` names.
+    entity: String,
+    /// A left `click` on the `rclick`'s point (`x`, `y` and `entity`) with the `rclick`'s `hold`, the default one tick
+    /// when it has none.
+    action: Action,
+}
+
+/// REF-030 (Q-1766): the selecting clicks for `steps`, in step order: one for each `rclick` that names an `npc`
+/// placement of `placements` and no `control`, [`SELECT_LEAD`] before it. Where that falls before the previous
+/// step's recorded time (an `arrive` step's included, so never before a recorded arrival or the setup made at it) or
+/// before the session's zero, the click plays at that time instead: it never moves ahead of a step the script plays
+/// before the `rclick`, and never after the `rclick`. It may then share the tick of the previous step or the `rclick`;
+/// it is played after the one and before the other.
+fn selecting_clicks(steps: &[model::Step], placements: &[setup::Placement]) -> Vec<Selecting> {
+    let npc = |id: &str| {
+        placements
+            .iter()
+            .any(|placement| placement.id == id && placement.kind == PlacementKind::Npc)
+    };
+    let mut previous = 0.0_f64;
+    let mut clicks = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        if let Action::Rclick {
+            x,
+            y,
+            control: None,
+            entity: Some(entity),
+            hold,
+        } = &step.action
+            && npc(entity)
+        {
+            clicks.push(Selecting {
+                step: index,
+                t: (step.t - SELECT_LEAD).max(previous).min(step.t),
+                entity: entity.clone(),
+                action: Action::Click {
+                    x: *x,
+                    y: *y,
+                    control: None,
+                    entity: Some(entity.clone()),
+                    hold: *hold,
+                },
+            });
+        }
+        previous = step.t;
+    }
+    clicks
+}
+
+/// REF-030 (Q-1766): whether the selecting click plays: only while its placement, the entity `placed`, is not the
+/// character's `target`.
+fn selecting_plays(target: Option<Selection>, placed: Option<EntityId>) -> bool {
+    placed.is_none_or(|id| target != Some(Selection::Entity(id)))
+}
+
+/// What a tick plays, in order: a step of `steps.toml`, or the selecting click before an `rclick` (Q-1766).
+enum Due<'s> {
+    Step(usize, &'s model::Step),
+    Select(&'s Selecting),
+}
+
+impl Due<'_> {
+    fn action(&self) -> &Action {
+        match self {
+            Self::Step(_, step) => &step.action,
+            Self::Select(click) => &click.action,
+        }
+    }
+
+    /// The name errors and notes give it: the selecting click goes by its `rclick` step's number.
+    fn label(&self) -> String {
+        match self {
+            Self::Step(index, step) => format!("step {} ({:?})", index + 1, step.action),
+            Self::Select(click) => format!(
+                "step {} (the selecting click before it, Q-1766: {:?})",
+                click.step + 1,
+                click.action
+            ),
+        }
+    }
+}
+
+/// Takes from `steps` what is due at `tick` on `clock`, in order, with each due selecting click of `selecting` just
+/// before its `rclick`. `take` runs for each step taken (not for a selecting click), as it is taken. REF-033
+/// (Q-1746): a settled `arrive` step is passed over; an awaited one holds what follows it, and fails the session past
+/// its bound.
+fn due_inputs<'s>(
+    steps: &mut std::iter::Peekable<std::iter::Enumerate<std::slice::Iter<'s, model::Step>>>,
+    selecting: &mut std::iter::Peekable<std::slice::Iter<'s, Selecting>>,
+    clock: &arrive::Clock,
+    tick: u64,
+    mut take: impl FnMut(usize, &'s model::Step) -> Result<()>,
+) -> Result<Vec<Due<'s>>> {
+    let mut due = Vec::new();
+    while let Some(&(index, step)) = steps.peek() {
+        if let Action::Arrive { what } = step.action {
+            // REF-033 (Q-1746): what follows waits for the run's own arrival, for at most the bound.
+            if clock.settled(index) {
+                steps.next();
+                continue;
+            }
+            if clock.overdue(tick) {
+                return Err(format!(
+                    "session failed at steps.toml step {} (arrive {}, t = {}): the client drew no first {} frame \
+                     within {} s",
+                    index + 1,
+                    what.name(),
+                    step.t,
+                    what.name(),
+                    arrive::ARRIVE_WAIT.as_secs()
+                )
+                .into());
+            }
+            break;
+        }
+        // Q-1766: the step before the `rclick` has played, so its selecting click may, on the `rclick`'s clock.
+        if let Some(click) = selecting.next_if(|click| {
+            click.step == index && clock.input_tick(index, click.t).is_some_and(|due| due <= tick)
+        }) {
+            due.push(Due::Select(click));
+        }
+        if clock.input_tick(index, step.t).is_none_or(|due| due > tick) {
+            break;
+        }
+        take(index, step)?;
+        due.push(Due::Step(index, step));
+        steps.next();
+    }
+    Ok(due)
+}
+
+/// REF-020A `[session.start]` (Q-1768): the game hour the replay sets at the session's start (the setup's `time {hour}`
+/// command and the scene's clock), the stated `time_of_day` or 12:00, with a defaulted time noted. A run without a
+/// recording (the smoke run) sets none.
+fn start_hour(start: Option<&Start>, notes: &mut Vec<String>) -> Option<f64> {
+    let (seconds, note) = start?.start_time();
+    notes.extend(note);
+    Some(f64::from(seconds) / 3600.0)
+}
+
+/// REF-020A `[session.start]` `hotkeys`: the bar entry a start's hotkey gives, a skill or (Q-1803) an item, by its
+/// converted id's number; `None` for an id without one, which the setup notes.
+fn replay_key(hotkey: &Hotkey) -> Option<(u8, u8, ReplayKey)> {
+    let key = match (&hotkey.skill, &hotkey.item) {
+        (Some(skill), _) => ReplayKey::Skill(skill.number()?),
+        (None, Some(item)) => ReplayKey::Item(item.number()?),
+        (None, None) => return None,
+    };
+    Some((hotkey.page, hotkey.slot, key))
+}
+
+/// REF-020A `[session.start]` (Q-1802): the weather changes the replay applies: the start's, or, without `weather`,
+/// one clear change at t = 0 (type 0, which [`Live::apply_environment`] sets as the zone's base preset at intensity
+/// 0). A run without a recording (the smoke run) sets none.
+fn start_weather(start: Option<&Start>) -> Vec<WeatherChange> {
+    match start {
+        Some(start) if start.weather.is_empty() => vec![WeatherChange {
+            t: 0.0,
+            preset: 0,
+            amount: 0,
+        }],
+        Some(start) => start.weather.clone(),
+        None => Vec::new(),
+    }
+}
+
+/// REF-020A (Q-1802): clear weather in a zone with weather `presets`: its base preset at intensity 0. The reason it
+/// cannot be set, as a report note, when the zone's weather is `locked` or it has no base preset.
+fn clear_weather(
+    presets: &[cs_formats::environment::Preset],
+    locked: bool,
+) -> std::result::Result<WeatherState, String> {
+    if locked {
+        return Err("clear weather (Q-1802): the zone's weather is locked; it keeps the lock".into());
+    }
+    presets
+        .iter()
+        .find(|preset| preset.role == cs_formats::environment::Role::Base)
+        .map(|preset| WeatherState {
+            preset: preset.id,
+            intensity: 0.0,
+        })
+        .ok_or_else(|| "clear weather (Q-1802): the zone's environment has no base weather preset".into())
+}
+
+/// REF-033: whether playing `action` presses a pointer button, a press that may pick a character in the world.
+fn press_needs_frame(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Click { .. } | Action::Dclick { .. } | Action::Rclick { .. } | Action::Drag { .. }
+    )
+}
+
+/// REF-033: whether the input played at `tick` presses a pointer button: a due step or selecting click (Q-1766) that
+/// presses one, or a press `gestures` holds for the tick from an earlier step (a `dclick`'s second press).
+fn tick_presses(due: &[Due<'_>], gestures: &input::Gestures, tick: u64) -> bool {
+    due.iter().any(|due| press_needs_frame(due.action())) || gestures.presses_at(tick)
+}
+
+/// REF-033: plays a tick's `input` on the frame the client displays: when the tick `presses` a pointer button,
+/// `draw` runs first, once, so that the press picks against the world as drawn; otherwise nothing is drawn.
+fn on_displayed_frame<S: ?Sized>(
+    session: &mut S,
+    presses: bool,
+    draw: impl FnOnce(&mut S) -> Result<()>,
+    input: impl FnOnce(&mut S) -> Result<()>,
+) -> Result<()> {
+    if presses {
+        draw(session)?;
+    }
+    input(session)
 }
 
 fn first_world_checkpoint(checkpoints: &[model::Checkpoint], arrival: f64) -> Option<f64> {
@@ -1645,5 +2071,581 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.to_string(), MESSAGE);
         assert_eq!(clock.now(), HOLD_PAUSE * 3);
+    }
+
+    fn script(steps: &str) -> Vec<model::Step> {
+        #[derive(serde::Deserialize)]
+        struct Script {
+            step: Vec<model::Step>,
+        }
+        toml::from_str::<Script>(steps).unwrap().step
+    }
+
+    /// REF-020A (Q-1764): with no step naming the placement, it is killed at setup.
+    #[test]
+    fn q1764_corpse_no_step_names_is_killed_at_setup() {
+        let steps = script(
+            "[[step]]\nt = 30.0\naction = 'click'\nx = 1\ny = 1\nentity = 'other'\n\
+             [[step]]\nt = 31.0\naction = 'key'\nname = 'W'\n",
+        );
+        assert_eq!(corpse_kill_time("corpse", &steps, 20.0, 0.0), None);
+        assert_eq!(corpse_kill_time("corpse", &[], 20.0, 0.0), None);
+    }
+
+    /// REF-020A (Q-1764): a naming step late enough kills the placement `corpse.remain` / 2 seconds before it; a drag
+    /// that names it counts too.
+    #[test]
+    fn q1764_corpse_is_killed_half_the_corpse_time_before_its_step() {
+        let click = script("[[step]]\nt = 30.0\naction = 'click'\nx = 1\ny = 1\nentity = 'corpse'\n");
+        assert_eq!(corpse_kill_time("corpse", &click, 20.0, 0.0), Some(20.0));
+        // Set up on arrival at 5 s.
+        assert_eq!(corpse_kill_time("corpse", &click, 20.0, 5.0), Some(20.0));
+        let drag = script(
+            "[[step]]\nt = 12.0\naction = 'drag'\nx1 = 1\ny1 = 1\nx2 = 2\ny2 = 2\nto_entity = 'corpse'\n",
+        );
+        assert_eq!(corpse_kill_time("corpse", &drag, 4.0, 0.0), Some(10.0));
+    }
+
+    /// REF-020A (Q-1764): a naming step too early for half the corpse time kills the placement at setup.
+    #[test]
+    fn q1764_corpse_step_too_early_is_killed_at_setup() {
+        let steps = script("[[step]]\nt = 8.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'corpse'\n");
+        assert_eq!(corpse_kill_time("corpse", &steps, 20.0, 0.0), None);
+        // Half the corpse time before the step falls before a setup on arrival at 5 s.
+        assert_eq!(corpse_kill_time("corpse", &steps, 8.0, 5.0), None);
+        assert_eq!(corpse_kill_time("corpse", &steps, 4.0, 5.0), Some(6.0));
+    }
+
+    /// REF-020A (Q-1764): of several naming steps, the first counts.
+    #[test]
+    fn q1764_corpse_first_naming_step_counts() {
+        let steps = script(
+            "[[step]]\nt = 10.0\naction = 'key'\nname = 'W'\n\
+             [[step]]\nt = 25.0\naction = 'click'\nx = 1\ny = 1\nentity = 'corpse'\n\
+             [[step]]\nt = 40.0\naction = 'dclick'\nx = 1\ny = 1\nentity = 'corpse'\n",
+        );
+        assert_eq!(corpse_kill_time("corpse", &steps, 20.0, 0.0), Some(15.0));
+    }
+
+    /// REF-020A (Q-1764): with a corpse time of 0 (a client that keeps corpses), the kill is at the first naming step.
+    #[test]
+    fn q1764_corpse_time_zero_kills_at_the_step() {
+        let steps = script("[[step]]\nt = 30.0\naction = 'click'\nx = 1\ny = 1\nentity = 'corpse'\n");
+        assert_eq!(corpse_kill_time("corpse", &steps, 0.0, 0.0), Some(30.0));
+    }
+
+    /// REF-020A (Q-1764): a pending corpse stays alive until its kill time on the replay's clock, and is due from
+    /// then; after an `arrive` step the kill time follows the run's own arrival, as the steps and server events do.
+    #[test]
+    fn q1764_corpse_is_alive_until_its_kill_tick() {
+        let steps = script("[[step]]\nt = 30.0\naction = 'click'\nx = 1\ny = 1\nentity = 'corpse'\n");
+        let clock = arrive::Clock::new(&steps, 20.0, arrive::ARRIVE_WAIT);
+        let mut corpses = vec![(20.0, "corpse".to_owned()), (25.0, "later".to_owned())];
+        assert!(due_corpses(&mut corpses, &clock, 399).is_empty());
+        assert_eq!(corpses.len(), 2);
+        assert_eq!(
+            due_corpses(&mut corpses, &clock, 400),
+            [(20.0, "corpse".to_owned())]
+        );
+        assert_eq!(corpses, [(25.0, "later".to_owned())]);
+        assert!(due_corpses(&mut corpses, &clock, 401).is_empty());
+
+        // The recording arrives at 5 s; the run arrives at tick 12, so 20 s is 15 s (300 ticks) later.
+        let steps = script(
+            "[[step]]\nt = 5.0\naction = 'arrive'\nwhat = 'world'\n\
+             [[step]]\nt = 30.0\naction = 'click'\nx = 1\ny = 1\nentity = 'corpse'\n",
+        );
+        let mut clock = arrive::Clock::new(&steps, 20.0, arrive::ARRIVE_WAIT);
+        let mut corpses = vec![(20.0, "corpse".to_owned())];
+        // Waiting for the arrival, nothing is due.
+        assert!(due_corpses(&mut corpses, &clock, 1000).is_empty());
+        clock.arrive(ArrivalKind::World, 12).unwrap();
+        assert!(due_corpses(&mut corpses, &clock, 311).is_empty());
+        assert_eq!(
+            due_corpses(&mut corpses, &clock, 312),
+            [(20.0, "corpse".to_owned())]
+        );
+    }
+
+    fn placements() -> Vec<setup::Placement> {
+        [
+            ("guard", PlacementKind::Npc),
+            ("wolf", PlacementKind::Monster),
+            ("ally", PlacementKind::Player),
+        ]
+        .into_iter()
+        .map(|(id, kind)| setup::Placement {
+            id: id.into(),
+            kind,
+            ..setup::Placement::default()
+        })
+        .collect()
+    }
+
+    /// REF-030 (Q-1766): an `rclick` naming an `npc` placement gets a selecting left `click` 0.3 s earlier on the same
+    /// point, with the `rclick`'s `hold`; one naming a monster or a player, naming nothing, or naming a control gets
+    /// none. A click that would fall before the previous step (here an `arrive`) plays at that step's time.
+    #[test]
+    fn q1766_selecting_click_is_scheduled_earlier_at_the_rclick_point_for_npcs_only() -> Result<()> {
+        let steps = script(
+            "[[step]]\nt = 1.0\naction = 'key'\nname = 'W'\n\
+             [[step]]\nt = 5.0\naction = 'rclick'\nx = 100\ny = 200\nentity = 'guard'\nhold = 0.1\n\
+             [[step]]\nt = 6.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'wolf'\n\
+             [[step]]\nt = 7.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'ally'\n\
+             [[step]]\nt = 8.0\naction = 'rclick'\nx = 1\ny = 1\n\
+             [[step]]\nt = 9.0\naction = 'rclick'\nx = 1\ny = 1\ncontrol = 'bag.slot'\nentity = 'guard'\n\
+             [[step]]\nt = 9.5\naction = 'click'\nx = 1\ny = 1\nentity = 'guard'\n\
+             [[step]]\nt = 12.0\naction = 'arrive'\nwhat = 'zone'\n\
+             [[step]]\nt = 12.1\naction = 'rclick'\nx = 5\ny = 6\nentity = 'guard'\n",
+        );
+        let clicks = selecting_clicks(&steps, &placements());
+        assert_eq!(clicks.len(), 2, "{clicks:?}");
+        assert_eq!((clicks[0].step, clicks[0].entity.as_str()), (1, "guard"));
+        assert!((clicks[0].t - 4.7).abs() < 1e-9, "{}", clicks[0].t);
+        assert!(matches!(
+            &clicks[0].action,
+            Action::Click { x: 100, y: 200, control: None, entity: Some(entity), hold: Some(hold) }
+                if entity == "guard" && *hold == 0.1
+        ));
+        // After the arrive step at 12 s, the click plays at the arrival's time, with the default hold.
+        assert_eq!((clicks[1].step, clicks[1].t), (8, 12.0));
+        assert!(matches!(
+            &clicks[1].action,
+            Action::Click { x: 5, y: 6, control: None, entity: Some(entity), hold: None } if entity == "guard"
+        ));
+
+        // The click presses the left button where the `rclick` presses the right one, from 0.3 s earlier.
+        let windows = cs_ui::windows::WindowManager::new(
+            cs_formats::layout::registry::read(b"")?,
+            model::VIEWPORT,
+            UiScale::default(),
+        )?;
+        let messages = cs_ui::message_box::MessageBoxes::default();
+        let controls = || input::Controls {
+            windows: &windows,
+            messages: &messages,
+            ids: None,
+        };
+        let resolve = |name: &str| -> Result<cs_platform::input::CursorPosition> {
+            assert_eq!(name, "guard");
+            Ok(cs_platform::input::CursorPosition { x: 140.0, y: 220.0 })
+        };
+        let rate = 20.0;
+        let click_tick = model::input_tick(clicks[0].t, rate).ok_or("click tick")?;
+        let rclick_tick = model::input_tick(steps[1].t, rate).ok_or("rclick tick")?;
+        assert_eq!(rclick_tick - click_tick, 6);
+        let mut gestures = input::Gestures::default();
+        gestures.schedule(&clicks[0].action, controls(), resolve, click_tick, rate)?;
+        gestures.schedule(&steps[1].action, controls(), resolve, rclick_tick, rate)?;
+        let press = |events: Vec<cs_platform::input::InputEvent>| {
+            events.into_iter().find_map(|event| match event {
+                cs_platform::input::InputEvent::MouseButton {
+                    button,
+                    state: cs_platform::input::ButtonState::Pressed,
+                    position,
+                    ..
+                } => Some((button, position)),
+                _ => None,
+            })
+        };
+        let left = press(gestures.take(click_tick)).ok_or("no selecting press")?;
+        let right = press(gestures.take(rclick_tick)).ok_or("no rclick press")?;
+        assert_eq!(left.0, cs_platform::input::MouseButton::Left);
+        assert_eq!(right.0, cs_platform::input::MouseButton::Right);
+        assert_eq!(left.1, right.1);
+        Ok(())
+    }
+
+    /// REF-030 (Q-1766): the selecting click is skipped while the NPC is already the character's target, and plays
+    /// for any other target or none.
+    #[test]
+    fn q1766_selecting_click_is_skipped_when_the_npc_is_the_target() {
+        assert!(!selecting_plays(Some(Selection::Entity(7)), Some(7)));
+        assert!(selecting_plays(Some(Selection::Entity(8)), Some(7)));
+        assert!(selecting_plays(Some(Selection::Object(7)), Some(7)));
+        assert!(selecting_plays(None, Some(7)));
+    }
+
+    /// REF-030 (Q-1766): the selecting clicks leave the steps' indices, their ticks and report records, what they name
+    /// and Q-1764's corpse time as they are without them; each click plays just before its `rclick`, under its number.
+    #[test]
+    fn q1766_selecting_click_keeps_step_indices_and_labels() -> Result<()> {
+        let steps = script(
+            "[[step]]\nt = 1.0\naction = 'key'\nname = 'W'\n\
+             [[step]]\nt = 2.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'guard'\n\
+             [[step]]\nt = 2.5\naction = 'mark'\nname = 'after'\n\
+             [[step]]\nt = 3.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'wolf'\n\
+             [[step]]\nt = 3.1\naction = 'rclick'\nx = 1\ny = 1\nentity = 'guard'\n",
+        );
+        let rate = 20.0;
+        let clock = arrive::Clock::new(&steps, rate, arrive::ARRIVE_WAIT);
+        // The steps taken, by index and tick, and what played, by label and tick.
+        type Played = (Vec<(usize, u64)>, Vec<(String, u64)>);
+        let play = |selecting: &[Selecting]| -> Result<Played> {
+            let mut queue = steps.iter().enumerate().peekable();
+            let mut clicks = selecting.iter().peekable();
+            let mut taken = Vec::new();
+            let mut order = Vec::new();
+            for tick in 0..=80 {
+                let due = due_inputs(&mut queue, &mut clicks, &clock, tick, |index, _| {
+                    taken.push((index, tick));
+                    Ok(())
+                })?;
+                order.extend(due.iter().map(|due| (due.label(), tick)));
+            }
+            assert!(queue.peek().is_none() && clicks.peek().is_none());
+            Ok((taken, order))
+        };
+        let selecting = selecting_clicks(&steps, &placements());
+        let (taken, order) = play(&selecting)?;
+        let (plain, _) = play(&[])?;
+        let tick = |t: f64| model::input_tick(t, rate).unwrap_or(u64::MAX);
+        assert_eq!(
+            taken,
+            [
+                (0, tick(1.0)),
+                (1, tick(2.0)),
+                (2, tick(2.5)),
+                (3, tick(3.0)),
+                (4, tick(3.1))
+            ]
+        );
+        assert_eq!(taken, plain);
+        let order = order
+            .iter()
+            .map(|(label, tick)| {
+                (
+                    label.split(" (").next().unwrap_or_default(),
+                    label.contains("Q-1766"),
+                    *tick,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            order,
+            [
+                ("step 1", false, tick(1.0)),
+                ("step 2", true, tick(1.7)),
+                ("step 2", false, tick(2.0)),
+                ("step 3", false, tick(2.5)),
+                ("step 4", false, tick(3.0)),
+                // 0.3 s before 3.1 s falls before step 4: the click plays at 3.0 s, after step 4.
+                ("step 5", true, tick(3.0)),
+                ("step 5", false, tick(3.1)),
+            ]
+        );
+        // What the steps name, and the corpse time from the first step naming a placement, are the written steps'.
+        let named = steps
+            .iter()
+            .flat_map(|step| step.action.entities())
+            .collect::<Vec<_>>();
+        assert_eq!(named, ["guard", "wolf", "guard"]);
+        assert_eq!(corpse_kill_time("guard", &steps, 1.0, 0.0), Some(1.5));
+        Ok(())
+    }
+
+    /// Q-1768 (REF-020A `[session.start]`): the replay's start hour is the stated `time_of_day`, or 12:00 with a
+    /// setup note; a run without a recording sets no hour.
+    #[test]
+    fn q1768_replay_start_hour_is_noon_unless_stated() -> Result<()> {
+        const CHARACTER: &str =
+            "[character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 21\nposition = [0, 0, 0]\nheading = 0\n";
+        let mut notes = vec!["earlier note".to_owned()];
+        let unstated: Start = model::parse_toml(CHARACTER.as_bytes())?;
+        assert_eq!(start_hour(Some(&unstated), &mut notes), Some(12.0));
+        assert_eq!(
+            notes,
+            [
+                "earlier note",
+                "time_of_day not given: the replay sets 12:00 (Q-1768)"
+            ]
+        );
+
+        let mut notes = Vec::new();
+        let stated: Start = model::parse_toml(format!("time_of_day = \"06:30\"\n{CHARACTER}").as_bytes())?;
+        assert_eq!(start_hour(Some(&stated), &mut notes), Some(6.5));
+        assert!(notes.is_empty(), "{notes:?}");
+
+        assert_eq!(start_hour(None, &mut notes), None);
+        assert!(notes.is_empty(), "{notes:?}");
+        Ok(())
+    }
+
+    /// Q-1802 (REF-020A): a start without `weather` gets one clear change at t = 0 (type 0), which sets the entered
+    /// zone's base preset at intensity 0; a start's own weather is kept, and the smoke run sets none. A locked zone,
+    /// or one without a base preset, keeps its weather with a note.
+    #[test]
+    fn q1802_start_without_weather_sets_the_base_preset_at_intensity_zero() -> Result<()> {
+        const CHARACTER: &str =
+            "[character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 21\nposition = [0, 0, 0]\nheading = 0\n";
+        let changes = |start: &Start| {
+            start_weather(Some(start))
+                .iter()
+                .map(|change| (change.t, change.preset, change.amount))
+                .collect::<Vec<_>>()
+        };
+        let unstated: Start = model::parse_toml(CHARACTER.as_bytes())?;
+        assert_eq!(changes(&unstated), [(0.0, 0, 0)]);
+        let stated: Start = model::parse_toml(
+            format!("weather = [{{ t = 0, type = 4, amount = 30 }}]\n{CHARACTER}").as_bytes(),
+        )?;
+        assert_eq!(changes(&stated), [(0.0, 4, 30)]);
+        assert!(start_weather(None).is_empty());
+
+        let preset = |id, role| cs_formats::environment::Preset {
+            id,
+            role,
+            intensity: [10.0, 100.0],
+            scale: 1.0,
+            visibility: [1.0, 1.0],
+            rain: None,
+            snow: None,
+            petals: None,
+            lightning: None,
+        };
+        use cs_formats::environment::Role;
+        let presets = [
+            preset(2, Role::Wet),
+            preset(5, Role::Base),
+            preset(7, Role::Clear),
+        ];
+        assert_eq!(
+            clear_weather(&presets, false),
+            Ok(WeatherState {
+                preset: 5,
+                intensity: 0.0
+            })
+        );
+        assert_eq!(
+            clear_weather(&presets, true),
+            Err("clear weather (Q-1802): the zone's weather is locked; it keeps the lock".into())
+        );
+        assert_eq!(
+            clear_weather(&presets[..1], false),
+            Err("clear weather (Q-1802): the zone's environment has no base weather preset".into())
+        );
+        Ok(())
+    }
+
+    /// Q-1803 (REF-020A): a `hotkeys` entry gives a skill or an item for the bar, by its converted id's number; an
+    /// id without a number gives none.
+    #[test]
+    fn q1803_hotkey_entries_give_a_skill_or_an_item() -> Result<()> {
+        let start: Start = model::parse_toml(
+            b"hotkeys = [{ page = 1, slot = 2, item = 1001 }, { page = 2, slot = 3, skill = 300 }, \
+              { page = 1, slot = 4, item = 'unmapped' }]\n\
+              [character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 21\nposition = [0, 0, 0]\nheading = 0\n",
+        )?;
+        assert_eq!(
+            start.hotkeys.iter().map(replay_key).collect::<Vec<_>>(),
+            [
+                Some((1, 2, ReplayKey::Item(1001))),
+                Some((2, 3, ReplayKey::Skill(300))),
+                None
+            ]
+        );
+        Ok(())
+    }
+
+    /// REF-033: a press picks against the world as drawn, so a step or a selecting click (Q-1766) that presses a
+    /// pointer button needs a frame drawn first; a move, key, wheel, type, wait or mark step does not.
+    #[test]
+    fn ref_033_only_a_pointer_press_needs_a_drawn_frame() -> Result<()> {
+        let steps = script(
+            "[[step]]\nt = 1.0\naction = 'click'\nx = 1\ny = 1\n\
+             [[step]]\nt = 1.0\naction = 'dclick'\nx = 1\ny = 1\n\
+             [[step]]\nt = 1.0\naction = 'rclick'\nx = 1\ny = 1\n\
+             [[step]]\nt = 1.0\naction = 'drag'\nx1 = 1\ny1 = 1\nx2 = 5\ny2 = 5\n\
+             [[step]]\nt = 1.0\naction = 'move'\nx = 1\ny = 1\n\
+             [[step]]\nt = 1.0\naction = 'key'\nname = 'W'\n\
+             [[step]]\nt = 1.0\naction = 'wheel'\nx = 1\ny = 1\nclicks = 1\n\
+             [[step]]\nt = 1.0\naction = 'type'\ntext = 'a'\n\
+             [[step]]\nt = 1.0\naction = 'wait'\n\
+             [[step]]\nt = 1.0\naction = 'mark'\nname = 'here'\n",
+        );
+        let needs = steps
+            .iter()
+            .map(|step| press_needs_frame(&step.action))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            needs,
+            [true, true, true, true, false, false, false, false, false, false]
+        );
+        let gestures = input::Gestures::default();
+        let step = |index: usize| Due::Step(index, &steps[index]);
+        let others = [step(4), step(5), step(6), step(7), step(8), step(9)];
+        assert!(!tick_presses(&others, &gestures, 20));
+        assert!(tick_presses(&[step(4), step(0)], &gestures, 20));
+        // The selecting click before an `rclick` on an NPC presses the left button of its own.
+        let rclick = script("[[step]]\nt = 5.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'guard'\n");
+        let selecting = selecting_clicks(&rclick, &placements());
+        let click = selecting.first().ok_or("no selecting click")?;
+        assert!(tick_presses(&[Due::Select(click)], &gestures, 20));
+        Ok(())
+    }
+
+    /// REF-033: a replayed tick draws the world once, before the input it plays, when that input presses a pointer
+    /// button: a `click`, both presses of a `dclick` (the second from an earlier step), an `rclick` and the selecting
+    /// click before it (Q-1766), and a `drag`'s start; two presses on one tick draw once. Ticks that only move, key,
+    /// wheel, type, wait or release draw nothing.
+    #[test]
+    fn ref_033_a_tick_draws_once_before_a_due_pointer_press_and_never_without_one() -> Result<()> {
+        use cs_platform::input::{ButtonState, CursorPosition, InputEvent};
+
+        let steps = script(
+            "[[step]]\nt = 0.5\naction = 'move'\nx = 3\ny = 3\n\
+             [[step]]\nt = 1.0\naction = 'key'\nname = 'W'\n\
+             [[step]]\nt = 1.5\naction = 'wheel'\nx = 3\ny = 3\nclicks = 1\n\
+             [[step]]\nt = 2.0\naction = 'type'\ntext = 'a'\n\
+             [[step]]\nt = 2.5\naction = 'wait'\n\
+             [[step]]\nt = 3.0\naction = 'click'\nx = 10\ny = 10\n\
+             [[step]]\nt = 4.0\naction = 'dclick'\nx = 10\ny = 10\n\
+             [[step]]\nt = 5.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'guard'\n\
+             [[step]]\nt = 6.0\naction = 'drag'\nx1 = 1\ny1 = 1\nx2 = 9\ny2 = 9\nduration = 0.2\n\
+             [[step]]\nt = 7.0\naction = 'click'\nx = 10\ny = 10\n\
+             [[step]]\nt = 7.0\naction = 'rclick'\nx = 20\ny = 20\n",
+        );
+        let rate = 20.0;
+        let clock = arrive::Clock::new(&steps, rate, arrive::ARRIVE_WAIT);
+        let selecting = selecting_clicks(&steps, &placements());
+        let mut queue = steps.iter().enumerate().peekable();
+        let mut clicks = selecting.iter().peekable();
+        let windows = cs_ui::windows::WindowManager::new(
+            cs_formats::layout::registry::read(b"")?,
+            model::VIEWPORT,
+            UiScale::default(),
+        )?;
+        let messages = cs_ui::message_box::MessageBoxes::default();
+        let controls = || input::Controls {
+            windows: &windows,
+            messages: &messages,
+            ids: None,
+        };
+        let resolve = |_: &str| -> Result<CursorPosition> { Ok(CursorPosition { x: 1.0, y: 1.0 }) };
+        let mut gestures = input::Gestures::default();
+        // What each tick did, in order: `draw`, or each input event it queued, a `press` or other `input`.
+        let mut log: Vec<(u64, &str)> = Vec::new();
+        for tick in 0..=200 {
+            let due = due_inputs(&mut queue, &mut clicks, &clock, tick, |_, _| Ok(()))?;
+            on_displayed_frame(
+                &mut log,
+                tick_presses(&due, &gestures, tick),
+                |log| {
+                    log.push((tick, "draw"));
+                    Ok(())
+                },
+                |log| {
+                    for due in &due {
+                        gestures.schedule(due.action(), controls(), resolve, tick, rate)?;
+                    }
+                    for event in gestures.take(tick) {
+                        let press = matches!(
+                            event,
+                            InputEvent::MouseButton {
+                                state: ButtonState::Pressed,
+                                ..
+                            }
+                        );
+                        log.push((tick, if press { "press" } else { "input" }));
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        assert!(queue.peek().is_none() && clicks.peek().is_none() && gestures.is_empty());
+        let tick = |t: f64| model::input_tick(t, rate).unwrap_or(u64::MAX);
+        let logged = |what: &str| {
+            log.iter()
+                .filter(|(_, logged)| *logged == what)
+                .map(|(tick, _)| *tick)
+                .collect::<Vec<_>>()
+        };
+        // The `dclick` presses again two ticks on (a one-tick hold, then one tick released).
+        let dclick = tick(4.0);
+        let draws = [
+            tick(3.0),
+            dclick,
+            dclick + 2,
+            tick(4.7),
+            tick(5.0),
+            tick(6.0),
+            tick(7.0),
+        ];
+        assert_eq!(logged("draw"), draws, "{log:?}");
+        let mut presses = logged("press");
+        assert_eq!(presses.len(), draws.len() + 1, "{log:?}");
+        presses.dedup();
+        assert_eq!(presses, draws, "{log:?}");
+        for draw in draws {
+            assert_eq!(
+                log.iter().find(|(tick, _)| *tick == draw),
+                Some(&(draw, "draw")),
+                "the draw at tick {draw} comes before its input: {log:?}"
+            );
+        }
+        for t in [0.5, 1.0, 1.5, 2.0] {
+            assert!(log.contains(&(tick(t), "input")), "{t}: {log:?}");
+        }
+        for t in [0.5, 1.0, 1.5, 2.0, 2.5] {
+            assert!(!log.contains(&(tick(t), "draw")), "{t}: {log:?}");
+        }
+        Ok(())
+    }
+
+    /// Q-1794 (REF-020A): a start's `window_order` puts the listed windows in front of the others in its order, front
+    /// first, and leaves focus alone; an `always_on_top` window stays in front, and a window not shown is noted.
+    #[test]
+    fn q1794_window_order_puts_the_listed_windows_in_front_in_order() -> Result<()> {
+        let registry = cs_formats::layout::registry::read(
+            b"[chat]\nlayout = 'ui/chat.cslayout'\n[hotkeys]\nlayout = 'ui/hotkeys.cslayout'\n\
+              [task_bar]\nlayout = 'ui/task_bar.cslayout'\n[tip]\nlayout = 'ui/tip.cslayout'\n\
+              styles = ['always_on_top', 'never_focus']\n[map]\nlayout = 'ui/map.cslayout'\n",
+        )?;
+        let mut windows = WindowManager::new(registry, model::VIEWPORT, UiScale::default())?;
+        for name in ["chat", "hotkeys", "task_bar", "tip", "map"] {
+            let layout = "format = 1\ndesign_size = [1024, 768]\n[root]\nid = 'root'\nkind = 'window'\n\
+                          rect = [0, 0, 100, 40]\n";
+            windows.insert_layout(
+                format!("ui/{name}.cslayout"),
+                cs_formats::layout::read(layout.as_bytes())?,
+            );
+            windows.create(name, 1).ok_or(name)?;
+        }
+        let id = |windows: &WindowManager, name: &str| windows.named_window(name).unwrap();
+        // The start-up order: each silent show in front of the last.
+        for name in ["task_bar", "chat", "hotkeys"] {
+            assert!(windows.show_silently(id(&windows, name)));
+        }
+        let task_bar = id(&windows, "task_bar");
+        windows.focus(task_bar);
+        let order = |windows: &WindowManager| -> Vec<String> {
+            windows
+                .visible()
+                .map(|(_, window)| window.name().to_owned())
+                .collect()
+        };
+        assert_eq!(order(&windows), ["task_bar", "hotkeys", "chat"]);
+        let names = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        assert!(apply_window_order(&mut windows, &names(&["chat", "hotkeys"])).is_empty());
+        assert_eq!(order(&windows), ["chat", "hotkeys", "task_bar"]);
+        assert_eq!(windows.focused(), Some(task_bar));
+
+        // `map` is not shown: noted, the others still placed.
+        let notes = apply_window_order(&mut windows, &names(&["hotkeys", "map", "task_bar"]));
+        assert_eq!(order(&windows), ["hotkeys", "task_bar", "chat"]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("\"map\" is not shown"), "{notes:?}");
+
+        // An always_on_top window stays in front of the listed ones; the note gives the order they stand in.
+        assert!(windows.show_silently(id(&windows, "tip")));
+        let notes = apply_window_order(&mut windows, &names(&["chat", "tip"]));
+        assert_eq!(order(&windows), ["tip", "chat", "hotkeys", "task_bar"]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("always_on_top") && notes[0].contains("[\"tip\", \"chat\"]"),
+            "{notes:?}"
+        );
+        assert_eq!(windows.focused(), Some(task_bar));
+        Ok(())
     }
 }

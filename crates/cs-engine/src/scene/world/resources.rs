@@ -318,6 +318,23 @@ impl Images {
         });
     }
 
+    /// The requested textures still loading, which draw TEX-014's placeholder.
+    #[cfg(test)]
+    #[cfg(feature = "gpu")]
+    pub fn loading(&self) -> impl Iterator<Item = &str> {
+        self.textures
+            .iter()
+            .filter(|(_, texture)| texture.state() == LoadState::Loading)
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// The load state of a requested texture.
+    #[cfg(test)]
+    #[cfg(feature = "gpu")]
+    pub fn state(&self, id: &str) -> Option<LoadState> {
+        self.textures.get(id).map(TextureAsset::state)
+    }
+
     /// The texture's view for a material, or `None` for REN-024's pass-through: cs-render's stand-in for a
     /// texture that failed or is not 2D (ENG-056, `MaterialTexture::from_handle`). While loading, TEX-014's
     /// placeholder.

@@ -17,7 +17,10 @@
 //! as such a preview, for a developer client's start-up; the client then encodes each one again with
 //! [`compile_file`] in the background, as for a saved file (ENG-087).
 
-use std::{cell::RefCell, path::Path};
+use std::{
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 
 use cs_pack_core::{
     AssetEntry, AssetId, AssetKind, BlobHash, FolderRules, Limits, Resolver, SupportedFormats,
@@ -104,18 +107,25 @@ pub fn load_preview(
     limits: &Limits,
     supported: &SupportedFormats,
 ) -> Result<(Resolver, Vec<AssetId>)> {
-    let previewed = RefCell::new(Vec::new());
+    // A Mutex, as the build may share texture settings between threads.
+    let previewed = Mutex::new(Vec::new());
     let resolver = super::load(
         folder,
         external_profile,
         limits,
         supported,
         &|source, settings: textures::Settings| {
-            previewed.borrow_mut().push(source.clone());
+            previewed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(source.clone());
             settings.preview()
         },
     )?;
-    Ok((resolver, previewed.into_inner()))
+    Ok((
+        resolver,
+        previewed.into_inner().unwrap_or_else(PoisonError::into_inner),
+    ))
 }
 
 fn compile(folder: &Path, source: &AssetId, limits: &Limits, preview: bool) -> Result<CompiledFile> {

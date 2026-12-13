@@ -29,6 +29,8 @@ use super::{PASSWORD, Timed, WATCHDOG, WORLD};
 mod casting;
 #[path = "skills/effects.rs"]
 mod effects;
+#[path = "skills/learned.rs"]
+mod learned;
 #[path = "skills/npc.rs"]
 mod npc;
 #[path = "skills/requests.rs"]

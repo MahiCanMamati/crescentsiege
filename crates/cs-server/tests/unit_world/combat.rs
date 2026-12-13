@@ -122,6 +122,37 @@ async fn wld_031_swings_call_the_rules_with_the_seeded_source_and_report_to_inte
     arena.stop().await;
 }
 
+/// WLD-030 (Q-1753): a repeated `AttackStart` on the target already under auto-attack changes
+/// nothing: no message, no swing, and the next swing stays one attack interval (0.4 s, 8 ticks)
+/// after the last.
+#[tokio::test]
+async fn wld_030_q_1753_a_repeated_attack_start_keeps_the_swing_interval() {
+    let _timed = Timed::start("wld_030_repeat");
+    let mut arena = Arena::start(combat(SCRIPT), &[player("Duellist", 6.375, 4.0)]).await;
+    let target = arena.npcs[&1];
+    arena.bots[0].attack_start(target).unwrap();
+    arena.messages(0).await;
+    arena.tick(1).await;
+    assert_eq!(hits(&arena.messages(0).await).len(), 1);
+    let first = arena.selection(0).await.2.unwrap();
+    arena.tick(3).await;
+    assert!(hits(&arena.messages(0).await).is_empty());
+
+    // The repeat, three ticks after the first swing.
+    arena.bots[0].attack_start(target).unwrap();
+    let after = arena.messages(0).await;
+    assert!(after.is_empty(), "{after:?}");
+    assert_eq!(arena.selection(0).await, (Some(target), true, Some(first)));
+
+    // Seven ticks after the first swing: none yet; the eighth swings.
+    arena.tick(4).await;
+    assert!(hits(&arena.messages(0).await).is_empty());
+    arena.tick(1).await;
+    assert_eq!(hits(&arena.messages(0).await).len(), 1);
+    assert_eq!(arena.selection(0).await.2, Some(first + 8));
+    arena.stop().await;
+}
+
 /// Each strike takes 10 hp; its grade and the result `attack_result` reports for it follow the
 /// target's hp before the strike.
 const REPORTED_RULES: &str = r#"

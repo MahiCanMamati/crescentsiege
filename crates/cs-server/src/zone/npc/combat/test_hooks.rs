@@ -87,6 +87,9 @@ pub enum CombatTestCommand {
         at: [f32; 3],
     },
     PlayerVitals(EntityId),
+    /// Why the player's last due auto-attack swing did not happen (WLD-080: `attack_centre_limit`,
+    /// `out_of_reach`, ...), until one does; answers `SwingPause`.
+    SwingPause(EntityId),
     StatusLayers(EntityId),
     ItemRestrictions {
         entity: EntityId,
@@ -124,6 +127,7 @@ pub enum CombatTestReply {
     },
     GroundPoint([f32; 3]),
     StatusLayers(Vec<u8>),
+    SwingPause(Option<&'static str>),
     PlayerVitals {
         hp: u32,
         mp: u32,
@@ -384,6 +388,10 @@ pub(in crate::zone) async fn run(ctx: &mut Zone, command: CombatTestCommand) -> 
                 mp: player.character.state.mp,
                 state: player.spawn.state,
             });
+        }
+        CombatTestCommand::SwingPause(id) => {
+            let player = ctx.residents.get(&id)?;
+            return Some(CombatTestReply::SwingPause(player.targeting.paused));
         }
         CombatTestCommand::DespawnNpc(id) => {
             if !ctx.queue_wave_despawn(id) {

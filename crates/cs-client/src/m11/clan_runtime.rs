@@ -231,8 +231,15 @@ impl FrontRuntime {
             ),
             Reply::ClanInfo { duty, clan } => {
                 self.clan.lost = false;
+                let alliance =
+                    |record: Option<&ClanRecord>| record.map(|record| (record.id, record.alliance));
+                let changed =
+                    clan.is_some() && alliance(self.clan.record.as_ref()) != alliance(clan.as_ref());
                 self.clan_record(*duty, clan.clone());
                 self.clan_update_own_tag();
+                if changed {
+                    self.clan_alliance_changed();
+                }
             }
             Reply::ClanMembers { max, members } => {
                 self.clan.refreshing_members = false;

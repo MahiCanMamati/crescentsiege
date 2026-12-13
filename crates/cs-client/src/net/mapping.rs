@@ -1169,6 +1169,8 @@ pub(super) fn received(
             experience: value.experience,
             hp_source: value.hp_source,
             attack_interval: value.attack_interval,
+            attack_reach: value.attack_reach,
+            attack_centre_limit: value.attack_centre_limit,
         }),
         p::ServerMessage::EntityAction(value) => world(W::EntityAction {
             id: value.id,
@@ -3680,7 +3682,8 @@ mod tests {
 
     #[test]
     fn q_1539_self_stats_preserves_the_optional_attack_interval() -> Result<(), &'static str> {
-        for expected in [None, Some(0.1), Some(600.0)] {
+        // INP-064 (Q-1753): the optional attack_reach passes through the same way.
+        for (expected, reach) in [(None, None), (Some(0.1), Some(2.5)), (Some(600.0), Some(100.0))] {
             let event = received(
                 f::SessionRole::World,
                 p::ServerMessage::SelfStats(p::SelfStats {
@@ -3692,13 +3695,49 @@ mod tests {
                     experience: 0,
                     hp_source: None,
                     attack_interval: expected,
+                    attack_reach: reach,
+                    attack_centre_limit: None,
                 }),
             )?;
             assert!(matches!(
                 event,
-                Some(SessionEvent::WorldMessage(w::ServerMessage::SelfStats { attack_interval, .. }))
-                    if attack_interval == expected
+                Some(SessionEvent::WorldMessage(w::ServerMessage::SelfStats { attack_interval, attack_reach, .. }))
+                    if attack_interval == expected && attack_reach == reach
             ));
+        }
+        Ok(())
+    }
+
+    /// INP-064, WLD-080 (Q-1780): the optional `attack_centre_limit` passes through present, absent and 0 (off).
+    #[test]
+    fn inp_064_q_1780_self_stats_maps_the_attack_centre_limit() -> Result<(), &'static str> {
+        for limit in [Some(15.0), None, Some(0.0)] {
+            let event = received(
+                f::SessionRole::World,
+                p::ServerMessage::SelfStats(p::SelfStats {
+                    hp: 100,
+                    hp_max: 100,
+                    mp: 50,
+                    mp_max: 50,
+                    stats: vec![],
+                    experience: 0,
+                    hp_source: None,
+                    attack_interval: None,
+                    attack_reach: Some(2.0),
+                    attack_centre_limit: limit,
+                }),
+            )?;
+            assert!(
+                matches!(
+                    event,
+                    Some(SessionEvent::WorldMessage(w::ServerMessage::SelfStats {
+                        attack_reach: Some(2.0),
+                        attack_centre_limit,
+                        ..
+                    })) if attack_centre_limit == limit
+                ),
+                "{limit:?}"
+            );
         }
         Ok(())
     }

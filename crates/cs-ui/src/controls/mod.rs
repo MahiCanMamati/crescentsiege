@@ -214,6 +214,14 @@ impl Controls {
         &mut self.text
     }
 
+    /// A tree's rows as drawn and hit (UIS-039), from its top row down to the first one below its clip.
+    pub fn tree_rows(&mut self, tree: &UiTree, id: NodeId) -> Vec<tree::TreeRow> {
+        tree::rows(tree, id, &mut self.text, &mut *self.strings)
+            .iter()
+            .map(|row| row.placed(tree))
+            .collect()
+    }
+
     /// Offset free-running UI loops by this fraction of their periods for REF-019.
     pub fn set_loop_phase(&mut self, fraction: f64) {
         self.loop_phase = if (0.0..1.0).contains(&fraction) {
@@ -417,7 +425,9 @@ impl Controls {
                 .iter()
                 .skip(old_event_count)
                 .any(|event| *event == (UiEvent::Click { node: button }))
-                && rows.iter().any(|entry| entry.id == row && entry.expandable)
+                && rows
+                    .iter()
+                    .any(|entry| entry.id == row && entry.expandable && entry.button == Some(button))
                 && let Some(ControlState::TreeNode(state)) = tree.node_mut(row).map(|node| &mut node.control)
             {
                 state.expanded = !state.expanded;

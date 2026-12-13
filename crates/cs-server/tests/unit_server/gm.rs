@@ -223,6 +223,91 @@ async fn gm_001_gm_003_acc_007_commands_need_their_level_answer_gm_result_and_ar
     }
 }
 
+/// T-GM-01, GM-002, GM-003 (Q-1779): `hold`, `unhold` and `immortal` are level-2 commands: a
+/// helper (level 1) is answered "unknown command" for each, as for a line naming nothing, and
+/// a game master's every use is answered; `hold` and `unhold` with no NPC selected answer
+/// `ok = false`. Every one of these lines is an audit line with its caller, line and result.
+#[tokio::test]
+async fn t_gm_01_hold_unhold_and_immortal_need_level_two_and_every_use_is_audited() {
+    let _timed = Timed::start("t_gm_01_q_1779");
+    // Reads lines from a scoped subscriber, so it runs alone (crate::test_process).
+    if !crate::test_process::alone(concat!(
+        module_path!(),
+        "::t_gm_01_hold_unhold_and_immortal_need_level_two_and_every_use_is_audited"
+    )) {
+        return;
+    }
+    let audit = Audit::default();
+    let _log = tracing::subscriber::set_default(audit.subscriber("cs_server::gm"));
+    let world = World::start(Content::new()).await;
+    let helper = world
+        .player(Seed::new("Aide").at(4.0, 4.0).gm(GmLevel::Helper))
+        .await;
+    let keeper = world
+        .player(Seed::new("Warden").at(5.0, 4.0).gm(GmLevel::GameMaster))
+        .await;
+    let (mut aide, _, _) = world.join("Aide", helper).await;
+    let (mut warden, _, _) = world.join("Warden", keeper).await;
+    let mut expected: Vec<(&str, &str, bool, &str)> = Vec::new();
+
+    for line in ["hold", "unhold", "immortal", "immortal on", "immortal off Warden"] {
+        let result = gm_reply(&mut aide, line).await;
+        assert_eq!((result.ok, result.text.as_str()), (false, UNKNOWN), "{line}");
+        expected.push(("Aide", line, false, UNKNOWN));
+    }
+    assert!(!gm(&mut aide, "help").await.contains("hold"));
+    expected.push(("Aide", "help", true, "help"));
+    let listed = gm(&mut warden, "help").await;
+    for command in ["hold", "unhold", "immortal"] {
+        assert!(listed.split(", ").any(|name| name == command), "{listed}");
+    }
+    expected.push(("Warden", "help", true, "help"));
+
+    // With nothing selected there is no NPC to hold or release.
+    for line in ["hold", "/unhold"] {
+        let result = gm_reply(&mut warden, line).await;
+        assert_eq!(
+            (result.ok, result.text.as_str()),
+            (false, "no selected target"),
+            "{line}"
+        );
+        expected.push(("Warden", line, false, "no selected target"));
+    }
+    for (line, answer) in [
+        ("immortal", "Warden immortal off"),
+        ("immortal on", "Warden immortal on"),
+        ("immortal Aide", "Aide immortal off"),
+        ("immortal on Aide", "Aide immortal on"),
+        ("immortal", "Warden immortal on"),
+        ("immortal off", "Warden immortal off"),
+    ] {
+        assert_eq!(gm(&mut warden, line).await, answer, "{line}");
+        expected.push(("Warden", line, true, answer));
+    }
+    let result = gm_reply(&mut warden, "immortal on Nobody").await;
+    assert_eq!((result.ok, result.text.as_str()), (false, "no such player"));
+    expected.push(("Warden", "immortal on Nobody", false, "no such player"));
+    world.end().await;
+
+    let text = audit.text();
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("GM command") && !line.contains("unit-test-barrier"))
+        .collect();
+    assert_eq!(lines.len(), expected.len(), "{text}");
+    for (caller, command, passed, result) in expected {
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(&format!("character={caller} "))
+                    && line.contains(&format!("command={command:?} "))
+                    && line.contains(&format!("ok={passed} "))
+                    && line.contains(&format!("result={result}"))),
+            "missing audit record for {caller} {command:?}: {text}"
+        );
+    }
+}
+
 /// The field names of a formatted log line, in order (`name=value`; values here hold no `=`).
 fn field_names(line: &str) -> Vec<&str> {
     line.split_whitespace()

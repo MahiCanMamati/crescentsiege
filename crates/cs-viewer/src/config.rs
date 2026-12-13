@@ -11,10 +11,13 @@ use cs_platform::log::LogSettings;
 use cs_platform::paths::Paths;
 use cs_platform::window::{MonitorChoice, PixelSize, VideoModeRequest, WindowMode};
 
+use crate::stage::{StageSpec, StageZone};
+
 /// Default configuration file name in the settings folder.
 pub const CONFIG_FILE_NAME: &str = "viewer.toml";
 
 const WINDOW_MODES: &[&str] = &["windowed", "borderless", "exclusive"];
+const STAGE_MODES: &[&str] = &["off", "zone"];
 
 /// The range of `engine.max_step`, in seconds, as the client's: 1/60 to 1 (Q-1569).
 ///
@@ -137,6 +140,48 @@ pub fn registry() -> Result<Registry, config::Error> {
             "5.0",
             "Base free-fly camera speed in metres per second.",
         ),
+        Key::new(
+            "viewer",
+            "stage",
+            Kind::Enum(STAGE_MODES),
+            "off",
+            "Stage for the previewed model (off: grid on a plain background; zone: on a zone's terrain under its sky).",
+        ),
+        Key::new(
+            "viewer",
+            "stage_zone",
+            Kind::Integer(0..=65_535),
+            "0",
+            "Stage zone ID (0: the profile's start zone, else the lowest zone ID).",
+        ),
+        Key::new(
+            "viewer",
+            "stage_position",
+            Kind::String,
+            "",
+            "Stage ground point as x,z in metres (empty: the start point, else the terrain's centre).",
+        ),
+        Key::new(
+            "viewer",
+            "stage_hour",
+            Kind::Float(0.0..=24.0),
+            "12.0",
+            "Stage hour of the game day, 0 to 24.",
+        ),
+        Key::new(
+            "viewer",
+            "stage_weather",
+            Kind::Bool,
+            "false",
+            "Turn the stage zone's precipitation on.",
+        ),
+        Key::new(
+            "viewer",
+            "hide_ui",
+            Kind::Bool,
+            "false",
+            "Start with the side panels hidden so the 3D view fills the window (H toggles them).",
+        ),
     ])
 }
 
@@ -174,6 +219,10 @@ pub struct ViewerSettings {
     pub pack_limits: Limits,
     pub grid_half_extent: i32,
     pub fly_speed: f32,
+    /// `viewer.stage = "zone"`.
+    pub stage_enabled: bool,
+    pub stage: StageSpec,
+    pub hide_ui: bool,
 }
 
 impl ViewerSettings {
@@ -219,6 +268,24 @@ impl ViewerSettings {
         let grid_half_extent = i32::try_from(get_integer(cfg, "viewer.grid_half_extent")?)
             .map_err(|_| "viewer.grid_half_extent out of range".to_owned())?;
         let fly_speed = get_float(cfg, "viewer.fly_speed")? as f32;
+        let stage_enabled = get_enum(cfg, "viewer.stage")? == "zone";
+        let stage_zone = u32::try_from(get_integer(cfg, "viewer.stage_zone")?)
+            .map_err(|_| "viewer.stage_zone out of range".to_owned())?;
+        let stage_position = get_string(cfg, "viewer.stage_position")?;
+        let stage = StageSpec {
+            zone: if stage_zone == 0 {
+                StageZone::Start
+            } else {
+                StageZone::Id(stage_zone)
+            },
+            position: (!stage_position.trim().is_empty())
+                .then(|| crate::stage::parse_position(&stage_position))
+                .transpose()
+                .map_err(|error| format!("viewer.stage_position: {error}"))?,
+            hour: get_float(cfg, "viewer.stage_hour")?,
+            weather: get_bool(cfg, "viewer.stage_weather")?,
+        };
+        let hide_ui = get_bool(cfg, "viewer.hide_ui")?;
 
         Ok(Self {
             log_level,
@@ -234,6 +301,9 @@ impl ViewerSettings {
             pack_limits,
             grid_half_extent,
             fly_speed,
+            stage_enabled,
+            stage,
+            hide_ui,
         })
     }
 
@@ -367,6 +437,12 @@ mod tests {
             "pack.max_asset_size",
             "viewer.grid_half_extent",
             "viewer.fly_speed",
+            "viewer.stage",
+            "viewer.stage_zone",
+            "viewer.stage_position",
+            "viewer.stage_hour",
+            "viewer.stage_weather",
+            "viewer.hide_ui",
         ] {
             assert!(schema.contains(key), "schema missing {key}:\n{schema}");
         }
@@ -432,5 +508,61 @@ mod tests {
                 .unwrap_err()
                 .contains("frame.max_step_ms")
         );
+    }
+
+    // Issue #82: the stage keys default to off at the start zone and point, noon and no precipitation, with the side
+    // panels shown; each parses into the stage settings, and an unusable value is refused with its key.
+    #[test]
+    fn viewer_stage_keys_default_and_parse() {
+        let reg = registry().unwrap();
+        let load = |values: &[&str]| {
+            let values: Vec<&OsStr> = values.iter().map(OsStr::new).collect();
+            reg.load_with_env(LoadOptions::default(), &BTreeMap::new(), &values)
+                .map_err(|error| error.to_string())
+                .and_then(|cfg| ViewerSettings::from_config(&cfg))
+        };
+        let defaults = load(&[]).unwrap();
+        assert!(!defaults.stage_enabled && !defaults.hide_ui);
+        assert_eq!(defaults.stage, StageSpec::default());
+        assert_eq!(
+            (
+                defaults.stage.zone,
+                defaults.stage.position,
+                defaults.stage.hour,
+                defaults.stage.weather
+            ),
+            (StageZone::Start, None, 12.0, false)
+        );
+
+        let set = load(&[
+            "viewer.stage=zone",
+            "viewer.stage_zone=21",
+            "viewer.stage_position=512.5,-40",
+            "viewer.stage_hour=19.25",
+            "viewer.stage_weather=true",
+            "viewer.hide_ui=true",
+        ])
+        .unwrap();
+        assert!(set.stage_enabled && set.hide_ui);
+        assert_eq!(
+            set.stage,
+            StageSpec {
+                zone: StageZone::Id(21),
+                position: Some([512.5, -40.0]),
+                hour: 19.25,
+                weather: true,
+            }
+        );
+
+        for (value, key) in [
+            ("viewer.stage=sky", "viewer.stage"),
+            ("viewer.stage_zone=65536", "viewer.stage_zone"),
+            ("viewer.stage_position=1", "viewer.stage_position"),
+            ("viewer.stage_position=1,2,3", "viewer.stage_position"),
+            ("viewer.stage_hour=24.5", "viewer.stage_hour"),
+        ] {
+            let error = load(&[value]).unwrap_err();
+            assert!(error.contains(key), "{value}: {error}");
+        }
     }
 }

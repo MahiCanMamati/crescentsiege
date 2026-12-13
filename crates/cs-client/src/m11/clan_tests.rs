@@ -953,6 +953,34 @@ fn t_csc_051_alliance_invitation_uses_chief_name_and_invite_id() {
     );
 }
 
+// CSC-051 (Q-1806): a `ClanInfo` that changes the clan's alliance while an alliance page is shown asks
+// for the list again (gate `alliance_list`); with no alliance page shown, or the same alliance, it does not.
+#[test]
+fn csc_051_alliance_change_requests_the_list_again_while_a_page_is_shown() {
+    let list_request = [Request::AllianceListRequest(p::AllianceListRequest {})];
+    let mut f = fixture("");
+    info(&mut f, 1, Some(record(10, true)));
+    f.front.open_clan_page();
+    f.requests();
+    f.at(10.0);
+    info(&mut f, 1, Some(record(12, true)));
+    f.front.advance_clan();
+    assert!(f.requests().is_empty(), "the clan page is shown");
+    click(&mut f, "clan_alt", "btn_union");
+    assert_eq!(f.requests(), list_request);
+    f.at(20.0);
+    info(&mut f, 1, Some(record(12, true)));
+    assert!(f.requests().is_empty(), "the same alliance");
+    info(&mut f, 1, Some(record(14, true)));
+    assert_eq!(f.requests(), list_request, "a new alliance");
+    f.at(21.0);
+    info(&mut f, 1, Some(record(16, true)));
+    assert!(f.requests().is_empty(), "within the gate");
+    f.at(30.0);
+    info(&mut f, 1, Some(record(0, false)));
+    assert_eq!(f.requests(), list_request, "the alliance ended");
+}
+
 fn tag(clan: u32, duty: u8, tier: u8, alliance: u32, symbol: u16, mark: u16) -> p::SocialTag {
     p::SocialTag {
         clan: (clan != 0).then(|| p::SocialClan {

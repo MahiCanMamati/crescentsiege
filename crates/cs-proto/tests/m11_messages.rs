@@ -932,6 +932,8 @@ fn t_msg_44_social_tags_chat_and_national_point_stats() {
             experience: 0,
             hp_source: None,
             attack_interval: None,
+            attack_reach: None,
+            attack_centre_limit: None,
         }),
     ] {
         assert_eq!(

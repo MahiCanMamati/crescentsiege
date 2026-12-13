@@ -1119,6 +1119,10 @@ impl Resident {
         let mut stats = self.current_stats();
         stats.hp_source = hp_source;
         stats.attack_interval = self.session.attack_interval_change(stats.attack_interval);
+        stats.attack_reach = self.session.attack_reach_change(stats.attack_reach, false);
+        stats.attack_centre_limit = self
+            .session
+            .attack_centre_limit_change(stats.attack_centre_limit, false);
         self.output.send(Role::World, ServerMessage::SelfStats(stats));
     }
 

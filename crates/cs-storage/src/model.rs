@@ -207,6 +207,10 @@ pub struct CharacterState {
     pub skill_timers: crate::SkillTimers,
     pub last_death_loss: u64,
     pub last_killer_player: bool,
+    /// The class to save with this state (CHA-005, SRV-020), under the same revision guard as `level`.
+    /// `None` keeps the stored class. Loads leave it `None`: the loaded class is `Character::class`.
+    /// A live character's state sets it from `Character::class`, so a class change survives a drop.
+    pub class: Option<u16>,
 }
 
 impl Default for CharacterState {
@@ -229,6 +233,7 @@ impl Default for CharacterState {
             skill_timers: Default::default(),
             last_death_loss: 0,
             last_killer_player: false,
+            class: None,
         }
     }
 }

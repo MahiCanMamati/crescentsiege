@@ -374,6 +374,19 @@ impl Server {
 }
 
 impl Server {
+    /// REF-020A (Q-1801): the character's next login counts `quests` as already offered, so its entry does not offer
+    /// them automatically (NQS-051); later logins offer them as usual. Call before the character enters.
+    pub fn offer_on_next_login_for_test(
+        &self,
+        world: WorldId,
+        character: CharId,
+        quests: impl IntoIterator<Item = u32>,
+    ) -> Result<(), ReplayHookError> {
+        let simulation = self.simulation.as_ref().ok_or(ZoneError::Closed)?;
+        simulation.offer_on_next_login(world, character, quests);
+        Ok(())
+    }
+
     /// Sets the resident as its nation's ruler with the configured title and the given report flag.
     pub async fn set_king_for_test(
         &self,

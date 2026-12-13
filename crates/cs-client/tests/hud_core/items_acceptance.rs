@@ -210,6 +210,8 @@ fn stats(values: &[(u16, i32)]) -> ServerMessage {
         experience: 110,
         hp_source: None,
         attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
         stats: values
             .iter()
             .map(|&(id, value)| StatValue { id, value })

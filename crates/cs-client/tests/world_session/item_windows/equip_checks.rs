@@ -248,6 +248,8 @@ fn session_with(
         experience: 0,
         hp_source: None,
         attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
     };
     let script = script(
         WorldScript::new(OWN)

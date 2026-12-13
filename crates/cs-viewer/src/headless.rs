@@ -35,6 +35,7 @@ pub fn run(
             crate::fly_through::sound_log(zone, frames, out.as_deref(), resolver, profile, settings)
         }
         Headless::RenderAll { out_dir } => render_all(&out_dir, resolver, profile, settings),
+        Headless::Shots { file, out_dir } => crate::shots::run(&file, &out_dir, resolver, profile, settings),
         Headless::RenderLayouts(preview) => crate::layouts::render(preview, resolver, profile, settings),
         Headless::Capture { file, out } => {
             crate::capture::screenshot(&file, &out, resolver, profile, settings)

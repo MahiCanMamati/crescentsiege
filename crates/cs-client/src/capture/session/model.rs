@@ -50,6 +50,9 @@ pub(super) struct Manifest {
     frames: Vec<FrameOverride>,
     pub tolerance: Option<Tolerance>,
     pub text_face: Option<TextFace>,
+    /// REF-034 (Q-1771): the registry windows every frame of the recording shows, for `compare = "ui"`'s
+    /// `UI_MISSING`, where `recording.json` does not list the frame.
+    pub windows: Option<Vec<String>>,
     pub milestone: Option<Milestone>,
     pub vary: Option<Vary>,
 }
@@ -274,6 +277,24 @@ pub(super) enum Action {
     Arrive {
         what: ArrivalKind,
     },
+}
+
+impl Action {
+    /// The placement IDs a pointer step names: a click's `entity`, a drag's `from_entity` and `to_entity`.
+    pub fn entities(&self) -> impl Iterator<Item = &str> {
+        let entities = match self {
+            Self::Click { entity, .. } | Self::Dclick { entity, .. } | Self::Rclick { entity, .. } => {
+                [entity.as_deref(), None]
+            }
+            Self::Drag {
+                from_entity,
+                to_entity,
+                ..
+            } => [from_entity.as_deref(), to_entity.as_deref()],
+            _ => [None, None],
+        };
+        entities.into_iter().flatten()
+    }
 }
 
 /// What an `arrive` step marks (REF-030).
@@ -540,6 +561,7 @@ impl Recording {
                 .collect(),
             tolerance: capture.tolerance,
             text_face: capture.text_face,
+            windows: capture.windows,
             milestone: capture.milestone,
             vary: capture.vary,
         };
@@ -755,6 +777,14 @@ impl Manifest {
         {
             return Err("invalid session tolerance".into());
         }
+        if self
+            .windows
+            .iter()
+            .flatten()
+            .any(|window| window.trim().is_empty())
+        {
+            return Err("windows entries must be nonempty registry window names (Q-1771)".into());
+        }
         for mask in &mut self.mask {
             mask.validate(warnings)?;
         }
@@ -889,18 +919,7 @@ fn validate_entities(steps: &[Step], start: &Start) -> Result<()> {
         .map(|placement| placement.id.as_str())
         .collect();
     for (index, step) in steps.iter().enumerate() {
-        let entities = match &step.action {
-            Action::Click { entity, .. } | Action::Dclick { entity, .. } | Action::Rclick { entity, .. } => {
-                [entity.as_deref(), None]
-            }
-            Action::Drag {
-                from_entity,
-                to_entity,
-                ..
-            } => [from_entity.as_deref(), to_entity.as_deref()],
-            _ => continue,
-        };
-        if let Some(id) = entities.into_iter().flatten().find(|id| !ids.contains(id)) {
+        if let Some(id) = step.action.entities().find(|id| !ids.contains(id)) {
             return Err(format!("steps.toml step {} names an unknown placement {id:?}", index + 1).into());
         }
     }
@@ -1683,6 +1702,45 @@ national_points = 1234
                 ("frame-0014".to_owned(), Kind::Motion, 0.0)
             ]
         );
+    }
+
+    /// REF-034 (Q-1771): a session's or a setup's `capture.toml` may list the registry windows all its frames show;
+    /// the list is optional and an empty name is refused.
+    #[test]
+    fn q1771_session_and_setup_manifests_carry_the_windows_list() {
+        let manifest: Manifest = parse_toml(SHAPE.as_bytes()).unwrap();
+        assert_eq!(manifest.windows, None);
+        let listed = format!("windows = ['panel', 'bag']\n{SHAPE}");
+        let manifest: Manifest = parse_toml(listed.as_bytes()).unwrap();
+        assert_eq!(manifest.windows, Some(vec!["panel".into(), "bag".into()]));
+
+        let setup = |windows: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let start =
+                format!("[session.start]\ncompare = 'ui'\n[session.start.character]\n{Q1726_CHARACTER}");
+            std::fs::write(folder.path().join("start.toml"), start).unwrap();
+            std::fs::write(
+                folder.path().join("steps.toml"),
+                "[[step]]\nt = 2.0\naction = 'mark'\nname = 'image'\n",
+            )
+            .unwrap();
+            let capture: Capture = toml::from_str(&format!(
+                "{windows}\nkind = 'screenshot'\nviewport = {{ width = 1024, height = 768 }}"
+            ))
+            .unwrap();
+            Recording::read_sidecars(
+                folder.path(),
+                capture,
+                "setup".into(),
+                Some("image.png".into()),
+                vec![],
+            )
+            .map(|recording| recording.manifest.windows)
+        };
+        assert_eq!(setup("").unwrap(), None);
+        assert_eq!(setup("windows = ['panel']").unwrap(), Some(vec!["panel".into()]));
+        let error = setup("windows = ['panel', ' ']").unwrap_err().to_string();
+        assert!(error.contains("windows"), "{error}");
     }
 
     #[test]

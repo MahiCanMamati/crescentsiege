@@ -759,10 +759,52 @@ impl PlaceholderWorld {
         if self.hide_other_characters && Some(entity.id) != self.own_entity {
             return None;
         }
-        let mut centre = entity.motion.displayed.position;
-        centre.y += entity.traits.height * 0.5;
         let view = self.hud_text_view?;
-        view.contains(centre).then(|| view.project(centre)).flatten()
+        // REF-033 (ENT-120, INP-051): a linked character is pressed through its zone object.
+        if let Some(event) = entity.zone_object {
+            return crate::world::pick::linked_object_point(view, self.scene.zone_objects(), event);
+        }
+        visible_entity_point(view, entity.motion.displayed.position, entity.traits.height)
+    }
+
+    /// TST-042: a window point where a left press selects the character `id` in the world's pick, as last drawn
+    /// and with the camera and window `size` the next input step casts its press with; `window_at` names the UI
+    /// window that would take a press at a point, which is then skipped. None when the character was not drawn at
+    /// the last draw (hidden, outside the view or culled by its detail levels), or outside the world.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_entity_press_point(
+        &mut self,
+        front: &FrontRuntime,
+        id: u32,
+        size: PixelSize,
+        window_at: impl FnMut(cs_platform::input::CursorPosition) -> Option<String>,
+    ) -> Option<crate::front::pick::press_point::PressPointSearch> {
+        if self.hide_other_characters && Some(id) != self.own_entity {
+            return None;
+        }
+        let press = front.world_press(&self.camera, size)?;
+        let entity = press.entities.store.get(id)?;
+        let mut picks = RenderedPicks {
+            entities: &mut self.entities,
+            scene: &self.scene,
+            camera: &self.camera,
+        };
+        let bounds = picks.drawn_bounds(entity)?;
+        Some(press.search(&mut picks, id, bounds, window_at))
+    }
+
+    /// REF-020A (Q-1802): the entered zone's weather presets and whether a zone weather lock holds them, for the
+    /// clear weather a replay sets. Changes nothing.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_weather_presets(
+        &mut self,
+    ) -> cs_engine::assets::Result<(Vec<cs_formats::environment::Preset>, bool)> {
+        let mut presets = (Vec::new(), false);
+        self.scene.edit_controls(|_, state| {
+            presets = (state.presets.to_vec(), state.weather_locked);
+            cs_engine::scene::WorldControlEdits::default()
+        })?;
+        Ok(presets)
     }
 
     #[cfg(feature = "dev")]
@@ -1413,5 +1455,82 @@ impl PlaceholderWorld {
                 })
             },
         )
+    }
+}
+
+/// REF-033: the screen point a replay step naming a placed entity presses: the entity's mid-height when it is in the
+/// viewport, else the middle of the part of its vertical extent (feet to top) that is, so an entity taller than the
+/// view (its mid-height above the top edge) is still pressed on itself; None when no part of it is in the viewport.
+#[cfg(feature = "dev")]
+fn visible_entity_point(
+    view: cs_render::hud::world_text::View,
+    feet: cs_world::movement::Vec3,
+    height: f32,
+) -> Option<[f32; 2]> {
+    const SAMPLES: u16 = 32;
+    let at = |step: u16| {
+        let mut point = feet;
+        point.y += height * f32::from(step) / f32::from(SAMPLES);
+        view.contains(point).then(|| view.project(point)).flatten()
+    };
+    at(SAMPLES / 2).or_else(|| {
+        let visible = (0..=SAMPLES).filter_map(at).collect::<Vec<_>>();
+        visible.get(visible.len() / 2).copied()
+    })
+}
+
+#[cfg(all(test, feature = "dev"))]
+mod entity_point_tests {
+    use super::visible_entity_point;
+    use cs_world::movement::Vec3;
+
+    fn view() -> Result<cs_render::hud::world_text::View, String> {
+        let camera = cs_render::shading::Camera::perspective(
+            Vec3::new(0.0, 3.0, 8.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::Y,
+            1.0,
+            4.0 / 3.0,
+            0.1,
+            100.0,
+        )
+        .map_err(|error| format!("camera: {error:?}"))?;
+        Ok(cs_render::hud::world_text::View::new(
+            camera,
+            cs_platform::window::PixelSize::new(1024, 768),
+        ))
+    }
+
+    /// REF-033: an entity whose mid-height is in view is pressed there; one taller than the view is pressed on the
+    /// visible part of itself; one wholly outside the view has no point.
+    #[test]
+    fn ref_033_a_tall_entity_is_pressed_on_its_visible_part() -> Result<(), String> {
+        let view = view()?;
+        let feet = Vec3::ZERO;
+        let mut centre = feet;
+        centre.y += 0.9;
+        assert_eq!(visible_entity_point(view, feet, 1.8), view.project(centre));
+        let mut top_half = feet;
+        top_half.y += 20.0;
+        assert!(
+            !view.contains(top_half),
+            "the tall entity's mid-height is above the view"
+        );
+        let [x, y] = visible_entity_point(view, feet, 40.0).ok_or("no visible part")?;
+        let [foot_x, foot_y] = view.project(feet).ok_or("the feet are not in view")?;
+        assert!(
+            (x - foot_x).abs() < 0.5,
+            "on the entity's own vertical line: {x} vs {foot_x}"
+        );
+        assert!(
+            (0.0..foot_y).contains(&y),
+            "between the top edge and its feet: {y} vs {foot_y}"
+        );
+        assert_eq!(
+            visible_entity_point(view, Vec3::new(0.0, 0.0, 40.0), 1.8),
+            None,
+            "behind the camera"
+        );
+        Ok(())
     }
 }

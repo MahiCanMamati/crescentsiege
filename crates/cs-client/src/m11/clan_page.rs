@@ -682,6 +682,18 @@ impl FrontRuntime {
         }
     }
 
+    /// CSC-051 (Q-1806): a `ClanInfo` that changed the clan's alliance asks for the list again while an
+    /// alliance page is shown, so the page shows the new list.
+    pub(super) fn clan_alliance_changed(&mut self) {
+        if self
+            .clan
+            .page
+            .is_some_and(|page| ALLIANCE_PAGES.contains(&page) && self.clan_visible(page))
+        {
+            self.clan_alliance_request();
+        }
+    }
+
     pub(super) fn clan_remove_alliance(&mut self) {
         if self.clan_permission("alliance")
             && self.clan_alliance_page() == "alliance_leader"

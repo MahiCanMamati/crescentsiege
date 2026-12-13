@@ -198,6 +198,9 @@ async fn kill_with_source(
         npc.transition(State::Dead, 0, ctx.tick);
         npc.vitals.hp = 0;
         npc.target = None;
+        // GM-002 (Q-1779, Q-1791): a hold and a weaken end when the NPC dies.
+        npc.held = false;
+        npc.damage_percent = 100;
         npc.motion = Motion::default();
         ctx.npcs.pending_moves.remove(&victim);
         None

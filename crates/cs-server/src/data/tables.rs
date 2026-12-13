@@ -259,7 +259,8 @@ shared_table!(NpcCombatTable, NpcCombat {
     accuracy: i32 = "accuracy",
     evasion: i32 = "evasion",
     attack_interval: f32 = "attack_interval",
-    attack_range: f32 = "attack_range",
+    // SVD-002 (Q-1781): unset resolves through `NpcDefinition::attack_range`.
+    attack_range: Nullable<f32> = "attack_range",
     cast_time: f32 = "cast_time",
     search_range: f32 = "search_range",
     chase_range: f32 = "chase_range",
@@ -449,5 +450,52 @@ mod tests {
         assert!(NpcFlags::accepts(&ScalarType::flags(&flags)));
         flags.swap(0, 1);
         assert!(!NpcFlags::accepts(&ScalarType::flags(&flags)));
+    }
+
+    /// `name` compiled from `rows` under the engine's own schema.
+    fn engine_table(name: &str, rows: &str) -> Arc<Table> {
+        let engine = engine_tables().unwrap();
+        let compiled = source::compile_with_schema(
+            engine.get(name).unwrap(),
+            &format!("tables/{name}.toml"),
+            rows.as_bytes(),
+            &|_: &str, _: KeyRef<'_>| Lookup::Found,
+            &Default::default(),
+        )
+        .unwrap();
+        Arc::new(Table::from_bytes(&compiled.bytes).unwrap())
+    }
+
+    /// SVD-002, WLD-060 (Q-1781): an unset `attack_range` is `npc.melee_reach` + the template's
+    /// `body_radius` (3.5 m with the default 3 m reach and a 0.5 m body); an explicit value, also
+    /// one below that sum, is kept whatever the reach.
+    #[test]
+    fn q_1781_unset_attack_range_is_melee_reach_plus_body_radius() {
+        let templates = NpcTemplates::bind(engine_table(
+            NPC_TEMPLATES,
+            "[[row]]\nid = 1\nbody_radius = 0.5\n[[row]]\nid = 2\nbody_radius = 1.25\n\
+             [[row]]\nid = 3\nbody_radius = 0.5\n",
+        ))
+        .unwrap();
+        let combat = NpcCombatTable::bind(engine_table(
+            cs_profile::engine::npcs::NPC_COMBAT,
+            "[[row]]\nid = 1\n[[row]]\nid = 2\n[[row]]\nid = 3\nattack_range = 2.0\n",
+        ))
+        .unwrap();
+        let range = |id, melee_reach| {
+            let definition = crate::data::NpcDefinition {
+                template: templates.get(id).unwrap(),
+                combat: combat.get(id).unwrap(),
+            };
+            (
+                definition.combat.attack_range,
+                definition.attack_range(melee_reach),
+            )
+        };
+        assert_eq!(range(1, 3.0), (None, 3.5));
+        assert_eq!(range(2, 3.0), (None, 4.25));
+        assert_eq!(range(1, 0.0), (None, 0.5));
+        assert_eq!(range(3, 3.0), (Some(2.0), 2.0));
+        assert_eq!(range(3, 10.0), (Some(2.0), 2.0));
     }
 }

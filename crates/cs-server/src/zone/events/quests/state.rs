@@ -139,10 +139,21 @@ pub(super) fn terminal_step(
 }
 
 pub(super) fn giver_matches(data: &ServerData, character: &Character, quest: &Quest, template: u32) -> bool {
+    giver_fits(data, character, quest, |giver| giver == template)
+}
+
+/// True when a `giver` entry of `quest` whose template `template` accepts counts for `character`
+/// (its classes and nations fit, Q-1142).
+pub(super) fn giver_fits(
+    data: &ServerData,
+    character: &Character,
+    quest: &Quest,
+    template: impl Fn(u32) -> bool,
+) -> bool {
     quest
         .givers
         .iter()
-        .any(|giver| giver.template == template && filters(data, character, &giver.filters).is_ok())
+        .any(|giver| template(giver.template) && filters(data, character, &giver.filters).is_ok())
 }
 
 fn filters(data: &ServerData, character: &Character, filters: &Filters) -> Result<(), QuestCode> {

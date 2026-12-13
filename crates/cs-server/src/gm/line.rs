@@ -12,6 +12,10 @@ pub(super) enum Kind {
     Spawn,
     Kill,
     Heal,
+    Hold,
+    Unhold,
+    Immortal,
+    Weaken,
     Level,
     Experience,
     SkillPoints,
@@ -80,6 +84,10 @@ pub(super) const COMMANDS: &[(&str, u8, Kind)] = &[
     ("spawn", 2, Kind::Spawn),
     ("kill", 2, Kind::Kill),
     ("heal", 2, Kind::Heal),
+    ("hold", 2, Kind::Hold),
+    ("unhold", 2, Kind::Unhold),
+    ("immortal", 2, Kind::Immortal),
+    ("weaken", 2, Kind::Weaken),
     ("level", 2, Kind::Level),
     ("exp", 2, Kind::Experience),
     ("skillpoints", 2, Kind::SkillPoints),
@@ -162,6 +170,13 @@ pub(super) enum Command<'a> {
     Spawn(u32, u16),
     Kill(Option<&'a str>),
     Heal(Option<&'a str>),
+    /// GM-002 `hold` (true) / `unhold` (false) on the caller's selected NPC (Q-1779).
+    Hold(bool),
+    /// GM-002 `immortal [on|off] [name]` (Q-1779): the state to set, none to answer it.
+    Immortal(Option<bool>, Option<&'a str>),
+    /// GM-002 `weaken <percent>` (Q-1791): the damage percent (0–1000) for the caller's selected
+    /// NPC; 100 ends it.
+    Weaken(u16),
     Level(u16, Option<&'a str>),
     Experience(i32, Option<&'a str>),
     SkillPoints(u16, Option<&'a str>),
@@ -564,6 +579,31 @@ pub(super) fn parse(line: &str, level: u8) -> Result<Command<'_>, &'static str> 
         }
         (Kind::Kill, name, None, None, _) => Ok(Command::Kill(name)),
         (Kind::Heal, name, None, None, _) => Ok(Command::Heal(name)),
+        (Kind::Hold, None, None, None, _) => Ok(Command::Hold(true)),
+        (Kind::Unhold, None, None, None, _) => Ok(Command::Hold(false)),
+        (Kind::Immortal, first, second, None, _) => {
+            let state = first.and_then(|word| {
+                if word.eq_ignore_ascii_case("on") {
+                    Some(true)
+                } else if word.eq_ignore_ascii_case("off") {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+            match (state, first, second) {
+                (Some(_), _, name) => Ok(Command::Immortal(state, name)),
+                (None, name, None) => Ok(Command::Immortal(None, name)),
+                _ => Err("usage: immortal [on|off] [name]"),
+            }
+        }
+        (Kind::Weaken, Some(value), None, None, _) => {
+            let percent = number(value, "invalid damage percent")?;
+            if percent > 1000 {
+                return Err("damage percent must be in 0–1000");
+            }
+            Ok(Command::Weaken(percent))
+        }
         (Kind::Level, Some(level), name, None, _) => {
             Ok(Command::Level(number(level, "invalid level")?, name))
         }
@@ -981,6 +1021,58 @@ mod tests {
         assert_eq!(parse("goto 1 NaN 2", 2), Err("invalid position"));
         assert!(parse(&"x".repeat(MAX_LINE_BYTES + 1), 3).is_err());
         assert_eq!(parse("shutdown nonsense", 2), Err("unknown command"));
+    }
+
+    /// GM-002, T-GM-01 (Q-1779): `hold` and `unhold` take no argument and `immortal` takes an
+    /// optional `on`/`off` and an optional name; all three are level 2 and unknown below it.
+    #[test]
+    fn gm_002_q_1779_hold_unhold_and_immortal_parse_at_level_two() {
+        assert_eq!(parse("hold", 2), Ok(Command::Hold(true)));
+        assert_eq!(parse("/UNHOLD", 3), Ok(Command::Hold(false)));
+        assert_eq!(parse("immortal", 2), Ok(Command::Immortal(None, None)));
+        assert_eq!(parse("immortal on", 2), Ok(Command::Immortal(Some(true), None)));
+        assert_eq!(
+            parse("immortal OFF Amity", 2),
+            Ok(Command::Immortal(Some(false), Some("Amity")))
+        );
+        assert_eq!(
+            parse("immortal Amity", 2),
+            Ok(Command::Immortal(None, Some("Amity")))
+        );
+        for line in ["hold", "unhold", "immortal", "immortal on"] {
+            assert_eq!(parse(line, 1), Err("unknown command"), "{line}");
+            assert_eq!(parse(line, 0), Err("unknown command"), "{line}");
+        }
+        for line in [
+            "hold Amity",
+            "unhold 3",
+            "immortal maybe Amity",
+            "immortal on Amity extra",
+        ] {
+            assert!(parse(line, 2).is_err(), "{line}");
+        }
+    }
+
+    /// GM-002 (Q-1791): `weaken <percent>` takes one integer in 0–1000 and no name; it is level 2
+    /// and unknown below it. A missing, out-of-range or non-integer value is refused.
+    #[test]
+    fn gm_002_q_1791_weaken_takes_a_percent_in_0_to_1000_at_level_two() {
+        assert_eq!(parse("weaken 10", 2), Ok(Command::Weaken(10)));
+        assert_eq!(parse("/WEAKEN 0", 3), Ok(Command::Weaken(0)));
+        assert_eq!(parse("weaken 100", 2), Ok(Command::Weaken(100)));
+        assert_eq!(parse("weaken 1000", 2), Ok(Command::Weaken(1000)));
+        for line in ["weaken 10", "weaken"] {
+            assert_eq!(parse(line, 1), Err("unknown command"), "{line}");
+            assert_eq!(parse(line, 0), Err("unknown command"), "{line}");
+        }
+        assert_eq!(parse("weaken 1001", 2), Err("damage percent must be in 0–1000"));
+        assert_eq!(parse("weaken 70000", 2), Err("invalid damage percent"));
+        for line in ["weaken -1", "weaken 2.5", "weaken half", "weaken 1e2"] {
+            assert_eq!(parse(line, 2), Err("invalid damage percent"), "{line}");
+        }
+        for line in ["weaken", "weaken 10 Amity", "weaken 10 20 30"] {
+            assert_eq!(parse(line, 2), Err("invalid command arguments"), "{line}");
+        }
     }
 
     /// GM-002 (Q-1578): `statpoints <n> [name]` at level 2 sets the free stat-point pool, a u16

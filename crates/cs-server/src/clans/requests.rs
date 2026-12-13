@@ -120,6 +120,14 @@ pub(crate) struct Actor<'a> {
     pub(crate) rule_view: Value,
 }
 
+impl Actor<'_> {
+    /// GM-002 (Q-1765): whether a clan request of this actor may name `peer`; an invisible GM the
+    /// actor cannot see is answered as a character that is not there.
+    pub(super) fn addresses(&self, peer: &ZoneSession) -> bool {
+        crate::zone::entity::addressable(peer.invisible(), self.session.gm_level())
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Planned {
     pub(super) request: store::Request,
@@ -662,7 +670,9 @@ impl ClanService {
             .online
             .values()
             .find(|peer| {
-                peer.entity == target && (actor.nearby.contains(&target) || target == actor.session.entity)
+                peer.entity == target
+                    && (actor.nearby.contains(&target) || target == actor.session.entity)
+                    && actor.addresses(peer)
             })
             .ok_or(SocialCode::NotFound)?
             .char_id;

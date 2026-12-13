@@ -3,7 +3,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},
-    num::NonZeroU64,
+    num::{NonZeroU64, NonZeroUsize},
     path::PathBuf,
     process::ExitCode,
 };
@@ -15,9 +15,11 @@ use semver::Version;
 
 use crate::{
     build,
+    cache::Cache,
     config::{self, Settings},
     files::Result,
     layout::PackageSpec,
+    parallel,
     progress::Progress,
     releases,
 };
@@ -48,6 +50,17 @@ enum Command {
         /// Development folder of the dependency that carries the profile.
         #[arg(long)]
         profile: Option<PathBuf>,
+        /// Compile assets on up to N threads [default: the available parallelism]. The package is byte-identical
+        /// for every N.
+        #[arg(long, value_name = "N")]
+        jobs: Option<NonZeroUsize>,
+        /// Reuse encoded texture and audio sources from DIR, and store new ones there. An entry is found by a hash
+        /// of the source bytes and asset ID, the effective encoder settings and the cs-pack version, so a changed
+        /// source or setting is encoded again. Reused outputs are validated, compressed and hashed as fresh ones,
+        /// and the package is byte-identical to a build without the cache. A bad entry is ignored with a warning
+        /// and rewritten. DIR must be outside the package folder and the output directory.
+        #[arg(long, value_name = "DIR")]
+        cache: Option<PathBuf>,
     },
     /// Generate a secret signing key and print its public realm-file entry.
     Keygen {
@@ -173,10 +186,19 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<()> {
             folder,
             out: root,
             profile,
+            jobs,
+            cache,
         } => {
             let store = settings.store(&root)?;
+            let cache = cache
+                .map(|dir| Cache::open(&dir, &folder, &root, store.limits().max_asset_size))
+                .transpose()?;
+            let options = build::Options {
+                jobs: jobs.unwrap_or_else(parallel::default_jobs),
+                cache: cache.as_ref(),
+            };
             let hash = Progress::run(cli.quiet, |progress| {
-                build::package(&folder, &root, profile.as_deref(), &store, progress)
+                build::package_with(&folder, &root, profile.as_deref(), &store, progress, options)
             })?;
             writeln!(out, "{hash}")?;
         }
@@ -276,6 +298,10 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "cli/build_tests.rs"]
+mod build_tests;
 
 #[cfg(test)]
 mod tests {

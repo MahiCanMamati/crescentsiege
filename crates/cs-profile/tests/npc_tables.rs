@@ -248,3 +248,38 @@ fn svd_001_q_1561_reach_radius_is_nullable_and_bounded() {
         }
     }
 }
+
+/// SVD-002 (Q-1781): `attack_range` accepts no value. Unset reads as null (the server resolves it to
+/// `npc.melee_reach` + `body_radius`), an explicit value is kept, and an unset range still satisfies a
+/// `healer` without a `search_range` (SVD-004).
+#[test]
+fn svd_002_q_1781_attack_range_accepts_no_value() {
+    let engine = engine_tables().unwrap();
+    let schema = engine.get(NPC_COMBAT).unwrap();
+    let column = schema.column("attack_range").unwrap();
+    assert!(column.nullable);
+    assert_eq!(column.default, None);
+
+    let range = |file: &str, input: &str| {
+        let table = compile(schema, file, input).unwrap();
+        validate_table(file, NPC_COMBAT, &table, known_key).unwrap();
+        match table.get(1_u32).unwrap().get("attack_range") {
+            Some(Value::Null) => None,
+            Some(Value::F32(value)) => Some(value),
+            other => panic!("{file}: attack_range is {other:?}"),
+        }
+    };
+    for (file, input) in [
+        ("tables/npc_combat.toml", "[[row]]\nid = 1\n"),
+        ("tables/npc_combat.csv", "id,attack_range\n1,\n"),
+        ("tables/npc_combat.toml", "[[row]]\nid = 1\nflags = ['healer']\n"),
+    ] {
+        assert_eq!(range(file, input), None, "{file}: {input}");
+    }
+    for (file, input) in [
+        ("tables/npc_combat.toml", "[[row]]\nid = 1\nattack_range = 2.0\n"),
+        ("tables/npc_combat.csv", "id,attack_range\n1,2\n"),
+    ] {
+        assert_eq!(range(file, input), Some(2.0), "{file}");
+    }
+}

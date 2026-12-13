@@ -144,6 +144,7 @@ fn player(id: u32, position: [f32; 3]) -> ServerMessage {
         companion: None,
         reach_radius: None,
         arrival: None,
+        npc_type: None,
     }
 }
 

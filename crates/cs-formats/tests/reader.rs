@@ -345,10 +345,11 @@ fn typed_columns() {
         t.column::<u32>("price").unwrap_err(),
         BindError::Nullability { nullable: true, .. }
     ));
-    assert!(matches!(
-        t.column::<Nullable<u32>>("id").unwrap_err(),
-        BindError::Nullability { nullable: false, .. }
-    ));
+    // TBL-011: a non-nullable column binds as `Nullable` too (a profile may restate a nullable engine
+    // column as non-nullable), and every cell reads `Some`.
+    let narrowed = t.column::<Nullable<u32>>("id").unwrap();
+    assert_eq!(narrowed.get(row), Some(Some(9)));
+    assert!(narrowed.iter().all(|cell| cell.is_some()));
     assert!(matches!(
         t.column::<Elems<u8>>("tags").unwrap_err(),
         BindError::WrongType { .. }

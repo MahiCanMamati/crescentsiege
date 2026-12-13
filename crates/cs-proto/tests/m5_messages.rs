@@ -372,6 +372,8 @@ fn server_messages(sample: Sample, character: char, number: f32) -> Vec<ServerMe
             experience: sample.u64(),
             hp_source: sample.present().then_some(id),
             attack_interval: sample.present().then(|| sample.number(1, 6000) as f32 / 10.0),
+            attack_reach: sample.present().then(|| sample.number(0, 1000) as f32 / 10.0),
+            attack_centre_limit: sample.present().then(|| sample.number(0, 10000) as f32 / 10.0),
         }),
         ServerMessage::EntityAction(EntityAction {
             id,
@@ -1200,6 +1202,8 @@ fn q_1539_self_stats_attack_interval_is_bounded_and_trailing() {
             experience: 3,
             hp_source,
             attack_interval,
+            attack_reach: None,
+            attack_centre_limit: None,
         })
     };
     for (hp_source, interval, seed) in [
@@ -1251,6 +1255,170 @@ fn q_1539_self_stats_attack_interval_is_bounded_and_trailing() {
     for interval in [f32::NAN, f32::INFINITY] {
         assert!(ServerMessage::decode(absent.id(), &with(interval), 0).is_err());
         assert!(make(None, Some(interval)).encode(0).is_err());
+    }
+}
+
+#[test]
+fn q_1753_self_stats_attack_reach_is_bounded_and_trailing() {
+    let make = |hp_source, attack_interval, attack_reach| {
+        ServerMessage::SelfStats(SelfStats {
+            hp: 90,
+            hp_max: 100,
+            mp: 40,
+            mp_max: 50,
+            stats: vec![StatValue { id: 17, value: 125 }],
+            experience: 3,
+            hp_source,
+            attack_interval,
+            attack_reach,
+            attack_centre_limit: None,
+        })
+    };
+    let decode = |body: &[u8]| ServerMessage::decode(0x030A, body, 0);
+    for (hp_source, interval, reach, seed) in [
+        (
+            None,
+            None,
+            0.0_f32,
+            &include_bytes!("../fuzz/corpus/message_decode/q1753_030a_self_stats_attack_reach_min")[..],
+        ),
+        (
+            Some(7),
+            Some(1.5_f32),
+            100.0,
+            &include_bytes!(
+                "../fuzz/corpus/message_decode/q1753_030a_self_stats_attack_reach_max_with_interval"
+            )[..],
+        ),
+    ] {
+        // Absent, the body is the one without the field (a trailing option ends at EOF).
+        let absent = make(hp_source, interval, None);
+        let legacy = absent.encode(0).unwrap();
+        assert_eq!(decode(&legacy).unwrap(), absent);
+        let present = make(hp_source, interval, Some(reach));
+        let body = present.encode(0).unwrap();
+        assert!(body.len() <= present.max_body_len());
+        // An absent interval before it is written as its absent tag.
+        let gap: &[u8] = if interval.is_some() { &[] } else { &[0] };
+        assert_eq!(body, [&legacy[..], gap, &[1], &reach.to_le_bytes()].concat());
+        assert_eq!(decode(&body).unwrap(), present);
+        for len in legacy.len() + gap.len() + 1..body.len() {
+            assert!(decode(&body[..len]).is_err());
+        }
+        // Q-1780: one more byte is the centre limit's absent tag; a byte past it is refused.
+        assert_eq!(decode(&[&body[..], &[0]].concat()).unwrap(), present);
+        assert!(decode(&[&body[..], &[0, 0]].concat()).is_err());
+        assert_eq!(seed[..4], [0x0a, 0x03, 0, 0]);
+        let decoded = decode(&seed[4..]).unwrap();
+        assert_eq!(decoded, present);
+        assert_eq!(decoded.encode(0).unwrap(), seed[4..]);
+    }
+    // An explicit absent tag after an absent interval still decodes.
+    let absent = make(None, None, None);
+    let tagged = [absent.encode(0).unwrap().as_slice(), &[0, 0]].concat();
+    assert_eq!(decode(&tagged).unwrap(), absent);
+    let with = |reach: f32| {
+        [
+            absent.encode(0).unwrap().as_slice(),
+            &[0, 1],
+            &reach.to_le_bytes(),
+        ]
+        .concat()
+    };
+    assert_eq!(decode(&with(2.5)).unwrap(), make(None, None, Some(2.5)));
+    for reach in [-0.001_f32, -1.0, 100.01, 1000.0] {
+        assert_decode_refuses_field(absent.id(), &with(reach), "attack_reach");
+        assert_encode_refuses_field(&make(None, None, Some(reach)), "attack_reach");
+    }
+    for reach in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(decode(&with(reach)).is_err());
+        assert!(make(None, None, Some(reach)).encode(0).is_err());
+    }
+}
+
+/// specs/32 0x030A (Q-1780, WLD-080, INP-064): `attack_centre_limit` is a trailing `option<f32>`
+/// after `attack_reach`, 0 – 1,000 m (0 = off) and finite on both encode and decode; absent, the
+/// body is the one without it, and absent fields before it are written as their absent tags.
+#[test]
+fn q_1780_self_stats_attack_centre_limit_is_bounded_and_trailing() {
+    let make = |hp_source, attack_interval, attack_reach, attack_centre_limit| {
+        ServerMessage::SelfStats(SelfStats {
+            hp: 90,
+            hp_max: 100,
+            mp: 40,
+            mp_max: 50,
+            stats: vec![StatValue { id: 17, value: 125 }],
+            experience: 3,
+            hp_source,
+            attack_interval,
+            attack_reach,
+            attack_centre_limit,
+        })
+    };
+    let decode = |body: &[u8]| ServerMessage::decode(0x030A, body, 0);
+    for (hp_source, interval, reach, limit, seed) in [
+        (
+            None,
+            None,
+            None,
+            0.0_f32,
+            &include_bytes!("../fuzz/corpus/message_decode/q1780_030a_self_stats_attack_centre_limit_min")[..],
+        ),
+        (
+            Some(7),
+            Some(1.5_f32),
+            Some(100.0_f32),
+            1000.0,
+            &include_bytes!(
+                "../fuzz/corpus/message_decode/q1780_030a_self_stats_attack_centre_limit_max_with_reach"
+            )[..],
+        ),
+    ] {
+        let absent = make(hp_source, interval, reach, None);
+        let legacy = absent.encode(0).unwrap();
+        assert_eq!(decode(&legacy).unwrap(), absent);
+        let present = make(hp_source, interval, reach, Some(limit));
+        let body = present.encode(0).unwrap();
+        assert!(body.len() <= present.max_body_len());
+        // Absent interval and reach before it are written as their absent tags.
+        let gap: &[u8] = match (interval, reach) {
+            (_, Some(_)) => &[],
+            (Some(_), None) => &[0],
+            (None, None) => &[0, 0],
+        };
+        assert_eq!(body, [&legacy[..], gap, &[1], &limit.to_le_bytes()].concat());
+        assert_eq!(decode(&body).unwrap(), present);
+        for len in legacy.len() + gap.len() + 1..body.len() {
+            assert!(decode(&body[..len]).is_err());
+        }
+        assert!(decode(&[&body[..], &[0]].concat()).is_err());
+        assert_eq!(seed[..4], [0x0a, 0x03, 0, 0]);
+        let decoded = decode(&seed[4..]).unwrap();
+        assert_eq!(decoded, present);
+        assert_eq!(decoded.encode(0).unwrap(), seed[4..]);
+    }
+    // An explicit absent tag after absent interval and reach still decodes.
+    let absent = make(None, None, None, None);
+    let tagged = [absent.encode(0).unwrap().as_slice(), &[0, 0, 0]].concat();
+    assert_eq!(decode(&tagged).unwrap(), absent);
+    let with = |limit: f32| {
+        [
+            absent.encode(0).unwrap().as_slice(),
+            &[0, 0, 1],
+            &limit.to_le_bytes(),
+        ]
+        .concat()
+    };
+    for limit in [0.0_f32, 15.0, 1000.0] {
+        assert_eq!(decode(&with(limit)).unwrap(), make(None, None, None, Some(limit)));
+    }
+    for limit in [-0.001_f32, -1.0, 1000.01, 5000.0] {
+        assert_decode_refuses_field(absent.id(), &with(limit), "attack_centre_limit");
+        assert_encode_refuses_field(&make(None, None, None, Some(limit)), "attack_centre_limit");
+    }
+    for limit in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(decode(&with(limit)).is_err());
+        assert!(make(None, None, None, Some(limit)).encode(0).is_err());
     }
 }
 

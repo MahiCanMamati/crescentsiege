@@ -1474,7 +1474,7 @@ fn hlp_051_server_notice_wraps_drops_leading_spaces_and_scrolls_by_line() {
             .map(str::to_owned)
             .collect()
     };
-    // Rows: one every font height + `hud.notice.line_gap` (5) px from the area's top.
+    // Rows: one every font height + `hud.notice.line_gap` (5) px from the area's top, each with its gap (Q-1790).
     let (font, [l, t, r, b]) = {
         let node = session.node("notice", &["txt_notice"]);
         let NodeKind::Text(spec) = &node.kind else {
@@ -1484,7 +1484,7 @@ fn hlp_051_server_notice_wraps_drops_leading_spaces_and_scrolls_by_line() {
     };
     let metrics = session.front().controls.text_metrics().measure(&font, 1.0, " ");
     let pitch = metrics.line_height.max(font.size) + 5.0;
-    let rows = ((b - t) as f32 + 5.0).div_euclid(pitch) as usize;
+    let rows = ((b - t) as f32).div_euclid(pitch) as usize;
     assert!(rows >= 1);
     let first = shown(&session);
     assert_eq!(first.len(), rows);
@@ -1777,4 +1777,270 @@ fn t_hud_22_command_list_rows_take_their_colours_and_tooltips() {
             Some(0xff80_ff80)
         )
     );
+}
+
+/// `source` with `chat` and `info_box` anchored on the task bar as a converted registry places them: `chat` at the
+/// bar's top-left, `info_box` at its top-right, both saving their position. Each root's drag area is its top strip.
+fn task_bar_source() -> MemorySource {
+    let mut source = source("");
+    let mut registry =
+        String::from_utf8(source.read(layout::registry::ASSET_ID, 128 * 1024).unwrap()).unwrap();
+    for (name, edge) in [("chat", "top-left"), ("info_box", "top-right")] {
+        let entry = format!("[{name}]\nlayout = \"ui/hud/{name}.cslayout\"\n");
+        assert!(registry.contains(&entry), "{name} is registered");
+        let placed = format!(
+            "{entry}place = {{ anchor = {{ edge = '{edge}', after = 'task_bar' }} }}\nsave_position = true\n"
+        );
+        registry = registry.replace(&entry, &placed);
+        let asset = format!("ui/hud/{name}.cslayout");
+        let mut window = layout::read(&source.read(&asset, 128 * 1024).unwrap()).unwrap();
+        let [l, t, r, _] = window.root.rect;
+        window.root.drag = Some([l, t, r, t + 15]);
+        source.insert(asset, layout::write(&window).unwrap());
+    }
+    source.insert(layout::registry::ASSET_ID, registry);
+    source
+}
+
+fn task_bar_session(viewport: [u32; 2]) -> Session {
+    let mut session = Session::at_world_sized(
+        &task_bar_source(),
+        script([]),
+        "en",
+        engine::profile_schema().unwrap(),
+        CHARACTER,
+        viewport,
+    );
+    session.advance(1);
+    session
+}
+
+/// The defaults of #84: with the task bar stretched to the viewport width W, `chat`'s left edge is 0 and
+/// `info_box`'s right edge is W, both with their bottom on the bar's top; their controls move with them.
+fn assert_on_task_bar(session: &Session, [width, height]: [u32; 2]) {
+    let [width, height] = [width, height].map(|value| value as i32);
+    let bar = session.window("task_bar").rect();
+    assert_eq!(
+        [bar[0], bar[2], bar[3]],
+        [0, width, height],
+        "task bar at {width}x{height}"
+    );
+    let top = bar[1];
+    let chat = session.window("chat").rect();
+    let info = session.window("info_box").rect();
+    assert_eq!([chat[0], chat[3]], [0, top], "chat at {width}x{height}: {chat:?}");
+    assert_eq!(
+        [info[2], info[3]],
+        [width, top],
+        "info box at {width}x{height}: {info:?}"
+    );
+    for (role, output, rect) in [("chat", "text0", chat), ("info_box", "text_message", info)] {
+        let [l, t, r, b] = session.node(role, &[output]).rect;
+        assert!(
+            rect[0] <= l && r <= rect[2] && rect[1] <= t && b <= rect[3],
+            "{role}'s {output} {:?} lies in its window {rect:?}",
+            [l, t, r, b]
+        );
+    }
+}
+
+// #84 (HUD-031, HUD-120): entering the world at any size puts `chat` at the left edge and `info_box` at the right
+// edge, both on the stretched task bar; a viewport change places them again on the re-stretched bar.
+#[test]
+fn hud_031_chat_and_info_box_default_to_the_stretched_task_bar_edges() {
+    for (viewport, resized) in [
+        ([1920, 1080], [1024, 768]),
+        ([1280, 1024], [1920, 1080]),
+        ([1024, 768], [1600, 900]),
+    ] {
+        let mut session = task_bar_session(viewport);
+        assert_on_task_bar(&session, viewport);
+        session.front().resize_ui(resized, UiScale::default());
+        session.advance(1);
+        assert_on_task_bar(&session, resized);
+    }
+}
+
+// #84 (HUD-108, HUD-120): dragging `info_box` or `chat` by its drag area moves it and saves the position; a later
+// viewport change keeps each saved position, clamped into the screen.
+#[test]
+fn hud_108_chat_and_info_box_drags_move_and_save_them_and_a_resize_keeps_them() {
+    let mut session = task_bar_session([1920, 1080]);
+    let mut moved = Vec::new();
+    // Each grip is a point of the root's drag strip that no control covers.
+    for (role, grip, delta) in [
+        ("info_box", [-2, 7], [-400, -200]),
+        ("chat", [22, 7], [300, -100]),
+    ] {
+        let [l, t, r, b] = session.window(role).rect();
+        let from = [if grip[0] < 0 { r } else { l } + grip[0], t + grip[1]];
+        // The cursor reaches the grip before the press, as a real pointer does.
+        let [x, y] = from.map(f64::from);
+        session
+            .front()
+            .queue_input(InputEvent::CursorMoved(CursorPosition { x, y }));
+        session.advance(1);
+        session.drag(from, [from[0] + delta[0], from[1] + delta[1]]);
+        session.advance(1);
+        let rect = [l + delta[0], t + delta[1], r + delta[0], b + delta[1]];
+        assert_eq!(session.window(role).rect(), rect, "{role} follows the drag");
+        let saved = session.front().current_setting("state.windows").unwrap().clone();
+        assert_eq!(
+            [&saved[role]["x"], &saved[role]["y"]].map(toml::Value::as_integer),
+            [Some(i64::from(rect[0])), Some(i64::from(rect[1]))],
+            "{role}'s position is saved"
+        );
+        moved.push(rect);
+    }
+
+    session.front().resize_ui([1280, 1024], UiScale::default());
+    session.advance(1);
+    let [info, chat] = [moved[0], moved[1]];
+    let width = info[2] - info[0];
+    assert_eq!(
+        session.window("info_box").rect(),
+        [1280 - width, info[1], 1280, info[3]],
+        "the saved position is clamped into the screen"
+    );
+    assert_eq!(session.window("chat").rect(), chat);
+}
+
+// UIS-024 (Q-1778): the HUD shows its start-up windows silently in role order, each in front of those already
+// shown, so the hotkey bar, shown after the chat window, draws over it where the two overlap.
+#[test]
+fn uis_024_hotkey_bar_starts_in_front_of_the_overlapping_chat_window() {
+    let mut source = task_bar_source();
+    let registry = String::from_utf8(source.read(layout::registry::ASSET_ID, 128 * 1024).unwrap()).unwrap();
+    let entry = "[hotkeys]\nlayout = \"ui/hud/hotkeys.cslayout\"\n";
+    assert!(registry.contains(entry), "hotkeys is registered");
+    let placed = format!("{entry}place = {{ anchor = {{ edge = 'top-left', after = 'task_bar' }} }}\n");
+    source.insert(layout::registry::ASSET_ID, registry.replace(entry, &placed));
+    let mut session = Session::at_world_sized(
+        &source,
+        script([]),
+        "en",
+        engine::profile_schema().unwrap(),
+        CHARACTER,
+        [1024, 768],
+    );
+    session.advance(1);
+    let [chat, hotkeys] = ["chat", "hotkeys"].map(|role| session.window(role).rect());
+    assert!(
+        chat[0] < hotkeys[2] && hotkeys[0] < chat[2] && chat[1] < hotkeys[3] && hotkeys[1] < chat[3],
+        "chat {chat:?} and hotkeys {hotkeys:?} overlap"
+    );
+    let ui = &session.front().ui.windows;
+    let order: Vec<_> = ui.visible().map(|(_, window)| window.name()).collect();
+    let place = |name| order.iter().position(|&shown| shown == name).unwrap();
+    assert!(place("hotkeys") < place("chat"), "front to back: {order:?}");
+    assert!(
+        place("info_box") < place("chat") && place("hotkeys") < place("info_box"),
+        "role order: {order:?}"
+    );
+}
+
+/// Commits `rows` as the character's saved window rows and runs a frame, so the chat restores them.
+fn save_rows(session: &mut Session, rows: &str) {
+    session
+        .front()
+        .settings_store()
+        .commit("state.windows", toml::Value::Table(rows.parse().unwrap()))
+        .unwrap();
+    session.advance(1);
+}
+
+fn window_size(session: &Session, role: &str) -> [i32; 2] {
+    let [l, t, r, b] = session.window(role).rect();
+    [r - l, b - t]
+}
+
+// UIS-026 (Q-1773): a saved position of exactly (0, 0) on the chat and message windows means the default place, so
+// both stay on the stretched task bar (HUD-031), and still follow it when the viewport changes.
+#[test]
+fn uis_026_chat_and_info_box_saved_at_zero_take_their_default_place() {
+    let viewport = [1920, 1080];
+    let mut session = task_bar_session(viewport);
+    let sizes = ["chat", "info_box"].map(|role| window_size(&session, role));
+    save_rows(
+        &mut session,
+        "chat = { x = 0, y = 0 }\ninfo_box = { x = 0, y = 0 }",
+    );
+    assert_on_task_bar(&session, viewport);
+    assert_eq!(
+        ["chat", "info_box"].map(|role| window_size(&session, role)),
+        sizes
+    );
+    session.front().resize_ui([1280, 1024], UiScale::default());
+    session.advance(1);
+    assert_on_task_bar(&session, [1280, 1024]);
+}
+
+// UIS-026 (Q-1773): the size saved in a (0, 0) row still applies; the window keeps the corner a resize keeps, so
+// both stay on the task bar.
+#[test]
+fn uis_026_chat_and_info_box_saved_at_zero_keep_the_saved_size() {
+    let viewport = [1920, 1080];
+    let mut session = task_bar_session(viewport);
+    let [chat, info] = ["chat", "info_box"].map(|role| window_size(&session, role));
+    let [chat, info] = [chat, info].map(|[w, h]| [w + 40, h + 30]);
+    save_rows(
+        &mut session,
+        &format!(
+            "chat = {{ x = 0, y = 0, w = {}, h = {} }}\ninfo_box = {{ x = 0, y = 0, w = {}, h = {} }}",
+            chat[0], chat[1], info[0], info[1]
+        ),
+    );
+    assert_eq!(window_size(&session, "chat"), chat);
+    assert_eq!(window_size(&session, "info_box"), info);
+    assert_on_task_bar(&session, viewport);
+}
+
+// UIS-026 (Q-1773): only (0, 0) is the default place; a position with one zero axis is a real place, clamped into
+// the screen, and a viewport change keeps it.
+#[test]
+fn uis_026_chat_and_info_box_keep_a_saved_place_with_one_zero_axis() {
+    let mut session = task_bar_session([1920, 1080]);
+    let [chat, info] = ["chat", "info_box"].map(|role| window_size(&session, role));
+    save_rows(
+        &mut session,
+        "chat = { x = 0, y = 5 }\ninfo_box = { x = 5000, y = 0 }",
+    );
+    assert_eq!(session.window("chat").rect(), [0, 5, chat[0], 5 + chat[1]]);
+    assert_eq!(
+        session.window("info_box").rect(),
+        [1920 - info[0], 0, 1920, info[1]],
+        "x is clamped into the screen"
+    );
+    session.front().resize_ui([1280, 1024], UiScale::default());
+    session.advance(1);
+    assert_eq!(session.window("chat").rect(), [0, 5, chat[0], 5 + chat[1]]);
+    assert_eq!(
+        session.window("info_box").rect(),
+        [1280 - info[0], 0, 1280, info[1]]
+    );
+}
+
+// UIS-026 (Q-1773): every other window keeps a saved (0, 0) as a real place.
+#[test]
+fn uis_026_other_windows_keep_a_saved_zero_position() {
+    // A centred window that saves its position, created only when it opens.
+    let mut source = task_bar_source();
+    let mut registry =
+        String::from_utf8(source.read(layout::registry::ASSET_ID, 128 * 1024).unwrap()).unwrap();
+    registry
+        .push_str("\n[panel]\nlayout = \"ui/hud/status.cslayout\"\nplace = 'centre'\nsave_position = true\n");
+    source.insert(layout::registry::ASSET_ID, registry);
+    let mut session = Session::at_world_sized(
+        &source,
+        script([]),
+        "en",
+        engine::profile_schema().unwrap(),
+        CHARACTER,
+        [1920, 1080],
+    );
+    session.advance(1);
+    save_rows(&mut session, "panel = { x = 0, y = 0 }");
+    session.front().open_window("panel", false, false).unwrap();
+    session.advance(1);
+    assert_eq!(session.window("panel").rect(), [0, 0, 160, 140]);
 }
