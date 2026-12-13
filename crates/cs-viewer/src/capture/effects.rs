@@ -22,7 +22,7 @@ use cs_render::shading::{Camera, Scene};
 use cs_render::world::objects::ShapeResources;
 use cs_render::{OffscreenTarget, RgbaImage};
 use cs_world::effects::billboard::BillboardTuning;
-use cs_world::effects::instance::{EffectRuntime, Instance};
+use cs_world::effects::instance::{EffectRuntime, Instance, InstanceLife};
 use cs_world::effects::mesh_part::{MeshShape, MeshTuning};
 use cs_world::effects::part::{EffectFrame, PartFactories};
 use cs_world::effects::particle::{self, EmitterShape, ParticleTuning};
@@ -53,10 +53,12 @@ pub(super) fn camera(input: &model::Camera, render: Camera) -> EffectCamera {
     }
 }
 
-pub(super) struct Effects {
+pub(crate) struct Effects {
     instances: Vec<Scheduled>,
     tick: Option<u32>,
     step: f64,
+    /// Time [`Self::advance_looping`] has not stepped yet, under one step.
+    unstepped: f64,
     camera: EffectCamera,
     detail: EffectDetail,
     textures: BTreeMap<String, Textures>,
@@ -180,6 +182,7 @@ impl Effects {
             instances,
             tick: None,
             step,
+            unstepped: 0.0,
             camera,
             detail,
             textures,
@@ -207,6 +210,44 @@ impl Effects {
         Ok(())
     }
 
+    /// The camera the effects face and are culled against from the next step or draw on.
+    pub(crate) fn set_camera(&mut self, camera: EffectCamera) {
+        self.camera = camera;
+    }
+
+    /// Advances every effect by `dt` in the sequence's fixed steps, starting each one again on the step after it
+    /// ends, so it plays in a loop (ENG-160). Time under one step is carried to the next call.
+    pub(crate) fn advance_looping(&mut self, dt: f64) {
+        let frame = EffectFrame {
+            camera: &self.camera,
+            ground: &CAPTURE_GROUND,
+            detail: self.detail,
+        };
+        if self.step <= 0.0 {
+            return;
+        }
+        self.unstepped += dt.max(0.0);
+        while self.unstepped >= self.step {
+            self.unstepped -= self.step;
+            for Scheduled { instance, .. } in &mut self.instances {
+                if instance.life() == InstanceLife::Dead {
+                    instance.start();
+                } else {
+                    instance.update(self.step as f32, frame, 0.0);
+                }
+            }
+        }
+    }
+
+    /// The effects' clocks, in seconds since each last started.
+    #[cfg(all(test, feature = "gpu"))]
+    pub(crate) fn clocks(&self) -> Vec<f32> {
+        self.instances
+            .iter()
+            .map(|scheduled| scheduled.instance.clock())
+            .collect()
+    }
+
     fn primitives(&self) -> Vec<Primitive> {
         let frame = EffectFrame {
             camera: &self.camera,
@@ -232,7 +273,7 @@ fn trigger_tick(trigger: f64, step: f64) -> Result<u32> {
 }
 
 /// Compose explicit effect objects with the normal preview object draws in the classic passes.
-pub(super) struct EffectScene {
+pub(crate) struct EffectScene {
     pub effects: Effects,
     target: ClassicTarget,
     output: OffscreenTarget,
@@ -247,7 +288,7 @@ pub(super) struct EffectScene {
 }
 
 impl EffectScene {
-    pub(super) fn new(
+    pub(crate) fn new(
         capture: &Capture,
         assets: &mut Assets,
         objects: &mut [Object],
@@ -324,6 +365,33 @@ impl EffectScene {
         objects: &mut [Object],
         view: &View,
     ) -> Result<RgbaImage> {
+        let prepared = self.prepare(assets, objects, view)?;
+        self.output.render(view.clear, |pass| prepared.present(pass))?;
+        Ok(self.output.read_back()?)
+    }
+
+    /// Draws at `size` from now on: the scene target and the off-screen output are made again at the new size.
+    pub(crate) fn resize(
+        &mut self,
+        assets: &Assets,
+        options: cs_render::RenderOptions,
+        size: PixelSize,
+    ) -> Result<()> {
+        if size != self.size {
+            self.target = self.classic.create_target(size)?;
+            self.output = OffscreenTarget::with_device(&assets.gpu, size, options)?;
+            self.size = size;
+        }
+        Ok(())
+    }
+
+    /// Records the objects and the effects' current state for one frame, to be presented into a scene pass.
+    pub(crate) fn prepare(
+        &mut self,
+        assets: &Assets,
+        objects: &mut [Object],
+        view: &View,
+    ) -> Result<cs_render::passes::PreparedScene> {
         let profile = &assets.profile.profile;
         let mut view = view.clone();
         view.camera = view
@@ -419,8 +487,7 @@ impl EffectScene {
                 ScenePass::WorldUi => self.lines.draw(pass, &lines),
                 _ => {}
             })?;
-        self.output.render(view.clear, |pass| prepared.present(pass))?;
-        Ok(self.output.read_back()?)
+        Ok(prepared)
     }
 }
 
@@ -477,6 +544,7 @@ mod tests {
             }],
             tick: None,
             step,
+            unstepped: 0.0,
             camera: EffectCamera {
                 eye: Vec3::Y,
                 look_at: Vec3::ZERO,

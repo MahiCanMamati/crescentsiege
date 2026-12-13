@@ -8,7 +8,7 @@ use cs_world::effects::EffectDetail;
 use toml::Value;
 
 #[derive(Debug)]
-pub(super) struct Settings {
+pub(crate) struct Settings {
     pub render: RenderSettings,
     pub texture_groups: TextureGroups,
     pub view_distance: Option<u16>,

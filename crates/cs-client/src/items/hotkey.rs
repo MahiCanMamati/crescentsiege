@@ -1314,6 +1314,23 @@ impl Hotkey {
                 };
                 hotbar::draw_skill_icon(data.profile, list, icon, rect, colour);
             }
+        } else if let Reference::ItemSkill { skill, .. } = reference
+            && let Some(icon) = skill_row(data, skill).and_then(hotbar::icon)
+        {
+            // SKC-032: a slot made from an item in `use_skill` mode draws its use-skill's own icon through
+            // `skills.icon_uv`, as any skill slot does; its disabled look stays the item slot's (IWN-092, IWN-005).
+            hotbar::draw_skill_icon(data.profile, list, icon, rect, u32::MAX);
+            let disabled = self.pressed.map(|drag| drag.slot) != Some(key)
+                && !self.usable.get(&key).copied().unwrap_or(false);
+            if disabled {
+                list.quads.push(cs_ui::draw::UiQuad {
+                    rect,
+                    texture: cs_ui::draw::UiTexture::Solid,
+                    uv: [0.0; 4],
+                    colour: data.integer("iwn.tint_disabled", 0xa028_2828),
+                    filter: cs_ui::draw::UiFilter::Point,
+                });
+            }
         } else if let Some(number) = reference.source() {
             let placeholder = ItemInst {
                 serial: 0,
@@ -2035,6 +2052,82 @@ rect=[0,35,60,65]
             );
         }
         Ok(Hotkey::new(10, &profile, &rows).count(&copy, &data, reference))
+    }
+
+    // SKC-032: a slot made from an item in `use_skill` mode draws its use-skill's own icon through `skills.icon_uv`,
+    // with the item slot's disabled tint when unusable; a use-skill without an icon falls back to the item icon
+    // through `iwn.icon_uv`.
+    #[test]
+    fn skc_032_use_skill_slot_draws_the_skill_icon() -> Result<(), Box<dyn std::error::Error>> {
+        let definitions = engine_tables()?;
+        let mut skills = TableBuilder::new(definitions.get("skills").ok_or("missing skills schema")?);
+        for row in [
+            RowInput::new(())
+                .with("id", 1u32)
+                .with("name", "skills.fixture")
+                .with("icon", "icons/use-skill.ktx2")
+                .with("item", 70u32),
+            RowInput::new(())
+                .with("id", 2u32)
+                .with("name", "skills.fixture")
+                .with("item", 71u32),
+        ] {
+            assert!(skills.push_row(row));
+        }
+        let tables = BTreeMap::from([(
+            "skills".into(),
+            Table::from_bytes(skills.finish(&NoResolver)?.bytes())?,
+        )]);
+        let catalog = Catalog::new("en")?;
+        let files = MemorySource::new().with(
+            MANIFEST_ID,
+            "name='hotkey-use-skill-icon'\nversion='1.0.0'\nprofile_api='1.26'",
+        );
+        let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
+        let rows = items_ui::Rows::from_profile(&profile);
+        let mut options = items_ui::Options::from_profile(&profile);
+        options.icon_missing = Some("icons/item.ktx2");
+        options.icon_uv = [0.0, 0.0, 0.703125, 0.703125];
+        let player = core::Player::default();
+        let data = Data {
+            profile: &profile,
+            item_profile: None,
+            tables: &tables,
+            catalog: &catalog,
+            language: "en",
+            player: &player,
+            rows: &rows,
+            options: &options,
+        };
+        let core = Core::default();
+        let skill_uv = cs_profile::engine::skills_ui::icon_uv(&profile);
+        assert_ne!(options.icon_uv, skill_uv);
+        let rect = [0.0, 0.0, 32.0, 32.0];
+        let drawn = |hotkey: &Hotkey, reference| {
+            let mut list = UiDrawList::default();
+            hotkey.draw_reference(&core, &data, &mut list, ((0, 0, 0), reference), rect);
+            list.quads
+                .iter()
+                .map(|quad| (quad.texture.asset_id().map(str::to_owned), quad.uv))
+                .collect::<Vec<_>>()
+        };
+        let mut hotkey = Hotkey::new(10, &profile, &rows);
+        hotkey.usable.insert((0, 0, 0), true);
+        assert_eq!(
+            drawn(&hotkey, Reference::ItemSkill { skill: 1, source: 70 }),
+            [(Some("icons/use-skill.ktx2".into()), skill_uv)],
+            "the use-skill's own icon"
+        );
+        assert_eq!(
+            drawn(&hotkey, Reference::ItemSkill { skill: 2, source: 71 }),
+            [(Some("icons/item.ktx2".into()), options.icon_uv)],
+            "no skill icon: the item icon"
+        );
+        hotkey.usable.insert((0, 0, 0), false);
+        let disabled = drawn(&hotkey, Reference::ItemSkill { skill: 1, source: 70 });
+        assert_eq!(disabled.len(), 2, "the icon and the disabled tint: {disabled:?}");
+        assert_eq!(disabled[1].0, None);
+        Ok(())
     }
 
     // SKC-032, IWN-091 (Q-1756): a skill slot's count of its consumed item follows `hotkeys.count_mode` as an item

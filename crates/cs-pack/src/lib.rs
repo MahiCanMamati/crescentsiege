@@ -1,4 +1,27 @@
 //! Building content packages and decoding source assets.
+//!
+//! [`build_package`] and [`compose_release`] do what `cs-pack build` and `cs-pack release` do, in process: the
+//! `cs-pack` binary is a command line over them (ENG-164). The API is versioned with the engine ([`API_VERSION`]).
+//!
+//! ```no_run
+//! use std::num::NonZeroU64;
+//!
+//! use cs_pack::{BuildOptions, ReleaseOptions, build_package, compose_release};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let built = build_package(&BuildOptions::new("content/base", "store"))?;
+//! let release = compose_release(&ReleaseOptions::new(
+//!     "store",
+//!     "example-realm".parse()?,
+//!     "live".parse()?,
+//!     NonZeroU64::MIN,
+//!     cs_pack::time::OffsetDateTime::UNIX_EPOCH,
+//!     vec![built.package],
+//! ))?;
+//! println!("{}", release.release_file.display());
+//! # Ok(())
+//! # }
+//! ```
 
 use std::{error::Error, io::Cursor};
 
@@ -7,6 +30,7 @@ use image::{
     DynamicImage, ImageDecoder, Limits, RgbaImage, codecs::png::PngDecoder, codecs::tga::TgaDecoder,
 };
 
+mod api;
 pub mod audio;
 mod build;
 mod cache;
@@ -25,8 +49,18 @@ mod tables;
 mod textures;
 mod validate;
 
+pub use api::{
+    API_VERSION, BuildOptions, BuildReport, PackError, ReleaseOptions, ReleaseReport, build_package,
+    compose_release,
+};
 pub use build::load_folder;
 pub use cli::run_cli;
+/// The package format crate whose types the options and reports use.
+pub use cs_pack_core;
+pub use layout::PackageSpec;
+pub use progress::{Phase, ProgressSink};
+/// The date and time crate of [`ReleaseOptions::created`].
+pub use time;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

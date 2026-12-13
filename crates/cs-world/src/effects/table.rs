@@ -123,8 +123,8 @@ impl std::fmt::Debug for EffectLibrary<'_> {
 
 /// Where a library reads its assets: a borrowed source, or one it owns.
 enum LibrarySource<'a> {
-    Borrowed(&'a dyn ProfileSource),
-    Owned(Box<dyn ProfileSource + 'a>),
+    Borrowed(&'a (dyn ProfileSource + Sync)),
+    Owned(Box<dyn ProfileSource + Send + 'a>),
 }
 
 impl LibrarySource<'_> {
@@ -137,14 +137,17 @@ impl LibrarySource<'_> {
 }
 
 impl<'a> EffectLibrary<'a> {
-    pub fn load(tables: &EffectiveTables, source: &'a dyn ProfileSource) -> Result<Self, EffectTableError> {
+    pub fn load(
+        tables: &EffectiveTables,
+        source: &'a (dyn ProfileSource + Sync),
+    ) -> Result<Self, EffectTableError> {
         Self::load_from(tables, LibrarySource::Borrowed(source))
     }
 
     /// As [`Self::load`], keeping `source` for the assets loaded on first use.
     pub fn load_owned(
         tables: &EffectiveTables,
-        source: impl ProfileSource + 'a,
+        source: impl ProfileSource + Send + 'a,
     ) -> Result<Self, EffectTableError> {
         Self::load_from(tables, LibrarySource::Owned(Box::new(source)))
     }
@@ -170,7 +173,7 @@ impl<'a> EffectLibrary<'a> {
 
     /// A library whose table and `preload` assets were read and parsed beforehand ([`PreloadedEffects::load`]),
     /// keeping `source` for the assets loaded on first use. Preloaded assets that failed have no visual.
-    pub fn from_preloaded(preloaded: &PreloadedEffects, source: impl ProfileSource + 'a) -> Self {
+    pub fn from_preloaded(preloaded: &PreloadedEffects, source: impl ProfileSource + Send + 'a) -> Self {
         Self {
             table: Arc::clone(&preloaded.table),
             source: LibrarySource::Owned(Box::new(source)),
@@ -329,7 +332,7 @@ pub fn read_asset(source: &dyn ProfileSource, id: &str) -> Result<EffectAsset, E
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, collections::BTreeMap};
+    use std::{collections::BTreeMap, sync::Mutex};
 
     use cs_formats::table::{
         KeyRef, Lookup,
@@ -424,7 +427,7 @@ mod tests {
     #[derive(Default)]
     struct CountingSource {
         memory: MemorySource,
-        reads: RefCell<BTreeMap<String, usize>>,
+        reads: Mutex<BTreeMap<String, usize>>,
     }
 
     impl ProfileSource for CountingSource {
@@ -433,7 +436,7 @@ mod tests {
         }
 
         fn read(&self, id: &str, max_bytes: usize) -> Result<Vec<u8>, SourceError> {
-            *self.reads.borrow_mut().entry(id.to_owned()).or_default() += 1;
+            *self.reads.lock().unwrap().entry(id.to_owned()).or_default() += 1;
             self.memory.read(id, max_bytes)
         }
     }
@@ -491,8 +494,8 @@ sound = 0
             ..CountingSource::default()
         };
         let mut library = EffectLibrary::load(&tables, &source).unwrap();
-        assert_eq!(source.reads.borrow().get(PRELOAD), Some(&1));
-        assert!(!source.reads.borrow().contains_key(LAZY));
+        assert_eq!(source.reads.lock().unwrap().get(PRELOAD), Some(&1));
+        assert!(!source.reads.lock().unwrap().contains_key(LAZY));
         let EffectAsset::Bundle(a) = library.row_asset(3).unwrap().unwrap() else {
             panic!("expected a bundle")
         };
@@ -500,7 +503,7 @@ sound = 0
             panic!("expected a bundle")
         };
         assert!(Arc::ptr_eq(&a, &b));
-        assert_eq!(source.reads.borrow().get(LAZY), Some(&1));
+        assert_eq!(source.reads.lock().unwrap().get(LAZY), Some(&1));
 
         let mut runtime = EffectRuntime::new(13);
         let camera = tests::camera();
@@ -553,12 +556,12 @@ sound = 0
             ));
         }
         assert_eq!(library.refused_glows.len(), 1);
-        assert!(!source.reads.borrow().contains_key(GLOW));
+        assert!(!source.reads.lock().unwrap().contains_key(GLOW));
         assert!(matches!(
             library.row_asset(6).unwrap(),
             Some(EffectAsset::Glow(_))
         ));
-        assert_eq!(source.reads.borrow().get(GLOW), Some(&1));
+        assert_eq!(source.reads.lock().unwrap().get(GLOW), Some(&1));
         assert_eq!(runtime.requests().len(), 1);
 
         let frame = tests::frame(&camera);

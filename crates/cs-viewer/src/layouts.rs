@@ -84,12 +84,7 @@ pub(crate) fn render(
             println!("missing skill window: {}", skill_window.name());
         }
     }
-    let default_nation = profile
-        .profile
-        .front_data()
-        .creation
-        .default_nation(&profile.profile)
-        .unwrap_or(front::DEFAULT_NATION);
+    let default_nation = default_set(&profile.profile);
     let nations = profile.profile.front_data().creation.nation_ids();
     for (name, window) in &registry {
         let skill_window = skills_ui::Window::SKILL_WINDOWS
@@ -267,7 +262,7 @@ fn window_lines<'a>(
     lines
 }
 
-fn layout_ids(window: &Window) -> impl Iterator<Item = &str> {
+pub(crate) fn layout_ids(window: &Window) -> impl Iterator<Item = &str> {
     let base = match &window.layout {
         Some(WindowLayout::Shared(id)) => vec![id.as_str()],
         Some(WindowLayout::ByNation(nations)) => nations.values().map(String::as_str).collect(),
@@ -281,12 +276,29 @@ fn layout_ids(window: &Window) -> impl Iterator<Item = &str> {
         .chain(variants.iter().map(|variant| variant.layout.as_str()))
 }
 
-fn load_layout(resolver: &Resolver, id: &str) -> Result<Layout> {
+pub(crate) fn load_layout(resolver: &Resolver, id: &str) -> Result<Layout> {
     Ok(layout::read(&read_kind(
         resolver,
         &id.parse()?,
         AssetKind::Layout,
     )?)?)
+}
+
+/// The layout set a preview shows when none is named: the profile's default nation (HUD-002's per-nation layouts).
+pub(crate) fn default_set(profile: &Profile) -> u32 {
+    profile
+        .front_data()
+        .creation
+        .default_nation(profile)
+        .unwrap_or(front::DEFAULT_NATION)
+}
+
+/// The UI scale `explicit` names, or the profile's `ui.scale` default when it names none.
+pub(crate) fn ui_scale(profile: &Profile, explicit: Option<f64>) -> UiScale {
+    match explicit {
+        Some(scale) => UiScale::resolve(Some(scale), 1.0),
+        None => preview_scale(profile, None),
+    }
 }
 
 fn preview_scale(profile: &Profile, scale: Option<LayoutScale>) -> UiScale {
@@ -523,7 +535,7 @@ fn expand_role(profile: &Profile, window: &str, pattern: &str) -> Vec<String> {
         .collect()
 }
 
-fn layout_controls(resolver: &Resolver, profile: &Profile) -> Result<Controls> {
+pub(crate) fn layout_controls(resolver: &Resolver, profile: &Profile) -> Result<Controls> {
     let roles = fonts::load_roles(&ReleaseProfile(resolver))?;
     let assets = || resolver.assets_for(Role::Both);
     let font_ids = assets()
@@ -585,15 +597,7 @@ impl Renderer {
         let gpu = GpuDevice::headless()?;
         let output = OffscreenTarget::with_device(&gpu, size, options)?;
         let ui = UiRenderer::new(&gpu, options)?;
-        // UI UVs count base-level texels at every world texture quality.
-        let config = TextureCacheConfig {
-            color_pipeline: options.color_pipeline,
-            upload_budget: settings.upload_budget,
-            ..Default::default()
-        };
-        let textures = TextureCache::new(gpu, config, move |id| {
-            read_kind(&resolver, id, AssetKind::Texture).map_err(|error| error.to_string())
-        })?;
+        let textures = ui_texture_cache(&gpu, options, settings, resolver)?;
         Ok(Self {
             size,
             output,
@@ -617,42 +621,69 @@ impl Renderer {
     }
 
     fn views<'a>(&mut self, list: &'a UiDrawList) -> Result<HashMap<&'a str, TextureView>> {
-        let ids: BTreeSet<&str> = list
-            .quads
-            .iter()
-            .filter_map(|quad| {
-                if let UiTexture::Asset(id) = &quad.texture {
-                    Some(id.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let assets = ids
-            .into_iter()
-            .map(|id| Ok((id, self.textures.load_asset(id.parse()?))))
-            .collect::<Result<Vec<_>>>()?;
-        self.textures.finish_pending(LOAD_TIMEOUT)?;
-        assets
-            .into_iter()
-            .map(|(id, asset)| {
-                let handle = match asset {
-                    cs_render::TextureAsset::Static(handle) => Some(handle),
-                    cs_render::TextureAsset::Sequence(sequence) => {
-                        sequence.frames().and_then(|frames| frames.into_iter().next())
-                    }
-                };
-                let handle = handle
-                    .filter(|handle| {
-                        handle
-                            .info()
-                            .is_some_and(|info| info.view_dimension == TextureViewDimension::D2)
-                    })
-                    .ok_or_else(|| format!("texture {id} failed to load as a 2D UI image"))?;
-                Ok((id, handle.view()))
-            })
-            .collect()
+        ui_texture_views(&mut self.textures, list)
     }
+}
+
+/// A texture cache for UI images read from `resolver`: UI UVs count base-level texels at every world texture
+/// quality, so it keeps every texture at its base level.
+pub(crate) fn ui_texture_cache(
+    gpu: &GpuDevice,
+    options: RenderOptions,
+    settings: &RenderSettings,
+    resolver: Arc<Resolver>,
+) -> Result<TextureCache> {
+    let config = TextureCacheConfig {
+        color_pipeline: options.color_pipeline,
+        upload_budget: settings.upload_budget,
+        ..Default::default()
+    };
+    Ok(TextureCache::new(gpu.clone(), config, move |id| {
+        read_kind(&resolver, id, AssetKind::Texture).map_err(|error| error.to_string())
+    })?)
+}
+
+/// Loads every asset texture `list` draws through `textures`, waiting for them, and returns each one's view by its
+/// asset ID. A texture that does not load as a 2D image fails the call.
+pub(crate) fn ui_texture_views<'a>(
+    textures: &mut TextureCache,
+    list: &'a UiDrawList,
+) -> Result<HashMap<&'a str, TextureView>> {
+    let ids: BTreeSet<&str> = list
+        .quads
+        .iter()
+        .filter_map(|quad| {
+            if let UiTexture::Asset(id) = &quad.texture {
+                Some(id.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    let assets = ids
+        .into_iter()
+        .map(|id| Ok((id, textures.load_asset(id.parse()?))))
+        .collect::<Result<Vec<_>>>()?;
+    textures.finish_pending(LOAD_TIMEOUT)?;
+    assets
+        .into_iter()
+        .map(|(id, asset)| {
+            let handle = match asset {
+                cs_render::TextureAsset::Static(handle) => Some(handle),
+                cs_render::TextureAsset::Sequence(sequence) => {
+                    sequence.frames().and_then(|frames| frames.into_iter().next())
+                }
+            };
+            let handle = handle
+                .filter(|handle| {
+                    handle
+                        .info()
+                        .is_some_and(|info| info.view_dimension == TextureViewDimension::D2)
+                })
+                .ok_or_else(|| format!("texture {id} failed to load as a 2D UI image"))?;
+            Ok((id, handle.view()))
+        })
+        .collect()
 }
 
 const OUTLINE: [u8; 4] = [255, 224, 32, 255];

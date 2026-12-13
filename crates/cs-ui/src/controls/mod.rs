@@ -97,7 +97,7 @@ impl Default for ControlSettings {
     }
 }
 
-type StringLookup = dyn FnMut(&StringId) -> Option<String>;
+type StringLookup = dyn FnMut(&StringId) -> Option<String> + Send;
 
 /// A drawn line's pen bounds and control clip before capture margins (TST-012).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,7 +185,7 @@ impl Controls {
     /// Install the string lookup for layout text and tooltips (LAY-002, Q-1564). With strings loaded it gives
     /// STR-004's text, `[the.id]` for an ID that does not resolve; with none loaded at all it gives `None`, and the
     /// control shows nothing. The default lookup has no strings.
-    pub fn set_strings(&mut self, lookup: impl FnMut(&StringId) -> Option<String> + 'static) {
+    pub fn set_strings(&mut self, lookup: impl FnMut(&StringId) -> Option<String> + Send + 'static) {
         self.strings = Box::new(lookup);
     }
 

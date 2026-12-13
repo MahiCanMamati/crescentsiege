@@ -394,7 +394,17 @@ impl FrontRuntime {
                 &[("count", Arg::UInt(quests.len() as u64))],
             ),
         );
-        let default_text = self.nqp_control(JOURNAL, "txt_default");
+        // NQP-048: the quest tab's own `txt_default` (the helper's other tabs carry their own), looked up within the
+        // group holding `tree_list`.
+        let default_text = self
+            .ui
+            .windows
+            .window(window)
+            .and_then(|found| {
+                let tree = &found.tree;
+                tree.find_from(tree.node(tree_id)?.parent()?, ["txt_default"])
+            })
+            .or_else(|| self.nqp_control(JOURNAL, "txt_default"));
         let parts = self.journal_row_parts(window, tree_id, default_text);
         if parts.check.is_none() && !quests.is_empty() {
             tracing::warn!(
@@ -1138,6 +1148,53 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [1]
+        );
+        let row = *front.nqp.quests.journal_rows.keys().next().unwrap();
+        assert!(!tree.node(row).unwrap().hidden);
+    }
+
+    #[test] // NQP-048: each tab carries its own `txt_default`; the quest tab's (beside `tree_list`) is the row template,
+    // also when a later tab's would be found first by name.
+    fn nqp_048_row_template_is_the_quest_tabs_own_text() {
+        let (mut front, _) = super::super::super::helper_tests::front_with(
+            "",
+            "",
+            &[("quests", "[[row]]\nid=1\ntitle='fx.one'\nlist='shown'")],
+            &[(
+                JOURNAL,
+                "[[root.children]]\nid='group_questlist'\nkind='static'\nrect=[0,40,200,240]\n\
+                 [[root.children.children]]\nid='txt_default'\nkind='text'\nfont={role='ui',size=12}\nrect=[0,40,200,60]\n\
+                 [[root.children.children]]\nid='tree_list'\nkind='tree'\nrect=[0,60,200,240]\n\
+                 [[root.children]]\nid='group_other'\nkind='static'\nrect=[0,0,200,40]\n\
+                 [[root.children.children]]\nid='txt_default'\nkind='text'\nfont={role='ui',size=12}\nrect=[0,0,200,20]\n",
+            )],
+            "'fx.one'='One'\n",
+        );
+        front.settings.store.login_ok(1).unwrap();
+        front.settings.store.select_character(1, 1).unwrap();
+        let record = crate::session::npc::QuestRecord {
+            quest: 1,
+            status: QuestStatus::Active,
+            step: 1,
+            variant: 0,
+            counters: vec![],
+            completions: 0,
+            completed_at: None,
+        };
+        assert!(front.nqp.quests.records.list(0, 1, &[record]));
+        let window = front.ui.windows.create(JOURNAL, 1).unwrap();
+        front.nqp.quests.journal = Some(window);
+        front.draw_nqp_journal();
+        let tree = &front.ui.windows.window(window).unwrap().tree;
+        let other = tree.find(["group_other", "txt_default"]).unwrap();
+        let quests = tree.find(["group_questlist", "txt_default"]).unwrap();
+        assert!(
+            tree.node(quests).unwrap().hidden,
+            "the quest tab's template is hidden"
+        );
+        assert!(
+            !tree.node(other).unwrap().hidden,
+            "another tab's text is left alone"
         );
         let row = *front.nqp.quests.journal_rows.keys().next().unwrap();
         assert!(!tree.node(row).unwrap().hidden);

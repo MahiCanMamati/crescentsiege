@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    env, fs,
+    fs,
     io::{self, Write},
     path::Path,
     sync::Arc,
@@ -22,9 +22,10 @@ use cs_profile::{
     },
 };
 use cs_server_data::events::EventAssets;
-use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, UtcOffset};
 
 use crate::{
+    api::ReleaseReport,
     files::{self, Context, Result},
     kinds,
     layout::{PackageSpec, release_path, signature_path},
@@ -39,30 +40,15 @@ fn frame_limit(limits: &Limits) -> u64 {
     zstd::compress_bound(maximum).min(isize::MAX as usize) as u64
 }
 
-fn created(explicit: Option<&str>) -> Result<OffsetDateTime> {
-    match explicit {
-        Some(timestamp) => Ok(OffsetDateTime::parse(timestamp, &Rfc3339)
-            .context("--created")?
-            .checked_to_offset(UtcOffset::UTC)
-            .ok_or("--created is outside the representable UTC range")?),
-        None => {
-            let epoch = env::var("SOURCE_DATE_EPOCH")
-                .context("--created is required unless SOURCE_DATE_EPOCH is set")?;
-            let seconds = epoch.parse::<i64>().context("SOURCE_DATE_EPOCH")?;
-            OffsetDateTime::from_unix_timestamp(seconds).context("SOURCE_DATE_EPOCH")
-        }
-    }
-}
-
 pub(crate) fn compose(
     store: &BlobStore,
     out: &Path,
     identity: ReleaseIdentity,
-    timestamp: Option<&str>,
+    created: OffsetDateTime,
     packages: &[PackageSpec],
     client: ClientVersions,
     progress: &Progress,
-) -> Result<()> {
+) -> Result<ReleaseReport> {
     let path = release_path(out, &identity.channel);
     let limits = store.limits();
     if packages.len() > limits.max_packages_per_release {
@@ -73,7 +59,10 @@ pub(crate) fn compose(
         })
         .at(&path);
     }
-    let created = created(timestamp)?;
+    let created = created
+        .checked_to_offset(UtcOffset::UTC)
+        .ok_or("the created time is outside the representable UTC range")
+        .at(&path)?;
     let packages = packages
         .iter()
         .map(|package| package.pin(out))
@@ -140,7 +129,11 @@ pub(crate) fn compose(
         .persist(&path)
         .map_err(|error| error.error)
         .at(&path)?;
-    Ok(())
+    Ok(ReleaseReport {
+        manifest,
+        release_file: path,
+        server_only_file: exclusions,
+    })
 }
 
 pub(crate) fn keygen(path: &Path, out: &mut impl Write) -> Result<()> {

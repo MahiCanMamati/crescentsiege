@@ -246,8 +246,8 @@ be listed.
 
 **Unit tests that need a GPU (T-TST-05, Q-1703).** A library test, or a test in a listed unit target, that
 opens a GPU device (`cs_render::GpuDevice::headless()`, an off-screen target, a capture run) is still a
-TST-007 unit test, but it compiles only with its crate's `gpu` feature. `cs-render`, `cs-engine`, `cs-client` and
-`cs-viewer` have the feature, off by default, so the default run (`cargo test -p <crate> --lib` and the
+TST-007 unit test, but it compiles only with its crate's `gpu` feature. `cs-render`, `cs-engine`, `cs-client`,
+`cs-viewer` and `cs-tool-shell` have the feature, off by default, so the default run (`cargo test -p <crate> --lib` and the
 listed targets) needs no GPU. On a GPU host, run them with the feature:
 
 ```
@@ -255,6 +255,8 @@ cargo test -p cs-render --lib --features gpu
 cargo test -p cs-engine --lib --features gpu
 cargo test -p cs-client --lib --features dev,gpu
 cargo test -p cs-client --features dev,gpu --test front_handover
+cargo test -p cs-viewer --lib --features gpu
+cargo test -p cs-tool-shell --lib --features gpu
 ```
 
 Gate such a test with `#[cfg(feature = "gpu")]`, or its whole test module with `#[cfg(test)]` followed by

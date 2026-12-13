@@ -4,6 +4,7 @@
 use std::{fs, path::Path};
 
 use cs_pack_core::{BlobHash, BlobStore, ClientVersions, Limits, PackageManifest, ReleaseIdentity};
+use time::OffsetDateTime;
 
 use super::compose;
 use crate::{
@@ -39,7 +40,7 @@ fn release(out: &Path, number: u64, packages: &[&str]) {
             channel: "live".parse().unwrap(),
             release: number.try_into().unwrap(),
         },
-        Some("2026-01-01T00:00:00Z"),
+        created("2026-01-01T00:00:00Z"),
         &packages,
         ClientVersions {
             minimum: version.clone(),
@@ -178,7 +179,11 @@ fn ops_030a_release_warns_when_the_shutdown_countdown_string_is_missing() {
     assert_eq!(warnings(&[]), Vec::<String>::new());
 }
 
-fn compose_error(out: &Path, packages: &[&str], created: &str, limits: Limits) -> String {
+fn created(timestamp: &str) -> OffsetDateTime {
+    crate::cli::created(Some(timestamp)).unwrap()
+}
+
+fn compose_error(out: &Path, packages: &[&str], created: OffsetDateTime, limits: Limits) -> String {
     let store = BlobStore::new(out, limits);
     let packages: Vec<PackageSpec> = packages.iter().map(|spec| spec.parse().unwrap()).collect();
     let version = "0.0.0".parse::<semver::Version>().unwrap();
@@ -190,7 +195,7 @@ fn compose_error(out: &Path, packages: &[&str], created: &str, limits: Limits) -
             channel: "live".parse().unwrap(),
             release: 1.try_into().unwrap(),
         },
-        Some(created),
+        created,
         &packages,
         ClientVersions {
             minimum: version.clone(),
@@ -252,7 +257,7 @@ fn svd_011_release_rechecks_server_zones_against_the_composed_stack() {
         let error = compose_error(
             &out,
             &["base@1.0.0", "overlay@1.0.0"],
-            "2026-01-01T00:00:00Z",
+            created("2026-01-01T00:00:00Z"),
             Limits::default(),
         );
         assert!(error.contains(expected), "{expected:?} not in {error}");
@@ -276,16 +281,16 @@ fn ops_010_release_refuses_bad_stacks_times_and_misfiled_channels() {
     let error = compose_error(
         &out,
         &["base@1.0.0", "base@1.0.0"],
-        "2026-01-01T00:00:00Z",
+        created("2026-01-01T00:00:00Z"),
         limits,
     );
     assert!(error.contains("packages per release"), "{error}");
-    let error = compose_error(&out, &["base@1.0.0"], "yesterday", Limits::default());
+    let error = crate::cli::created(Some("yesterday")).unwrap_err().to_string();
     assert!(error.contains("--created"), "{error}");
     let error = compose_error(
         &out,
         &["missing@1.0.0"],
-        "2026-01-01T00:00:00Z",
+        created("2026-01-01T00:00:00Z"),
         Limits::default(),
     );
     assert!(error.contains("missing"), "{error}");
@@ -307,7 +312,7 @@ fn ops_010_release_refuses_bad_stacks_times_and_misfiled_channels() {
     let resolver = super::local_resolver(&out, &store, &channel).unwrap();
     assert_eq!(resolver.read(&"both.bin".parse().unwrap()).unwrap(), b"both");
     // An explicit created time converts to UTC.
-    let created = super::created(Some("2026-01-01T05:00:00+05:00")).unwrap();
+    let created = crate::cli::created(Some("2026-01-01T05:00:00+05:00")).unwrap();
     assert_eq!(created, time::macros::datetime!(2026-01-01 00:00:00 UTC));
     assert!(created.offset().is_utc());
 }

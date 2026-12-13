@@ -3527,8 +3527,8 @@ implemented = [
     "crates/cs-engine/src/scene/world.rs::update_view",
     "crates/cs-client/src/front/screens/world.rs::prepare",
     "crates/cs-client/src/front/screens/world.rs::run_steps",
-    "crates/cs-viewer/src/app.rs::tick_scene",
-    "crates/cs-viewer/src/app.rs::draw_world",
+    "crates/cs-viewer/src/viewport.rs::tick_scene",
+    "crates/cs-viewer/src/viewport.rs::draw_world",
     "crates/cs-engine/src/front_scene/render.rs::update",
     "crates/cs-engine/src/front_scene/render.rs::prepare",
     "crates/cs-client/src/capture/scene.rs::tick",
@@ -3563,7 +3563,7 @@ file = "20-engine-core.md"
 implemented = [
     "crates/cs-engine/src/scene.rs",
     "crates/cs-client/src/front/mod.rs::step_with_placement_world",
-    "crates/cs-viewer/src/app.rs::tick_scene",
+    "crates/cs-viewer/src/viewport.rs::tick_scene",
 ]
 tested = [
     "cs-client::front::tests::eng_010_013_front_screen_ticks_at_f6_and_its_change_applies_at_the_next_f1",
@@ -5754,10 +5754,146 @@ tested = [
     "cs-client::args::tests::eng_122_stats_file_is_a_developer_flag",
 ]
 
+[id."ENG-164"]
+file = "20-engine-core.md"
+implemented = [
+    "crates/cs-pack/src/api.rs::build_package",
+    "crates/cs-pack/src/api.rs::compose_release",
+    "crates/cs-pack/src/progress.rs::ProgressSink",
+    "crates/cs-pack/src/cli.rs::run",
+]
+tested = [
+    "cs-pack::api::tests::eng_164_options_default_to_the_command_line_defaults",
+    "cs-pack::api::tests::eng_164_a_sink_receives_progress_and_warnings_in_order",
+    "cs-pack::api::tests::eng_164_errors_show_their_message",
+    "cs-pack/tests/library.rs::eng_164_library_builds_a_package_and_composes_a_release",
+    "cs-pack/tests/library.rs::eng_164_invalid_input_returns_an_error_value",
+    "cs-pack/tests/library.rs::eng_164_cli_and_library_write_identical_output",
+]
+
 [id."ENG-150"]
 file = "20-engine-core.md"
 status = "n/a"
 reason = "A milestone scope list (which sections land in M0 to M6); the behaviour is in the rows it names."
+
+[id."ENG-160"]
+file = "20-engine-core.md"
+# cs-viewer is a library and the program one user of it (lib.rs, cli.rs, app.rs). Its viewport draws one subject of
+# a folder package or a packed release on the host's GpuDevice into a rectangle of the host's target view
+# (Viewport::render, compose.rs's final pass), or into the host's own scene pass (Viewport::prepare_frame, which the
+# windowed viewer uses). Subjects: a registry window, the HUD set or a front-end screen's windows (GST-010) at the
+# viewport's resolution and a UI scale (viewport/layout.rs), a model, a character from a look posed by a clip and
+# turned, a zone from a camera or along the fly-through, a looping effect. The host's next update hands a subject's
+# load to the viewport's loader thread (Job, LoaderThread), which runs the engine's loaders into fresh caches whose
+# workers read and decode; updates return while it runs (state Loading, the previous subject still drawn) and the
+# update that finds it finished swaps it in. A newer subject discards the running load's result (generation
+# counter). Failures, a loader panic included, are ViewportError values and the state Failed.
+implemented = [
+    "crates/cs-viewer/src/viewport.rs::Viewport",
+    "crates/cs-viewer/src/viewport.rs::Subject",
+    "crates/cs-viewer/src/viewport.rs::ViewportError",
+    "crates/cs-viewer/src/viewport.rs::LoaderThread",
+    "crates/cs-viewer/src/viewport.rs::wait_ready",
+    "crates/cs-viewer/src/viewport/compose.rs::Compose",
+    "crates/cs-viewer/src/viewport/layout.rs::LayoutScene",
+    "crates/cs-viewer/src/capture/effects.rs::advance_looping",
+    "crates/cs-viewer/src/app.rs::ViewerApp",
+]
+tested = [
+    "cs-viewer::viewport::tests::eng_160_a_model_and_a_character_look_reach_ready_and_draw_in_the_host_rectangle",
+    "cs-viewer::viewport::tests::eng_160_a_zone_reaches_ready_from_a_camera_and_along_a_fly_through",
+    "cs-viewer::viewport::tests::eng_160_an_effect_reaches_ready_and_loops",
+    "cs-viewer::viewport::tests::eng_160_a_layout_window_and_the_hud_set_reach_ready",
+    "cs-viewer::viewport::tests::eng_160_a_front_end_screen_draws_its_windows",
+    "cs-viewer::viewport::tests::eng_160_a_missing_id_and_a_broken_asset_fail_as_values",
+    "cs-viewer::viewport::tests::eng_160_a_subject_changed_mid_load_replaces_the_waiting_one",
+    "cs-viewer::viewport::tests::eng_160_update_returns_while_a_slow_load_runs_and_the_subject_is_ready_after",
+    "cs-viewer::viewport::tests::eng_160_a_subject_replaced_mid_load_ends_on_the_newest",
+    "cs-viewer::viewport::tests::eng_160_a_background_load_that_fails_or_panics_is_failed",
+    "cs-viewer::viewport::tests::eng_160_a_layout_window_and_an_effect_load_in_the_background",
+]
+
+[id."ENG-161"]
+file = "20-engine-core.md"
+# Viewport::reload reads a folder package again (cs_pack::load_folder, no developer build needed) and, when one of
+# the named assets differs, rebuilds the asset caches from the new view and loads the subject again with the camera
+# kept, as the viewer's hot reload does (Viewport::replace_package, which the windowed viewer's folder watch also
+# uses); a package or subject that no longer loads keeps the old one. A packed release gives Unsupported.
+implemented = [
+    "crates/cs-viewer/src/viewport.rs::reload",
+    "crates/cs-viewer/src/viewport.rs::replace_package",
+]
+tested = [
+    "cs-viewer::viewport::tests::eng_161_reload_picks_up_a_rewritten_asset_in_a_folder_package",
+]
+
+[id."ENG-162"]
+file = "20-engine-core.md"
+# The tool shell: a window on the platform layer and the engine renderer, panes, widgets drawn with the UI
+# system's draw list and text engine, viewport panes, a built-in theme and a host picker hook. The viewer pane
+# shows the cs-viewer library's Viewport (ENG-160) in a pane: created on the window's GpuDevice on its first frame,
+# drawn into the pane's texture at the pane's size, its camera moved by pane input as the viewer program moves it.
+implemented = [
+    "crates/cs-tool-shell/src/shell.rs::run",
+    "crates/cs-tool-shell/src/panes.rs::PaneTree",
+    "crates/cs-tool-shell/src/ui.rs::Context",
+    "crates/cs-tool-shell/src/paint.rs::Painter",
+    "crates/cs-tool-shell/src/widgets/button.rs::Button",
+    "crates/cs-tool-shell/src/widgets/text_field.rs::TextField",
+    "crates/cs-tool-shell/src/widgets/check_box.rs::CheckBox",
+    "crates/cs-tool-shell/src/widgets/tabs.rs::Tabs",
+    "crates/cs-tool-shell/src/widgets/list.rs::List",
+    "crates/cs-tool-shell/src/widgets/table.rs::RowSource",
+    "crates/cs-tool-shell/src/widgets/table.rs::Table",
+    "crates/cs-tool-shell/src/widgets/tree.rs::Tree",
+    "crates/cs-tool-shell/src/widgets/progress.rs::ProgressBar",
+    "crates/cs-tool-shell/src/widgets/status.rs::StatusLine",
+    "crates/cs-tool-shell/src/viewport.rs::ViewportPane",
+    "crates/cs-tool-shell/src/viewer.rs::ViewerPane",
+    "crates/cs-tool-shell/src/viewer.rs::CameraDrag",
+    "crates/cs-tool-shell/src/theme.rs::Theme",
+    "crates/cs-tool-shell/src/picker.rs::Picker",
+]
+tested = [
+    "cs-tool-shell::geom::tests::eng_162_rect_intersection_and_splits_keep_their_edges",
+    "cs-tool-shell::paint::tests::eng_162_clipping_cuts_rectangles_and_texture_coordinates_in_proportion",
+    "cs-tool-shell::panes::tests::eng_162_nested_splits_lay_out_panes_and_dividers",
+    "cs-tool-shell::panes::tests::eng_162_dragging_a_divider_resizes_its_split_within_the_minimum",
+    "cs-tool-shell::tests::eng_162_panes_in_a_frame_drag_their_divider_and_set_the_resize_pointer",
+    "cs-tool-shell::widgets::button::tests::eng_162_button_clicks_on_press_and_release_inside",
+    "cs-tool-shell::widgets::text_field::tests::eng_162_text_field_takes_typing_only_while_focused",
+    "cs-tool-shell::widgets::text_field::tests::eng_162_text_field_edits_by_grapheme_and_uses_the_clipboard",
+    "cs-tool-shell::widgets::text_field::tests::eng_162_text_field_places_the_caret_where_clicked",
+    "cs-tool-shell::widgets::check_box::tests::eng_162_check_box_toggles_on_click_and_draws_its_mark",
+    "cs-tool-shell::widgets::tabs::tests::eng_162_tabs_switch_on_click_and_mark_the_selected_tab",
+    "cs-tool-shell::widgets::list::tests::eng_162_list_selects_activates_and_scrolls",
+    "cs-tool-shell::widgets::table::tests::eng_162_table_reads_only_visible_rows_of_100000_while_scrolling",
+    "cs-tool-shell::widgets::table::tests::eng_162_table_header_click_sorts_and_reverses_by_column",
+    "cs-tool-shell::widgets::tree::tests::eng_162_tree_expands_on_the_arrow_and_selects_on_the_label",
+    "cs-tool-shell::widgets::progress::tests::eng_162_progress_clamps_its_value_and_fills_in_proportion",
+    "cs-tool-shell::widgets::status::tests::eng_162_status_line_shows_one_line_of_text_at_its_level",
+    "cs-tool-shell::tests::eng_162_viewport_pane_gets_its_size_and_relative_input_and_draws_its_image",
+    "cs-tool-shell::tests::eng_162_solid_colour_pane_clears_to_its_colour_in_either_texture_format",
+    "cs-tool-shell::tests::eng_162_neutral_theme_draws_text_and_controls_without_a_package",
+    "cs-tool-shell::tests::eng_162_pick_button_asks_the_host_picker_and_is_disabled_without_one",
+    "cs-tool-shell::viewer::tests::eng_162_viewer_pane_input_orbits_pans_and_zooms_as_the_viewer_program",
+    "cs-tool-shell::viewer::gpu_tests::eng_162_viewer_pane_draws_a_subject_into_its_texture_and_input_moves_the_camera",
+]
+
+[id."ENG-163"]
+file = "20-engine-core.md"
+# cs_viewer::API_VERSION and cs_tool_shell::API_VERSION are the engine crate version (the workspace version); the
+# libraries' interface changes are named in crates/cs-viewer/CHANGELOG.md and crates/cs-tool-shell/CHANGELOG.md.
+implemented = [
+    "crates/cs-viewer/src/lib.rs::API_VERSION",
+    "crates/cs-viewer/CHANGELOG.md",
+    "crates/cs-tool-shell/src/lib.rs::API_VERSION",
+    "crates/cs-tool-shell/CHANGELOG.md",
+]
+tested = [
+    "cs-viewer::tests::eng_163_the_api_version_is_the_engine_crate_version",
+    "cs-tool-shell::tests::eng_163_api_version_is_the_engine_version",
+]
 
 [file."21-renderer.md"]
 side = "client"
@@ -6380,8 +6516,8 @@ implemented = [
     "crates/cs-engine/src/scene/character.rs::update_preview",
     "crates/cs-engine/src/scene/character.rs::update_staged",
     "crates/cs-engine/src/scene/character.rs::hold_preview",
-    "crates/cs-viewer/src/app.rs::tick_scene",
-    "crates/cs-viewer/src/app.rs::draw_preview",
+    "crates/cs-viewer/src/viewport.rs::tick_scene",
+    "crates/cs-viewer/src/viewport.rs::draw_preview",
     "crates/cs-engine/src/front_scene/render.rs::update",
     "crates/cs-client/src/capture/scene.rs::update_options_preview",
 ]
@@ -12378,7 +12514,7 @@ tested = [
 [id."IWN-091"]
 file = "2C-item-windows.md"
 implemented = ["crates/cs-client/src/items/hotkey.rs::count", "crates/cs-client/src/items/hotkey.rs::held_count", "crates/cs-client/src/items/hotkey.rs::refresh", "crates/cs-client/src/items/hotkey.rs::carried", "crates/cs-client/src/skills/window/rules.rs::carried_places"]
-tested = ["cs-client::items::hotkey::tests::iwn_091_item_slots_read_the_shared_carried_walk_without_the_worn_area", "cs-client::items::hotkey::tests::q1756_skc_032_skill_slot_count_follows_count_mode", "cs-client::items::hotkey::tests::q1756_iwn_091_item_slot_count_is_unchanged_in_both_modes", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_11_item_counts_use_and_disabled_look", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_11_use_skill_handoff_first_count_and_mirroring", "cs-client/tests/world_session/item_windows/skill_hotbar.rs::t_skc_04_place_count_mouse_and_validate_mixed_slots"]
+tested = ["cs-client::items::hotkey::tests::iwn_091_item_slots_read_the_shared_carried_walk_without_the_worn_area", "cs-client::items::hotkey::tests::q1756_skc_032_skill_slot_count_follows_count_mode", "cs-client::items::hotkey::tests::skc_032_use_skill_slot_draws_the_skill_icon", "cs-client::items::hotkey::tests::q1756_iwn_091_item_slot_count_is_unchanged_in_both_modes", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_11_item_counts_use_and_disabled_look", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_11_use_skill_handoff_first_count_and_mirroring", "cs-client/tests/world_session/item_windows/skill_hotbar.rs::t_skc_04_place_count_mouse_and_validate_mixed_slots"]
 
 [id."IWN-092"]
 file = "2C-item-windows.md"
@@ -13303,6 +13439,7 @@ tested = [
     "cs-client::front::nqp_runtime::quests::journal::tests::nqp_048_journal_talk_is_personalised",
     "cs-client::front::nqp_runtime::quests::journal::tests::nqp_048_guide_page_and_level_fill_int_slots",
     "cs-client::front::nqp_runtime::quests::journal::tests::nqp_048_journal_row_template_stays_hidden",
+    "cs-client::front::nqp_runtime::quests::journal::tests::nqp_048_row_template_is_the_quest_tabs_own_text",
     "cs-client/tests/world_session/m10/audit.rs::t_nqp_06_guide_search_without_hits_after_hits_shows_nothing_stale",
     "cs-client::front::nqp_runtime::quests::journal::tests::q1807_quest_rows_step_26_px_with_heading_button_indent_and_track_box", # Q-1807
     "cs-client::front::nqp_runtime::quests::journal::tests::q1807_heading_button_is_the_expanded_picture_else_role_1", # Q-1807
@@ -21767,6 +21904,7 @@ tested = [
     "cs-client/tests/net_session/reference.rs::t_ref_02_replays_timed_setup_and_each_listed_still",
     "cs-client::capture::session::model::tests::t_ref_02_q1003_steps_take_effect_from_the_next_frame",
     "cs-client::capture::session::input::tests::t_ref_02_named_control_uses_the_placed_layout_centre",
+    "cs-client::capture::session::input::tests::t_ref_02_named_control_takes_the_step_pixel_inside_it", # Q-1809
     "cs-client::capture::session::input::tests::ref_033_named_control_resolves_in_the_front_posted_message_box",
     "cs-client::capture::session::input::tests::ref_033_replayed_click_on_the_box_ok_answers_and_closes_the_front_box",
     "cs-client::capture::session::input::tests::ref_033_named_control_resolves_through_the_window_id_map",

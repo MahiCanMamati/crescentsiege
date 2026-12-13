@@ -1327,6 +1327,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "cs-tool-shell"
+version = "0.1.6"
+dependencies = [
+ "cs-formats",
+ "cs-pack-core",
+ "cs-platform",
+ "cs-render",
+ "cs-testdata",
+ "cs-ui",
+ "cs-viewer",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "unicode-segmentation",
+ "wgpu",
+]
+
+[[package]]
 name = "cs-ui"
 version = "0.1.6"
 dependencies = [

@@ -51,7 +51,7 @@ impl MeshTuning {
 
     /// Registers mesh effects through [`super::part::PartFactories::mesh_part`]. The resolver looks
     /// up prepared shapes by asset ID at instance creation. A missing shape produces no primitives.
-    pub fn factory(self, resolve: impl Fn(&str) -> Option<Arc<MeshShape>> + 'static) -> MeshFactory {
+    pub fn factory(self, resolve: impl Fn(&str) -> Option<Arc<MeshShape>> + Send + 'static) -> MeshFactory {
         Box::new(move |_, asset| Box::new(MeshPart::new(asset, self, resolve(&asset.shape))))
     }
 }

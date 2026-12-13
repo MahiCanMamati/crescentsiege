@@ -9,13 +9,20 @@ use semver::Version;
 
 use crate::files::{self, Context, Result};
 
-#[derive(Clone, Debug)]
-pub(crate) struct PackageSpec {
-    pub(crate) name: PackageName,
-    pub(crate) version: Version,
+/// A package by name and version, as `NAME@VERSION` on the command line.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct PackageSpec {
+    pub name: PackageName,
+    pub version: Version,
 }
 
 impl PackageSpec {
+    /// The package `name` at `version`.
+    pub fn new(name: PackageName, version: Version) -> Self {
+        Self { name, version }
+    }
+
     pub(crate) fn check_name(&self) -> Result<()> {
         // All other characters in PackageName are safe as one path component.
         if matches!(self.name.as_str(), "." | "..") {

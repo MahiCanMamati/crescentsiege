@@ -1,28 +1,34 @@
 use std::{
     fmt,
     io::{self, IsTerminal, Write},
-    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
-
-use crate::files::Result;
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(200);
 const LOG_INTERVAL: Duration = Duration::from_secs(3);
 const CLEAR_LINE: &str = "\r\x1b[2K";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Phase {
+/// The step a build or a release composition is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Phase {
+    /// Reading and checking sources or resolved assets.
     Reading,
+    /// Compiling meshes.
     Meshes,
+    /// Encoding textures.
     Textures,
+    /// Compiling or checking tables.
     Tables,
+    /// Writing blobs, the package manifest or the release file.
     Writing,
 }
 
 impl Phase {
-    fn name(self) -> &'static str {
+    /// The phase's lowercase name, as the command line shows it.
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Reading => "reading",
             Self::Meshes => "meshes",
@@ -33,50 +39,177 @@ impl Phase {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Progress {
-    display: Option<Mutex<Display>>,
-    /// Diagnostics held back for [`Progress::replay`], so a build that compiles outputs on several threads reports
-    /// them in input order (ARCH-031).
-    held: Option<Mutex<Vec<String>>>,
+/// Receives the progress and the warnings of [`build_package`](crate::build_package) and
+/// [`compose_release`](crate::compose_release).
+///
+/// Every method has an empty default, so an implementation overrides only what it shows. Calls come from the thread
+/// that runs the work, in order; warnings from parallel work are reported in input order. The library itself prints
+/// nothing: without a sink, warnings are dropped.
+pub trait ProgressSink: Send + Sync {
+    /// The options were accepted and the work begins. Called once, before any other method.
+    fn start(&self) {}
+
+    /// The work moved to `phase`.
+    fn phase(&self, phase: Phase) {
+        let _ = phase;
+    }
+
+    /// The number of assets the work counts through, once known.
+    fn total(&self, total: usize) {
+        let _ = total;
+    }
+
+    /// `count` more assets are done.
+    fn advance(&self, count: usize) {
+        let _ = count;
+    }
+
+    /// A warning about the input that does not stop the work, as one line without its trailing newline.
+    fn diagnostic(&self, message: &str) {
+        let _ = message;
+    }
 }
 
-struct Display {
-    terminal: bool,
-    started: Instant,
-    last_log: Option<(Phase, Instant)>,
-    phase: Phase,
-    done: usize,
-    total: Option<usize>,
+/// Where the work's progress goes.
+enum Output {
+    /// Warnings to standard error, no progress: the default for in-process callers inside the crate.
+    Stderr,
+    /// Everything to a sink, or nowhere.
+    Sink(Option<Arc<dyn ProgressSink>>),
+    /// Warnings held back for [`Progress::replay`], so a build that compiles outputs on several threads reports
+    /// them in input order (ARCH-031).
+    Held(Mutex<Vec<String>>),
+}
+
+pub(crate) struct Progress {
+    output: Output,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            output: Output::Stderr,
+        }
+    }
 }
 
 impl Progress {
-    pub(crate) fn run<T>(quiet: bool, work: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
-        if quiet {
-            return work(&Self::default());
+    /// A progress that reports to `sink`, or nowhere.
+    pub(crate) fn reporting(sink: Option<Arc<dyn ProgressSink>>) -> Self {
+        Self {
+            output: Output::Sink(sink),
         }
-        let progress = Self::showing(Display {
+    }
+
+    /// A progress that shows nothing and holds its diagnostics until [`Progress::replay`].
+    pub(crate) fn holding() -> Self {
+        Self {
+            output: Output::Held(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Report the diagnostics `held` (from [`Progress::holding`]) on this progress, in the order they were made.
+    pub(crate) fn replay(&self, held: Self) {
+        let messages = match held.output {
+            Output::Held(held) => held.into_inner().unwrap_or_else(PoisonError::into_inner),
+            Output::Stderr | Output::Sink(_) => Vec::new(),
+        };
+        for message in messages {
+            self.diagnostic(format_args!("{message}"));
+        }
+    }
+
+    /// The diagnostics held so far.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> Vec<String> {
+        match &self.output {
+            Output::Held(held) => held.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            Output::Stderr | Output::Sink(_) => Vec::new(),
+        }
+    }
+
+    fn sink(&self) -> Option<&dyn ProgressSink> {
+        match &self.output {
+            Output::Sink(sink) => sink.as_deref(),
+            Output::Stderr | Output::Held(_) => None,
+        }
+    }
+
+    pub(crate) fn start(&self) {
+        if let Some(sink) = self.sink() {
+            sink.start();
+        }
+    }
+
+    pub(crate) fn phase(&self, phase: Phase) {
+        if let Some(sink) = self.sink() {
+            sink.phase(phase);
+        }
+    }
+
+    pub(crate) fn total(&self, total: usize) {
+        if let Some(sink) = self.sink() {
+            sink.total(total);
+        }
+    }
+
+    pub(crate) fn advance(&self, count: usize) {
+        if let Some(sink) = self.sink() {
+            sink.advance(count);
+        }
+    }
+
+    pub(crate) fn diagnostic(&self, message: fmt::Arguments<'_>) {
+        match &self.output {
+            Output::Held(held) => held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(message.to_string()),
+            Output::Sink(Some(sink)) => sink.diagnostic(&message.to_string()),
+            Output::Sink(None) => {}
+            Output::Stderr => {
+                let _ = writeln!(io::stderr().lock(), "{message}");
+            }
+        }
+    }
+}
+
+/// The command line's progress on standard error: warnings, and unless quiet a status line, redrawn in place on a
+/// terminal and logged at phase changes otherwise.
+pub(crate) struct StatusLine {
+    quiet: bool,
+    terminal: bool,
+    display: Mutex<Option<Display>>,
+}
+
+impl StatusLine {
+    /// Run `work` with a status line (no status line if `quiet`), which shows from [`ProgressSink::start`] until
+    /// `work` returns.
+    pub(crate) fn run<T, E>(
+        quiet: bool,
+        work: impl FnOnce(Arc<dyn ProgressSink>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let status = Arc::new(Self {
+            quiet,
             terminal: io::stderr().is_terminal(),
-            started: Instant::now(),
-            last_log: None,
-            phase: Phase::Reading,
-            done: 0,
-            total: None,
+            display: Mutex::new(None),
         });
-        progress.refresh();
+        if quiet {
+            return work(status);
+        }
         let result = thread::scope(|scope| {
             let (stop, stopped) = mpsc::channel::<()>();
-            let display = &progress;
+            let display = &status;
             let _ = thread::Builder::new().spawn_scoped(scope, move || {
                 while stopped.recv_timeout(REFRESH_INTERVAL) == Err(mpsc::RecvTimeoutError::Timeout) {
                     display.refresh();
                 }
             });
-            let result = work(&progress);
+            let result = work(status.clone());
             drop(stop);
             result
         });
-        if let Some(mut display) = progress.display() {
+        if let Some(display) = status.display().as_mut() {
             let mut stderr = io::stderr().lock();
             if display.terminal && result.is_err() {
                 let _ = write!(stderr, "{CLEAR_LINE}");
@@ -91,66 +224,54 @@ impl Progress {
         result
     }
 
-    fn showing(display: Display) -> Self {
-        Self {
-            display: Some(Mutex::new(display)),
-            held: None,
+    fn refresh(&self) {
+        if let Some(display) = self.display().as_mut() {
+            let mut stderr = io::stderr().lock();
+            display.draw(&mut stderr, Instant::now());
+            let _ = stderr.flush();
         }
     }
 
-    /// A progress that shows nothing and holds its diagnostics until [`Progress::replay`].
-    pub(crate) fn holding() -> Self {
-        Self {
-            display: None,
-            held: Some(Mutex::new(Vec::new())),
+    fn display(&self) -> MutexGuard<'_, Option<Display>> {
+        self.display.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl ProgressSink for StatusLine {
+    fn start(&self) {
+        if self.quiet {
+            return;
         }
+        *self.display() = Some(Display {
+            terminal: self.terminal,
+            started: Instant::now(),
+            last_log: None,
+            phase: Phase::Reading,
+            done: 0,
+            total: None,
+        });
+        self.refresh();
     }
 
-    /// Report the diagnostics `held` (from [`Progress::holding`]) on this progress, in the order they were made.
-    pub(crate) fn replay(&self, held: Self) {
-        let messages = held
-            .held
-            .map(|held| held.into_inner().unwrap_or_else(PoisonError::into_inner))
-            .unwrap_or_default();
-        for message in messages {
-            self.diagnostic(format_args!("{message}"));
-        }
-    }
-
-    /// The diagnostics held so far.
-    #[cfg(test)]
-    pub(crate) fn held(&self) -> Vec<String> {
-        self.held
-            .as_ref()
-            .map(|held| held.lock().unwrap_or_else(PoisonError::into_inner).clone())
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn phase(&self, phase: Phase) {
-        if let Some(mut display) = self.display() {
+    fn phase(&self, phase: Phase) {
+        if let Some(display) = self.display().as_mut() {
             display.phase = phase;
         }
     }
 
-    pub(crate) fn total(&self, total: usize) {
-        if let Some(mut display) = self.display() {
+    fn total(&self, total: usize) {
+        if let Some(display) = self.display().as_mut() {
             display.total = Some(total);
         }
     }
 
-    pub(crate) fn advance(&self, count: usize) {
-        if let Some(mut display) = self.display() {
+    fn advance(&self, count: usize) {
+        if let Some(display) = self.display().as_mut() {
             display.done += count;
         }
     }
 
-    pub(crate) fn diagnostic(&self, message: fmt::Arguments<'_>) {
-        if let Some(held) = &self.held {
-            held.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(message.to_string());
-            return;
-        }
+    fn diagnostic(&self, message: &str) {
         let mut display = self.display();
         let mut stderr = io::stderr().lock();
         if let Some(display) = display.as_mut().filter(|display| display.terminal) {
@@ -161,18 +282,15 @@ impl Progress {
             let _ = writeln!(stderr, "{message}");
         }
     }
+}
 
-    fn refresh(&self) {
-        if let Some(mut display) = self.display() {
-            let mut stderr = io::stderr().lock();
-            display.draw(&mut stderr, Instant::now());
-            let _ = stderr.flush();
-        }
-    }
-
-    fn display(&self) -> Option<MutexGuard<'_, Display>> {
-        self.display.as_ref().and_then(|display| display.lock().ok())
-    }
+struct Display {
+    terminal: bool,
+    started: Instant,
+    last_log: Option<(Phase, Instant)>,
+    phase: Phase,
+    done: usize,
+    total: Option<usize>,
 }
 
 impl Display {

@@ -1,25 +1,20 @@
-//! Main windowed viewer loop: routes input between `egui` and the camera, drives the
-//! [`SceneRenderer`] and `egui-wgpu` overlay, and handles `--smoke-test`.
+//! Main windowed viewer loop: routes input between `egui` and the camera, drives the [`Viewport`] that holds and
+//! draws the previewed asset or zone, the stage and the `egui-wgpu` overlay, and handles `--smoke-test`.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use cs_engine::assets::{Assets, Result, RuntimeProfile};
-use cs_engine::scene::camera::{Aabb, Camera, CameraMode};
-use cs_engine::scene::{
-    CLEAR, DebugViews, Object, Placement, Preview, SceneRenderer, View, WorldEntry, WorldFrame, WorldScene,
-    zones_for_release,
-};
+use cs_engine::assets::{Result, RuntimeProfile};
+use cs_engine::scene::camera::{Camera, CameraMode};
+use cs_engine::scene::{CLEAR, Object, Placement, Preview, WorldScene};
+use cs_pack_core::Limits;
 use cs_platform::clock::{FrameTimer, monotonic_now};
 use cs_platform::input::{
     ButtonState, CursorPosition, InputEvent, KeyCode, Modifiers, MouseButton, PhysicalKey,
 };
 use cs_platform::window::{App, PixelSize, PlatformEvent, WindowContext, WindowEvent};
-use cs_render::passes::PreparedScene;
 use cs_render::{FrameResult, RenderOptions, RenderSettings, WindowRenderer};
-use cs_world::zone::Zones;
-use glam::Vec3;
 
 use crate::browser::AssetCatalog;
 use crate::controller;
@@ -27,15 +22,21 @@ use crate::package::OpenedPackage;
 use crate::renderer::Overlay;
 use crate::stage::{Stage, StageContext};
 use crate::ui::{self, EguiBridge};
+#[cfg(feature = "dev")]
+use crate::viewport::ViewportState;
+use crate::viewport::{Subject, Viewport, ViewportConfig, ViewportFrame, ZoneView};
 
 const SMOKE_TEST_TIMEOUT: Duration = Duration::from_secs(120);
 const DEFAULT_CAMERA_SAVE_NAME: &str = "viewer-camera.toml";
 const ORBIT_RADIANS_PER_PIXEL: f32 = 0.006;
+/// The viewer draws through its window's own scene pass, so the viewport's final pass never runs; any format does.
+const UNUSED_TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Configuration passed into [`ViewerApp::new`].
 #[derive(Debug)]
 pub struct ViewerAppConfig {
     pub package: OpenedPackage,
+    pub pack_limits: Limits,
     #[cfg(feature = "dev")]
     pub folder_reload: Option<crate::reload::FolderReload>,
     pub stats_file: Option<crate::stats::Csv>,
@@ -57,9 +58,11 @@ pub struct ViewerAppConfig {
 #[derive(Debug)]
 pub struct ViewerApp {
     package: OpenedPackage,
+    pack_limits: Limits,
     #[cfg(feature = "dev")]
     folder_reload: Option<crate::reload::FolderReload>,
     catalog: AssetCatalog,
+    /// The camera until the viewport exists, which holds it from then on.
     camera: Camera,
     camera_save_path: PathBuf,
     search_query: String,
@@ -67,21 +70,17 @@ pub struct ViewerApp {
     window: Option<WindowRenderer>,
     profile: Option<RuntimeProfile>,
     render_settings: RenderSettings,
-    assets: Option<Assets>,
-    renderer: Option<SceneRenderer>,
+    /// The previewed asset or entered zone, with the assets, zones table and camera behind it.
+    viewport: Option<Viewport>,
     overlay: Option<Overlay>,
-    current: Option<Object>,
-    zones: Option<Zones>,
-    world: Option<WorldScene>,
     initial_zone: Option<u32>,
-    debug: DebugViews,
     frame_pending: bool,
     preserve_camera: bool,
     egui: Option<EguiBridge>,
     smoke_test: Option<u64>,
     grid_half_extent: i32,
     fly_speed: f32,
-    /// The stage for the previewed model; zone mode (`world`) takes precedence over it.
+    /// The stage for the previewed model; zone mode takes precedence over it.
     stage: Stage,
     /// The stage was on at the last sync, so the object stands on its ground.
     staged: bool,
@@ -112,6 +111,14 @@ pub struct ViewerApp {
     ime_enabled: bool,
 }
 
+/// The one object as a slice, or an empty one.
+fn object_slice(object: Option<&mut Object>) -> &mut [Object] {
+    match object {
+        Some(object) => std::slice::from_mut(object),
+        None => &mut [],
+    }
+}
+
 impl ViewerApp {
     /// Creates the viewer application shell for an opened content package.
     pub fn new(cfg: ViewerAppConfig) -> Self {
@@ -129,6 +136,7 @@ impl ViewerApp {
         let now = monotonic_now();
         Self {
             package: cfg.package,
+            pack_limits: cfg.pack_limits,
             #[cfg(feature = "dev")]
             folder_reload: cfg.folder_reload,
             catalog,
@@ -139,19 +147,11 @@ impl ViewerApp {
             window: None,
             profile: Some(cfg.profile),
             render_settings: cfg.render_settings,
-            assets: None,
+            viewport: None,
             overlay: None,
-            current: None,
-            zones: None,
-            world: None,
             initial_zone: cfg.initial_zone,
-            debug: DebugViews {
-                grid: true,
-                ..Default::default()
-            },
             frame_pending: false,
             preserve_camera,
-            renderer: None,
             egui: None,
             smoke_test: cfg.smoke_test,
             grid_half_extent: cfg.grid_half_extent,
@@ -183,13 +183,42 @@ impl ViewerApp {
         }
     }
 
+    fn camera(&self) -> &Camera {
+        self.viewport.as_ref().map_or(&self.camera, Viewport::camera)
+    }
+
+    fn camera_mut(&mut self) -> &mut Camera {
+        match self.viewport.as_mut() {
+            Some(viewport) => viewport.camera_mut(),
+            None => &mut self.camera,
+        }
+    }
+
+    fn in_zone(&self) -> bool {
+        self.viewport.as_ref().and_then(Viewport::world).is_some()
+    }
+
+    /// Opens the viewport on the window's device, with the camera and debug views the viewer starts with.
+    fn open_viewport(&mut self, gpu: &cs_render::GpuDevice, profile: RuntimeProfile) -> Result<Viewport> {
+        let mut viewport = Viewport::new(
+            gpu,
+            ViewportConfig {
+                package: self.package.clone(),
+                limits: self.pack_limits,
+                profile: Some(profile),
+                profile_overrides: Vec::new(),
+                render_settings: self.render_settings.clone(),
+                target_format: UNUSED_TARGET_FORMAT,
+            },
+        )?;
+        viewport.set_camera(self.camera.clone());
+        viewport.set_grid_half_extent(self.grid_half_extent);
+        viewport.debug_mut().grid = true;
+        Ok(viewport)
+    }
+
     #[cfg(feature = "dev")]
-    fn reload_folder(
-        &mut self,
-        gpu: &cs_render::GpuDevice,
-        size: PixelSize,
-        options: RenderOptions,
-    ) -> Result<()> {
+    fn reload_folder(&mut self) -> Result<()> {
         let Some(snapshot) = self
             .folder_reload
             .as_mut()
@@ -198,52 +227,24 @@ impl ViewerApp {
             return Ok(());
         };
         let (resolver, profile) = snapshot?;
+        let viewport = self.viewport.as_mut().ok_or("viewer assets are unavailable")?;
         let mut catalog = AssetCatalog::from_resolver(&resolver);
         if let Some(id) = self.catalog.selected_id() {
             catalog.select(id.clone());
         }
-        let zones = zones_for_release(&resolver, &profile)?;
-        let mut assets = Assets::new(gpu.clone(), resolver.clone(), profile, &self.render_settings)?;
-        let mut world = None;
-        let mut camera = self.camera.clone();
-        if let Some(id) = self.world.as_ref().map(WorldScene::id) {
-            let zones = zones
-                .as_ref()
-                .ok_or("developer package has no usable zones table")?;
-            WorldScene::enter(
-                &mut world,
-                zones,
-                id,
-                &mut assets,
-                &mut camera,
-                WorldEntry {
-                    options,
-                    size,
-                    preserve_camera: true,
-                    capture: None,
-                    objects: &[],
-                },
-            )?;
+        if catalog.selected().is_none() && viewport.object().is_some() {
+            viewport.clear();
         }
-        let (current, status) = match catalog.selected() {
-            Some(selected) => match Preview::load(&mut assets, &selected.id, selected.kind) {
-                Ok(preview) => (Some(preview.into()), None),
-                Err(error) if self.current.is_none() => (None, Some(error.to_string())),
-                Err(error) => return Err(error),
-            },
-            None => (None, None),
-        };
-        crate::reload::log_changes(&self.package.resolver, &resolver);
         // The stage zone holds the old assets' resources; the next sync enters it again.
         self.stage.leave();
         self.stage_reframe = true;
+        viewport.replace_package(std::sync::Arc::clone(&resolver), profile)?;
+        self.status_message = match viewport.state() {
+            ViewportState::Failed(error) => Some(error.to_string()),
+            _ => None,
+        };
         self.package.resolver = resolver;
-        self.assets = Some(assets);
         self.catalog = catalog;
-        self.zones = zones;
-        self.world = world;
-        self.current = current;
-        self.status_message = status;
         Ok(())
     }
 
@@ -260,15 +261,17 @@ impl ViewerApp {
             self.stats_window
                 .push(end, crate::stats::Sample::windowed(frame_ms, render));
         }
-        if let (Some(file), Some(assets)) = (&mut self.stats_file, &self.assets) {
-            let entities = usize::from(self.current.as_ref().is_some_and(|object| {
-                self.world.is_none() && matches!(object.preview, Preview::Character(_))
-            }));
+        if let (Some(file), Some(viewport)) = (&mut self.stats_file, &self.viewport) {
+            let world = viewport.world();
+            let entities =
+                usize::from(viewport.object().is_some_and(|object| {
+                    world.is_none() && matches!(object.preview, Preview::Character(_))
+                }));
             file.record(
                 begin,
                 end,
                 crate::stats::Sample::windowed(frame_ms, render),
-                || crate::stats::Gauges::read(assets, self.world.as_ref(), entities).windowed(),
+                || crate::stats::Gauges::read(viewport.assets(), world, entities).windowed(),
             )?;
         }
         Ok(())
@@ -291,42 +294,49 @@ impl ViewerApp {
     }
 
     fn frame_current_asset(&mut self) {
-        if let Some(world) = &self.world {
-            self.status_message = world
-                .reset_camera(&mut self.camera)
-                .err()
-                .map(|error| error.to_string());
-            return;
-        }
-        if self.stage.world().is_some()
-            && let Some(object) = &self.current
-        {
-            crate::stage::frame_object(&mut self.camera, object);
+        let Some(viewport) = self.viewport.as_mut() else {
+            self.camera.frame_bounds(cs_engine::scene::camera::Aabb::new(
+                glam::Vec3::new(-1.0, 0.0, -1.0),
+                glam::Vec3::new(1.0, 2.0, 1.0),
+            ));
             self.status_message = Some("Framed bounds".to_owned());
             return;
+        };
+        if viewport.world().is_some() {
+            self.status_message = viewport.frame_subject().err().map(|error| error.to_string());
+            return;
         }
-        let bounds = self
-            .current
-            .as_ref()
-            .map(|object| object.preview.bounds())
-            .unwrap_or_else(|| Aabb::new(Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0)));
-        self.camera.frame_bounds(bounds);
-        self.status_message = Some("Framed bounds".to_owned());
+        if self.stage.world().is_some() {
+            let parts = viewport.parts();
+            if let Some(object) = parts.object {
+                crate::stage::frame_object(parts.camera, object);
+                self.status_message = Some("Framed bounds".to_owned());
+                return;
+            }
+        }
+        self.status_message = viewport.frame_subject().err().map(|error| error.to_string());
+        if self.status_message.is_none() {
+            self.status_message = Some("Framed bounds".to_owned());
+        }
     }
 
     fn load_selection(&mut self) -> bool {
-        self.world = None;
-        self.current = None;
-        let (Some(selected), Some(assets)) = (self.catalog.selected(), self.assets.as_mut()) else {
+        let Some(viewport) = self.viewport.as_mut() else {
             return true;
         };
-        assets.prune();
-        match Preview::load(assets, &selected.id, selected.kind) {
-            Ok(preview) => {
-                let bounds = preview.bounds();
-                self.current = Some(preview.into());
+        let Some(selected) = self.catalog.selected() else {
+            viewport.clear();
+            return true;
+        };
+        let subject = Subject::Model(selected.id.clone());
+        if self.preserve_camera {
+            viewport.set_subject_keep_camera(subject);
+        } else {
+            viewport.set_subject(subject);
+        }
+        match viewport.load_pending_with(false) {
+            Ok(()) => {
                 if !self.preserve_camera {
-                    self.camera.frame_bounds(bounds);
                     self.stage_reframe = true;
                 }
                 self.preserve_camera = false;
@@ -342,26 +352,26 @@ impl ViewerApp {
         }
     }
 
-    fn load_zone(&mut self, id: u32, size: PixelSize, options: RenderOptions) -> Result<()> {
-        let zones = self.zones.as_ref().ok_or("release has no usable zones table")?;
-        let assets = self.assets.as_mut().ok_or("viewer assets are unavailable")?;
-        WorldScene::enter(
-            &mut self.world,
-            zones,
-            id,
-            assets,
-            &mut self.camera,
-            WorldEntry {
-                options,
-                size,
-                preserve_camera: self.preserve_camera,
-                capture: None,
-                objects: &[],
-            },
-        )
-        .map_err(|error| format!("zone {id}: {error}"))?;
+    fn load_zone(&mut self, id: u32, size: PixelSize) -> Result<()> {
+        let viewport = self.viewport.as_mut().ok_or("viewer assets are unavailable")?;
+        if viewport.zones().is_none() {
+            return Err("release has no usable zones table".into());
+        }
+        viewport.set_resolution(size);
+        if self.preserve_camera {
+            let view = ZoneView::Camera(viewport.camera().clone());
+            viewport.set_subject_keep_camera(Subject::Zone { id, view });
+        } else {
+            viewport.set_subject(Subject::Zone {
+                id,
+                view: ZoneView::Default,
+            });
+        }
+        // A zone that does not load keeps what was shown before it.
+        viewport
+            .load_pending_with(true)
+            .map_err(|error| format!("zone {id}: {error}"))?;
         self.catalog.clear_selection();
-        self.current = None;
         self.stage.leave();
         self.staged = false;
         self.preserve_camera = false;
@@ -372,10 +382,14 @@ impl ViewerApp {
     /// Enters, moves or leaves the stage for the View panel's stage settings and places the previewed object on its
     /// ground. Zone mode keeps the stage idle. A stage that fails is turned off, with the error.
     fn sync_stage(&mut self, size: PixelSize, options: RenderOptions) -> std::result::Result<(), String> {
-        if self.world.is_some() {
-            return Ok(());
-        }
-        let (Some(assets), Some(zones)) = (self.assets.as_mut(), self.zones.as_ref()) else {
+        let parts = match self.viewport.as_mut() {
+            Some(viewport) if viewport.world().is_some() => return Ok(()),
+            Some(viewport) => Some(viewport.parts()),
+            None => None,
+        };
+        let Some((assets, zones, camera, mut object)) =
+            parts.and_then(|parts| Some((parts.assets, parts.zones?, parts.camera, parts.object)))
+        else {
             if self.stage.enabled {
                 self.stage.enabled = false;
                 return Err("the stage needs the package's zones table".to_owned());
@@ -385,11 +399,11 @@ impl ViewerApp {
         if !self.stage.enabled {
             self.stage.leave();
             if std::mem::take(&mut self.staged)
-                && let Some(object) = self.current.as_mut()
+                && let Some(object) = object
             {
                 // Back on the plain preview: the object stands at the origin again.
                 object.placement = Placement::default();
-                self.camera.frame_bounds(object.preview.bounds());
+                camera.frame_bounds(object.preview.bounds());
             }
             return Ok(());
         }
@@ -401,14 +415,14 @@ impl ViewerApp {
                 options,
                 size,
             },
-            &mut self.camera,
-            self.current.as_mut(),
+            camera,
+            object.as_deref_mut(),
             reframe,
         );
         if let Err(error) = synced {
             self.stage.enabled = false;
             self.stage.leave();
-            if let Some(object) = self.current.as_mut() {
+            if let Some(object) = object {
                 object.placement = Placement::default();
             }
             self.staged = false;
@@ -419,7 +433,7 @@ impl ViewerApp {
     }
 
     fn save_camera(&mut self) {
-        match self.camera.save_file(&self.camera_save_path) {
+        match self.camera().save_file(&self.camera_save_path) {
             Ok(()) => {
                 let msg = format!("Saved camera to {}", self.camera_save_path.display());
                 tracing::info!(path = %self.camera_save_path.display(), "saved camera state");
@@ -461,10 +475,10 @@ impl ViewerApp {
                     let dx = (pos.x - prev.x) as f32;
                     let dy = (pos.y - prev.y) as f32;
                     if self.left_drag || self.right_drag {
-                        self.camera
+                        self.camera_mut()
                             .rotate(-dx * ORBIT_RADIANS_PER_PIXEL, -dy * ORBIT_RADIANS_PER_PIXEL);
                     } else if self.middle_drag {
-                        self.camera.pan(dx, dy);
+                        self.camera_mut().pan(dx, dy);
                     }
                 }
                 self.last_cursor = Some(*pos);
@@ -472,8 +486,8 @@ impl ViewerApp {
             InputEvent::CursorLeft => {
                 self.last_cursor = None;
             }
-            InputEvent::Wheel(steps) if !ui_wants_pointer => match self.camera.mode {
-                CameraMode::Orbit => self.camera.zoom(steps.y),
+            InputEvent::Wheel(steps) if !ui_wants_pointer => match self.camera().mode {
+                CameraMode::Orbit => self.camera_mut().zoom(steps.y),
                 CameraMode::FreeFly => {
                     self.fly_speed = (self.fly_speed * 1.15_f32.powf(steps.y)).clamp(0.2, 500.0);
                 }
@@ -494,9 +508,9 @@ impl ViewerApp {
                     return;
                 }
                 match code {
-                    KeyCode::Tab if self.world.is_none() => {
-                        self.camera.toggle_mode();
-                        tracing::debug!(mode = ?self.camera.mode, "toggled camera mode");
+                    KeyCode::Tab if !self.in_zone() => {
+                        self.camera_mut().toggle_mode();
+                        tracing::debug!(mode = ?self.camera().mode, "toggled camera mode");
                     }
                     KeyCode::KeyF => self.frame_current_asset(),
                     KeyCode::KeyC => self.save_camera(),
@@ -559,31 +573,30 @@ impl App for ViewerApp {
         self.pending_dt = self.pending_dt.saturating_add(step.dt).min(self.max_step);
         self.last_dt_secs = step.dt.as_secs_f32();
         let size = ctx.size();
-        if let Some(assets) = &self.assets
+        if let Some(viewport) = self.viewport.as_mut()
             && !size.is_empty()
         {
             let dt = step.dt.min(self.max_step);
-            let tick = if self.world.is_none() && self.stage.world().is_some() {
+            viewport.set_resolution(size);
+            let zone = viewport.world().map(WorldScene::id);
+            let tick = if zone.is_none() && self.stage.world().is_some() {
+                let parts = viewport.parts();
                 self.stage
-                    .tick(assets, &mut self.camera, self.current.as_mut_slice(), size, dt)
+                    .tick(parts.assets, parts.camera, object_slice(parts.object), size, dt)
+                    .map_err(|error| error.to_string())
             } else {
-                tick_scene(
-                    assets,
-                    &mut self.camera,
-                    self.world.as_mut(),
-                    self.current.as_mut_slice(),
-                    (size, self.debug),
-                    dt,
-                )
+                viewport.update(dt).map_err(|error| error.to_string())
             };
             if let Err(error) = tick {
-                if let Some(id) = self.world.as_ref().map(WorldScene::id) {
+                if let Some(id) = zone {
                     return self.fail(ctx, format!("zone {id}: {error}"));
                 }
                 if self.smoke_test.is_some() {
-                    return self.fail(ctx, error.to_string());
+                    return self.fail(ctx, error);
                 }
-                self.current = None;
+                if let Some(viewport) = self.viewport.as_mut() {
+                    viewport.clear();
+                }
                 self.status_message = Some(format!("Preview failed: {error}"));
             }
         }
@@ -595,7 +608,7 @@ impl App for ViewerApp {
             ctx.set_text_input(want_ime);
         }
 
-        if self.camera.mode == CameraMode::FreeFly && !want_ime {
+        if self.camera().mode == CameraMode::FreeFly && !want_ime {
             let forward = f32::from(self.held_keys.contains(&KeyCode::KeyW))
                 - f32::from(self.held_keys.contains(&KeyCode::KeyS));
             let right = f32::from(self.held_keys.contains(&KeyCode::KeyD))
@@ -612,8 +625,8 @@ impl App for ViewerApp {
             } else {
                 1.0
             };
-            self.camera
-                .fly_move(forward, right, up, self.fly_speed * boost, self.last_dt_secs);
+            let (speed, dt) = (self.fly_speed * boost, self.last_dt_secs);
+            self.camera_mut().fly_move(forward, right, up, speed, dt);
         }
 
         if self.smoke_test.is_some() && monotonic_now().saturating_sub(self.started_at) > SMOKE_TEST_TIMEOUT {
@@ -660,30 +673,18 @@ impl App for ViewerApp {
         let Some(gpu) = window.gpu().cloned() else { return };
         let options = window.options();
         if let Some(profile) = self.profile.take() {
-            let assets = Assets::new(
-                gpu.clone(),
-                self.package.resolver.clone(),
-                profile,
-                &self.render_settings,
-            );
-            let renderer = SceneRenderer::new(&gpu, options);
-            match (assets, renderer) {
-                (Ok(assets), Ok(renderer)) => {
-                    match zones_for_release(&self.package.resolver, &assets.profile) {
-                        Ok(zones) => self.zones = zones,
-                        Err(error) if self.initial_zone.is_some() => {
-                            return self.fail(ctx, error.to_string());
-                        }
-                        Err(error) => {
-                            tracing::warn!(%error, "could not open zones table");
-                            self.status_message = Some(error.to_string());
-                        }
-                    }
-                    self.assets = Some(assets);
-                    self.renderer = Some(renderer);
+            let viewport = match self.open_viewport(&gpu, profile) {
+                Ok(viewport) => viewport,
+                Err(error) => return self.fail(ctx, error.to_string()),
+            };
+            if let Some(error) = viewport.zones_error().map(str::to_owned) {
+                if self.initial_zone.is_some() {
+                    return self.fail(ctx, error);
                 }
-                (Err(error), _) | (_, Err(error)) => return self.fail(ctx, error.to_string()),
+                tracing::warn!(%error, "could not open zones table");
+                self.status_message = Some(error);
             }
+            self.viewport = Some(viewport);
             self.overlay = Some(Overlay::new(&gpu, options));
             self.egui = Some(EguiBridge::new(
                 ctx.size(),
@@ -699,12 +700,12 @@ impl App for ViewerApp {
             return;
         }
         if let Some(id) = self.initial_zone.take()
-            && let Err(error) = self.load_zone(id, size, options)
+            && let Err(error) = self.load_zone(id, size)
         {
             return self.fail(ctx, error.to_string());
         }
         #[cfg(feature = "dev")]
-        if let Err(error) = self.reload_folder(&gpu, size, options) {
+        if let Err(error) = self.reload_folder() {
             tracing::warn!(%error, "could not reload developer package");
             self.status_message = Some(error.to_string());
         }
@@ -715,21 +716,22 @@ impl App for ViewerApp {
             tracing::warn!(%error, "stage failed");
             self.status_message = Some(error);
         }
-        let (Some(assets), Some(renderer), Some(egui), Some(overlay)) = (
-            &mut self.assets,
-            &mut self.renderer,
-            &mut self.egui,
-            &mut self.overlay,
-        ) else {
+        let (Some(viewport), Some(egui), Some(overlay)) =
+            (&mut self.viewport, &mut self.egui, &mut self.overlay)
+        else {
             return;
         };
+        viewport.set_resolution(size);
         let frame_start = monotonic_now();
         let status = self.status_message.as_deref();
         let mut actions = ui::UiActions::default();
         let mut character_action = None;
         let mut world_control_error = None;
-        let active_zone = self.world.as_ref().map(WorldScene::id);
+        let active_zone = viewport.world().map(WorldScene::id);
         let elapsed = monotonic_now().saturating_sub(self.started_at).as_secs_f64();
+        let parts = viewport.parts();
+        let (zones, camera, debug) = (parts.zones, &*parts.camera, parts.debug);
+        let (mut world, mut object, part_ids) = (parts.world, parts.object, &parts.assets.part_ids);
         let full_output = egui.run(elapsed, self.last_dt_secs, |ui| {
             if self.stats_level != 0 {
                 self.stats_window.draw(ui, self.stats_level);
@@ -742,82 +744,76 @@ impl App for ViewerApp {
                 &self.package.origin,
                 ui::BrowserSelection {
                     catalog: &self.catalog,
-                    zones: self.zones.as_ref(),
+                    zones,
                     active_zone,
                 },
                 &mut self.search_query,
-                &self.camera,
+                camera,
                 status,
             );
-            if let Some(world) = self.world.as_mut() {
+            if let Some(world) = world.as_deref_mut() {
                 world_control_error = controller::draw_world_controls(ui, world).err();
                 return;
             }
-            let character = self
-                .current
-                .as_mut()
+            let character = object
+                .as_deref_mut()
                 .and_then(|object| match &mut object.preview {
                     Preview::Character(character) => Some(character.as_mut()),
                     Preview::Geometry(_) => None,
                 });
             character_action = controller::draw_preview_controls(
                 ui,
-                &mut self.debug,
-                self.zones.as_ref().map(|zones| (&mut self.stage, zones)),
+                debug,
+                zones.map(|zones| (&mut self.stage, zones)),
                 character,
-                &assets.part_ids,
+                part_ids,
             );
         });
         if let Some(error) = world_control_error {
             self.status_message = Some(error.to_string());
         }
-        if let Some(action) = character_action
-            && let Some(Object {
+        if let Some(action) = character_action {
+            let parts = viewport.parts();
+            if let Some(Object {
                 preview: Preview::Character(character),
                 ..
-            }) = self.current.as_mut()
-        {
-            self.status_message = character
-                .apply(assets, action)
-                .err()
-                .map(|error| error.to_string());
+            }) = parts.object
+            {
+                self.status_message = character
+                    .apply(parts.assets, action)
+                    .err()
+                    .map(|error| error.to_string());
+            }
         }
         let overlay = overlay.prepare(&gpu, size, full_output, egui.context());
         // The time since the last draw, for the texture animation clocks; the tick advanced everything else.
-        let dt = std::mem::take(&mut self.pending_dt);
-        let prepared = if let Some(world) = self.world.as_mut() {
-            let id = world.id();
-            match draw_world(world, size, assets, &mut self.camera) {
-                Ok(prepared) => prepared,
+        viewport.set_undrawn(std::mem::take(&mut self.pending_dt));
+        let frame = if let Some(id) = viewport.world().map(WorldScene::id) {
+            match viewport.prepare_frame() {
+                Ok(frame) => frame,
                 Err(error) => return self.fail(ctx, format!("zone {id}: {error}")),
             }
         } else if self.stage.world().is_some() {
+            let parts = viewport.parts();
             match self.stage.draw(
-                assets,
-                &mut self.camera,
-                self.current.as_mut_slice(),
+                parts.assets,
+                parts.camera,
+                object_slice(parts.object),
                 size,
-                self.debug.grid,
+                parts.debug.grid,
             ) {
-                Ok(prepared) => prepared,
+                Ok(prepared) => ViewportFrame::from_scene(prepared),
                 Err(error) => return self.fail(ctx, format!("stage: {error}")),
             }
         } else {
-            let view = View::preview(&self.camera, size, dt, self.debug);
-            match draw_preview(
-                renderer,
-                size,
-                assets,
-                self.current.as_mut_slice(),
-                &view,
-                self.grid_half_extent,
-            ) {
-                Ok(prepared) => prepared,
-                Err(error) if self.current.is_some() && self.smoke_test.is_none() => {
-                    self.current = None;
+            let previewing = viewport.object().is_some();
+            match viewport.prepare_frame() {
+                Ok(frame) => frame,
+                Err(error) if previewing && self.smoke_test.is_none() => {
+                    // The viewport dropped the preview; draw the empty scene instead.
                     self.status_message = Some(format!("Preview failed: {error}"));
-                    match renderer.prepare(size, assets, &mut [], &view, self.grid_half_extent) {
-                        Ok(prepared) => prepared,
+                    match viewport.prepare_frame() {
+                        Ok(frame) => frame,
                         Err(error) => return self.fail(ctx, error.to_string()),
                     }
                 }
@@ -827,9 +823,9 @@ impl App for ViewerApp {
         let Some(window) = self.window.as_mut() else {
             return;
         };
-        let stats = prepared.stats();
+        let stats = frame.stats();
         match window.request_frame(ctx, CLEAR, move |pass, _| {
-            prepared.present(pass);
+            frame.draw(pass);
             overlay.draw(pass);
         }) {
             Ok(requested) => {
@@ -846,13 +842,13 @@ impl App for ViewerApp {
             self.load_selection();
         }
         if let Some(id) = actions.select_zone
-            && let Err(error) = self.load_zone(id, size, options)
+            && let Err(error) = self.load_zone(id, size)
         {
             tracing::warn!(%error, "zone load failed");
             self.status_message = Some(error.to_string());
         }
-        if actions.toggle_camera_mode && self.world.is_none() {
-            self.camera.toggle_mode();
+        if actions.toggle_camera_mode && !self.in_zone() {
+            self.camera_mut().toggle_mode();
         }
         if actions.frame_camera {
             self.frame_current_asset();
@@ -863,76 +859,12 @@ impl App for ViewerApp {
     }
 
     fn stopping(&mut self) {
-        self.world = None;
         self.stage.leave();
-        self.current = None;
-        self.assets = None;
-        self.renderer = None;
+        self.viewport = None;
         self.overlay = None;
         self.window = None;
         self.egui = None;
     }
-}
-
-/// ENG-013: the viewer's own tick at F6, once per loop turn by the clamped frame step `dt`. An entered zone advances
-/// its stages and effects here (ENG-011 steps 4 and 5); a previewed character advances its animation controllers and
-/// pulse clock and simulates its cloak at the update LOD from this turn's camera (ANI-050). The draw only draws them.
-fn tick_scene(
-    assets: &Assets,
-    camera: &mut Camera,
-    world: Option<&mut WorldScene>,
-    objects: &mut [Object],
-    (size, debug): (PixelSize, DebugViews),
-    dt: Duration,
-) -> Result<()> {
-    if let Some(world) = world {
-        return world.settle_frame(size, assets, camera, dt);
-    }
-    let view = View::preview(camera, size, dt, debug);
-    for object in objects {
-        if let Preview::Character(character) = &mut object.preview {
-            character.update_preview(assets, &view, object.placement, dt)?;
-        }
-    }
-    Ok(())
-}
-
-/// The viewer's draw of an entered zone (F9, ENG-012): it only prepares draw data from the state the tick left.
-fn draw_world(
-    world: &mut WorldScene,
-    size: PixelSize,
-    assets: &Assets,
-    camera: &mut Camera,
-) -> Result<PreparedScene> {
-    world.prepare_with(
-        size,
-        assets,
-        camera,
-        Duration::ZERO,
-        WorldFrame {
-            draw_only: true,
-            ..WorldFrame::default()
-        },
-    )
-}
-
-/// The viewer's draw of a previewed asset (F9). A character's controllers, pulse clock and cloak are left to the tick
-/// (ANI-050), also on a draw before the tick has first reached a newly loaded character; `view.elapsed` only drives
-/// the texture animation clocks.
-fn draw_preview(
-    renderer: &mut SceneRenderer,
-    size: PixelSize,
-    assets: &Assets,
-    objects: &mut [Object],
-    view: &View,
-    grid: i32,
-) -> Result<PreparedScene> {
-    for object in &mut *objects {
-        if let Preview::Character(character) = &mut object.preview {
-            character.hold_preview();
-        }
-    }
-    renderer.prepare(size, assets, objects, view, grid)
 }
 
 #[cfg(test)]
@@ -941,12 +873,15 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use cs_engine::assets::Assets;
     use cs_engine::scene::character::CharacterAction;
+    use cs_engine::scene::{DebugViews, SceneRenderer, View};
     use cs_pack_core::{AssetKind, Limits};
     use cs_platform::config::LoadOptions;
     use cs_render::GpuDevice;
 
     use super::*;
+    use crate::viewport::{draw_preview, tick_scene};
 
     // ENG-013, ANI-050: the viewer's tick (F6) advances a previewed character's animation and simulates its cloak
     // once per frame; its draw (F9), given the frame's elapsed time, advances neither, also before the first tick.

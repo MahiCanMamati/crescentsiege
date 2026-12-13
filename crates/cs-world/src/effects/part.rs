@@ -130,7 +130,7 @@ impl PartContext<'_> {
 }
 
 /// Per-kind simulation. Constructors run in part order.
-pub trait PartBehavior: std::fmt::Debug {
+pub trait PartBehavior: std::fmt::Debug + Send {
     fn reset(&mut self, _random: &mut EffectRandom) {}
 
     fn step(&mut self, state: &mut PartState, context: PartContext<'_>, dt: f32, _random: &mut EffectRandom) {
@@ -161,9 +161,9 @@ pub struct PartFactories {
     pub mesh_part: MeshFactory,
 }
 
-pub type ParticleFactory = Box<dyn Fn(&PartCommon, &ParticlePart) -> Box<dyn PartBehavior>>;
-pub type BillboardFactory = Box<dyn Fn(&PartCommon, &BillboardPart) -> Box<dyn PartBehavior>>;
-pub type MeshFactory = Box<dyn Fn(&PartCommon, &MeshPart) -> Box<dyn PartBehavior>>;
+pub type ParticleFactory = Box<dyn Fn(&PartCommon, &ParticlePart) -> Box<dyn PartBehavior> + Send>;
+pub type BillboardFactory = Box<dyn Fn(&PartCommon, &BillboardPart) -> Box<dyn PartBehavior> + Send>;
+pub type MeshFactory = Box<dyn Fn(&PartCommon, &MeshPart) -> Box<dyn PartBehavior> + Send>;
 
 impl std::fmt::Debug for PartFactories {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

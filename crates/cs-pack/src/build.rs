@@ -35,6 +35,7 @@ use semver::{Version, VersionReq};
 use serde::Deserialize;
 
 use crate::{
+    api::BuildReport,
     audio,
     cache::Cache,
     config::AudioSettings,
@@ -197,6 +198,7 @@ pub(crate) fn package(
     progress: &Progress,
 ) -> Result<BlobHash> {
     package_with(folder, out, external_profile, store, progress, Options::default())
+        .map(|built| built.manifest_hash)
 }
 
 /// [`package`], with `options`.
@@ -207,7 +209,7 @@ pub(crate) fn package_with(
     store: &BlobStore,
     progress: &Progress,
     options: Options<'_>,
-) -> Result<BlobHash> {
+) -> Result<BuildReport> {
     let compiled = compile_with(
         folder,
         external_profile,
@@ -224,7 +226,11 @@ pub(crate) fn package_with(
     let (_, hash) = builder.build().at(&descriptor)?;
     fs::create_dir_all(files::parent(&index)).at(&index)?;
     files::write(&index, format!("{hash}\n").as_bytes())?;
-    Ok(hash)
+    Ok(BuildReport {
+        package: compiled.spec,
+        manifest_hash: hash,
+        index,
+    })
 }
 
 /// Compile and validate a development folder with the package builder and keep its assets in memory.

@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Mutex;
 
 use cs_formats::effect::{Effect, EffectPart, PartKind};
 use cs_formats::gltf::json::{Object, Value};
@@ -720,8 +719,8 @@ fn t_fxr_04_four_particle_pool_draw_order() {
     );
 
     let draw_count = draws.len();
-    let script = Rc::new(RefCell::new(draws.into_iter()));
-    let replay = Rc::clone(&script);
+    let script = Arc::new(Mutex::new(draws.into_iter()));
+    let replay = Arc::clone(&script);
     let asset = ParticlePart {
         max_particles: 4,
         burst: 2,
@@ -737,13 +736,13 @@ fn t_fxr_04_four_particle_pool_draw_order() {
     let mut instance = EffectRuntime::<()>::new(42)
         .create_persistent_with(Arc::new(bundle(common(), asset)), |random| {
             random.with_replay(move |bound| {
-                let (expected, value) = replay.borrow_mut().next().unwrap();
+                let (expected, value) = replay.lock().unwrap().next().unwrap();
                 assert_eq!(bound.get(), expected);
                 value
             })
         })
         .unwrap();
-    assert_eq!(script.borrow().len(), draw_count - 8);
+    assert_eq!(script.lock().unwrap().len(), draw_count - 8);
     instance.start();
 
     fn check(instance: &Instance, expected: &[([f32; 3], f32)]) {
@@ -801,10 +800,10 @@ fn t_fxr_04_four_particle_pool_draw_order() {
     instance.update(DT, FRAME, 60.0);
     check(&instance, &[]);
     assert_eq!(instance.parts()[0].state().life, PartLife::Dying);
-    assert_eq!(script.borrow().len(), 8);
+    assert_eq!(script.lock().unwrap().len(), 8);
     instance.update(DT, FRAME, 60.0);
     assert_eq!(instance.parts()[0].state().life, PartLife::Dead);
-    assert_eq!(script.borrow().len(), 0);
+    assert_eq!(script.lock().unwrap().len(), 0);
 }
 
 #[test]

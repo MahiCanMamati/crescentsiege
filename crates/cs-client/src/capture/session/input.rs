@@ -162,7 +162,9 @@ pub(super) struct Hidden {
     pub pixel: [i32; 2],
 }
 
-/// The centre of a named control in an open window. Posted message boxes are not manager windows: the box window name
+/// Where a step presses a named control in an open window (REF-033): the step's window pixel when it lies inside the
+/// control's rectangle, so a list or tree gets the entry the recorded press hit, else the control's centre (Q-1809).
+/// Posted message boxes are not manager windows: the box window name
 /// resolves in the front box, which is drawn last and takes a click before any box below it. The layout path is tried
 /// first, then the path as a canonical control ID through the window's ID map (REF-033, HUD-002), so a step may name
 /// either the layout's ID or the one the window's rules use. A control that is not shown fails with [`NotShown`].
@@ -171,6 +173,7 @@ fn position(
     messages: &MessageBoxes,
     ids: IdMaps<'_>,
     name: &str,
+    pixel: Option<[i32; 2]>,
 ) -> Result<CursorPosition> {
     let (window, path) = control_name(name)?;
     let open = |tree: &UiTree| tree.root().is_none_or(|root| tree.is_visible(root));
@@ -198,7 +201,7 @@ fn position(
         mapped(profile, tables, window, tree, root, path).and_then(visible)
     });
     if let Some(node) = node {
-        return centre(name, node.rect);
+        return press_point(name, node.rect, pixel);
     }
     // Registry recordings can name a leaf by ID when it is unique in the visible layout.
     let mut candidates = tree
@@ -210,7 +213,25 @@ fn position(
     if candidates.next().is_some() {
         return Err(format!("control {name:?} is ambiguous; use its layout path").into());
     }
-    centre(name, node.rect)
+    press_point(name, node.rect, pixel)
+}
+
+/// The step's pixel when it lies inside `rect` and the viewport, else the rectangle's centre (REF-033, Q-1809).
+fn press_point(name: &str, rect: [i32; 4], pixel: Option<[i32; 2]>) -> Result<CursorPosition> {
+    let [left, top, right, bottom] = rect;
+    let [width, height] = super::model::VIEWPORT;
+    let in_viewport = |value: i32, size: u32| u32::try_from(value).is_ok_and(|value| value < size);
+    match pixel {
+        Some([x, y])
+            if (left..right).contains(&x)
+                && (top..bottom).contains(&y)
+                && in_viewport(x, width)
+                && in_viewport(y, height) =>
+        {
+            Ok(point(x, y))
+        }
+        _ => centre(name, rect),
+    }
 }
 
 /// The node a window's ID map binds to the canonical control `path`: the binding's layout node, found in the window's
@@ -360,7 +381,7 @@ impl Gestures {
             if let Some(name) = entity {
                 entity_point(name)
             } else if let Some(name) = control {
-                position(windows, messages, ids, name).or_else(|error| {
+                position(windows, messages, ids, name, Some([x, y])).or_else(|error| {
                     let not_shown = error.downcast::<NotShown>()?;
                     let inside = |value: i32, size: u32| u32::try_from(value).is_ok_and(|value| value < size);
                     let [width, height] = super::model::VIEWPORT;
@@ -809,12 +830,26 @@ mod tests {
         );
         let id = windows.create("task_bar", 1).unwrap();
         let none = MessageBoxes::default();
-        assert!(position(&windows, &none, None, "task_bar.btn_00").is_err());
+        assert!(position(&windows, &none, None, "task_bar.btn_00", None).is_err());
         windows.show(id, true);
-        assert!(position(&windows, &none, None, "task_bar.btn_00").is_err());
-        let first = position(&windows, &none, None, "task_bar.base_task00/base_right/btn_00").unwrap();
+        assert!(position(&windows, &none, None, "task_bar.btn_00", None).is_err());
+        let first = position(
+            &windows,
+            &none,
+            None,
+            "task_bar.base_task00/base_right/btn_00",
+            None,
+        )
+        .unwrap();
         windows.offset_window(id, [20, -10]);
-        let second = position(&windows, &none, None, "task_bar.base_task00/base_right/btn_00").unwrap();
+        let second = position(
+            &windows,
+            &none,
+            None,
+            "task_bar.base_task00/base_right/btn_00",
+            None,
+        )
+        .unwrap();
         assert_eq!(
             second,
             CursorPosition {
@@ -822,8 +857,50 @@ mod tests {
                 y: first.y - 10.0
             }
         );
-        assert!(position(&windows, &none, None, "task_bar.absent").is_err());
+        assert!(position(&windows, &none, None, "task_bar.absent", None).is_err());
+        // Q-1809: a step pixel inside the placed control is pressed as it is; one outside presses the centre.
+        let inside = [second.x as i32 + 1, second.y as i32 + 1];
+        let path = "task_bar.base_task00/base_right/btn_00";
+        assert_eq!(
+            position(&windows, &none, None, path, Some(inside)).unwrap(),
+            point(inside[0], inside[1])
+        );
+        assert_eq!(
+            position(&windows, &none, None, path, Some([0, 0])).unwrap(),
+            second
+        );
         assert_eq!(key("w").unwrap().physical, PhysicalKey::Code(KeyCode::KeyW));
+    }
+
+    #[test] // REF-033 (Q-1809): a named control is pressed at the step's pixel inside it, else at its centre.
+    fn t_ref_02_named_control_takes_the_step_pixel_inside_it() {
+        let rect = [100, 200, 300, 260];
+        let centre = point(200, 230);
+        // Inside: a list or tree gets the entry the recorded press was on.
+        assert_eq!(
+            press_point("w.tree", rect, Some([120, 205])).unwrap(),
+            point(120, 205)
+        );
+        assert_eq!(
+            press_point("w.tree", rect, Some([100, 200])).unwrap(),
+            point(100, 200)
+        );
+        // Outside (the right and bottom edges are outside), or no pixel: the centre.
+        for pixel in [[300, 230], [200, 260], [99, 230], [5, 5]] {
+            assert_eq!(
+                press_point("w.tree", rect, Some(pixel)).unwrap(),
+                centre,
+                "{pixel:?}"
+            );
+        }
+        assert_eq!(press_point("w.tree", rect, None).unwrap(), centre);
+        // A pixel off the viewport is never pressed, even inside an oversized control.
+        let [width, _] = super::super::model::VIEWPORT;
+        let wide = [0, 0, width as i32 + 100, 100];
+        assert_eq!(
+            press_point("w.tree", wide, Some([width as i32 + 10, 50])).unwrap(),
+            press_point("w.tree", wide, None).unwrap()
+        );
     }
 
     /// REF-033, HUD-002: a step may name a control by the canonical ID that the window's ID map binds to another
@@ -860,18 +937,18 @@ mod tests {
         let none = MessageBoxes::default();
         let tables = BTreeMap::new();
         let ids = Some((&profile, &tables));
-        let layout_id = position(&windows, &none, ids, "command_list.list_curtailment").unwrap();
+        let layout_id = position(&windows, &none, ids, "command_list.list_curtailment", None).unwrap();
         assert_eq!(
-            position(&windows, &none, ids, "command_list.list_categories").unwrap(),
+            position(&windows, &none, ids, "command_list.list_categories", None).unwrap(),
             layout_id
         );
-        let unmapped = position(&windows, &none, None, "command_list.list_categories").unwrap_err();
+        let unmapped = position(&windows, &none, None, "command_list.list_categories", None).unwrap_err();
         assert!(
             unmapped.to_string().contains("has no visible layout node"),
             "{unmapped}"
         );
         // A canonical ID the map leaves alone is the layout's own.
-        assert!(position(&windows, &none, ids, "command_list.list_commands").is_err());
+        assert!(position(&windows, &none, ids, "command_list.list_commands", None).is_err());
     }
 
     /// A synthetic box layout: a 200 x 90 frame whose buttons sit under a full-size base.
@@ -910,7 +987,7 @@ mod tests {
     fn ref_033_named_control_resolves_in_the_front_posted_message_box() {
         let windows = box_windows();
         let mut messages = MessageBoxes::default();
-        let closed = position(&windows, &messages, None, "message_box.Btn_Ok").unwrap_err();
+        let closed = position(&windows, &messages, None, "message_box.Btn_Ok", None).unwrap_err();
         assert_eq!(
             closed.to_string(),
             r#"window "message_box" is closed for control "message_box.Btn_Ok""#
@@ -918,32 +995,32 @@ mod tests {
         // The 200 x 90 box is centred in the 1024 x 768 viewport at (412, 339).
         post_box(&mut messages, &windows, "warning", BoxStyle::Ok);
         assert_eq!(
-            position(&windows, &messages, None, "message_box.Btn_Ok").unwrap(),
+            position(&windows, &messages, None, "message_box.Btn_Ok", None).unwrap(),
             point(512, 399)
         );
         assert_eq!(
-            position(&windows, &messages, None, "message_box.base/Btn_Ok").unwrap(),
+            position(&windows, &messages, None, "message_box.base/Btn_Ok", None).unwrap(),
             point(512, 399)
         );
-        let hidden = position(&windows, &messages, None, "message_box.Btn_Yes").unwrap_err();
+        let hidden = position(&windows, &messages, None, "message_box.Btn_Yes", None).unwrap_err();
         assert!(
             hidden.to_string().contains("has no visible layout node"),
             "{hidden}"
         );
         // A box posted later is drawn over the first and takes the click.
         post_box(&mut messages, &windows, "question", BoxStyle::YesNo);
-        assert!(position(&windows, &messages, None, "message_box.Btn_Ok").is_err());
+        assert!(position(&windows, &messages, None, "message_box.Btn_Ok", None).is_err());
         assert_eq!(
-            position(&windows, &messages, None, "message_box.Btn_Yes").unwrap(),
+            position(&windows, &messages, None, "message_box.Btn_Yes", None).unwrap(),
             point(447, 399)
         );
         assert!(messages.hide("question text"));
         assert_eq!(
-            position(&windows, &messages, None, "message_box.Btn_Ok").unwrap(),
+            position(&windows, &messages, None, "message_box.Btn_Ok", None).unwrap(),
             point(512, 399)
         );
         messages.clear();
-        let closed = position(&windows, &messages, None, "message_box.Btn_Ok").unwrap_err();
+        let closed = position(&windows, &messages, None, "message_box.Btn_Ok", None).unwrap_err();
         assert_eq!(
             closed.to_string(),
             r#"window "message_box" is closed for control "message_box.Btn_Ok""#
@@ -1133,9 +1210,9 @@ target = "{to}"
         )
         .unwrap();
     assert!(
-        matches!(gestures.take(0).first(), Some(InputEvent::CursorMoved(point)) if *point == position(&windows, &none, None, from).unwrap())
+        matches!(gestures.take(0).first(), Some(InputEvent::CursorMoved(point)) if *point == position(&windows, &none, None, from, Some([0, 0])).unwrap())
     );
     assert!(
-        matches!(gestures.take(1).first(), Some(InputEvent::CursorMoved(point)) if *point == position(&windows, &none, None, to).unwrap())
+        matches!(gestures.take(1).first(), Some(InputEvent::CursorMoved(point)) if *point == position(&windows, &none, None, to, Some([0, 0])).unwrap())
     );
 }

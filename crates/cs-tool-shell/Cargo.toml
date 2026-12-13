@@ -1,0 +1,32 @@
+[package]
+name = "cs-tool-shell"
+description = "A small windowed app frame for tools, drawn with the engine's UI system."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Runs the unit tests that need a GPU adapter (TST-007, T-TST-05); the default run needs none.
+gpu = []
+
+[dependencies]
+cs-formats.workspace = true
+cs-platform.workspace = true
+cs-render = { path = "../cs-render" }
+cs-ui = { path = "../cs-ui" }
+cs-viewer = { path = "../cs-viewer" }
+tracing.workspace = true
+thiserror.workspace = true
+unicode-segmentation = "1.13.3"
+wgpu.workspace = true
+
+[dev-dependencies]
+cs-pack-core.workspace = true
+cs-testdata = { path = "../cs-testdata", version = "0.1.0" }
+tempfile.workspace = true

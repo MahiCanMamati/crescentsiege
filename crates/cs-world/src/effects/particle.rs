@@ -84,7 +84,7 @@ impl ParticleTuning {
 /// A missing referenced shape suppresses new emissions from that part.
 pub fn factory(
     tuning: ParticleTuning,
-    resolve_shape: impl Fn(&str) -> Option<Arc<EmitterShape>> + 'static,
+    resolve_shape: impl Fn(&str) -> Option<Arc<EmitterShape>> + Send + 'static,
 ) -> ParticleFactory {
     Box::new(move |_, asset| {
         let shape = asset.emitter_shape.as_deref().and_then(&resolve_shape);

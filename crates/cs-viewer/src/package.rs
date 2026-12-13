@@ -11,14 +11,15 @@ use cs_pack_core::{
     ReleaseIdentity, ReleaseManifest, Resolver, SupportedFormats, verify_release,
 };
 
-/// Resolved content opened by `cs-viewer`.
-#[derive(Debug)]
+/// An opened package: its resolved view and where it came from.
+#[derive(Debug, Clone)]
 pub struct OpenedPackage {
     pub origin: PackageOrigin,
     pub resolver: Arc<Resolver>,
 }
 
-#[derive(Debug)]
+/// Where an opened package came from.
+#[derive(Debug, Clone)]
 pub enum PackageOrigin {
     Release {
         identity: ReleaseIdentity,

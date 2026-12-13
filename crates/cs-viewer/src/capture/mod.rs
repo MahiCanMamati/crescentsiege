@@ -1,8 +1,8 @@
 //! REF-020/021 screenshot reproduction and capture running.
 
-mod effects;
+pub(crate) mod effects;
 mod scene;
-mod settings;
+pub(crate) mod settings;
 mod sound;
 mod timing;
 

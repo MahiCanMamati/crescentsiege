@@ -1,15 +1,26 @@
-//! Recompile and validate a developer package off the draw thread.
+//! Recompile and validate a developer package off the draw thread, and log what a reload changed.
 
+#[cfg(feature = "dev")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "dev")]
 use std::sync::Arc;
+#[cfg(feature = "dev")]
 use std::thread::{self, JoinHandle};
 
+#[cfg(feature = "dev")]
 use cs_engine::assets::{RuntimeProfile, supported_formats};
+#[cfg(feature = "dev")]
 use cs_pack::dev::FolderWatch;
-use cs_pack_core::{Limits, Resolver, Role};
+#[cfg(feature = "dev")]
+use cs_pack_core::Limits;
+use cs_pack_core::{Resolver, Role};
 
+#[cfg(feature = "dev")]
 type Snapshot = (Arc<Resolver>, RuntimeProfile);
 
+/// Watches a developer folder package (`--content`) and rebuilds its resolver and profile on a worker thread when a
+/// file changes; the windowed viewer hands each snapshot to its viewport.
+#[cfg(feature = "dev")]
 #[derive(Debug)]
 pub struct FolderReload {
     watch: FolderWatch,
@@ -19,6 +30,7 @@ pub struct FolderReload {
     worker: Option<JoinHandle<Result<Snapshot, String>>>,
 }
 
+#[cfg(feature = "dev")]
 impl FolderReload {
     pub fn new(folder: &Path, limits: Limits, overrides: Vec<String>) -> Option<Self> {
         let folder = folder.to_owned();
@@ -70,6 +82,7 @@ impl FolderReload {
     }
 }
 
+/// Logs each asset a reload added, changed or removed.
 pub fn log_changes(before: &Resolver, after: &Resolver) {
     for entry in after.assets_for(Role::Both).map(|asset| asset.entry()) {
         if before.get(&entry.id).is_none_or(|asset| asset.entry() != entry) {
@@ -84,6 +97,7 @@ pub fn log_changes(before: &Resolver, after: &Resolver) {
 }
 
 #[cfg(test)]
+#[cfg(feature = "dev")]
 mod tests {
     use std::{
         fs,

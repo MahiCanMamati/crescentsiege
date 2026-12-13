@@ -1,6 +1,7 @@
 //! Builds, signs, verifies and inspects content packages and release manifests.
 
 use std::{
+    env,
     ffi::{OsStr, OsString},
     io::{self, Write},
     num::{NonZeroU64, NonZeroUsize},
@@ -9,18 +10,17 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
-use cs_pack_core::{AssetId, Channel, ClientVersions, RealmId, ReleaseIdentity, Role};
+use cs_pack_core::{AssetId, Channel, ClientVersions, RealmId, Role};
 use cs_platform::config::LoadOptions;
 use semver::Version;
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use crate::{
-    build,
-    cache::Cache,
+    api::{BuildOptions, ReleaseOptions, build_package, compose_release},
     config::{self, Settings},
-    files::Result,
+    files::{Context, Result},
     layout::PackageSpec,
-    parallel,
-    progress::Progress,
+    progress::StatusLine,
     releases,
 };
 
@@ -189,18 +189,17 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<()> {
             jobs,
             cache,
         } => {
-            let store = settings.store(&root)?;
-            let cache = cache
-                .map(|dir| Cache::open(&dir, &folder, &root, store.limits().max_asset_size))
-                .transpose()?;
-            let options = build::Options {
-                jobs: jobs.unwrap_or_else(parallel::default_jobs),
-                cache: cache.as_ref(),
-            };
-            let hash = Progress::run(cli.quiet, |progress| {
-                build::package_with(&folder, &root, profile.as_deref(), &store, progress, options)
+            let built = StatusLine::run(cli.quiet, |progress| {
+                let mut options = BuildOptions::new(folder, root);
+                options.profile = profile;
+                options.jobs = jobs;
+                options.cache = cache;
+                options.limits = settings.limits;
+                options.compression_level = settings.compression_level;
+                options.progress = Some(progress);
+                build_package(&options)
             })?;
-            writeln!(out, "{hash}")?;
+            writeln!(out, "{}", built.manifest_hash)?;
         }
         Command::Keygen { out: path } => releases::keygen(&path, out)?,
         Command::Release {
@@ -208,29 +207,22 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<()> {
             realm,
             channel,
             number,
-            created,
+            created: timestamp,
             packages,
             client_minimum,
             client_recommended,
         } => {
-            let store = settings.store(&out)?;
-            Progress::run(cli.quiet, |progress| {
-                releases::compose(
-                    &store,
-                    &out,
-                    ReleaseIdentity {
-                        realm,
-                        channel,
-                        release: number,
-                    },
-                    created.as_deref(),
-                    &packages,
-                    ClientVersions {
-                        minimum: client_minimum,
-                        recommended: client_recommended,
-                    },
-                    progress,
-                )
+            let created = created(timestamp.as_deref())?;
+            StatusLine::run(cli.quiet, |progress| {
+                let mut options = ReleaseOptions::new(out, realm, channel, number, created, packages);
+                options.client = ClientVersions {
+                    minimum: client_minimum,
+                    recommended: client_recommended,
+                };
+                options.limits = settings.limits;
+                options.compression_level = settings.compression_level;
+                options.progress = Some(progress);
+                compose_release(&options)
             })?;
         }
         Command::Sign { release_file, keys } => releases::sign(&release_file, &keys, &settings.limits)?,
@@ -297,6 +289,22 @@ fn run(cli: Cli, out: &mut impl Write) -> Result<()> {
         } => {}
     }
     Ok(())
+}
+
+/// The release time from `--created` (RFC 3339), or else from `SOURCE_DATE_EPOCH` (Unix seconds), in UTC.
+pub(crate) fn created(explicit: Option<&str>) -> Result<OffsetDateTime> {
+    match explicit {
+        Some(timestamp) => Ok(OffsetDateTime::parse(timestamp, &Rfc3339)
+            .context("--created")?
+            .checked_to_offset(UtcOffset::UTC)
+            .ok_or("--created is outside the representable UTC range")?),
+        None => {
+            let epoch = env::var("SOURCE_DATE_EPOCH")
+                .context("--created is required unless SOURCE_DATE_EPOCH is set")?;
+            let seconds = epoch.parse::<i64>().context("SOURCE_DATE_EPOCH")?;
+            OffsetDateTime::from_unix_timestamp(seconds).context("SOURCE_DATE_EPOCH")
+        }
+    }
 }
 
 #[cfg(test)]

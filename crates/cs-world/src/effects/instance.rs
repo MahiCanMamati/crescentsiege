@@ -21,7 +21,7 @@ pub struct EffectRandom {
     draws: u64,
 }
 
-type DrawReplay = Box<dyn FnMut(NonZeroU32) -> u32>;
+type DrawReplay = Box<dyn FnMut(NonZeroU32) -> u32 + Send>;
 
 impl std::fmt::Debug for EffectRandom {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,7 +51,7 @@ impl EffectRandom {
 
     /// Feeds numeric comparisons the same integer draws as the reference evaluator (MAP-166).
     /// The callback receives the exclusive upper bound of each draw.
-    pub fn with_replay(mut self, replay: impl FnMut(NonZeroU32) -> u32 + 'static) -> Self {
+    pub fn with_replay(mut self, replay: impl FnMut(NonZeroU32) -> u32 + Send + 'static) -> Self {
         self.replay = Some(Box::new(replay));
         self
     }

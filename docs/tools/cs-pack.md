@@ -348,6 +348,21 @@ original stored size. [Package manifest format](../formats/package-manifest.md)
 Inspect and diff accept unsigned releases for local review. Use verify or
 extract for authenticated reads.
 
+## Use as a library
+
+The `cs-pack` crate's library does what `build` and `release` do, in one
+process: `cs_pack::build_package(&BuildOptions)` and
+`cs_pack::compose_release(&ReleaseOptions)`. The binary is a command line over
+them, so the two write the same bytes for the same inputs and settings. Make
+the options with `BuildOptions::new(folder, out)` or
+`ReleaseOptions::new(out, realm, channel, number, created, packages)` and set
+the other public fields (jobs, cache, profile, client versions, limits,
+compression level) as needed. Errors come back as `PackError` values with the
+message the command line prints. The library prints nothing: progress and
+warnings go to an optional `ProgressSink`. The API is versioned with the engine
+(`cs_pack::API_VERSION`); pin an engine tag, and see the crate's
+`CHANGELOG.md` for breaking changes.
+
 ## Configuration
 
 `cs-pack config schema` lists the keys, ranges and defaults. `cs-pack config dump`
