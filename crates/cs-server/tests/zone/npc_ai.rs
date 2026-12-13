@@ -1123,7 +1123,9 @@ async fn failed_grid_chase_can_resume_a_path() {
 }
 
 const CHASE_TEMPLATES: &str = "[[row]]\nid = 1\nnation = 2\nrun_speed = 2.0\nwalk_speed = 1.0\n";
-const CHASE_COMBAT: &str = "[[row]]\nid = 1\nmp_max = 10\nchase_range = 5.0\n";
+/// `attack_range` is set to the 2 m these chase distances were laid out for; unset it would be
+/// `npc.melee_reach` + `body_radius` (Q-1781).
+const CHASE_COMBAT: &str = "[[row]]\nid = 1\nmp_max = 10\nchase_range = 5.0\nattack_range = 2.0\n";
 
 #[tokio::test]
 async fn t_wld_03_wander_chase_and_leash_return() {
@@ -1353,7 +1355,9 @@ async fn t_wld_10_no_change_family_boss_retarget_and_reaction_distances() {
         if id == 1 {
             writeln!(templates, "run_speed = 0.0").unwrap();
         }
-        writeln!(combat, "[[row]]\nid = {id}\n{opt}").unwrap();
+        // The 2 m range these distances were laid out for (before Q-1781 resolved an unset range to
+        // `npc.melee_reach` + `body_radius`).
+        writeln!(combat, "[[row]]\nid = {id}\nattack_range = 2.0\n{opt}").unwrap();
         writeln!(
             spawns,
             "[[spawn]]\ntemplate = {id}\nposition = [{x:.1}, 0.0, 10.0]\nheading = 0.0"
@@ -1587,6 +1591,8 @@ async fn t_wld_17_warp_rule_teleport_zone_change_and_dead_player() {
         Fixture {
             spawns: &format!("{AT_TEN}{WARPS_AI}"),
             templates: CHASE_TEMPLATES,
+            // The 2 m range the distances here were laid out for (Q-1781).
+            combat: "[[row]]\nid = 1\nattack_range = 2.0\n",
             ..Default::default()
         },
         &[
