@@ -100,12 +100,8 @@ impl TownPoint {
             ProfileValue::Float(value) => Some(*value as f32),
             _ => None,
         };
-        let ProfileValue::List(area) = fields.get("area")? else {
-            return None;
-        };
-        let [xmin, zmin, xmax, zmax] = area.as_slice() else {
-            return None;
-        };
+        // Metres, integer or float alike (Q-1841).
+        let area = crate::content::metres::metres_list(fields.get("area")?)?;
         let ProfileValue::Bool(whole_metres) = fields.get("whole_metres")? else {
             return None;
         };
@@ -113,7 +109,7 @@ impl TownPoint {
             zone: ZoneId::try_from(integer("zone")?).ok()?,
             nation: u8::try_from(integer("nation")?).ok()?,
             to_zone: integer("to_zone").and_then(|zone| ZoneId::try_from(zone).ok()),
-            area: [real(xmin)?, real(zmin)?, real(xmax)?, real(zmax)?],
+            area,
             heading: fields.get("heading").and_then(real),
             whole_metres: *whole_metres,
         })
@@ -320,6 +316,52 @@ impl Zone {
             let message = ServerMessage::MoneyBonus(MoneyBonus { id, times });
             player.output.send(Role::World, message.clone());
             self.send_entity_update(id, &self.neighbours(id), &message);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn point(area: Vec<ProfileValue>) -> ProfileValue {
+        ProfileValue::Record(BTreeMap::from([
+            ("zone".to_owned(), 21.into()),
+            ("nation".to_owned(), 1.into()),
+            ("area".to_owned(), ProfileValue::List(area)),
+            ("whole_metres".to_owned(), true.into()),
+        ]))
+    }
+
+    /// HLS-002 (Q-1841): a `town.points` area is metres, integer or float alike in any mix; an area that is not
+    /// four numbers drops the row.
+    #[test]
+    fn hls_002_q_1841_town_point_areas_take_integer_float_and_mixed_metres() {
+        let int = ProfileValue::Int;
+        let float = ProfileValue::Float;
+        for (area, expected) in [
+            (
+                vec![int(10), int(-20), int(30), int(40)],
+                Some([10.0, -20.0, 30.0, 40.0]),
+            ),
+            (
+                vec![float(10.5), float(-20.0), float(30.0), float(40.25)],
+                Some([10.5, -20.0, 30.0, 40.25]),
+            ),
+            (
+                vec![int(10), float(-20.5), int(30), float(40.0)],
+                Some([10.0, -20.5, 30.0, 40.0]),
+            ),
+            (vec![int(10), "-20".into(), int(30), int(40)], None),
+            (vec![int(10), int(20), int(30)], None),
+        ] {
+            let loaded = TownPoint::load(&point(area.clone()));
+            assert_eq!(loaded.as_ref().map(|point| point.area), expected, "{area:?}");
+            if let Some(point) = loaded {
+                assert_eq!((point.zone, point.nation, point.whole_metres), (21, 1, true));
+            }
         }
     }
 }

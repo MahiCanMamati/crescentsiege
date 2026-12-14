@@ -198,6 +198,175 @@ fn t_tst_042_subbar_minimap_toggle() {
     with_gpu(run_subbar_minimap_cases);
 }
 
+#[test]
+fn t_tst_042_subbar_buttons_press_while_the_bar_is_shown() {
+    with_gpu(run_subbar_only_window_case);
+}
+
+#[test]
+fn t_tst_042_window_past_an_edge_by_its_own_layout_origin_warns() {
+    with_gpu(run_own_origin_cases);
+}
+
+/// TST-042 step 5 (Q-1844, MAP-126): the chat window, anchored on the task bar with `place.anchor.offset` equal to
+/// its layout root's negative x, sits that far past the left edge and passes with a warning. Placed 4 px past the
+/// edge by an offset its layout's origin (−2) does not match, or 2 px past by an offset with no layout origin behind
+/// it, it fails.
+fn run_own_origin_cases(gpu: &GpuDevice) {
+    for (origin, offset, passes) in [(-2, -2, true), (-2, -4, false), (0, -2, false)] {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        let registry = input.join(registry::ASSET_ID);
+        let chat = "[chat]\nlayout = \"ui/hud/chat.cslayout\"\n";
+        let text = fs::read_to_string(&registry).unwrap();
+        assert!(text.contains(chat), "missing chat entry");
+        fs::write(
+            &registry,
+            text.replace(
+                chat,
+                &format!(
+                    "{chat}place = {{anchor={{edge='top-left',after='task_bar',offset=[{offset},0]}}}}\n"
+                ),
+            ),
+        )
+        .unwrap();
+        let layout_path = input.join("ui/hud/chat.cslayout");
+        let mut layout = cs_formats::layout::read(&fs::read(&layout_path).unwrap()).unwrap();
+        layout.root.rect[0] = origin;
+        fs::write(&layout_path, cs_formats::layout::write(&layout).unwrap()).unwrap();
+
+        let report = run_case(gpu, &input, &temp);
+        let windows = report.steps.get(4).unwrap();
+        assert_eq!(windows.passed, passes, "{origin} {offset}: {windows:#?}");
+        let measured = &windows.measured;
+        let chat_rows = |field: &str| -> Vec<Value> {
+            measured[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["window"] == "chat")
+                .cloned()
+                .collect()
+        };
+        let warnings = chat_rows("warnings");
+        let failures = chat_rows("failures");
+        if passes {
+            assert_eq!(failures, Vec::<Value>::new());
+            assert_eq!(warnings.len(), 1, "{warnings:#?}");
+            let warning = &warnings[0];
+            assert_eq!(warning["axis"], "x");
+            assert_eq!(warning["overhang_px"], 2);
+            assert_eq!(warning["anchor_offset"], -2);
+            assert_eq!(warning["rect"][0], -2);
+            assert_eq!(
+                warning["warning"],
+                "window placed past viewport edge by its layout's own origin"
+            );
+        } else {
+            assert_eq!(warnings, Vec::<Value>::new());
+            assert_eq!(failures.len(), 1, "{failures:#?}");
+            assert_eq!(failures[0]["axis"], "x");
+            assert_eq!(failures[0]["rect"][0], offset);
+        }
+    }
+}
+
+/// HLP-021: `command_list` is reachable only from a sub task bar button. The opener's own attempt closes the bar
+/// again, so each sub-bar button is pressed after the bar is reopened by the opener's input.
+fn run_subbar_only_window_case(gpu: &GpuDevice) {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("data");
+    smoke::generate(&input).unwrap();
+    let hud = input.join("profile/hud.toml");
+    let mut hud_profile: toml::Table = fs::read_to_string(&hud).unwrap().parse().unwrap();
+    let ids = hud_profile["windows"]["task_bar"]["ids"].as_table_mut().unwrap();
+    for id in ["base_menu", "btn_menu"] {
+        ids.insert(id.into(), format!("base_task00/base_right/{id}").into());
+    }
+    let buttons = hud_profile["taskbar"]["buttons"].as_array_mut().unwrap();
+    // No main-bar button and no key opens the command list.
+    buttons.retain(|button| button["control"].as_str() != Some("btn_hotkey"));
+    buttons.push(
+        toml::from_str::<toml::Table>("control='btn_menu'\naction='window'\narg='task_bar_sub'")
+            .unwrap()
+            .into(),
+    );
+    fs::write(hud, toml::to_string(&hud_profile).unwrap()).unwrap();
+    fs::write(
+        input.join("profile/ui/helper.toml"),
+        "
+[hlp.subbar]
+buttons=[
+  {control='commands_switch',action='window',arg='command_list'},
+  {control='bag_switch',action='window',arg='inventory'},
+]
+",
+    )
+    .unwrap();
+    enable_profile_part(&input, "helper_ui");
+    let registry = input.join(registry::ASSET_ID);
+    let subbar = "[task_bar_sub]\nlayout = \"ui/hud/task_bar_sub.cslayout\"";
+    let text = fs::read_to_string(&registry).unwrap();
+    assert!(text.contains(subbar), "missing subbar entry");
+    fs::write(
+        registry,
+        text.replace(
+            subbar,
+            "[task_bar_sub]\nlayout='ui/smoke/subbar.cslayout'\nstyles=['hide_on_move']",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        input.join("ui/smoke/subbar.cslayout"),
+        "
+format=1
+design_size=[1024,768]
+[root]
+id='subbar'
+kind='window'
+rect=[100,300,240,420]
+[[root.children]]
+id='base_head'
+kind='window'
+rect=[0,0,0,0]
+[[root.children]]
+id='img_head_strip'
+kind='image'
+rect=[0,0,0,0]
+[[root.children]]
+id='commands_switch'
+kind='button'
+rect=[10,20,130,50]
+[[root.children]]
+id='bag_switch'
+kind='button'
+rect=[10,70,130,100]
+",
+    )
+    .unwrap();
+
+    let report = run_case(gpu, &input, &temp);
+    let windows = &report.steps[4];
+    let attempts = windows.measured["attempts"].as_array().unwrap();
+    let position = |input: &str| attempts.iter().position(|row| row["input"] == input).unwrap();
+    let attempt = |input: &str| &attempts[position(input)];
+    assert_eq!(attempt("btn_menu")["window"], "task_bar_sub");
+    assert_eq!(attempt("btn_menu")["opened"], true);
+    assert_eq!(attempt("btn_menu")["closed_by"], "same toggle");
+    let list = attempt("commands_switch");
+    assert_eq!(list["window"], "command_list");
+    assert_eq!(list["was_open"], false);
+    assert_eq!(list["opened"], true, "{windows:#?}");
+    assert_eq!(list["closed_by"], "same toggle");
+    // The bag can cover its own button, so it may close by another player input.
+    assert_eq!(attempt("bag_switch")["opened"], true);
+    assert!(attempt("bag_switch")["closed_by"].is_string());
+    assert!(position("btn_menu") < position("commands_switch"));
+    assert_eq!(windows.measured["failures"], json!([]));
+    assert!(windows.passed, "{windows:#?}");
+}
+
 fn run_subbar_minimap_cases(gpu: &GpuDevice) {
     for action in ["window", "window_open"] {
         let temp = tempfile::tempdir().unwrap();

@@ -2113,9 +2113,28 @@ source = "auto"
 # Q-1740: the fall window is inclusive; a fall time of 0 turns it off, even at the same server tick.
 [id."ZON-102"]
 file = "17-zones.md"
-implemented = ["crates/cs-server/src/zone/content.rs", "crates/cs-bot/src/ground.rs::ZoneGround::walkable"]
-tested = ["cs-server::zone::content::tests::zon_102_walkable_moves_stay_on_the_terrain_near_the_ground_and_through_no_front_face", "cs-server/tests/unit_server/zones.rs::zon_102_a_move_through_a_wall_is_corrected_and_a_game_master_is_exempt", "cs-server::wld_010_zon_102_the_fall_window_lasts_fall_time_after_the_last_grounded_input", "cs-bot::ground::tests::zon_102_a_step_through_a_wall_from_its_front_is_refused", "cs-bot::walk::tests::zon_102_a_walker_never_sends_a_step_its_ground_refuses", "cs-server/tests/unit_world/bots.rs::srv_010_wld_010_load_bots_never_repeat_a_refused_step_or_become_speed_suspects"]
-source = "auto"
+# Q-1843: the segment ends at (p.x, max(p.y, q.y) + probe height, p.z): a move down stays level at q's height, so a
+# step off a ledge is a fall judged by the height and fall-window rule; a climb keeps the rising segment.
+implemented = [
+    "crates/cs-server/src/zone/content.rs",
+    "crates/cs-server/src/zone/content.rs::walkable",
+    "crates/cs-bot/src/ground.rs::ZoneGround::walkable",
+]
+tested = [
+    "cs-server::zone::content::tests::zon_102_walkable_moves_stay_on_the_terrain_near_the_ground_and_through_no_front_face",
+    "cs-server/tests/unit_server/zones.rs::zon_102_a_move_through_a_wall_is_corrected_and_a_game_master_is_exempt",
+    "cs-server::wld_010_zon_102_the_fall_window_lasts_fall_time_after_the_last_grounded_input",
+    "cs-bot::ground::tests::zon_102_a_step_through_a_wall_from_its_front_is_refused",
+    "cs-bot::walk::tests::zon_102_a_walker_never_sends_a_step_its_ground_refuses",
+    "cs-server/tests/unit_world/bots.rs::srv_010_wld_010_load_bots_never_repeat_a_refused_step_or_become_speed_suspects",
+    # Q-1843
+    "cs-server::zone::content::tests::zon_102_a_step_off_a_ledge_is_a_fall_not_a_hit_on_the_ledge_top",
+    "cs-server::zone::content::tests::zon_102_a_climb_keeps_the_rising_segment",
+    "cs-server::zone::content::tests::zon_102_a_move_down_into_a_wall_at_the_start_height_is_refused",
+    # Q-1843: the bot's step test keeps the level segment, and agrees with the server's on the same geometry.
+    "cs-bot::ground::tests::zon_102_a_step_down_keeps_the_segment_level_at_the_start_height",
+    "cs-server::zone::content::tests::zon_102_the_bot_step_test_agrees_with_the_server_on_level_down_and_climbing_moves",
+]
 
 [id."ZON-103"]
 file = "17-zones.md"
@@ -7819,11 +7838,17 @@ implemented = [
     "crates/cs-ui/src/windows.rs",
     "crates/cs-ui/src/message_box.rs::key",
     "crates/cs-ui/src/windows.rs::key",
+    # Q-1842: a focused box keeps the binding actions and the wheel from the window input that follows the UI.
+    "crates/cs-client/src/front/mod.rs::behind_boxes",
 ]
 tested = [
     "cs-ui/tests/core_windows.rs::t_uis_03_boxes_route_pointer_and_keys",
     "cs-client::input::routing::tests::t_inp_12_camera_wheel_keeps_only_axes_declined_by_ui",
     "cs-client/tests/input_routing.rs::t_uis_050_untaken_box_keys_reach_bindings_and_skip_the_window",
+    # Q-1842: a hot-key number key goes to the box, not the bar.
+    "cs-client/tests/world_session/item_windows/skill_hotbar.rs::uis_052_focused_box_leaves_skill_and_hotkey_mouse_but_keeps_number_keys",
+    # Q-1842: Escape goes to the box, not the war board.
+    "cs-client/tests/world_session/m12_wave_a.rs::uis_052_focused_box_leaves_the_war_board_its_clicks_but_not_escape",
 ]
 
 [id."UIS-051"]
@@ -7833,8 +7858,36 @@ tested = ["cs-ui/tests/core_windows.rs::t_uis_03_messages_reuse_by_text_and_answ
 
 [id."UIS-052"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/message_box.rs::mouse", "crates/cs-ui/src/lib.rs::frame_sampled_with_key_hook", "crates/cs-ui/src/message_box.rs", "crates/cs-ui/src/windows.rs::mouse"]
-tested = ["cs-ui/tests/core_windows.rs::t_uis_052_hidden_boxes_keep_mouse_and_keys_and_shield_the_previous_position", "cs-ui/tests/core_windows.rs::t_uis_03_boxes_route_pointer_and_keys"]
+implemented = [
+    "crates/cs-ui/src/message_box.rs::mouse",
+    "crates/cs-ui/src/lib.rs::frame_sampled_with_key_hook",
+    "crates/cs-ui/src/message_box.rs",
+    "crates/cs-ui/src/windows.rs::mouse",
+    # Q-1842: the mouse outside every box reaches the item windows, the skill window, the hot-key bar and the
+    # social and NQP windows; only a box that holds the mouse (or any box with ui.message_box_modal) keeps the
+    # buttons from them.
+    "crates/cs-client/src/front/mod.rs::BoxPointer",
+    "crates/cs-client/src/front/mod.rs::behind_boxes",
+    "crates/cs-client/src/items/runtime.rs::item_after_input",
+    "crates/cs-client/src/skills/window/runtime.rs::skill_window_input",
+    "crates/cs-client/src/skills/class_window/runtime.rs::class_window_input",
+    # Q-1842: the war windows, the buff bar and status picking also take the mouse outside every box.
+    "crates/cs-client/src/m12/runtime.rs::advance_war",
+    "crates/cs-client/src/skills/buffs/runtime.rs::buff_input",
+    "crates/cs-client/src/hud/runtime.rs::hud_after_input",
+]
+tested = [
+    "cs-ui/tests/core_windows.rs::t_uis_052_hidden_boxes_keep_mouse_and_keys_and_shield_the_previous_position",
+    "cs-ui/tests/core_windows.rs::t_uis_03_boxes_route_pointer_and_keys",
+    # Q-1842
+    "cs-client/tests/world_session/item_windows.rs::uis_052_focused_box_passes_the_mouse_outside_it_to_the_inventory",
+    "cs-client/tests/world_session/item_windows/skill_hotbar.rs::uis_052_focused_box_leaves_skill_and_hotkey_mouse_but_keeps_number_keys",
+    "cs-client/tests/world_session/m11/social_ui.rs::uis_052_focused_box_leaves_the_friends_window_its_clicks",
+    # Q-1842: the war board, the buff bar and status picking keep the mouse outside a focused box.
+    "cs-client/tests/world_session/m12_wave_a.rs::uis_052_focused_box_leaves_the_war_board_its_clicks_but_not_escape",
+    "cs-client/tests/world_session/item_windows/skill_effects.rs::uis_052_focused_box_leaves_the_buff_bar_its_double_click",
+    "cs-client/tests/world_session/item_windows/service_hotkey.rs::uis_052_focused_box_leaves_status_picking_its_right_click",
+]
 
 [id."UIS-060"]
 file = "26-ui-system.md"
@@ -12182,6 +12235,8 @@ implemented = ["crates/cs-client/src/items/core.rs::gesture", "crates/cs-client/
 tested = [
     "cs-client/tests/world_session/item_windows.rs::t_iwn_03_drag_reverts_and_resynchronises",
     "cs-client/tests/world_session/item_windows.rs::t_iwn_010_hand_uses_source_window_role_and_rounds_down",
+    # Q-1842: a focused message box elsewhere leaves the press to the inventory (UIS-052).
+    "cs-client/tests/world_session/item_windows.rs::uis_052_focused_box_passes_the_mouse_outside_it_to_the_inventory",
 ]
 
 [id."IWN-011"]
@@ -12434,6 +12489,7 @@ implemented = [
     "crates/cs-client/src/items/npc/shop.rs::count_answer",
     "crates/cs-client/src/items/npc/shop.rs::drop_cells",
     "crates/cs-client/src/items/npc/interaction.rs::npc_item_input",
+    "crates/cs-client/src/items/npc/interaction.rs::grid_cell", # Q-1844
     "crates/cs-client/src/items/runtime.rs::open_item_child",
 ]
 tested = [
@@ -12442,6 +12498,13 @@ tested = [
     "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_bag_drop_on_a_merchant_cell_past_page_size_sells",
     "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_bag_drop_on_an_empty_merchant_cell_inside_page_size_sells",
     "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_merchant_cell_past_page_size_shows_no_entry_and_buys_nothing",
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::ref_033_replayed_drag_from_a_bag_cell_onto_a_merchant_cell_sells",
+    # Q-1844
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_bag_drop_in_the_gap_between_merchant_cells_sells",
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_bag_drop_on_the_merchant_grid_far_corner_sells",
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_grid_corners_follow_cell_index_not_layout_order",
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_bag_drop_just_outside_the_merchant_grid_sells_nothing",
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_shop_bag_panel_takes_a_gap_drop_to_the_nearest_cell",
 ]
 
 [id."IWN-064"]
@@ -12731,6 +12794,8 @@ implemented = ["crates/cs-client/src/skills/window/runtime.rs"]
 tested = [
     "cs-client/tests/world_session/item_windows/skill_hotbar.rs::t_skc_030_places_and_drags_skills_at_first_slot_size",
     "cs-client/tests/world_session/item_windows/skill_hotbar.rs::t_skc_04_place_count_mouse_and_validate_mixed_slots",
+    # Q-1842: a focused message box elsewhere leaves the right click to the window (UIS-052).
+    "cs-client/tests/world_session/item_windows/skill_hotbar.rs::uis_052_focused_box_leaves_skill_and_hotkey_mouse_but_keeps_number_keys",
 ]
 source = "auto"
 
@@ -14081,6 +14146,8 @@ file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/friends_runtime.rs"]
 tested = [
     "cs-client::m11::friends_runtime::tests::t_csc_110_friend_list_sorts_colours_and_replaces_status_rows",
+    # Q-1842: a focused message box elsewhere leaves Btn_Refresh its click (UIS-052).
+    "cs-client/tests/world_session/m11/social_ui.rs::uis_052_focused_box_leaves_the_friends_window_its_clicks",
 ]
 
 [id."CSC-111"]
@@ -17501,8 +17568,10 @@ tested = ["cs-profile/tests/server_profile.rs::t_cha_03_stats_schema_and_row_inv
 
 [id."CHA-011"]
 file = "42-characters.md"
-implemented = ["crates/cs-server/src/world/characters.rs", "crates/cs-server/src/world/session.rs::select"]
-tested = ["cs-profile/tests/server_profile.rs::t_cha_03_start_records_load_with_optional_position", "cs-server/tests/world/network.rs::t_cha_01_and_03_creation_tables_stats_ids_and_placement_fallbacks"]
+# Q-1841: a start position is metres as TOML numbers, integer or float alike in any mix; the server reads both, as
+# it does every other profile value in metres (duel areas, the detain area, town point areas, the formation offset).
+implemented = ["crates/cs-server/src/world/characters.rs", "crates/cs-server/src/world/session.rs::select", "crates/cs-server/src/world/mod.rs::start", "crates/cs-server/src/content/metres.rs::metres_list"]
+tested = ["cs-profile/tests/server_profile.rs::t_cha_03_start_records_load_with_optional_position", "cs-server/tests/world/network.rs::t_cha_01_and_03_creation_tables_stats_ids_and_placement_fallbacks", "cs-server::world::tests::cha_011_q_1841_start_positions_take_integer_float_and_mixed_metres", "cs-server::content::metres::tests::cha_011_q_1841_metres_take_integers_and_floats_alike"]
 
 [file."43-world.md"]
 side = "server"
@@ -20350,7 +20419,7 @@ tested = ["cs-server::t_hls_01_town_checks_order_and_reports_one_result", "cs-se
 [id."HLS-002"]
 file = "4B-helper-server.md"
 implemented = ["crates/cs-server/src/zone/helper.rs::town_point", "crates/cs-server/src/zone/respawn.rs::first_arrival"]
-tested = ["cs-server::t_hls_02_town_point_precedence_fallback_and_warp_order", "cs-server::hls_002_003_town_point_precedence_fallback_and_move_order"]
+tested = ["cs-server::t_hls_02_town_point_precedence_fallback_and_warp_order", "cs-server::hls_002_003_town_point_precedence_fallback_and_move_order", "cs-server::zone::helper::tests::hls_002_q_1841_town_point_areas_take_integer_float_and_mixed_metres"]
 
 [id."HLS-003"]
 file = "4B-helper-server.md"
@@ -21396,6 +21465,8 @@ implemented = [
     "crates/cs-client/src/hud/windows.rs",
     "crates/cs-testdata/src/smoke.rs",
     "crates/cs-client/src/capture/session/smoke/windows.rs::open",
+    "crates/cs-client/src/capture/session/smoke/windows.rs::open_subbar_buttons", # #106: step 5 opens the sub task bar before each of its buttons
+    "crates/cs-client/src/capture/session/smoke/windows.rs::own_origin_overhang", # Q-1844
     "crates/cs-client/src/capture/session/smoke/prepare.rs",
     "crates/cs-client/src/capture/session/live.rs",
     "crates/cs-client/src/world/press_point.rs",
@@ -21431,6 +21502,8 @@ tested = [
     "cs-client::front::pick::press_point::tests::tst_042_press_point_skips_points_under_a_window",
     "cs-client/tests/smoke_session.rs::tst_042_attack_selects_by_a_pick_confirmed_click_without_the_target_key",
     "cs-client::front::pick::press_point::tests::tst_042_attack_adopts_the_monster_the_target_key_selects", # #83
+    "cs-client/tests/smoke_session.rs::t_tst_042_subbar_buttons_press_while_the_bar_is_shown", # #106
+    "cs-client/tests/smoke_session.rs::t_tst_042_window_past_an_edge_by_its_own_layout_origin_warns", # Q-1844
 ]
 
 [id."TST-043"]
@@ -22056,8 +22129,20 @@ implemented = [
     "crates/cs-client/src/capture/session/model.rs",
     "crates/cs-client/src/capture/session/mod.rs::validate",
     "crates/cs-client/src/capture/session/start.rs::QuestState",
+    # Q-1847: a checkpoint is sampled at its row's `t`, the captured frame, and a motion sequence starts there;
+    # a still's `settle` records how long the state had been at rest before that frame and adds no delay.
+    "crates/cs-client/src/capture/session/model.rs::masks", # Q-1847
+    "crates/cs-client/src/capture/session/model.rs::reference_frames", # Q-1847
+    "crates/cs-client/src/capture/session/report.rs::alignment", # Q-1847
+    "crates/cs-client/src/capture/session/report.rs::arrival_clock", # Q-1847
+    "crates/cs-client/src/capture/session/live.rs::checkpoint_end", # Q-1847
+    "crates/cs-client/src/capture/session/mod.rs::Recorder", # Q-1847
 ]
 tested = [
+    "cs-client::capture::session::model::tests::q1847_still_with_settle_takes_its_masks_and_reference_frame_at_its_t", # Q-1847
+    "cs-client::capture::session::report::tests::q1847_still_with_settle_is_sampled_at_its_rows_t", # Q-1847
+    "cs-client::capture::session::live::tests::q1847_run_ends_at_a_stills_t_and_after_a_motion_sequence", # Q-1847
+    "cs-client::capture::session::tests::q1847_recording_keeps_a_stills_frame_at_its_t", # Q-1847
     "cs-client::capture::session::model::tests::t_ref_02_recorded_manifest_shape_parses",
     "cs-client/tests/net_session/reference.rs::t_ref_02_records_and_replays_a_live_session_with_named_windows",
     "cs-client::capture::session::model::tests::q1726_out_of_order_step_names_the_step",
@@ -22082,6 +22167,7 @@ implemented = [
     "crates/cs-client/src/capture/session/mod.rs::execute",
     "crates/cs-client/src/capture/session/live.rs::drive",
     "crates/cs-client/src/capture/session/input.rs",
+    "crates/cs-client/src/capture/session/input.rs::step_input", # a coordinate step's per-tick input, as the replay schedules it
     "crates/cs-client/src/capture/session/live.rs::window_refusal",
     "crates/cs-client/src/capture/session/arrive.rs",
     "crates/cs-client/src/capture/session/live.rs::settle",
@@ -22115,6 +22201,7 @@ tested = [
     "cs-client::capture::session::server::setup_tests::ref_020a_trade_events_are_the_placed_player_requests",
     "cs-client::capture::session::live::tests::ref_033_only_a_pointer_press_needs_a_drawn_frame", # press picks on a drawn frame
     "cs-client::capture::session::live::tests::ref_033_a_tick_draws_once_before_a_due_pointer_press_and_never_without_one", # once per tick, before the input
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::ref_033_replayed_drag_from_a_bag_cell_onto_a_merchant_cell_sells", # a one-tick `drag` step through the replay's gesture scheduling picks the icon up on the press and drops it on the release
 ]
 
 [id."REF-034"]

@@ -198,7 +198,6 @@ impl Fixture {
         let merchants = Merchants::new(&self.profile);
         let input = Input {
             frame: &frame,
-            message_box: false,
             target: None,
             merchants: &merchants,
         };

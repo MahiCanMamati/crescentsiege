@@ -8,9 +8,9 @@ use super::{FrontRuntime, Screen};
 use crate::session::messages::{ClassChangeOfferCode, ClassChangeResultCode, EntityId, ServerMessage};
 
 impl FrontRuntime {
-    pub(super) fn class_window_input(&mut self, frame: &UiFrame, modal: bool) {
+    /// A focused message box takes no mouse input from the window (UIS-052, Q-1842).
+    pub(super) fn class_window_input(&mut self, frame: &UiFrame) {
         if self.screen == Screen::World
-            && !modal
             && let Some(hud) = &mut self.hud
             && let Some(request) = hud.class_window.input(&hud.windows, &mut self.ui.windows, frame)
             && let Err(error) = self.send_world(request)

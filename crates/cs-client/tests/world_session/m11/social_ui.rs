@@ -1281,3 +1281,53 @@ fn t_csc_13_m11_tag_title_opens_password_dialog_within_range() {
     assert!(shown(&front, "room"));
     assert_eq!(requests(&log), [M11::FriendListRequest {}, request]);
 }
+
+// Q-1842 (UIS-052): a focused OK box leaves a click outside it to the friends window, whose refresh button still
+// asks for the list.
+#[test]
+fn uis_052_focused_box_leaves_the_friends_window_its_clicks() {
+    use cs_ui::message_box::{BoxControls, BoxRequest, BoxStyle};
+
+    let script = (0..2).fold(WorldScript::new(OWN), |script, _| {
+        script.on_send(
+            M11::FriendListRequest {},
+            [(0, Reply::FriendList { friends: vec![] })],
+        )
+    });
+    let (mut front, mut clock, log) = session(script);
+    front.open_window("friends", true, false).unwrap();
+    for _ in 0..70 {
+        clock.run(&mut front);
+    }
+    let before = requests(&log).len();
+    front.ui.messages.post(
+        &front.ui.windows,
+        0,
+        BoxRequest {
+            role: "fixture.box".into(),
+            title: None,
+            text: "Fixture box".into(),
+            style: BoxStyle::Ok,
+            prompt: false,
+            ignore_keys: false,
+        },
+        BoxControls::default(),
+    );
+    let tree = &front.ui.messages.focused().unwrap().tree;
+    let [l, t, r, b] = tree.node(tree.root().unwrap()).unwrap().rect;
+    let refresh = point(control(&front, "friends", "Btn_Refresh"));
+    assert!(l < r && t < b, "the fixture box has an area");
+    assert!(
+        !(f64::from(l)..f64::from(r)).contains(&refresh.x)
+            || !(f64::from(t)..f64::from(b)).contains(&refresh.y),
+        "the button lies outside the box"
+    );
+    click_at(&mut front, &mut clock, refresh);
+    assert_eq!(
+        requests(&log).len(),
+        before + 1,
+        "the click reached the friends window"
+    );
+    assert_eq!(requests(&log).last(), Some(&M11::FriendListRequest {}));
+    assert!(front.ui.messages.focused().is_some(), "the box stays open");
+}

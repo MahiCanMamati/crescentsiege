@@ -20,6 +20,9 @@ mod timeline;
 #[cfg(feature = "dev")]
 pub use runner::{run, validate_manifest};
 #[cfg(feature = "dev")]
+#[doc(hidden)]
+pub use session::input::step_input;
+#[cfg(feature = "dev")]
 pub(crate) use session::smoke::observe_item_icon;
 #[cfg(feature = "dev")]
 pub use session::smoke::{SmokeReport, run_smoke, run_smoke_without_item_spawns};

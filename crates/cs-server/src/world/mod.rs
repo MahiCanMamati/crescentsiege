@@ -53,9 +53,41 @@ fn z_sign(profile: &cs_profile::Profile) -> f32 {
     }
 }
 
+#[derive(Debug, PartialEq)]
 struct Start {
     zone: ZoneId,
     position: Option<[f32; 2]>,
+}
+
+/// CHA-011: each nation's start from `characters.start`.
+fn starts(profile: &cs_profile::Profile) -> BTreeMap<u8, Start> {
+    profile
+        .list("characters.start")
+        .into_iter()
+        .flatten()
+        .filter_map(start)
+        .collect()
+}
+
+/// One `characters.start` row; its `position` is metres, integer or float alike (Q-1841).
+fn start(row: &ProfileValue) -> Option<(u8, Start)> {
+    let ProfileValue::Record(fields) = row else {
+        return None;
+    };
+    let (ProfileValue::Int(nation), ProfileValue::Int(zone)) = (fields.get("nation")?, fields.get("zone")?)
+    else {
+        return None;
+    };
+    let position = fields
+        .get("position")
+        .and_then(crate::content::metres::metres_list);
+    Some((
+        u8::try_from(*nation).ok()?,
+        Start {
+            zone: ZoneId::try_from(*zone).ok()?,
+            position,
+        },
+    ))
 }
 
 impl WorldData {
@@ -65,36 +97,7 @@ impl WorldData {
         storage: cs_storage::StorageHandle,
         database: std::path::PathBuf,
     ) -> Result<Self, ContentError> {
-        let starts = content
-            .profile
-            .list("characters.start")
-            .into_iter()
-            .flatten()
-            .filter_map(|row| {
-                let ProfileValue::Record(fields) = row else {
-                    return None;
-                };
-                let (ProfileValue::Int(nation), ProfileValue::Int(zone)) =
-                    (fields.get("nation")?, fields.get("zone")?)
-                else {
-                    return None;
-                };
-                let position = match fields.get("position") {
-                    Some(ProfileValue::List(points)) => match points.as_slice() {
-                        [ProfileValue::Float(x), ProfileValue::Float(z)] => Some([*x as f32, *z as f32]),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                Some((
-                    u8::try_from(*nation).ok()?,
-                    Start {
-                        zone: ZoneId::try_from(*zone).ok()?,
-                        position,
-                    },
-                ))
-            })
-            .collect();
+        let starts = starts(&content.profile);
         let combat_delay = content
             .profile
             .int("logout.combat_delay")
@@ -237,4 +240,74 @@ pub(crate) async fn run_event_set(
     actor
         .run_event_set(character.map(|player| player.char_id), event)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(characters: &str) -> cs_profile::Profile {
+        let source = cs_profile::MemorySource::new()
+            .with(
+                cs_profile::MANIFEST_ID,
+                "name='test'\nversion='1.0.0'\nprofile_api='1.9'\n[parts]\nvalues=['characters']",
+            )
+            .with("profile/characters.toml", characters);
+        cs_profile::Profile::load(
+            &source,
+            &cs_profile::engine::profile_schema().unwrap(),
+            &cs_profile::engine::engine_tables().unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn row(position: Option<Vec<ProfileValue>>) -> ProfileValue {
+        let mut fields = BTreeMap::from([("nation".to_owned(), 1.into()), ("zone".to_owned(), 21.into())]);
+        if let Some(position) = position {
+            fields.insert("position".to_owned(), ProfileValue::List(position));
+        }
+        ProfileValue::Record(fields)
+    }
+
+    /// CHA-011 (Q-1841): a start `position` is metres as TOML numbers, integer or float alike in any mix, and
+    /// each sets the nation's start point; a pair that is not two numbers leaves the point unset, so the zone's
+    /// own start applies.
+    #[test]
+    fn cha_011_q_1841_start_positions_take_integer_float_and_mixed_metres() {
+        let start_at = |position| Start { zone: 21, position };
+        let int = ProfileValue::Int;
+        let float = ProfileValue::Float;
+        for (position, expected) in [
+            (vec![int(817), int(-511)], Some([817.0, -511.0])),
+            (vec![float(817.5), float(-511.25)], Some([817.5, -511.25])),
+            (vec![int(817), float(-511.25)], Some([817.0, -511.25])),
+            (vec![float(817.5), int(-511)], Some([817.5, -511.0])),
+            (vec!["817".into(), "-511".into()], None),
+            (vec![int(817), "-511".into()], None),
+            (vec![ProfileValue::Bool(true), float(1.0)], None),
+            (vec![int(817)], None),
+        ] {
+            assert_eq!(
+                start(&row(Some(position.clone()))),
+                Some((1, start_at(expected))),
+                "{position:?}"
+            );
+        }
+        assert_eq!(start(&row(None)), Some((1, start_at(None))));
+
+        let loaded = starts(&profile(
+            "start = [{ nation = 1, zone = 21, position = [817, -511] }, \
+             { nation = 2, zone = 21, position = [817.5, -511.25] }, \
+             { nation = 3, zone = 21, position = [817, -511.25] }, { nation = 4, zone = 21 }]",
+        ));
+        assert_eq!(
+            loaded,
+            BTreeMap::from([
+                (1, start_at(Some([817.0, -511.0]))),
+                (2, start_at(Some([817.5, -511.25]))),
+                (3, start_at(Some([817.0, -511.25]))),
+                (4, start_at(None)),
+            ])
+        );
+    }
 }

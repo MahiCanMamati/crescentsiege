@@ -1144,14 +1144,7 @@ impl<'a> Live<'a> {
         let motion_end = recording
             .checkpoints
             .iter()
-            .map(|checkpoint| {
-                let tail = if checkpoint.kind == model::Kind::Motion && checkpoint.draw_rate < self.rate {
-                    1.0 / checkpoint.draw_rate
-                } else {
-                    0.0
-                };
-                checkpoint.t + checkpoint.settle + tail
-            })
+            .map(|checkpoint| checkpoint_end(checkpoint, self.rate))
             .fold(0.0, f64::max);
         let weather_end = self.weather.as_slice().last().map(|change| change.t);
         let mut setup_on_arrival = self.front.screen() == Screen::CharacterSelect;
@@ -1676,6 +1669,19 @@ fn hold_while_entering(
     Ok(arrival)
 }
 
+/// The recorded time up to which the run must go for `checkpoint`. REF-030 (Q-1847): a still is the frame at its row's
+/// `t`, its `settle` adding no delay; a motion sequence runs on from there for `settle` seconds, and one more drawn
+/// frame where the capture drew slower than the session's `rate` (REF-014's `within`).
+fn checkpoint_end(checkpoint: &model::Checkpoint, rate: f64) -> f64 {
+    match checkpoint.kind {
+        model::Kind::Still => checkpoint.t,
+        model::Kind::Motion if checkpoint.draw_rate < rate => {
+            checkpoint.t + checkpoint.settle + 1.0 / checkpoint.draw_rate
+        }
+        model::Kind::Motion => checkpoint.t + checkpoint.settle,
+    }
+}
+
 /// Whether a frame compared now holds the timeline for the world: a `still` on the session's clock
 /// (`timed_still`, REF-030's UI and world at rest), once the character is `in_world`, while a zone change is still
 /// loading. The front end before the first arrival, motion and frames with their own `align` keep the session's
@@ -1980,6 +1986,25 @@ mod tests {
         assert_eq!(first_world_checkpoint(&checkpoints, 2.0), Some(4.0));
         assert_eq!(first_world_checkpoint(&checkpoints, 4.0), Some(4.0));
         assert_eq!(first_world_checkpoint(&checkpoints, 7.0), None);
+    }
+
+    /// REF-030 (Q-1847): the run goes on to a still's row `t` only, its `settle` adding no delay; a motion sequence
+    /// runs `settle` seconds from its `t`, and one drawn frame more when the capture drew slower than the session.
+    #[test]
+    fn q1847_run_ends_at_a_stills_t_and_after_a_motion_sequence() {
+        let mut checkpoint = model::Checkpoint {
+            name: "rest".into(),
+            t: 2.0,
+            kind: model::Kind::Still,
+            settle: 1.0,
+            draw_rate: 10.0,
+            cause: None,
+            image: None,
+        };
+        assert_eq!(checkpoint_end(&checkpoint, 20.0), 2.0);
+        checkpoint.kind = model::Kind::Motion;
+        assert_eq!(checkpoint_end(&checkpoint, 20.0), 3.1);
+        assert_eq!(checkpoint_end(&checkpoint, 10.0), 3.0);
     }
 
     #[test]

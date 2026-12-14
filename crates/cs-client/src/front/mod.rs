@@ -402,6 +402,8 @@ pub struct FrontRuntime {
     world_inbox: VecDeque<crate::session::messages::ServerMessage>,
     ui_enabled: bool,
     exit_menu: bool,
+    /// Whether a message box holds the mouse (UIS-052), followed between frames.
+    box_pointer: BoxPointer,
     inputs: Vec<InputEvent>,
     actions: VecDeque<ScreenAction>,
     #[cfg(feature = "dev")]
@@ -617,6 +619,7 @@ impl FrontRuntime {
             world_inbox: VecDeque::new(),
             ui_enabled: true,
             exit_menu: false,
+            box_pointer: BoxPointer::default(),
             inputs: Vec::new(),
             actions: VecDeque::new(),
             #[cfg(feature = "dev")]
@@ -1573,8 +1576,14 @@ impl FrontRuntime {
         let elapsed = Duration::from_secs_f32(self.time.dt);
         self.cursor.apply(&mut self.ui.cursor, elapsed);
         let mut item_effects = Vec::new();
-        let item_modal = self.ui.messages.focused().is_some();
-        let box_blocks_window_keys = item_modal && !self.ui.typing_chat_or_command();
+        // UIS-050: a visible box takes the keys and the wheel. UIS-052 (Q-1842): it takes the mouse only while it
+        // holds the cursor, or every click with `ui.message_box_modal`, so the windows outside it keep the rest.
+        let box_keys = self.ui.messages.focused().is_some();
+        let box_blocks_window_keys = box_keys && !self.ui.typing_chat_or_command();
+        let box_gate = BoxGate {
+            keys: box_keys,
+            pointer: self.box_pointer.sample(&self.ui.messages, &input),
+        };
         let trade_active = in_world && self.trade_active();
         let suspended = if trade_active {
             self.restrict_trade_pointer()
@@ -1656,7 +1665,7 @@ impl FrontRuntime {
                         social_escape = Some(id);
                         return true;
                     }
-                    if !item_modal
+                    if !box_keys
                         && windows.focused_target().is_some_and(|focus| {
                             merchant_keys
                                 .as_ref()
@@ -1684,7 +1693,7 @@ impl FrontRuntime {
                         || self.settings.escape(windows, &text)
                 },
                 move |key, windows| {
-                    (!item_modal && (Self::war_takes_key(windows, key) || war_key(key, windows)))
+                    (!box_keys && (Self::war_takes_key(windows, key) || war_key(key, windows)))
                         || item_key(key, windows)
                 },
             ),
@@ -1732,13 +1741,17 @@ impl FrontRuntime {
         }
         self.item_effects(item_effects);
         if self.ui_enabled {
-            self.class_window_input(&frame, item_modal);
-            self.skill_window_input(&mut frame, item_modal);
+            self.behind_boxes(&mut frame, box_gate, |front, frame| {
+                front.class_window_input(frame);
+                front.skill_window_input(frame);
+            });
             self.buff_input(&mut frame, trade_active);
-            if !item_modal && !trade_active {
-                self.mail_drop_before_items(&frame);
-            }
-            self.item_after_input(&mut frame, item_modal);
+            self.behind_boxes(&mut frame, box_gate, |front, frame| {
+                if !trade_active {
+                    front.mail_drop_before_items(frame);
+                }
+                front.item_after_input(frame);
+            });
         }
         let trade_camera_wheel = trade_active.then_some(frame.camera_wheel);
         if trade_active {
@@ -1775,17 +1788,31 @@ impl FrontRuntime {
             }
         }
         self.skill_ready_audio(&mut frame);
-        if !item_modal && !trade_active {
-            self.clan_input(&frame);
-            self.symbol_input(&frame);
+        if !trade_active {
+            self.behind_boxes(&mut frame, box_gate, |front, frame| {
+                front.clan_input(frame);
+                front.symbol_input(frame);
+            });
         }
-        self.ranking_input(item_modal || trade_active || !self.ui_enabled);
+        // Rankings open by key only (UIS-050).
+        self.ranking_input(box_keys || trade_active || !self.ui_enabled);
         self.war_sounds(&mut frame);
         self.hud_after_input(&mut frame, platform);
         self.refresh_skill_window(frame.input.cursor);
-        self.social_input(&mut frame, social_escape, item_modal || trade_active);
-        self.nqp_input(&mut frame, nqp_escape, item_modal || trade_active);
-        self.advance_war(&frame, war_escape, item_modal || trade_active);
+        // Boxes that take no keys (CSC-127's `whisper.boxes_take_keys`) leave them to the social windows.
+        let social_gate = BoxGate {
+            keys: box_keys && self.ui.box_keys_enabled,
+            ..box_gate
+        };
+        self.behind_boxes(&mut frame, social_gate, |front, frame| {
+            front.social_input(frame, social_escape, trade_active);
+        });
+        self.behind_boxes(&mut frame, box_gate, |front, frame| {
+            front.nqp_input(frame, nqp_escape, trade_active);
+        });
+        self.behind_boxes(&mut frame, box_gate, |front, frame| {
+            front.advance_war(frame, war_escape, box_gate.pointer || trade_active);
+        });
         self.helper_help_input(&frame);
         // A client window can consume the wheel after the shared UI has offered it to the camera.
         self.input
@@ -2037,6 +2064,76 @@ impl FrontRuntime {
             }
             FrameStep::Platform | FrameStep::Render => {}
         }
+    }
+}
+
+/// What a visible message box keeps from the window input that follows the shared UI (UIS-050, UIS-052, Q-1842).
+#[derive(Clone, Copy, Debug)]
+struct BoxGate {
+    /// A box takes the keys: the binding actions and the wheel.
+    keys: bool,
+    /// A box holds the mouse: the buttons.
+    pointer: bool,
+}
+
+/// UIS-052's test of whether the boxes use the mouse, made before the shared UI runs the frame.
+#[derive(Debug, Default)]
+struct BoxPointer {
+    /// A visible box's rectangle held the cursor last frame.
+    over: bool,
+    /// A press made while a box held the mouse, until its release.
+    pressed: bool,
+    /// This frame's answer.
+    holds: bool,
+}
+
+impl BoxPointer {
+    fn sample(&mut self, boxes: &cs_ui::message_box::MessageBoxes, input: &cs_ui::input::UiInput) -> bool {
+        let visible = boxes.focused().is_some();
+        let over = input
+            .cursor
+            .is_some_and(|point| boxes.visible().any(|message| message.tree.hit_root(point)));
+        let held = std::mem::replace(&mut self.over, over);
+        let holds = visible && (over || held || self.pressed);
+        self.pressed = input.left.held && (self.pressed || (holds && input.left.press));
+        self.holds = visible && (boxes.modal || holds);
+        self.holds
+    }
+}
+
+impl FrontRuntime {
+    /// Runs window input with what the boxes keep hidden from it, then puts that back for the rest of the frame.
+    fn behind_boxes<R>(
+        &mut self,
+        frame: &mut cs_ui::UiFrame,
+        gate: BoxGate,
+        run: impl FnOnce(&mut Self, &mut cs_ui::UiFrame) -> R,
+    ) -> R {
+        let keys = gate.keys.then(|| {
+            (
+                std::mem::take(&mut self.input.frame.actions),
+                std::mem::take(&mut frame.input.wheel),
+            )
+        });
+        let buttons = gate.pointer.then(|| {
+            [
+                std::mem::take(&mut frame.input.left),
+                std::mem::take(&mut frame.input.middle),
+                std::mem::take(&mut frame.input.right),
+            ]
+        });
+        let result = run(self, frame);
+        if let Some([left, middle, right]) = buttons {
+            frame.input.left = left;
+            frame.input.middle = middle;
+            frame.input.right = right;
+        }
+        if let Some((mut actions, wheel)) = keys {
+            actions.append(&mut self.input.frame.actions);
+            self.input.frame.actions = actions;
+            frame.input.wheel = wheel;
+        }
+        result
     }
 }
 

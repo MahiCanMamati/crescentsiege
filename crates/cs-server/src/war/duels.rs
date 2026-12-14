@@ -44,20 +44,9 @@ impl Settings {
             .list("duel.areas")
             .unwrap_or_default()
             .iter()
-            .filter_map(|value| match value {
-                ProfileValue::List(points) => match points.as_slice() {
-                    [
-                        ProfileValue::Float(x),
-                        ProfileValue::Float(z),
-                        ProfileValue::Float(end_x),
-                        ProfileValue::Float(end_z),
-                    ] if x <= end_x && z <= end_z => {
-                        Some([*x as f32, *z as f32, *end_x as f32, *end_z as f32])
-                    }
-                    _ => None,
-                },
-                _ => None,
-            })
+            // Metres, integer or float alike (Q-1841).
+            .filter_map(crate::content::metres::metres_list::<4>)
+            .filter(|[x, z, end_x, end_z]| x <= end_x && z <= end_z)
             .collect::<Vec<_>>();
         let areas = <[[f32; 4]; 2]>::try_from(areas).ok();
         if !arena_zones.is_empty() && areas.is_none() {

@@ -6,7 +6,10 @@ use std::{
 
 use cs_engine::assets::Result;
 use cs_formats::{
-    layout::{Rect, WindowStyle},
+    layout::{
+        Rect, WindowStyle,
+        registry::{Placement, WindowRegistry},
+    },
     texture::{self, PixelFormat},
 };
 use cs_platform::input::{ButtonState, CursorPosition, InputEvent, MouseButton};
@@ -159,44 +162,12 @@ fn open_button(
     }
     let Some(rect) = rect else { return Ok(()) };
     let target = WindowCheck::new(&live.front, window);
-    let toggle =
-        target.required_tab.is_none() && matches!(button.action, Action::Window | Action::WindowKeep);
+    let toggle = toggles(&target, button);
     let point = input::centre(&button.control, rect)?;
-    let source = hit_window(&live.front, point).filter(|&name| matches!(name, "task_bar" | "task_bar_sub"));
+    let source = hit_window(&live.front, point).filter(|&name| matches!(name, "task_bar" | SUBBAR));
     let source = source.map(str::to_owned);
-    let press_at = |live: &mut Live<'_>, point| {
-        hover(live, point)?;
-        click(live, point, MouseButton::Left)?;
-        for _ in 0..(f64::from(button.delay) * RATE).ceil() as usize {
-            live.step()?;
-        }
-        if button.action == Action::ConfirmWindow {
-            tap(live, "Enter")?;
-        }
-        Ok(())
-    };
-    let press = |live: &mut Live<'_>| press_at(live, point);
+    let press = |live: &mut Live<'_>| press_button(live, button, point);
     if let Some(attempt) = audit_input(live, audit, &target, &button.control, &action, toggle, press)? {
-        if window == "task_bar_sub" {
-            for (index, (child, _)) in live.front.smoke_subbar_controls().into_iter().enumerate() {
-                if window_target(&child).is_none_or(|name| name == window) {
-                    continue;
-                }
-                if !visible(&live.front, window) {
-                    let rect = task_rect(&live.front, &button.control)
-                        .ok_or_else(|| format!("missing sub-bar opener {}", button.control))?;
-                    press_at(live, input::centre(&button.control, rect)?)?;
-                    live.until("sub task bar to reopen", |front| visible(front, window))?;
-                    settle(live, window)?;
-                }
-                let rect = live
-                    .front
-                    .smoke_subbar_controls()
-                    .get(index)
-                    .and_then(|(_, rect)| *rect);
-                open_button(live, audit, &child, rect)?;
-            }
-        }
         close_attempt(live, audit, &target, attempt, |live| {
             let reachable = source
                 .as_deref()
@@ -206,8 +177,149 @@ fn open_button(
             }
             Ok(toggle && reachable)
         })?;
+        if window == SUBBAR {
+            open_subbar_buttons(live, audit, button)?;
+        }
     }
     Ok(())
+}
+
+const SUBBAR: &str = "task_bar_sub";
+
+fn toggles(target: &WindowCheck<'_>, button: &hud::TaskbarButton) -> bool {
+    target.required_tab.is_none() && matches!(button.action, Action::Window | Action::WindowKeep)
+}
+
+/// Presses a task-bar button as a player does and waits out its delay (HUD-033).
+fn press_button(live: &mut Live<'_>, button: &hud::TaskbarButton, point: CursorPosition) -> Result<()> {
+    hover(live, point)?;
+    click(live, point, MouseButton::Left)?;
+    for _ in 0..(f64::from(button.delay) * RATE).ceil() as usize {
+        live.step()?;
+    }
+    if button.action == Action::ConfirmWindow {
+        tap(live, "Enter")?;
+    }
+    Ok(())
+}
+
+/// HLP-021: the sub task bar's buttons can be pressed only while the bar is shown. Each of them is an attempt of
+/// its own: the bar is opened with `opener`'s input right before every press, the target closes without relying on
+/// the bar, and the bar is hidden again before the next attempt.
+fn open_subbar_buttons(
+    live: &mut Live<'_>,
+    audit: &mut Audit<'_>,
+    opener: &hud::TaskbarButton,
+) -> Result<()> {
+    let buttons: Vec<_> = live
+        .front
+        .smoke_subbar_controls()
+        .into_iter()
+        .map(|(button, _)| button)
+        .collect();
+    for (index, button) in buttons.iter().enumerate() {
+        let Some(window) = window_target(button).filter(|&name| name != SUBBAR) else {
+            continue;
+        };
+        let action = format!("{:?}", button.action);
+        if let Some(reason) = live.front.hud_player().button_block(button) {
+            audit.skipped.push(json!({
+                "input": button.control, "action": action, "window": window, "reason": reason,
+            }));
+            continue;
+        }
+        show_subbar(live, opener)?;
+        if subbar_point(&live.front, index).is_none() {
+            audit.skipped.push(json!({
+                "input": button.control, "action": action, "window": window,
+                "reason": "control is not shown on the sub task bar",
+            }));
+            reset_subbar(live)?;
+            continue;
+        }
+        let target = WindowCheck::new(&live.front, window);
+        let toggle = toggles(&target, button);
+        let under = RefCell::new(None);
+        let press = |live: &mut Live<'_>| {
+            let point = subbar_press_point(live, opener, index)?;
+            *under.borrow_mut() = Some(hit_window(&live.front, point).map(str::to_owned));
+            press_button(live, button, point)
+        };
+        let errors = audit.errors.len();
+        let attempt = audit_input(live, audit, &target, &button.control, &action, toggle, press)?;
+        if attempt.is_none()
+            && let Some(under) = under.into_inner()
+            && let Some(Json::Object(error)) = audit.errors.get_mut(errors)
+            && error.get("input") == Some(&json!(button.control))
+        {
+            // Names the window that took the click when the press opened nothing.
+            error.insert("under_cursor".into(), json!(under));
+        }
+        if let Some(attempt) = attempt {
+            close_attempt(live, audit, &target, attempt, |live| {
+                // The bar is not reopened to close the target: its button toggles only while still reachable.
+                let point = visible(&live.front, SUBBAR)
+                    .then(|| subbar_point(&live.front, index))
+                    .flatten()
+                    .filter(|&point| hit_window(&live.front, point) == Some(SUBBAR));
+                if toggle && let Some(point) = point {
+                    press_button(live, button, point)?;
+                }
+                Ok(toggle && point.is_some())
+            })?;
+        }
+        reset_subbar(live)?;
+    }
+    Ok(())
+}
+
+/// Shows the sub task bar with its opener's input when it is hidden.
+fn show_subbar(live: &mut Live<'_>, opener: &hud::TaskbarButton) -> Result<()> {
+    if visible(&live.front, SUBBAR) {
+        return Ok(());
+    }
+    let rect = task_rect(&live.front, &opener.control)
+        .ok_or_else(|| format!("sub task bar opener {} is hidden", opener.control))?;
+    press_button(live, opener, input::centre(&opener.control, rect)?)?;
+    live.until("sub task bar to open", |front| visible(front, SUBBAR))?;
+    settle(live, SUBBAR)
+}
+
+/// Opens the sub task bar and points at its button `index`, reopening the bar once if it hid meanwhile.
+fn subbar_press_point(
+    live: &mut Live<'_>,
+    opener: &hud::TaskbarButton,
+    index: usize,
+) -> Result<CursorPosition> {
+    for _ in 0..2 {
+        show_subbar(live, opener)?;
+        let point = subbar_point(&live.front, index).ok_or("sub task bar button is not shown")?;
+        hover(live, point)?;
+        if visible(&live.front, SUBBAR) {
+            return Ok(point);
+        }
+    }
+    Err(format!("sub task bar hid before its button {index} was pressed").into())
+}
+
+fn subbar_point(front: &FrontRuntime, index: usize) -> Option<CursorPosition> {
+    let (button, rect) = front.smoke_subbar_controls().into_iter().nth(index)?;
+    input::centre(&button.control, rect?).ok()
+}
+
+/// Hides the sub task bar between attempts, as the cleanup after a failed attempt does for other windows.
+fn reset_subbar(live: &mut Live<'_>) -> Result<()> {
+    if let Some(id) = live.front.ui.windows.named_window(SUBBAR)
+        && live
+            .front
+            .ui
+            .windows
+            .window(id)
+            .is_some_and(|window| window.visible())
+    {
+        live.front.ui.windows.hide_immediately(id);
+    }
+    live.step()
 }
 
 fn task_rect(front: &FrontRuntime, role: &str) -> Option<[i32; 4]> {
@@ -564,7 +676,11 @@ impl<'a> Audit<'a> {
             {
                 self.windows
                     .push(json!({"window": window.name(), "rect": window.rect()}));
-                self.window_geometry(window, live.front.ui.windows.viewport());
+                self.window_geometry(
+                    window,
+                    &live.front.ui.windows,
+                    &live.front.content.profile.front_data().windows,
+                );
             }
         }
         for quad in &draw.quads {
@@ -602,8 +718,15 @@ impl<'a> Audit<'a> {
         }));
     }
 
-    fn window_geometry(&mut self, window: &cs_ui::windows::UiWindow, viewport: [u32; 2]) {
+    fn window_geometry(
+        &mut self,
+        window: &cs_ui::windows::UiWindow,
+        manager: &cs_ui::windows::WindowManager,
+        registry: &WindowRegistry,
+    ) {
+        let viewport = manager.viewport();
         let rect = window.rect();
+        let own = own_origin_overhang(window, manager, registry);
         let layout = window
             .tree
             .root()
@@ -612,21 +735,33 @@ impl<'a> Audit<'a> {
         let [left, top, right, bottom] = rect.map(i64::from);
         let [layout_left, layout_top, layout_right, layout_bottom] = layout.map(i64::from);
         let [width, height] = viewport.map(i64::from);
-        for (axis, start, end, limit, layout_size) in [
-            ("x", left, right, width, layout_right - layout_left),
-            ("y", top, bottom, height, layout_bottom - layout_top),
+        for (axis, start, end, limit, layout_size, own) in [
+            ("x", left, right, width, layout_right - layout_left, own[0]),
+            ("y", top, bottom, height, layout_bottom - layout_top, own[1]),
         ] {
             let oversized = layout_size > limit;
+            // TST-042 step 5 (Q-1844): a window past the edge by its own layout's negative origin, placed there by an
+            // equal anchor offset (MAP-126), is judged as if it started at the edge, but only up to that overhang.
+            let overhang = own.filter(|&(_, pixels)| start < 0 && -start <= pixels);
+            let from = if overhang.is_some() { 0 } else { start };
             let fits = if oversized {
-                start == 0
+                from == 0
             } else {
-                start >= 0 && end <= limit
+                from >= 0 && end <= limit
             };
             if !fits || end <= start {
                 self.errors.push(json!({
                     "window": window.name(), "rect": rect, "axis": axis, "viewport": viewport,
                 }));
-            } else if oversized {
+                continue;
+            }
+            if let Some((offset, _)) = overhang {
+                self.warnings.push(json!({
+                    "window": window.name(), "rect": rect, "axis": axis, "overhang_px": -start,
+                    "anchor_offset": offset, "warning": "window placed past viewport edge by its layout's own origin",
+                }));
+            }
+            if oversized {
                 self.warnings.push(json!({
                     "window": window.name(), "rect": rect, "axis": axis, "overflow_px": (end - limit).max(0),
                     "warning": "window layout exceeds viewport",
@@ -677,6 +812,27 @@ impl<'a> Audit<'a> {
                 "missing_right_bottom_texels": deficits.map(|(gap, _)| gap), "allowed_texels": deficits.map(|(_, allowed)| allowed)}));
         }
     }
+}
+
+/// Per axis, the overhang a window may have past the left or top viewport edge because its registry entry anchors
+/// it with an offset equal to its own layout root's negative origin (MAP-126's chat at x = -2): that offset in layout
+/// units, and the overhang in pixels.
+fn own_origin_overhang(
+    window: &cs_ui::windows::UiWindow,
+    manager: &cs_ui::windows::WindowManager,
+    registry: &WindowRegistry,
+) -> [Option<(i32, i64)>; 2] {
+    let Some(Placement::Anchor(anchor)) = registry.get(window.name()).map(|entry| &entry.place) else {
+        return [None; 2];
+    };
+    let Some(layout) = window.layout_asset().and_then(|asset| manager.layout(asset)) else {
+        return [None; 2];
+    };
+    let [x, y, ..] = layout.root.rect;
+    [(x, anchor.offset[0]), (y, anchor.offset[1])].map(|(origin, offset)| {
+        (origin < 0 && offset == origin)
+            .then(|| (offset, i64::from(manager.scale().pixels(origin.saturating_neg()))))
+    })
 }
 
 fn inside([l, t, r, b]: [f32; 4], [x0, y0, x1, y1]: [f32; 4]) -> bool {

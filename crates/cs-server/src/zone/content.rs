@@ -28,7 +28,9 @@ impl ZoneMap {
         super::areas::ZoneAreas::new(&self._zone.areas, &self.server.data.areas)
     }
 
-    /// ZON-102 uses the full pitched segment and a front-face test.
+    /// ZON-102 tests the probe-height segment from `from` to `to` with a front-face test. A move
+    /// down keeps the segment level at `from`'s height (Q-1843), so a step off a ledge does not cut
+    /// down through the ledge's own top face; a climb keeps the rising segment.
     /// For an accepted height, the returned flag says whether it is within ground tolerance.
     pub(super) fn walkable(
         &self,
@@ -52,7 +54,7 @@ impl ZoneMap {
         }
         let lift = Vec3::Y * self.collision_settings.probe_height;
         let a = Vec3::from_array(from) + lift;
-        let b = Vec3::from_array(to) + lift;
+        let b = Vec3::new(x, y.max(from[1]), z) + lift;
         let grid = &self.collision.grid;
         let sub = u32::from(grid.sub_cells_per_cell);
         if sub == 0 {
@@ -314,7 +316,25 @@ mod tests {
             flags: Vec::new(),
             birds: Vec::new(),
         };
-        let terrain = terrain::Terrain {
+        let server =
+            ZoneServer::from_slice(b"format = 1\nstart = { position = [4.0, 0.0, 4.0], heading = 0.0 }\n")
+                .unwrap();
+        ZoneMap {
+            server: HostedZone {
+                id: 1,
+                asset_id: "zones/unit.cszsrv".parse().unwrap(),
+                data: Arc::new(server),
+            },
+            terrain: Terrain::new(terrain_data(gradient), TerrainSettings::from_profile(&profile)).unwrap(),
+            collision: collision(&zone),
+            collision_settings: settings,
+            _zone: zone,
+        }
+    }
+
+    /// The terrain of [`map`]: x, z from −32 to 96, rising by `gradient` metres per metre of x.
+    fn terrain_data(gradient: f32) -> terrain::Terrain {
+        terrain::Terrain {
             header: terrain::Header {
                 samples_per_side: 33,
                 cell_size: 4.0,
@@ -338,20 +358,6 @@ mod tests {
             colour_map: None,
             light_map: None,
             water: None,
-        };
-        let server =
-            ZoneServer::from_slice(b"format = 1\nstart = { position = [4.0, 0.0, 4.0], heading = 0.0 }\n")
-                .unwrap();
-        ZoneMap {
-            server: HostedZone {
-                id: 1,
-                asset_id: "zones/unit.cszsrv".parse().unwrap(),
-                data: Arc::new(server),
-            },
-            terrain: Terrain::new(terrain, TerrainSettings::from_profile(&profile)).unwrap(),
-            collision: collision(&zone),
-            collision_settings: settings,
-            _zone: zone,
         }
     }
 
@@ -434,6 +440,166 @@ mod tests {
         assert_eq!(walk([20.0, 0.0, 4.0], [12.0, 0.0, 4.0], false), Some(true));
         // Alongside it: walkable.
         assert_eq!(walk([12.0, 0.0, 4.0], [12.0, 0.0, 12.0], false), Some(true));
+    }
+
+    /// ZON-102 (Q-1843): a move down keeps the segment level at q's height, so a step off a ledge
+    /// is not refused by the ledge's own top face; the fall is judged by the height and fall-window
+    /// rule.
+    #[test]
+    fn zon_102_a_step_off_a_ledge_is_a_fall_not_a_hit_on_the_ledge_top() {
+        let top = 4.8;
+        // A ledge top at 4.8 m over x 8..20, z 8..24, ending at the edge x = 20, with its side
+        // facing +x down to the flat ground (0 m, 4.8 m below) beyond the edge.
+        let ledge = vec![
+            face([[8.0, top, 8.0], [8.0, top, 24.0], [20.0, top, 8.0]], false),
+            face([[20.0, top, 8.0], [8.0, top, 24.0], [20.0, top, 24.0]], false),
+            face([[20.0, 0.0, 24.0], [20.0, 0.0, 8.0], [20.0, top, 16.0]], false),
+        ];
+        let map = map(0.0, ledge, defaults());
+        assert_eq!(defaults().probe_height, 0.5);
+        let tolerance = 0.5;
+        let walk = |from: [f32; 3], to: [f32; 3], falling: bool| map.walkable(from, to, tolerance, falling);
+        // From just before the edge to just past it, one fall step (2 m) lower: the old segment to
+        // p + probe height crossed the top face at x = 19.8, before the edge.
+        let (q, p) = ([19.6, top, 16.0], [20.4, top - 2.0, 16.0]);
+        assert_eq!(walk(q, p, true), Some(false));
+        // The fall itself is still judged by the height rule: outside the fall window it is refused.
+        assert_eq!(walk(q, p, false), None);
+        // Walking along the ledge top stays grounded.
+        assert_eq!(walk(q, [19.6, top, 18.0], false), Some(true));
+    }
+
+    /// ZON-102 (Q-1843): a climb (p higher than q) keeps the rising segment, so a face it rises
+    /// into is still a hit even where a segment level at q's height would pass under it.
+    #[test]
+    fn zon_102_a_climb_keeps_the_rising_segment() {
+        // Terrain rising 0.5 m per metre of x; a face at x = 13 facing −x, from 22.8 m up.
+        let gradient = 0.5;
+        let ground = |x: f32| (x + 32.0) * gradient;
+        let hanging = face(
+            [[13.0, 22.8, -10.0], [13.0, 22.8, 40.0], [13.0, 60.0, 4.0]],
+            false,
+        );
+        let tolerance = 0.5;
+        let (q, p) = ([10.0, ground(10.0), 4.0], [14.0, ground(14.0), 4.0]);
+        // Without the face the climb is walkable and grounded.
+        assert_eq!(
+            map(gradient, Vec::new(), defaults()).walkable(q, p, tolerance, false),
+            Some(true)
+        );
+        // The rising segment (probe height 0.5 m) crosses x = 13 at 23 m, into the face: refused,
+        // though a segment level at q's height (21.5 m) would pass under it.
+        assert_eq!(
+            map(gradient, vec![hanging], defaults()).walkable(q, p, tolerance, false),
+            None
+        );
+    }
+
+    /// ZON-102 (Q-1843): a move down into a wall that blocks at q's height is still refused, even
+    /// where the old segment, dropping to p's height, passed under the wall.
+    #[test]
+    fn zon_102_a_move_down_into_a_wall_at_the_start_height_is_refused() {
+        // A face at x = 16 facing −x, from 4 m up.
+        let wall = face([[16.0, 4.0, -10.0], [16.0, 4.0, 40.0], [16.0, 60.0, 4.0]], false);
+        let tolerance = 0.5;
+        // Falling from 4 m to 1 m across it: the segment stays at 4.5 m (probe height 0.5 m) and
+        // hits the face (the segment down to p's height crossed x = 16 at 3 m, under it).
+        let (q, p) = ([12.0, 4.0, 4.0], [20.0, 1.0, 4.0]);
+        assert_eq!(
+            map(0.0, vec![wall], defaults()).walkable(q, p, tolerance, true),
+            None
+        );
+        // The same fall with no wall is walkable.
+        assert_eq!(
+            map(0.0, Vec::new(), defaults()).walkable(q, p, tolerance, true),
+            Some(false)
+        );
+    }
+
+    /// ZON-102 (Q-1843): a walking bot plans each step with its own copy of this test
+    /// (`cs_bot::ground::ZoneGround::walkable`), built from the same zone and terrain data through
+    /// cs-world's collision adapter. On level steps, steps down off a ledge and across a wall, and
+    /// climbs, the bot accepts exactly the grounded moves the server accepts as grounded (the bot
+    /// never plans falls).
+    #[test]
+    fn zon_102_the_bot_step_test_agrees_with_the_server_on_level_down_and_climbing_moves() {
+        use cs_bot::ground::{HEIGHT_TOLERANCE, ZoneGround};
+
+        let top = 1.5;
+        // An upward ledge top at 1.5 m over x 8..`edge`, z 8..24.
+        let ledge = |edge: f32| {
+            vec![
+                face([[8.0, top, 8.0], [8.0, top, 24.0], [edge, top, 8.0]], false),
+                face([[edge, top, 8.0], [8.0, top, 24.0], [edge, top, 24.0]], false),
+            ]
+        };
+        let mut walled = ledge(14.0);
+        // A face along x = 16 facing −x from the ledge height up.
+        walled.push(face(
+            [[16.0, top, -10.0], [16.0, top, 40.0], [16.0, 60.0, 4.0]],
+            false,
+        ));
+        let slope = |x: f32| (x + 32.0) * 0.5;
+        // A face along x = 13 facing −x from 22.8 m up, over terrain rising 0.5 m per metre.
+        let hanging = vec![face(
+            [[13.0, 22.8, -10.0], [13.0, 22.8, 40.0], [13.0, 60.0, 4.0]],
+            false,
+        )];
+        type Move = ([f32; 3], [f32; 3], Option<bool>);
+        let cases: [(f32, Vec<zone::Face>, Vec<Move>); 3] = [
+            (
+                0.0,
+                ledge(20.0),
+                vec![
+                    // Level on the ground and along the ledge top.
+                    ([30.0, 0.0, 30.0], [32.0, 0.0, 30.0], Some(true)),
+                    ([19.6, top, 16.0], [19.6, top, 18.0], Some(true)),
+                    // Down off the edge onto the ground 1.5 m below: the segment stays at 2 m; one
+                    // dropping to 0.5 m would cross the top face at x = 19.87.
+                    ([19.6, top, 16.0], [20.4, 0.0, 16.0], Some(true)),
+                ],
+            ),
+            (
+                0.0,
+                walled,
+                vec![
+                    // Level along the ledge, and on the ground under the face's bottom edge.
+                    ([12.0, top, 16.0], [12.0, top, 20.0], Some(true)),
+                    ([12.0, 0.0, 4.0], [20.0, 0.0, 4.0], Some(true)),
+                    // Down from the ledge across the face: the level segment (2 m) hits it; one
+                    // dropping to 0.5 m would cross x = 16 at 1.25 m, under it.
+                    ([12.0, top, 16.0], [20.0, 0.0, 16.0], None),
+                ],
+            ),
+            (
+                0.5,
+                hanging,
+                vec![
+                    // A climb rising into the face at x = 13 (at 23 m): refused, though a segment
+                    // level at the start height (21.5 m) would pass under it.
+                    ([10.0, slope(10.0), 4.0], [14.0, slope(14.0), 4.0], None),
+                    // Up the slope short of the face, and down it through the face from behind.
+                    ([4.0, slope(4.0), 4.0], [8.0, slope(8.0), 4.0], Some(true)),
+                    ([14.0, slope(14.0), 4.0], [10.0, slope(10.0), 4.0], Some(true)),
+                ],
+            ),
+        ];
+        let settings = defaults();
+        for (gradient, faces, moves) in cases {
+            let map = map(gradient, faces, settings);
+            let terrain =
+                Terrain::new(terrain_data(gradient), TerrainSettings::from_profile(&profile())).unwrap();
+            let bot = ZoneGround::new(&map._zone, terrain, settings, HEIGHT_TOLERANCE);
+            for (from, to, expected) in moves {
+                let server = map.walkable(from, to, HEIGHT_TOLERANCE, false);
+                assert_eq!(server, expected, "server {from:?} -> {to:?}");
+                assert_eq!(
+                    bot.walkable(from, to),
+                    server == Some(true),
+                    "bot {from:?} -> {to:?} (server {server:?})"
+                );
+            }
+        }
     }
 
     /// ZON-050: with `arrival.check` on (the default) a placement next to an `arrival` face is

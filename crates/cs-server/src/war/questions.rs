@@ -31,20 +31,11 @@ impl Settings {
     pub(super) fn load(profile: &Profile) -> Result<Self, ContentError> {
         let detain = match profile.get("question.detain") {
             Some(ProfileValue::Record(fields)) => {
-                let position = match fields.get("area") {
-                    Some(ProfileValue::List(area)) => match area.as_slice() {
-                        [
-                            ProfileValue::Float(x),
-                            ProfileValue::Float(z),
-                            ProfileValue::Float(end_x),
-                            ProfileValue::Float(end_z),
-                        ] if x <= end_x && z <= end_z => {
-                            Some([*x as f32, *z as f32, *end_x as f32, *end_z as f32])
-                        }
-                        _ => None,
-                    },
-                    _ => None,
-                };
+                // Metres, integer or float alike (Q-1841).
+                let position = fields
+                    .get("area")
+                    .and_then(crate::content::metres::metres_list::<4>)
+                    .filter(|[x, z, end_x, end_z]| x <= end_x && z <= end_z);
                 let zone = match fields.get("zone") {
                     Some(ProfileValue::Int(zone)) => u16::try_from(*zone).ok(),
                     _ => None,

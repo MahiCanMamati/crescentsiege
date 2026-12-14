@@ -433,12 +433,11 @@ impl Trade {
         windows: &Windows,
         data: &Data<'_>,
         frame: &UiFrame,
-        message_box: bool,
     ) -> Vec<Effect> {
         let Some(id) = windows.id(NAME).filter(|_| shown(ui, NAME)) else {
             return Vec::new();
         };
-        if core.copy.trade_phase != Some(TradePhase::Open) || message_box || self.closing || core.locked(id) {
+        if core.copy.trade_phase != Some(TradePhase::Open) || self.closing || core.locked(id) {
             return Vec::new();
         }
         let clicked = |role| {

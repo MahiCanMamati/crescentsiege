@@ -1,6 +1,7 @@
 //! Server content release loading, profile verification and `check-content`
 //! (ARCH-020, ARCH-043, PKG-040, PKG-072, SRV-004).
 
+pub(crate) mod metres;
 mod playability;
 
 use std::collections::{BTreeMap, BTreeSet};

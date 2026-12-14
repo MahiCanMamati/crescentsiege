@@ -1,8 +1,10 @@
 //! Route NPC item windows through the same hand and count dialog as inventory.
 
+use cs_profile::engine::items_ui::CellRole;
 use cs_ui::{
     UiFrame,
-    input::{ButtonState, KeyboardEvent, LogicalKey, NamedKey},
+    input::{ButtonState, CursorPosition, KeyboardEvent, LogicalKey, NamedKey},
+    placement::contains,
     windows::WindowManager,
 };
 
@@ -231,7 +233,11 @@ impl NpcWindows {
             } else {
                 self.npc_cells(core, ui, windows, data, name)
             };
-            cell_at(ui, &cells, point)
+            cell_at(ui, &cells, point).or_else(|| {
+                (dropping && name == SHOP)
+                    .then(|| grid_cell(ui, &cells, point))
+                    .flatten()
+            })
         });
         let gesture = core.gesture(ui, data, windows.hand_cells(ui), &frame.input, cell.clone(), true);
         match gesture {
@@ -288,9 +294,7 @@ impl NpcWindows {
             (Source::Place(from), Source::Place(to)) if bag(from.0) && bag(to.0) => {
                 Inventory::send_move(core, ui, data, hand.cell.window, from, to)
             }
-            (Source::Shop(..), Source::Place(to))
-                if cell.role == cs_profile::engine::items_ui::CellRole::Inv =>
-            {
+            (Source::Shop(..), Source::Place(to)) if cell.role == CellRole::Inv => {
                 self.npc
                     .shop
                     .buy(core, ui, windows, data, hand, Some((to, cell.window)))
@@ -438,4 +442,55 @@ impl NpcWindows {
         }
         true
     }
+}
+
+/// IWN-063 (Q-1844): a drop on the shop window that misses every cell still lands on one of its grids when it falls
+/// in the rectangle from that grid's first visible cell's top-left corner to its last one's bottom-right (by slot
+/// index), edges and the gaps between cells included. The merchant grid (role `shop`) is tried first, then the bag panel (role
+/// `inv`); the drop goes to the grid's cell whose centre is nearest.
+fn grid_cell(ui: &WindowManager, cells: &[Cell], point: CursorPosition) -> Option<Cell> {
+    let window = ui.window(cells.first()?.window)?;
+    let rect = |cell: &Cell| {
+        window
+            .tree
+            .is_visible(cell.node)
+            .then(|| window.tree.node(cell.node))
+            .flatten()
+            .map(|node| node.hit.unwrap_or(node.rect))
+    };
+    [CellRole::Shop, CellRole::Inv].into_iter().find_map(|role| {
+        let grid: Vec<_> = cells
+            .iter()
+            .filter(|cell| cell.role == role)
+            .filter_map(|cell| Some((cell, rect(cell)?)))
+            .collect();
+        // The first and last cells are those with the lowest and highest slot index, whatever order the layout
+        // lists them in; cells without one keep the layout's order.
+        let index = |cell: &Cell| match cell.source {
+            Source::Shop(_, index) => Some((0, u16::from(index))),
+            Source::Place((area, index)) => Some((area, index)),
+            _ => None,
+        };
+        let (first, last) = if grid.iter().all(|(cell, _)| index(cell).is_some()) {
+            (
+                grid.iter().min_by_key(|(cell, _)| index(cell))?,
+                grid.iter().max_by_key(|(cell, _)| index(cell))?,
+            )
+        } else {
+            (grid.first()?, grid.last()?)
+        };
+        let &(_, [left, top, ..]) = first;
+        let &(_, [.., right, bottom]) = last;
+        if !contains([left, top, right, bottom], point) {
+            return None;
+        }
+        let distance = |[l, t, r, b]: [i32; 4]| {
+            let dx = f64::from(l + r) / 2.0 - point.x;
+            let dy = f64::from(t + b) / 2.0 - point.y;
+            dx * dx + dy * dy
+        };
+        grid.iter()
+            .min_by(|(_, a), (_, b)| distance(*a).total_cmp(&distance(*b)))
+            .map(|(cell, _)| (*cell).clone())
+    })
 }

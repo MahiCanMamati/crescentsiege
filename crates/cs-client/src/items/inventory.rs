@@ -112,7 +112,6 @@ pub enum Effect {
 #[derive(Debug)]
 pub struct Input<'a> {
     pub frame: &'a UiFrame,
-    pub message_box: bool,
     pub target: Option<EntityId>,
     pub(crate) merchants: &'a Merchants,
 }
@@ -554,9 +553,7 @@ impl Inventory {
         data: &Data<'_>,
         input: Input<'_>,
     ) -> Vec<Effect> {
-        let Input {
-            frame, message_box, ..
-        } = input;
+        let Input { frame, .. } = input;
         let Some(id) = windows.id(NAME) else {
             return Vec::new();
         };
@@ -583,10 +580,10 @@ impl Inventory {
                         return self.cancel(core, ui);
                     }
                 }
-                Confirmation::Destroy if !message_box && (clicked("btn_Destroy_ok") || enter) => {
+                Confirmation::Destroy if clicked("btn_Destroy_ok") || enter => {
                     return self.confirm(core, ui, data, id, Confirmed::Destroy);
                 }
-                Confirmation::Bag(to) if !message_box && (clicked("btn_bag_ok") || enter) => {
+                Confirmation::Bag(to) if clicked("btn_bag_ok") || enter => {
                     let to = *to;
                     return self.confirm(core, ui, data, id, Confirmed::Equip(to));
                 }
@@ -596,7 +593,7 @@ impl Inventory {
             }
             return Vec::new();
         }
-        if message_box || core.count.is_some() || core.locked(id) {
+        if core.count.is_some() || core.locked(id) {
             return Vec::new();
         }
         if clicked("btn_close") {

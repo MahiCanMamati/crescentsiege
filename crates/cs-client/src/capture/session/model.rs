@@ -668,8 +668,9 @@ impl Recording {
     }
 
     pub fn masks<'a>(&'a self, checkpoint: &Checkpoint, frame: &Frame) -> Vec<(Rect, Option<&'a str>)> {
+        // REF-030 (Q-1847): a still is sampled at its row's `t`; its `settle` adds no delay.
         let t = match checkpoint.kind {
-            Kind::Still => checkpoint.t + checkpoint.settle,
+            Kind::Still => checkpoint.t,
             Kind::Motion => frame.t,
         };
         self.manifest
@@ -1158,7 +1159,11 @@ pub(super) fn reference_frames<'a>(frames: &'a [Frame], checkpoint: &Checkpoint)
             .map(std::slice::from_ref)
             .ok_or_else(|| format!("no listed reference image for {:?}", checkpoint.name).into());
     }
-    let end = checkpoint.t + checkpoint.settle;
+    // REF-030 (Q-1847): a motion sequence runs from the row's `t` for `settle` seconds; a still is the frame at `t`.
+    let end = match checkpoint.kind {
+        Kind::Motion => checkpoint.t + checkpoint.settle,
+        Kind::Still => checkpoint.t,
+    };
     // The manifest's frame number is informative. A retained image continues to represent
     // what was visible until the next capture time, including across a deduplicated run.
     let first = frames.partition_point(|frame| frame.t < checkpoint.t - 1e-6);
@@ -1488,6 +1493,47 @@ mod tests {
             };
             assert_eq!(recording.masks(&checkpoint, &frame).len(), count, "t = {t}");
         }
+    }
+
+    /// REF-030 (Q-1847): a still is sampled at its row's `t`, the captured frame; its `settle` records how long
+    /// the state had been at rest before that frame and adds no delay, to its timed masks or its reference frame.
+    #[test]
+    fn q1847_still_with_settle_takes_its_masks_and_reference_frame_at_its_t() {
+        let manifest: Manifest = parse_toml(SHAPE.as_bytes()).unwrap();
+        let frames: Vec<_> = [13.0, 14.0, 15.0]
+            .map(|t| Frame {
+                file: format!("frames/frame-{t:05}.png"),
+                t,
+            })
+            .into();
+        let recording = Recording {
+            manifest,
+            folder: PathBuf::new(),
+            steps: vec![],
+            checkpoints: vec![],
+            frames,
+            traffic: vec![],
+            warnings: vec![],
+        };
+        // The fixture's timed mask covers 15 s to 104 s; the still's row is at 14 s, at rest for the second before.
+        let checkpoint = Checkpoint {
+            name: "rest".into(),
+            t: 14.0,
+            kind: Kind::Still,
+            settle: 1.0,
+            draw_rate: 1.0,
+            cause: None,
+            image: None,
+        };
+        let reference = reference_frames(&recording.frames, &checkpoint).unwrap();
+        assert_eq!(
+            reference
+                .iter()
+                .map(|frame| frame.file.as_str())
+                .collect::<Vec<_>>(),
+            ["frames/frame-00014.png"]
+        );
+        assert_eq!(recording.masks(&checkpoint, &reference[0]).len(), 1);
     }
 
     #[test]

@@ -1526,7 +1526,6 @@ rect=[0,0,40,40]
         };
         let input = Input {
             frame: &frame,
-            message_box: false,
             target: None,
             merchants: &merchants,
         };

@@ -605,6 +605,124 @@ warnings=[{when='stat.national_points >= 9',text='war_test.warning',zone_rule_no
     );
 }
 
+fn escape(front: &mut FrontRuntime, clock: &mut FrameLoop) {
+    use cs_platform::input::{KeyCode, KeyEvent, LogicalKey, NamedKey, PhysicalKey};
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        front.queue_input(InputEvent::Key(KeyEvent {
+            physical: PhysicalKey::Code(KeyCode::Escape),
+            logical: LogicalKey::Named(NamedKey::Escape),
+            location: Default::default(),
+            state,
+            repeat: false,
+            synthetic: false,
+        }));
+        clock.run(front);
+    }
+}
+
+// Q-1842 (UIS-052, UIS-050): a focused box that takes no answer key leaves the war board the mouse outside it, but
+// keeps the keys: Escape leaves the board open, and a press on its close button closes it. Once the box has gone,
+// Escape closes the board.
+#[test]
+fn uis_052_focused_box_leaves_the_war_board_its_clicks_but_not_escape() {
+    use cs_ui::message_box::{BoxControls, BoxRequest, BoxStyle};
+
+    let fixture = fixture(
+        "[wkc.windows.vote_board]\nnumber='02'\n",
+        &[("vote_board", [0, 0, 280, 90], BOARD)],
+        "\"war_test.work\"=\"Work {value}\"\n",
+    );
+    let board = || S::Board {
+        npc: OTHER,
+        sections: vec![BoardSection {
+            section: 3,
+            rows: vec![BoardRow {
+                row: 0,
+                name: "Practice captain".into(),
+                clan: None,
+                value: Some(2),
+            }],
+        }],
+    };
+    let script = WorldScript::new(OWN)
+        .on_send(World::Emote { action: 1 }, [(0, board())])
+        .on_send(World::Emote { action: 2 }, [(0, board())]);
+    let (mut front, mut clock, recording) = movement_session_from(script, &fixture, |content| {
+        table(
+            content,
+            "board_sections",
+            "[[row]]\nsection=3\ngroup='ranked'\nprefix='row_'\nrows=1\nvalue_text='war_test.work'",
+        );
+    });
+    clock.run(&mut front);
+    request(&mut front, &mut clock, 1);
+    let id = front.ui.windows.named_window("vote_board").unwrap();
+    front.ui.windows.move_to(id, [0, 0]);
+    clock.run(&mut front);
+    assert!(window(&front, "vote_board").visible());
+    front.ui.messages.post(
+        &front.ui.windows,
+        0,
+        BoxRequest {
+            role: "fixture.box".into(),
+            title: None,
+            text: "Fixture box".into(),
+            style: BoxStyle::Ok,
+            prompt: false,
+            ignore_keys: true,
+        },
+        BoxControls::default(),
+    );
+    let tree = &front.ui.messages.focused().unwrap().tree;
+    let [l, t, r, b] = tree.node(tree.root().unwrap()).unwrap().rect;
+    let [cl, ct, cr, cb] = node(window(&front, "vote_board"), "btn_close").rect;
+    assert!(l < r && t < b, "the fixture box has an area");
+    assert!(
+        cr <= l || cl >= r || cb <= t || ct >= b,
+        "the close button lies outside the box"
+    );
+    let closes = |recording: &cs_client::session::stub::WorldRecording| {
+        recording
+            .requests()
+            .iter()
+            .filter(|entry| {
+                entry.request
+                    == WorldRequest::World(World::NpcWindowClose {
+                        npc: OTHER,
+                        window: NpcWindow::War,
+                        code: None,
+                        detail: None,
+                    })
+            })
+            .count()
+    };
+
+    escape(&mut front, &mut clock);
+    assert!(
+        window(&front, "vote_board").visible(),
+        "Escape went to the box, not the board"
+    );
+    assert!(front.ui.messages.focused().is_some());
+    press(&mut front, &mut clock, "vote_board", "btn_close");
+    assert!(
+        !window(&front, "vote_board").visible(),
+        "the press reached the board"
+    );
+    assert_eq!(closes(&recording), 1);
+    assert!(front.ui.messages.focused().is_some(), "the box stays open");
+
+    front.ui.messages.clear();
+    clock.run(&mut front);
+    request(&mut front, &mut clock, 2);
+    assert!(window(&front, "vote_board").visible());
+    escape(&mut front, &mut clock);
+    assert!(
+        !window(&front, "vote_board").visible(),
+        "without a box Escape closes the board"
+    );
+    assert_eq!(closes(&recording), 2);
+}
+
 #[test]
 fn t_wkc_01_event_join_results_use_entry_other_and_unknown() {
     use cs_client::session::scenes::WkcCode;

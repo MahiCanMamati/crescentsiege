@@ -416,12 +416,14 @@ impl FrontRuntime {
         }
     }
 
-    pub(super) fn item_after_input(&mut self, frame: &mut UiFrame, message_box: bool) {
+    /// A focused message box takes none of this mouse input (UIS-052, Q-1842): the front keeps the buttons from it
+    /// only while a box holds the mouse, and keeps the binding actions and the wheel while a box takes the keys.
+    pub(super) fn item_after_input(&mut self, frame: &mut UiFrame) {
         if self.screen != Screen::World {
             return;
         }
         self.familiar_bar_after_input(frame.input.left.release);
-        if !message_box && (self.seal_info_input(frame) || self.merchant_input(frame)) {
+        if self.seal_info_input(frame) || self.merchant_input(frame) {
             if let Some(hud) = &mut self.hud {
                 frame.events.extend(
                     hud.items
@@ -437,7 +439,7 @@ impl FrontRuntime {
             self.input.frame.mouse.drag_delta = [0.0; 2];
             return;
         }
-        if !message_box && self.familiar_input(frame) {
+        if self.familiar_input(frame) {
             frame.mouse_used = true;
             self.input.frame.mouse.left = Default::default();
             self.input.frame.mouse.right = Default::default();
@@ -470,9 +472,9 @@ impl FrontRuntime {
             &self.ui.windows,
             &hud.item_windows,
             frame,
-            !message_box && !trade_routes && data.profile.bool("iwn.page_wheel").unwrap_or(false),
+            !trade_routes && data.profile.bool("iwn.page_wheel").unwrap_or(false),
         );
-        let (hotkey_mouse, hotkey_uses) = if message_box || trade_routes {
+        let (hotkey_mouse, hotkey_uses) = if trade_routes {
             (false, Vec::new())
         } else {
             hud.items.hotkey.input(
@@ -491,10 +493,10 @@ impl FrontRuntime {
                 },
             )
         };
-        if message_box || trade_routes {
+        if trade_routes {
             hud.items.hotkey.skills.cancel_pointer();
         }
-        let other_window = (!message_box && !trade_routes && !hotkey_mouse)
+        let other_window = (!trade_routes && !hotkey_mouse)
             .then(|| {
                 let service_effects = hud
                     .items
@@ -537,7 +539,6 @@ impl FrontRuntime {
                 &hud.item_windows,
                 &data,
                 frame,
-                message_box,
             )
         } else if hotkey_mouse {
             Vec::new()
@@ -550,7 +551,6 @@ impl FrontRuntime {
                     &data,
                     inventory::Input {
                         frame,
-                        message_box,
                         target,
                         merchants: &hud.items.merchants,
                     },

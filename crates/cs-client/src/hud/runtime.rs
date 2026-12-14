@@ -603,7 +603,10 @@ impl FrontRuntime {
             return;
         }
         self.respawn_choice_input(frame);
-        self.skill_status_input(frame);
+        // A box takes the mouse only while it holds it (UIS-052, Q-1842).
+        if !self.box_pointer.holds {
+            self.skill_status_input(frame);
+        }
         let player = self.hud_player();
         let alerts = self
             .current_setting("interface.alerts")

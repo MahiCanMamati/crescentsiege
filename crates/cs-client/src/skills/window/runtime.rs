@@ -85,8 +85,9 @@ impl FrontRuntime {
         ) else {
             return;
         };
+        // The hover is mouse input, which a message box takes only while it holds the mouse (UIS-052, Q-1842).
         let hover = cursor.filter(|&point| {
-            self.ui.messages.focused().is_none()
+            !self.box_pointer.holds
                 && hud.items.core.hand.is_none()
                 && !hud.items.hotkey.dragging()
                 && window_at(ui, point, |_| true) == Some(id)
@@ -140,8 +141,10 @@ impl FrontRuntime {
             .set_sources(first_slot, hud.skill_window.visible_slots());
     }
 
-    pub(super) fn skill_window_input(&mut self, frame: &mut UiFrame, modal: bool) {
-        if self.screen != Screen::World || modal {
+    /// A focused message box keeps only the keys and the wheel from the window (UIS-050, UIS-052, Q-1842); the front
+    /// hides them, and the buttons while a box holds the mouse.
+    pub(super) fn skill_window_input(&mut self, frame: &mut UiFrame) {
+        if self.screen != Screen::World {
             return;
         }
         let Some(hud) = &mut self.hud else { return };

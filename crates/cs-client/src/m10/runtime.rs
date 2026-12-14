@@ -392,7 +392,9 @@ impl FrontRuntime {
         }
     }
 
-    pub(super) fn nqp_input(&mut self, frame: &mut UiFrame, escape: Option<WindowId>, modal: bool) {
+    /// Trade blocks these windows; a message box keeps only the keys and the wheel from them, and the buttons while
+    /// it holds the mouse, which the front hides (UIS-050, UIS-052, Q-1842).
+    pub(super) fn nqp_input(&mut self, frame: &mut UiFrame, escape: Option<WindowId>, trade_active: bool) {
         if self.screen != Screen::World || self.pending_screen.is_some() {
             return;
         }
@@ -419,7 +421,7 @@ impl FrontRuntime {
         self.advance_nqp_notices();
         self.advance_party();
         self.advance_board();
-        let accepts_input = self.ui_enabled && !modal;
+        let accepts_input = self.ui_enabled && !trade_active;
         self.advance_war_map(accepts_input.then_some(&*frame));
         if !accepts_input {
             return;

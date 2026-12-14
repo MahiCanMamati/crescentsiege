@@ -1063,3 +1063,87 @@ fn t_iwn_010_hand_uses_source_window_role_and_rounds_down() {
         assert_eq!(icon.uv, [0.25, 0.0, 0.75, 1.0]);
     }
 }
+
+/// Posts a focused OK message box (UIS-051), as an IWN-033 status warning would, and returns its rectangle.
+fn post_ok_box(front: &mut FrontRuntime) -> [i32; 4] {
+    use cs_ui::message_box::{BoxControls, BoxRequest, BoxStyle};
+    front.ui.messages.post(
+        &front.ui.windows,
+        0,
+        BoxRequest {
+            role: "fixture.box".into(),
+            title: None,
+            text: "Fixture box".into(),
+            style: BoxStyle::Ok,
+            prompt: false,
+            ignore_keys: false,
+        },
+        BoxControls::default(),
+    );
+    let tree = &front.ui.messages.focused().unwrap().tree;
+    let rect = tree.node(tree.root().unwrap()).unwrap().rect;
+    assert!(
+        rect[0] < rect[2] && rect[1] < rect[3],
+        "the fixture box has an area"
+    );
+    rect
+}
+
+fn inside([l, t, r, b]: [i32; 4], point: CursorPosition) -> bool {
+    (f64::from(l)..f64::from(r)).contains(&point.x) && (f64::from(t)..f64::from(b)).contains(&point.y)
+}
+
+// Q-1842 (UIS-052): with `ui.message_box_modal` false, a focused OK box takes only the mouse over it. With an
+// inventory cell moved beside the box, a press on it picks the item up; with the cell moved under the box's corner,
+// a press there stays with the box and the inventory never sees it.
+#[test]
+fn uis_052_focused_box_passes_the_mouse_outside_it_to_the_inventory() {
+    let script = WorldScript::new(OWN).at(0, snapshot(0, 0, 10, vec![(at(BAG, 1), stack(100, 1))]));
+    let (mut front, mut clock, _) = start(script, false);
+    open(&mut front, &mut clock);
+    let rect = post_ok_box(&mut front);
+    let move_cell = |front: &mut FrontRuntime, clock: &mut FrameLoop, to: CursorPosition| {
+        let cell = point(front, "inventory", "bag1");
+        let id = front.ui.windows.named_window("inventory").unwrap();
+        front
+            .ui
+            .windows
+            .offset_window(id, [(to.x - cell.x) as i32, (to.y - cell.y) as i32]);
+        clock.run(front);
+    };
+    let beside = CursorPosition {
+        x: f64::from(rect[0]) - 30.0,
+        y: f64::from(rect[1]) + 2.0,
+    };
+    assert!(beside.x > 0.0, "the box leaves room on its left");
+    move_cell(&mut front, &mut clock, beside);
+    assert!(
+        !inside(rect, point(&front, "inventory", "bag1")),
+        "the cell lies beside the box"
+    );
+    press(&mut front, &mut clock, "bag1");
+    assert!(
+        item_core(&front).hand.is_some(),
+        "a press outside the box picks the item up"
+    );
+    release(&mut front, &mut clock, "bag1");
+    assert!(item_core(&front).hand.is_none(), "the release puts it back");
+    assert!(front.ui.messages.focused().is_some(), "the box stays open");
+
+    let corner = CursorPosition {
+        x: f64::from(rect[0]) + 2.0,
+        y: f64::from(rect[1]) + 2.0,
+    };
+    move_cell(&mut front, &mut clock, corner);
+    assert!(
+        inside(rect, point(&front, "inventory", "bag1")),
+        "the cell lies under the box"
+    );
+    press(&mut front, &mut clock, "bag1");
+    assert!(
+        item_core(&front).hand.is_none(),
+        "a press on the box never reaches the inventory"
+    );
+    release(&mut front, &mut clock, "bag1");
+    assert!(item_core(&front).hand.is_none());
+}

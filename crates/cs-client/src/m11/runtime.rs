@@ -166,7 +166,9 @@ impl FrontRuntime {
         }
     }
 
-    pub(super) fn social_input(&mut self, frame: &mut UiFrame, escape: Option<WindowId>, modal: bool) {
+    /// Trade blocks the social windows; a message box keeps only the keys and the wheel from them, and the buttons
+    /// while it holds the mouse, which the front hides (UIS-050, UIS-052, Q-1842).
+    pub(super) fn social_input(&mut self, frame: &mut UiFrame, escape: Option<WindowId>, trade_active: bool) {
         if self.screen != Screen::World || self.pending_screen.is_some() || !self.ui_enabled {
             return;
         }
@@ -176,7 +178,7 @@ impl FrontRuntime {
                 super::nqp_runtime::ui_sound_event(self.content.tables.get("sound")?, sound, one_shot)
             }));
         self.advance_whispers();
-        if modal {
+        if trade_active {
             if !self.ui.box_keys_enabled {
                 self.whisper_input(frame, escape);
             }

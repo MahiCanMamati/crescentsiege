@@ -242,12 +242,11 @@ impl Settings {
         let int = |key| profile.int(key).unwrap_or_default();
         let float = |key| profile.float(key).unwrap_or_default();
         let flag = |key| profile.bool(key).unwrap_or_default();
-        let formation_offset = match profile.list("companions.formation_offset") {
-            Some([ProfileValue::Float(right), ProfileValue::Float(forward)]) => {
-                [*right as f32, *forward as f32]
-            }
-            _ => [-2.0, -2.0],
-        };
+        // Metres, integer or float alike (Q-1841).
+        let formation_offset = profile
+            .get("companions.formation_offset")
+            .and_then(crate::content::metres::metres_list)
+            .unwrap_or([-2.0, -2.0]);
         Self {
             kinds: content
                 .tables

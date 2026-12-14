@@ -1113,3 +1113,61 @@ fn t_inp_035_hotkey_drag_keeps_grab_point_only_when_enabled() {
         );
     }
 }
+
+// Q-1842 (UIS-052, UIS-050): a focused OK box leaves the mouse outside it to the skill window and the hot-key bar:
+// a right click on a learned skill places it in the first free slot, and a click on that slot uses it. The keys go
+// to the box: a hot-key number key uses nothing while the box is open, and uses the slot once it has gone.
+#[test]
+fn uis_052_focused_box_leaves_skill_and_hotkey_mouse_but_keeps_number_keys() {
+    let fire = |seq: u16| ServerMessage::SkillFire {
+        caster: OWN,
+        cast: u32::from(seq),
+        skill: SECOND,
+        target: None,
+        point: None,
+        item: None,
+        landing: 0.,
+        seq: Some(seq),
+        cooldown: None,
+    };
+    let script = (1..=4).fold(WorldScript::new(OWN), |script, seq| {
+        script.on_send(cast(seq, SECOND), [(0, fire(seq))])
+    });
+    let press = |front: &mut FrontRuntime, clock: &mut FrameLoop, code: KeyCode| {
+        key(front, code, true);
+        clock.run(front);
+        key(front, code, false);
+        clock.run(front);
+    };
+    let (mut front, mut clock, log, _dir) = start_bar(script);
+    open_skills(&mut front, &mut clock);
+    let rect = super::post_ok_box(&mut front);
+    let skill = point(&front, SOURCE_WINDOW, "slot_1");
+    let slot_0 = group_point(&front, "layout_b", "slot_0");
+    assert!(!super::inside(rect, skill) && !super::inside(rect, slot_0));
+
+    right(&mut front, &mut clock, skill);
+    assert_eq!(
+        saved(&mut front),
+        ["skill:31"],
+        "the right click reached the skill window"
+    );
+    press(&mut front, &mut clock, KeyCode::Digit1);
+    assert!(skill_requests(&log).is_empty(), "the number key went to the box");
+    assert!(front.ui.messages.focused().is_some());
+    left(&mut front, &mut clock, slot_0, slot_0);
+    assert_eq!(
+        skill_requests(&log),
+        [cast(1, SECOND)],
+        "the click reached the bar"
+    );
+
+    front.ui.messages.clear();
+    clock.run(&mut front);
+    press(&mut front, &mut clock, KeyCode::Digit1);
+    assert_eq!(
+        skill_requests(&log),
+        [cast(1, SECOND), cast(2, SECOND)],
+        "without a box the key uses the slot"
+    );
+}

@@ -261,10 +261,7 @@ impl FrontRuntime {
     }
 
     pub(crate) fn skill_status_input(&mut self, frame: &mut cs_ui::UiFrame) {
-        if !frame.input.right.press
-            || !self.input.world.skill_targeting
-            || self.ui.messages.focused().is_some()
-        {
+        if !frame.input.right.press || !self.input.world.skill_targeting {
             return;
         }
         let Some(cursor) = frame.input.cursor else {

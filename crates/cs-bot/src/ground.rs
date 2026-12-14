@@ -117,9 +117,12 @@ impl ZoneGround {
 
     /// ZON-102 as the server tests a grounded step from its last accepted point `from` to `to`:
     /// `to` is inside the terrain, within `move.height_tolerance` of the ground height there with
-    /// `to`'s height as the reference, and the segment between the two points raised by
+    /// `to`'s height as the reference, and the segment from `from` to `to` raised by
     /// `collision.probe_height` hits no face of the sub-cells it crosses from the front (a
-    /// traversal longer than `collision.max_cells` is refused). Falls are never planned.
+    /// traversal longer than `collision.max_cells` is refused). A move down keeps the segment level
+    /// at `from`'s height (Q-1843), so a step off a ledge does not cut down through the ledge's own
+    /// top face, and a wall at `from`'s height is a hit even where a dropping segment would pass
+    /// under it; a climb keeps the rising segment. Falls are never planned.
     pub fn walkable(&self, from: [f32; 3], to: [f32; 3]) -> bool {
         let [x, y, z] = to;
         let xz = Vec2::new(x, z);
@@ -137,7 +140,7 @@ impl ZoneGround {
         }
         let lift = Vec3::Y * self.settings.probe_height;
         let a = Vec3::from_array(from) + lift;
-        let b = Vec3::from_array(to) + lift;
+        let b = Vec3::new(x, y.max(from[1]), z) + lift;
         let grid = &self.collision.grid;
         let sub = u32::from(grid.sub_cells_per_cell);
         if sub == 0 {
@@ -551,6 +554,53 @@ mod tests {
         assert_eq!(heights.step(1, [12.0, 0.0, 10.0], [20.0, 5.0, 10.0]), Some(1.0));
         assert_eq!(heights.step(1, [12.0, 0.0, 10.0], [120.0, 5.0, 10.0]), None);
         assert_eq!(heights.reach(), Reach::default());
+    }
+
+    /// ZON-102 (Q-1843): a bot's grounded step down keeps the segment level at its start height,
+    /// as the server's test does. A step off a ledge is not cut by the ledge's own top face, and a
+    /// wall at the start height is a hit even where a segment dropping to the end height would
+    /// pass under it.
+    #[test]
+    fn zon_102_a_step_down_keeps_the_segment_level_at_the_start_height() {
+        let top = 1.5;
+        // An upward ledge top at 1.5 m over x 8..`edge`, z 8..24, above flat ground at 0 m.
+        let ledge = |edge: f32| {
+            [
+                [[8.0, top, 8.0], [8.0, top, 24.0], [edge, top, 8.0]],
+                [[edge, top, 8.0], [8.0, top, 24.0], [edge, top, 24.0]],
+            ]
+            .map(|vertices| Face {
+                vertices,
+                wall: false,
+                arrival: false,
+            })
+            .to_vec()
+        };
+        // Stepping off the edge at x = 20 onto the ground 1.5 m below (within the tolerance): a
+        // segment dropping from 2 m to 0.5 m (probe height 0.5 m) crossed the top at x = 19.87.
+        let off = sloped(0.0, ledge(20.0));
+        assert_eq!(off.step([19.6, top, 16.0], [20.4, top, 16.0]), Some(0.0));
+        assert!(off.walkable([19.6, top, 16.0], [20.4, 0.0, 16.0]));
+        // Along the ledge top it stays on it.
+        assert_eq!(off.step([19.6, top, 16.0], [19.6, top, 18.0]), Some(top));
+
+        // A wall along x = 16 facing −x from 1.5 m up, beyond a ledge ending at x = 14. Stepping
+        // from the ledge across the wall to the ground: the level segment (2 m) hits it, where a
+        // segment dropping to 0.5 m crossed x = 16 at 1.25 m, under it.
+        let mut faces = ledge(14.0);
+        faces.push(Face {
+            vertices: [[16.0, top, -10.0], [16.0, top, 40.0], [16.0, 40.0, 4.0]],
+            wall: true,
+            arrival: false,
+        });
+        let walled = sloped(0.0, faces);
+        assert_eq!(walled.step([12.0, top, 16.0], [20.0, top, 16.0]), None);
+        assert!(!walled.walkable([12.0, top, 16.0], [20.0, 0.0, 16.0]));
+        // Without the wall the same step is walkable.
+        assert_eq!(
+            sloped(0.0, ledge(14.0)).step([12.0, top, 16.0], [20.0, top, 16.0]),
+            Some(0.0)
+        );
     }
 
     #[test]

@@ -1059,6 +1059,88 @@ fn t_skc_11_item_own_status_right_click_and_escape() {
     assert!(item_messages(&log).is_empty());
 }
 
+// Q-1842 (UIS-052, HUD-045): a focused OK box leaves status picking the mouse outside it: the item's right click
+// starts picking, and a right click on a status icon picks it while the box stays open.
+#[test]
+fn uis_052_focused_box_leaves_status_picking_its_right_click() {
+    use cs_client::session::skills::StatusEntry;
+    let script = WorldScript::new(OWN)
+        .at(0, snapshot(0, 0, 100, vec![(at(BAG, 0), stack(505, 1))]))
+        .at(
+            0,
+            ServerMessage::StatusUpdate {
+                full: true,
+                set: vec![StatusEntry {
+                    instance: 63,
+                    status: 1,
+                    skill: Some(20),
+                    item: None,
+                    beneficial: true,
+                    remaining: Some(10.0),
+                    total: Some(10.0),
+                    cancellable: true,
+                    form: None,
+                    extended: false,
+                }],
+                removed: vec![],
+            },
+        );
+    let settings =
+        format!("{SETTINGS}\n[[iwn.inventory.right_click]]\nwhen='use_skill != null'\naction='use'\n");
+    let (mut front, mut clock, log) = start_with(script, false, &settings, "0.05");
+    open(&mut front, &mut clock);
+    let rect = super::post_ok_box(&mut front);
+    // The icon lies just right of the box, and the inventory's cell just left of it.
+    let [l, t, r, _] = rect;
+    front.set_skill_status_regions(vec![(63, [r + 10, t, r + 30, t + 20])]);
+    let icon = CursorPosition {
+        x: f64::from(r + 20),
+        y: f64::from(t + 10),
+    };
+    let cell = point(&front, "inventory", "bag0");
+    let id = front.ui.windows.named_window("inventory").unwrap();
+    front.ui.windows.offset_window(
+        id,
+        [
+            (f64::from(l - 30) - cell.x) as i32,
+            (f64::from(t + 2) - cell.y) as i32,
+        ],
+    );
+    clock.run(&mut front);
+    assert!(
+        !super::inside(rect, icon) && !super::inside(rect, point(&front, "inventory", "bag0")),
+        "the item and the icon lie outside the box"
+    );
+    right(&mut front, &mut clock, "bag0");
+    assert!(
+        front.input.world.skill_targeting,
+        "the right click reached the inventory"
+    );
+    mouse(
+        &mut front,
+        &mut clock,
+        MouseButton::Right,
+        ButtonState::Pressed,
+        icon,
+    );
+    mouse(
+        &mut front,
+        &mut clock,
+        MouseButton::Right,
+        ButtonState::Released,
+        icon,
+    );
+    step_player(&mut front, &mut clock);
+    assert!(
+        matches!(
+            item_messages(&log).as_slice(),
+            [ClientMessage::ItemUse { status: Some(63), .. }]
+        ),
+        "the right click reached the status icon"
+    );
+    assert!(front.ui.messages.focused().is_some(), "the box stays open");
+}
+
 #[test]
 fn t_iwn_090_refused_drop_preserves_the_occupied_slot() {
     let script = WorldScript::new(OWN).at(

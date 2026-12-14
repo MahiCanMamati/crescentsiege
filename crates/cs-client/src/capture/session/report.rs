@@ -1321,8 +1321,9 @@ fn arrival_clock(
     checkpoint: &Checkpoint,
     frame: &Frame,
 ) -> (Option<usize>, Option<usize>) {
+    // REF-030 (Q-1847): a still is sampled at its row's `t`; its `settle` adds no delay.
     let time = match checkpoint.kind {
-        Kind::Still => checkpoint.t + checkpoint.settle,
+        Kind::Still => checkpoint.t,
         Kind::Motion => frame.t.max(checkpoint.t),
     };
     let arrives = recording
@@ -1353,8 +1354,9 @@ fn alignment(
     cause: f64,
     rate: f64,
 ) -> Result<RangeInclusive<u64>> {
+    // REF-030 (Q-1847): a still is sampled at its row's `t`; its `settle` adds no delay.
     let run_time = match checkpoint.kind {
-        Kind::Still => checkpoint.t + checkpoint.settle,
+        Kind::Still => checkpoint.t,
         Kind::Motion => frame.t.max(checkpoint.t),
     };
     let (dt, within) = explicit.map_or_else(
@@ -1464,10 +1466,72 @@ mod tests {
             alignment(&checkpoint, &frame, None, 59, 1.95, 30.0).unwrap(),
             62..=65
         );
+        // REF-030 (Q-1847): a still is one frame at its row's `t`, 0.05 s after its step; `settle` adds no delay.
         checkpoint.kind = Kind::Still;
         assert_eq!(
             alignment(&checkpoint, &frame, None, 59, 1.95, 30.0).unwrap(),
-            91..=91
+            61..=61
+        );
+    }
+
+    /// REF-030 (Q-1847): a still whose state had been at rest for `settle` seconds before its row's `t` is sampled at
+    /// that `t`, the captured frame: its reference frame, its run tick and the `arrive` step its time counts from
+    /// (none here, as the arrival comes after `t`) all follow `t`, not `t + settle`.
+    #[test]
+    fn q1847_still_with_settle_is_sampled_at_its_rows_t() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        fs::write(
+            dir.join("capture.toml"),
+            "id = \"synthetic\"\nkind = \"session\"\n[session]\nrate = 20\nsteps = \"steps.toml\"\n\
+             video = \"frames/frame-%05d.png\"\n[session.start]\n\
+             character = { race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("steps.toml"),
+            "[[step]]\nt = 0.5\naction = 'mark'\nname = 'rest'\nkind = 'still'\nsettle = 1.0\n\
+             [[step]]\nt = 1.0\naction = 'arrive'\nwhat = 'world'\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("checkpoints.csv"),
+            "name,t,frame,kind,settle,draw_rate\nrest,0.5,10,still,1.0,20\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("frames.csv"),
+            "file,t\nframes/frame-00010.png,0.5\nframes/frame-00020.png,1.0\nframes/frame-00030.png,1.5\n",
+        )
+        .unwrap();
+        fs::write(dir.join("traffic.csv"), "t,direction,message,fields,bundled\n").unwrap();
+        let recording = Recording::read(dir, false).unwrap();
+        let checkpoint = &recording.checkpoints[0];
+        assert_eq!(checkpoint.settle, 1.0, "settle is still read");
+
+        let reference = model::reference_frames(&recording.frames, checkpoint).unwrap();
+        assert_eq!(reference.len(), 1);
+        assert_eq!(reference[0].file, "frames/frame-00010.png");
+        assert_eq!(arrival_clock(&recording, checkpoint, &reference[0]), (None, None));
+        assert_eq!(
+            alignment(checkpoint, &reference[0], None, 0, 0.0, 20.0).unwrap(),
+            10..=10
+        );
+
+        // The replay compares the still from tick 10, its row's `t`, though the run never arrives.
+        let out = tempfile::tempdir().unwrap();
+        let mut report = Report::new(&recording, out.path()).unwrap();
+        let compared: Vec<_> = (0..40)
+            .filter(|&tick| report.observe("world", &[], tick).unwrap())
+            .collect();
+        assert_eq!(compared.first(), Some(&10), "{compared:?}");
+        assert_eq!(
+            report
+                .samples
+                .iter()
+                .map(|sample| sample.range.clone())
+                .collect::<Vec<_>>(),
+            [Some(10..=10)]
         );
     }
 

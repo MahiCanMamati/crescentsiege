@@ -212,11 +212,12 @@ impl<'a> Recorder<'a> {
             fs::copy(recording.folder.join(file), out.join(file))?;
         }
         let rate = recording.manifest.session.rate;
+        // REF-030 (Q-1847): a still is the frame at its row's `t`; its `settle` adds no delay.
         let stills = recording
             .checkpoints
             .iter()
             .filter(|checkpoint| checkpoint.kind == model::Kind::Still)
-            .filter_map(|checkpoint| model::tick(checkpoint.t + checkpoint.settle, rate))
+            .filter_map(|checkpoint| model::tick(checkpoint.t, rate))
             .collect();
         let mut frames = Self::csv(&out, recording.manifest.session.frame_times())?;
         writeln!(frames, "file,t")?;
@@ -343,5 +344,33 @@ mod tests {
             "reference session/ folder is missing"
         );
         assert_eq!(report["failed"], 0);
+    }
+
+    /// REF-030 (Q-1847): a recording keeps each still's frame at its row's `t`; its `settle` adds no delay.
+    #[test]
+    fn q1847_recording_keeps_a_stills_frame_at_its_t() {
+        let dir = tempfile::tempdir().unwrap();
+        let template = dir.path().join("template");
+        std::fs::create_dir(&template).unwrap();
+        std::fs::write(
+            template.join("capture.toml"),
+            "id = \"synthetic\"\nkind = \"session\"\n[session]\nrate = 20\nsteps = \"steps.toml\"\n\
+             video = \"frames/frame-%05d.png\"\n[session.start]\n\
+             character = { race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            template.join("steps.toml"),
+            "[[step]]\nt = 0.5\naction = 'mark'\nname = 'rest'\nkind = 'still'\nsettle = 1.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            template.join("checkpoints.csv"),
+            "name,t,frame,kind,settle,draw_rate\nrest,0.5,10,still,1.0,20\n",
+        )
+        .unwrap();
+        let recording = super::model::Recording::read(&template, true).unwrap();
+        let recorder = super::Recorder::new(&recording, dir.path().join("out")).unwrap();
+        assert_eq!(recorder.stills.iter().copied().collect::<Vec<_>>(), [10]);
     }
 }

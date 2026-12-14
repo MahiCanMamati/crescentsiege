@@ -1203,10 +1203,15 @@ sell_confirm = 'false'
 
 /// A shop window whose merchant grid has 24 cells, four rows of six (`shop0` – `shop23`), above four bag cells.
 fn grid_shop(content: &mut FrontContent) {
+    grid_shop_listed(content, &(0..24).collect::<Vec<_>>());
+}
+
+/// The 24-cell shop window with its merchant cells listed in the layout in `order`.
+fn grid_shop_listed(content: &mut FrontContent, order: &[usize]) {
     let text = "kind='text'\nfont={role='default',size=12}";
     let button = "kind='button'";
     let mut controls = Vec::new();
-    for index in 0..24 {
+    for &index in order {
         let (x, y) = (5 + 30 * (index % 6), 30 + 25 * (index / 6));
         controls.push((
             format!("shop{index}"),
@@ -1246,6 +1251,13 @@ fn grid_shop(content: &mut FrontContent) {
 /// Opens a one-page shop with `page_size` 12 on the 24-cell grid, listing `places`, with a 7-stack (serial 1) in
 /// bag place 0.
 fn grid_shop_session(places: &[u8]) -> (FrontRuntime, FrameLoop, Recording) {
+    grid_shop_session_shaped(places, grid_shop)
+}
+
+fn grid_shop_session_shaped(
+    places: &[u8],
+    shape: impl FnOnce(&mut FrontContent),
+) -> (FrontRuntime, FrameLoop, Recording) {
     let script = WorldScript::new(OWN)
         .at(
             0,
@@ -1287,13 +1299,8 @@ fn grid_shop_session(places: &[u8]) -> (FrontRuntime, FrameLoop, Recording) {
                 },
             )],
         );
-    let (mut front, mut clock, log) = start_shaped(
-        script,
-        false,
-        "[iwn.shop]\nsell_confirm = 'false'",
-        "0.05",
-        grid_shop,
-    );
+    let (mut front, mut clock, log) =
+        start_shaped(script, false, "[iwn.shop]\nsell_confirm = 'false'", "0.05", shape);
     fired(&mut front, &mut clock, 0);
     assert!(shown(&front, "shop"));
     (front, clock, log)
@@ -1360,6 +1367,217 @@ fn iwn_063_merchant_cell_past_page_size_shows_no_entry_and_buys_nothing() {
     );
     ui_click(&mut front, &mut clock, "shop", "shop0", MouseButton::Right);
     assert!(shown(&front, "count_dialog"));
+}
+
+// REF-033, IWN-010, IWN-063: a replayed `drag` step without `duration` (one tick) plays, through the replay's own
+// gesture scheduling, the cursor to the bag cell and a press, one tick later the cursor at the empty merchant cell of
+// the third row, and the release there the tick after. The press puts the stack in the hand at once, and the release
+// drops it on the grid: the count dialog opens at the whole stack, as a mouse drag does.
+#[cfg(feature = "dev")]
+#[test]
+fn ref_033_replayed_drag_from_a_bag_cell_onto_a_merchant_cell_sells() {
+    let (mut front, mut clock, log) = grid_shop_session(&[0]);
+    let [x1, y1, x2, y2] = {
+        let (from, to) = (point(&front, "shop", "bag0"), point(&front, "shop", "shop14"));
+        [from.x, from.y, to.x, to.y].map(|value| value as i32)
+    };
+    // The session frame lasts 0.05 s, so each replay tick is one client frame.
+    let ticks = cs_client::capture::step_input(
+        &format!("t = 0\naction = 'drag'\nx1 = {x1}\ny1 = {y1}\nx2 = {x2}\ny2 = {y2}"),
+        20.0,
+    )
+    .unwrap();
+    assert_eq!(ticks.len(), 3, "press, one move, release: {ticks:?}");
+    for (tick, events) in ticks.into_iter().enumerate() {
+        for event in events {
+            front.queue_input(event);
+        }
+        clock.run(&mut front);
+        // The press picks the icon up; the move carries it. The release opens the count dialog at once.
+        assert_eq!(
+            item_core(&front).hand.as_ref().map(|hand| hand.cell.source),
+            Some(Source::Place((BAG, 0))),
+            "the hand after tick {tick}"
+        );
+        assert_eq!(
+            shown(&front, "count_dialog"),
+            tick == 2,
+            "the dialog after tick {tick}"
+        );
+    }
+    frames(&mut front, &mut clock, 8);
+    assert!(shown(&front, "count_dialog"));
+    assert_eq!(text(&front, "count_dialog", "edit_trade"), "7");
+    named_key(&mut front, &mut clock, KeyCode::Enter, NamedKey::Enter);
+    frames(&mut front, &mut clock, 8);
+    assert!(sold_seven(&log), "{:?}", log.messages());
+}
+
+/// The placed rectangle of a control.
+fn rect_of(front: &FrontRuntime, window: &str, id: &str) -> [i32; 4] {
+    window_tree(front, window)
+        .node(control(front, window, id))
+        .unwrap()
+        .rect
+}
+
+fn at_point(x: i32, y: i32) -> CursorPosition {
+    CursorPosition {
+        x: f64::from(x),
+        y: f64::from(y),
+    }
+}
+
+/// Presses on `from` and releases at `to`.
+fn drag_to(front: &mut FrontRuntime, clock: &mut FrameLoop, window: &str, from: &str, to: CursorPosition) {
+    let start = point(front, window, from);
+    mouse(front, clock, MouseButton::Left, ButtonState::Pressed, start);
+    mouse(front, clock, MouseButton::Left, ButtonState::Released, to);
+    frames(front, clock, 8);
+}
+
+fn sold_any(log: &Recording) -> bool {
+    log.messages()
+        .iter()
+        .any(|entry| matches!(entry.message, ClientMessage::ShopSell { .. }))
+}
+
+// IWN-063 (Q-1844): the shop grid is the rectangle from the first merchant cell's top-left corner to the last one's
+// bottom-right, gaps between cells included: a bag icon dropped in the gap between two merchant cells sells as a drop
+// on a cell does, opening the count dialog at the whole stack.
+#[test]
+fn iwn_063_bag_drop_in_the_gap_between_merchant_cells_sells() {
+    let (mut front, mut clock, log) = grid_shop_session(&[0]);
+    let [_, top, left_end, bottom] = rect_of(&front, "shop", "shop0");
+    let [right_start, ..] = rect_of(&front, "shop", "shop1");
+    assert!(
+        right_start - left_end >= 4,
+        "the fixture leaves a gap between cells"
+    );
+    let gap = at_point((left_end + right_start) / 2, (top + bottom) / 2);
+    drag_to(&mut front, &mut clock, "shop", "bag0", gap);
+    assert!(shown(&front, "count_dialog"));
+    assert_eq!(text(&front, "count_dialog", "edit_trade"), "7");
+    named_key(&mut front, &mut clock, KeyCode::Enter, NamedKey::Enter);
+    frames(&mut front, &mut clock, 8);
+    assert!(sold_seven(&log), "{:?}", log.messages());
+}
+
+// IWN-063 (Q-1844): the grid rectangle's edges are included: a drop on the last merchant cell's bottom-right corner,
+// which no cell's own click rectangle holds, sells.
+#[test]
+fn iwn_063_bag_drop_on_the_merchant_grid_far_corner_sells() {
+    let (mut front, mut clock, log) = grid_shop_session(&[0]);
+    let [.., right, bottom] = rect_of(&front, "shop", "shop23");
+    drag_to(&mut front, &mut clock, "shop", "bag0", at_point(right, bottom));
+    assert!(shown(&front, "count_dialog"));
+    assert_eq!(text(&front, "count_dialog", "edit_trade"), "7");
+    named_key(&mut front, &mut clock, KeyCode::Enter, NamedKey::Enter);
+    frames(&mut front, &mut clock, 8);
+    assert!(sold_seven(&log), "{:?}", log.messages());
+}
+
+// IWN-063 (Q-1844): the grid's first and last cells are those of the lowest and highest index, not the layout's
+// first and last: with the last merchant cell (23) listed between cells 6 and 7, a drop in the gap between two rows
+// of the right-hand column still sells.
+#[test]
+fn iwn_063_grid_corners_follow_cell_index_not_layout_order() {
+    let order: Vec<usize> = (0..7).chain([23]).chain(7..23).collect();
+    let (mut front, mut clock, log) =
+        grid_shop_session_shaped(&[0], |content| grid_shop_listed(content, &order));
+    let [left, _, right, upper_bottom] = rect_of(&front, "shop", "shop5");
+    let [_, lower_top, ..] = rect_of(&front, "shop", "shop11");
+    let [.., listed_last_right, _] = rect_of(&front, "shop", "shop22");
+    assert!(
+        left > listed_last_right,
+        "the right-hand column lies past cell 22"
+    );
+    assert!(lower_top > upper_bottom, "the fixture leaves a gap between rows");
+    let gap = at_point((left + right) / 2, (upper_bottom + lower_top) / 2);
+    drag_to(&mut front, &mut clock, "shop", "bag0", gap);
+    assert!(shown(&front, "count_dialog"));
+    assert_eq!(text(&front, "count_dialog", "edit_trade"), "7");
+    named_key(&mut front, &mut clock, KeyCode::Enter, NamedKey::Enter);
+    frames(&mut front, &mut clock, 8);
+    assert!(sold_seven(&log), "{:?}", log.messages());
+}
+
+// IWN-063 (Q-1844): a drop one pixel outside the grid rectangle, left of the first column, right of the last or
+// below the last row (in the space above the bag panel), sells nothing.
+#[test]
+fn iwn_063_bag_drop_just_outside_the_merchant_grid_sells_nothing() {
+    let (mut front, mut clock, log) = grid_shop_session(&[0]);
+    let [left, top, _, bottom] = rect_of(&front, "shop", "shop0");
+    let [.., right, _] = rect_of(&front, "shop", "shop5");
+    let [.., grid_bottom] = rect_of(&front, "shop", "shop23");
+    let [_, bag_top, ..] = rect_of(&front, "shop", "bag0");
+    assert!(
+        bag_top - grid_bottom >= 4,
+        "the fixture leaves space between the grids"
+    );
+    let middle = (top + bottom) / 2;
+    for outside in [
+        at_point(left - 1, middle),
+        at_point(right + 1, middle),
+        at_point(left + 2, grid_bottom + 1),
+    ] {
+        drag_to(&mut front, &mut clock, "shop", "bag0", outside);
+        assert!(!shown(&front, "count_dialog"), "{outside:?}");
+        assert!(item_core(&front).hand.is_none(), "{outside:?}");
+    }
+    frames(&mut front, &mut clock, 8);
+    assert!(!sold_any(&log), "{:?}", log.messages());
+}
+
+// IWN-063 (Q-1844): the shop's bag panel takes a drop anywhere in the rectangle from its first cell's top-left corner
+// to its last one's bottom-right to the cell whose centre is nearest: a bag icon dropped in the gap between bag
+// places 1 and 2, nearer place 2, moves there; one dropped just below the panel moves nothing.
+#[test]
+fn iwn_063_shop_bag_panel_takes_a_gap_drop_to_the_nearest_cell() {
+    let (mut front, mut clock, log) = grid_shop_session(&[0]);
+    let [_, top, first_end, bottom] = rect_of(&front, "shop", "bag1");
+    let [second_start, ..] = rect_of(&front, "shop", "bag2");
+    assert!(
+        second_start - first_end >= 4,
+        "the fixture leaves a gap between bag cells"
+    );
+    let moved = || {
+        log.messages()
+            .iter()
+            .filter(|entry| matches!(entry.message, ClientMessage::ItemMove { .. }))
+            .count()
+    };
+    drag_to(
+        &mut front,
+        &mut clock,
+        "shop",
+        "bag0",
+        at_point(first_end + 2, bottom + 1),
+    );
+    assert!(item_core(&front).hand.is_none());
+    assert_eq!(moved(), 0, "{:?}", log.messages());
+    let nearer_second = first_end + 3 * (second_start - first_end) / 4;
+    drag_to(
+        &mut front,
+        &mut clock,
+        "shop",
+        "bag0",
+        at_point(nearer_second, (top + bottom) / 2),
+    );
+    assert!(
+        log.messages().iter().any(|entry| matches!(
+            entry.message,
+            ClientMessage::ItemMove {
+                from: Pos { area: BAG, index: 0 },
+                to: Pos { area: BAG, index: 2 },
+                serial: 1,
+                ..
+            }
+        )),
+        "{:?}",
+        log.messages()
+    );
+    assert!(!sold_any(&log), "{:?}", log.messages());
 }
 
 fn loot_contents(money: u64, indices: &[u8]) -> ServerMessage {

@@ -504,6 +504,40 @@ pub(super) fn button(button: MouseButton, state: ButtonState, position: CursorPo
     }
 }
 
+/// REF-033: the input one `[[step]]` table of `steps.toml` plays at `rate`, one entry per tick from the tick it is due:
+/// the events the replay queues on each of those ticks' client frames, scheduled as the replay schedules them. The
+/// step gives window pixels; a step naming a control or an entity needs the live replay and is refused. For tests that
+/// drive a client through the replay's own gesture timing.
+#[doc(hidden)]
+pub fn step_input(step: &str, rate: f64) -> Result<Vec<Vec<InputEvent>>> {
+    let step: super::model::Step = super::model::parse_toml(step.as_bytes())?;
+    let windows = WindowManager::new(
+        cs_formats::layout::registry::read(b"")?,
+        super::model::VIEWPORT,
+        cs_ui::placement::UiScale::default(),
+    )?;
+    let mut gestures = Gestures::default();
+    let hidden = gestures.schedule(
+        &step.action,
+        Controls {
+            windows: &windows,
+            messages: &MessageBoxes::default(),
+            ids: None,
+        },
+        |name| Err(format!("entity {name:?} needs the live replay").into()),
+        0,
+        rate,
+    )?;
+    if let Some(Hidden { reason, .. }) = hidden.first() {
+        return Err(format!("a named control needs the live replay: {reason}").into());
+    }
+    let mut ticks = Vec::new();
+    while !gestures.is_empty() {
+        ticks.push(gestures.take(ticks.len() as u64));
+    }
+    Ok(ticks)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
