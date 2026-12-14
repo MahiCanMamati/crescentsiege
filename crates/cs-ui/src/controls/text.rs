@@ -28,8 +28,10 @@ pub struct TextControl {
     pub cell_pitch: bool,
     /// Preformatted spans, for example from STR-012 formatting with player text kept literal.
     pub spans: Option<Vec<Span>>,
-    /// Pre-wrapped, bottom-aligned lines with their own ARGB colours.
+    /// Pre-wrapped lines with their own ARGB colours, bottom-aligned unless `rows_from_top`.
     pub rows: Option<Vec<(String, u32)>>,
+    /// Draw `rows` from the control's top row down instead of up from its bottom row.
+    pub rows_from_top: bool,
     /// A runtime style can replace layout and font-role effects with these pixel offsets.
     pub effect_offsets: Option<&'static [[f32; 2]]>,
     first_wrap: RefCell<Option<FirstWrap>>,
@@ -546,7 +548,11 @@ pub(super) fn draw(
     if let Some(rows) = &state.rows {
         let [cell, _] = frame.line_heights(&spec.font, scale_factor);
         if cell > 0.0 {
-            let top = b - cell * rows.len() as f32;
+            let top = if state.rows_from_top {
+                t
+            } else {
+                b - cell * rows.len() as f32
+            };
             for (index, (text, colour)) in rows.iter().enumerate() {
                 let y = top + index as f32 * cell;
                 let styled = StyledText::new(text, None, &spec.font, *colour, scale_factor);

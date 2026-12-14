@@ -48,7 +48,10 @@ pub(crate) enum Intent {
 #[derive(Debug)]
 pub(crate) struct WhisperDelivery {
     pub partner: String,
+    /// The line in its HUD-104 chat form, for the main chat and for matching echoes.
     pub line: Line,
+    /// The text alone, as a whisper window shows it (CSC-122).
+    pub text: String,
     pub own: bool,
     pub failure: bool,
 }
@@ -416,7 +419,7 @@ impl Chat {
                 let line = named(
                     text,
                     name.as_deref().or(entity_name.as_deref()).unwrap_or(from),
-                    body,
+                    body.clone(),
                     colour,
                 );
                 let reply = (!from.is_empty()
@@ -428,6 +431,7 @@ impl Chat {
                     self.whisper_delivery = Some(WhisperDelivery {
                         partner: to.as_ref().unwrap_or(from).clone(),
                         line,
+                        text: body,
                         own,
                         failure: false,
                     });
@@ -470,6 +474,7 @@ impl Chat {
                 };
                 self.whisper_delivery = Some(WhisperDelivery {
                     partner: name,
+                    text: line.text.clone(),
                     line,
                     own: false,
                     failure: true,

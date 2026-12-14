@@ -337,7 +337,8 @@ fn t_csc_133_reader_uses_letter_details_and_reply_prefill() {
     mail(&mut f, vec![letter(1, p::LetterKind::Player, 0, 27)]);
     read(&mut f, false, 1);
     assert_eq!(f.text(READ, "str_mailsubject"), "Letter 1");
-    assert_eq!(f.text(READ, "str_sendername"), "From Mica");
+    // Q-1825: the sender's name alone; the layout carries its own label.
+    assert_eq!(f.text(READ, "str_sendername"), "Mica");
     assert_eq!(f.text(READ, "str_mailtext"), "One\nTwo\nThree");
     assert!(
         matches!(&f.node(READ, "str_mailtext").kind, cs_formats::layout::NodeKind::Text(text) if text.line_spacing == 3 && !text.single_line)
@@ -804,4 +805,167 @@ fn t_csc_132_received_lines_show_the_letter_and_money_icons() {
     assert_eq!(icon(&mut f).as_deref(), Some("ui/letter.png"));
     mail(&mut f, vec![letter(2, p::LetterKind::Player, 1, 50)]);
     assert_eq!(icon(&mut f).as_deref(), Some("ui/money.png"));
+}
+
+/// Opens the reader on `id` from the received tab's first line with a body that carries no item, leaving the
+/// requests drained.
+fn read_received(f: &mut Fixture, id: u64) {
+    read(f, false, id);
+    assert!(f.visible(READ));
+}
+
+/// Presses the left button twice on the reader's `area_mailitem`.
+fn double_click_item(f: &mut Fixture) {
+    let [l, t, r, b] = f.node(READ, "area_mailitem").rect;
+    let mut frame = UiFrame::default();
+    frame.input.left.double = true;
+    frame.input.cursor = Some(CursorPosition {
+        x: f64::from((l + r) / 2),
+        y: f64::from((t + b) / 2),
+    });
+    f.front.letters_input(&frame);
+}
+
+// CSC-130, CSC-180 (Q-1825): `{count}` is the number of letters the received tab lists (unread, or holding money or
+// an item), not every letter in the mailbox. It follows that list: a plain letter read leaves it, taken coins leave
+// it, a delete empties it to 0. `{max}` stays the capacity of the last `MailNotify` or `MailList`.
+#[test]
+fn t_csc_130_count_is_the_letters_the_received_tab_lists() {
+    let mut f = fixture("");
+    notify(&mut f, 0, false);
+    open(&mut f);
+    f.requests();
+    assert_eq!(f.text(MAIL, "group_receive_item/str_mailcount"), "5 of 12");
+    let mut plain_read = letter(3, p::LetterKind::Player, 2, 0);
+    plain_read.read = true;
+    let mut item_read = letter(4, p::LetterKind::Player, 1, 0);
+    item_read.read = true;
+    item_read.item = Some(p::LetterItem { item: 7, count: 1 });
+    mail(
+        &mut f,
+        vec![
+            letter(1, p::LetterKind::Player, 4, 0),
+            letter(2, p::LetterKind::Player, 3, 15),
+            plain_read,
+            item_read,
+        ],
+    );
+    assert_eq!(f.text(MAIL, "group_receive_item/str_mailcount"), "3 of 8");
+    // A plain letter read leaves the tab, and the count with it.
+    read_received(&mut f, 1);
+    assert_eq!(f.text(MAIL, "group_receive_item/str_mailcount"), "2 of 8");
+    // Taking the coins empties letter 2, which leaves the tab.
+    read_received(&mut f, 2);
+    assert_eq!(f.text(MAIL, "group_receive_item/str_mailcount"), "2 of 8");
+    click(&mut f, READ, "btn_receive_item");
+    assert_eq!(f.requests(), [Request::MailTake(p::MailTake { id: 2 })]);
+    result(&mut f, p::SocialAction::MailTake, p::SocialCode::Ok, vec![]);
+    assert_eq!(f.text(MAIL, "group_receive_item/str_mailcount"), "1 of 8");
+    // A later notify gives the capacity; the count stays the received tab's.
+    f.reply(Reply::MailNotify(p::MailNotify {
+        unread: 0,
+        arrived: false,
+        letters: 9,
+        capacity: 20,
+    }));
+    assert_eq!(f.text(MAIL, "group_receive_item/str_mailcount"), "1 of 20");
+    // The delete tab still lists all four; deleting the last received letter shows 0.
+    click(&mut f, MAIL, "group_receive_item/btn_remove_item");
+    assert_eq!(f.text(MAIL, "group_remove_item/str_remove_page"), "1 of 4");
+    result(&mut f, p::SocialAction::MailDelete, p::SocialCode::Ok, vec![4]);
+    assert_eq!(f.text(MAIL, "group_receive_item/str_mailcount"), "0 of 20");
+}
+
+// CSC-133 (Q-1825): the reader's `str_sendername` is the sender's name alone, empty for a system letter; the
+// received line keeps `mail.sender_text`.
+#[test]
+fn t_csc_133_reader_sender_is_the_name_alone_and_empty_for_system_letters() {
+    let mut f = fixture("");
+    open(&mut f);
+    f.requests();
+    let mut system = letter(2, p::LetterKind::System, 1, 5);
+    system.from = "Board".into();
+    mail(&mut f, vec![letter(1, p::LetterKind::Player, 2, 5), system]);
+    assert_eq!(
+        f.text(MAIL, &format!("{RECEIVE_LINE}/str_sendretext")),
+        "From Mica"
+    );
+    read_received(&mut f, 1);
+    assert_eq!(f.text(READ, "str_sendername"), "Mica");
+    assert_eq!(
+        f.text(MAIL, &format!("{RECEIVE_LINE}/str_sendretext")),
+        "From Mica"
+    );
+    click(&mut f, MAIL, "group_receive_item/btn_next");
+    assert_eq!(f.text(MAIL, &format!("{RECEIVE_LINE}/str_sendretext")), "");
+    read_received(&mut f, 2);
+    assert_eq!(f.text(READ, "str_mailsubject"), "Letter 2");
+    assert_eq!(f.text(READ, "str_sendername"), "");
+}
+
+// CSC-133, CSC-134 (Q-1825): a letter opened from the received tab shows `btn_receive_item` and hides `btn_remove`,
+// whatever it holds; one opened from the delete tab shows `btn_remove` and hides `btn_receive_item`.
+#[test]
+fn t_csc_133_reader_buttons_follow_the_tab_the_letter_was_opened_from() {
+    let mut f = fixture("");
+    open(&mut f);
+    f.requests();
+    mail(
+        &mut f,
+        vec![
+            letter(1, p::LetterKind::Player, 2, 0),
+            letter(2, p::LetterKind::Player, 1, 40),
+        ],
+    );
+    for id in [1, 2] {
+        read_received(&mut f, id);
+        assert!(!f.node(READ, "btn_receive_item").hidden, "letter {id}");
+        assert!(f.node(READ, "btn_remove").hidden, "letter {id}");
+    }
+    // The delete tab lists both, newest first; its reader swaps the buttons, for a plain letter as for one with money.
+    click(&mut f, MAIL, "group_receive_item/btn_remove_item");
+    read(&mut f, true, 1);
+    assert!(f.node(READ, "btn_receive_item").hidden);
+    assert!(!f.node(READ, "btn_remove").hidden);
+    click(&mut f, MAIL, "group_remove_item/btn_remove_next");
+    read(&mut f, true, 2);
+    assert!(f.node(READ, "btn_receive_item").hidden);
+    assert!(!f.node(READ, "btn_remove").hidden);
+    // Back on the received tab (reopened), the same letter shows `btn_receive_item` again.
+    open(&mut f);
+    open(&mut f);
+    assert!(f.requests().is_empty());
+    read_received(&mut f, 2);
+    assert!(!f.node(READ, "btn_receive_item").hidden);
+    assert!(f.node(READ, "btn_remove").hidden);
+}
+
+// CSC-133 (Q-1825): `btn_receive_item`, or a double click on the item, sends `MailTake` only for a letter holding
+// money or an item; on a plain letter it does nothing (no packet, no message). `btn_remove` sends `MailDelete`.
+#[test]
+fn t_csc_133_receive_takes_only_money_or_an_item() {
+    let mut f = fixture("");
+    open(&mut f);
+    f.requests();
+    mail(&mut f, vec![letter(1, p::LetterKind::Player, 2, 0)]);
+    read_received(&mut f, 1);
+    assert!(!f.node(READ, "btn_receive_item").hidden);
+    let lines = f.front.hud().unwrap().lines().len();
+    click(&mut f, READ, "btn_receive_item");
+    double_click_item(&mut f);
+    assert!(f.requests().is_empty());
+    assert_eq!(f.front.hud().unwrap().lines().len(), lines);
+    assert!(f.visible(READ));
+    assert!(!f.visible(ALARM));
+    mail(&mut f, vec![letter(2, p::LetterKind::Player, 2, 40)]);
+    read_received(&mut f, 2);
+    click(&mut f, READ, "btn_receive_item");
+    assert_eq!(f.requests(), [Request::MailTake(p::MailTake { id: 2 })]);
+    click(&mut f, MAIL, "group_receive_item/btn_remove_item");
+    read(&mut f, true, 2);
+    click(&mut f, READ, "btn_remove");
+    assert_eq!(
+        f.requests(),
+        [Request::MailDelete(p::MailDelete { ids: vec![2] })]
+    );
 }

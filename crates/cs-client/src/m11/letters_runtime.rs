@@ -48,7 +48,10 @@ enum Tab {
 
 #[derive(Default)]
 pub(super) struct Letters {
+    /// The last `MailNotify` or `MailList` count: the notify's letters (shown until a list arrives) and the capacity.
     pub(super) count: Option<(usize, u16)>,
+    /// CSC-130 (Q-1825): a `MailList` has arrived, so `{count}` is the number of letters the received tab lists.
+    listed: bool,
     unread: u16,
     alarm_shown: bool,
     /// CSC-131: what the alarm shows while it is raised, and the window once it has opened. The text is put back
@@ -90,6 +93,16 @@ impl Letters {
 /// neither shows only on the delete tab (CSC-134).
 fn on_received_tab(letter: &LetterHead) -> bool {
     !letter.read || letter.money != 0 || letter.item.is_some()
+}
+
+/// CSC-133 (Q-1825): the reader's `str_sendername` is the sender's name alone (the layout carries its own label),
+/// empty for system letters; the list lines format `mail.sender_text`.
+fn mail_reader_sender(letter: &LetterHead) -> String {
+    if letter.kind == LetterKind::System {
+        String::new()
+    } else {
+        letter.from.clone()
+    }
 }
 
 /// CSC-132 (Q-1818): `system_first` sorts by the calendar day of `sent` (UTC, as `mail.date_text` shows it), oldest
@@ -147,6 +160,7 @@ impl FrontRuntime {
                 let mail = &mut self.social.letters;
                 mail.letters.clone_from(letters);
                 mail.count = Some((letters.len(), *capacity));
+                mail.listed = true;
                 let system_first = self.content.profile.str("mail.order") == Some("system_first");
                 sort_letters(&mut mail.letters, system_first);
                 mail.checks.clear();
@@ -265,9 +279,6 @@ impl FrontRuntime {
         let mail = &mut self.social.letters;
         mail.letters.retain(|letter| !ids.contains(&letter.id));
         mail.checks.retain(|id| !ids.contains(id));
-        if let Some((_, max)) = mail.count {
-            mail.count = Some((mail.letters.len(), max));
-        }
         if mail.reader.as_ref().is_some_and(|read| ids.contains(&read.id)) {
             self.close_mail_reader();
         }
@@ -649,6 +660,8 @@ impl FrontRuntime {
             return;
         };
         let id = read.id;
+        // CSC-133 (Q-1825): `btn_receive_item`, shown for every letter opened from the received tab, or a double click
+        // on the item, takes only money or an item; on a letter with neither it does nothing.
         let receivable = !read.history && (letter.money != 0 || read.item.is_some());
         if receivable
             && self.social.letters.taking.is_none()
@@ -848,19 +861,15 @@ impl FrontRuntime {
         if !self.social_showing(MAIL) {
             return;
         }
-        let count = self
-            .social
-            .letters
-            .count
-            .map_or_else(String::new, |(count, max)| {
-                self.social_format(
-                    "mail.count_text",
-                    &[
-                        ("count", Value::UInt(count as u64)),
-                        ("max", Value::UInt(max.into())),
-                    ],
-                )
-            });
+        let count = self.mail_count().map_or_else(String::new, |(count, max)| {
+            self.social_format(
+                "mail.count_text",
+                &[
+                    ("count", Value::UInt(count as u64)),
+                    ("max", Value::UInt(max.into())),
+                ],
+            )
+        });
         self.social_set(MAIL, "group_receive_item/str_mailcount", count);
         let history = self.social.letters.tab == Tab::Delete;
         if self.social.letters.tab == Tab::Send {
@@ -869,6 +878,20 @@ impl FrontRuntime {
             self.render_mail_page(history);
         }
         self.render_mail_reader();
+    }
+
+    /// CSC-130 and CSC-180 (Q-1825): `mail.count_text`'s `{count}` and `{max}`. Before any list, the last
+    /// `MailNotify`'s letters; once a list has arrived, the letters the received tab lists (CSC-132), so it follows
+    /// every change to that list (a plain letter read, contents taken, letters deleted) and is 0 when it is empty.
+    /// `{max}` is the capacity of the last `MailNotify` or `MailList`. `None` before either.
+    fn mail_count(&self) -> Option<(usize, u16)> {
+        let (letters, max) = self.social.letters.count?;
+        let count = if self.social.letters.listed {
+            self.mail_tab_letters(false).count()
+        } else {
+            letters
+        };
+        Some((count, max))
     }
 
     /// The letters a list tab shows, in order: the delete tab every letter, the received tab those
@@ -993,11 +1016,11 @@ impl FrontRuntime {
         else {
             return;
         };
-        let can_take = !read.history && (read.item.is_some() || letter.money > 0);
+        let history = read.history;
         let item = read.item.clone();
         let fields = [
             ("str_mailsubject", self.mail_subject(letter)),
-            ("str_sendername", self.mail_sender(letter)),
+            ("str_sendername", mail_reader_sender(letter)),
             ("str_mailtext", read.text.replace('|', "\n")),
             ("str_mailmoney", self.mail_money(letter.money)),
             (
@@ -1009,7 +1032,10 @@ impl FrontRuntime {
         for (path, text) in fields {
             self.social_set(READ, path, text);
         }
-        self.social_hidden(READ, "btn_receive_item", !can_take);
+        // CSC-133, CSC-134 (Q-1825): the received tab's reader shows `btn_receive_item` whatever the letter holds, the
+        // delete tab's shows `btn_remove`; each hides the other.
+        self.social_hidden(READ, "btn_receive_item", history);
+        self.social_hidden(READ, "btn_remove", !history);
     }
 
     fn render_mail_draft(&mut self) {

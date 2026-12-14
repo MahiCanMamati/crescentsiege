@@ -10574,6 +10574,9 @@ tested = [
     "cs-client::m11::whispers::tests::t_csc_122_lines_retain_configured_history_and_use_friend_colour",
     "cs-client::m11::whispers::tests::t_csc_123_partner_name_uses_full_and_folded_colours",
     "cs-client::m11::whispers::tests::t_csc_125_bar_flashes_on_period_boundaries_and_open_stops_flash",
+    "cs-client::m11::whispers::tests::t_csc_121_full_windows_open_at_the_anchor_and_keep_their_place",
+    "cs-client::m11::whispers::tests::t_csc_122_lines_draw_in_the_exact_whisper_text_colours",
+    "cs-client::m11::whispers::tests::t_csc_123_partner_name_draws_above_the_bar_in_both_windows",
 ]
 
 [id."HUD-130"]
@@ -14052,6 +14055,7 @@ file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/whispers.rs"]
 tested = [
     "cs-client::m11::whispers::tests::t_csc_121_pair_limit_preserves_expanded_and_evicts_oldest_folded",
+    "cs-client::m11::whispers::tests::t_csc_121_full_windows_open_at_the_anchor_and_keep_their_place",
 ]
 
 [id."CSC-122"]
@@ -14059,12 +14063,19 @@ file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/whispers.rs"]
 tested = [
     "cs-client::m11::whispers::tests::t_csc_122_lines_retain_configured_history_and_use_friend_colour",
+    "cs-client::m11::whispers::tests::t_csc_122_lines_draw_in_the_exact_whisper_text_colours",
+    "cs-client::m11::whispers::tests::t_csc_122_own_and_failure_lines_are_the_text_alone",
+    "cs-client::m11::whispers::tests::t_csc_122_lines_fill_the_output_from_the_top_and_then_scroll",
+    "cs-client::m11::whispers::tests::t_csc_122_incoming_lines_are_the_text_alone_and_the_chat_fallback_keeps_its_form",
 ]
 
 [id."CSC-123"]
 file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/whispers.rs"]
-tested = ["cs-client::m11::whispers::tests::t_csc_123_partner_name_uses_full_and_folded_colours"]
+tested = [
+    "cs-client::m11::whispers::tests::t_csc_123_partner_name_uses_full_and_folded_colours",
+    "cs-client::m11::whispers::tests::t_csc_123_partner_name_draws_above_the_bar_in_both_windows",
+]
 
 [id."CSC-124"]
 file = "2F-clans-social.md"
@@ -14078,6 +14089,8 @@ file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/whispers.rs"]
 tested = [
     "cs-client::m11::whispers::tests::t_csc_125_bar_flashes_on_period_boundaries_and_open_stops_flash",
+    "cs-client::m11::whispers::tests::t_csc_125_bar_draws_its_normal_image_unless_flashing",
+    "cs-client::m11::whispers::tests::t_csc_126_dragging_by_the_bar_moves_the_folded_bar_without_a_click",
 ]
 
 [id."CSC-126"]
@@ -14085,6 +14098,7 @@ file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/whispers.rs"]
 tested = [
     "cs-client::m11::whispers::tests::t_csc_126_folded_bars_stack_newest_first_and_wrap_to_next_column",
+    "cs-client::m11::whispers::tests::t_csc_126_dragging_by_the_bar_moves_the_folded_bar_without_a_click",
 ]
 
 [id."CSC-127"]
@@ -14102,6 +14116,7 @@ file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/letters_runtime.rs"]
 tested = [
     "cs-client::m11::letters_runtime::tests::t_csc_130_mail_toggle_respects_visible_blocker_and_list_gate",
+    "cs-client::m11::letters_runtime::tests::t_csc_130_count_is_the_letters_the_received_tab_lists", # Q-1825
 ]
 
 [id."CSC-131"]
@@ -14130,6 +14145,9 @@ file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/letters_runtime.rs"]
 tested = [
     "cs-client::m11::letters_runtime::tests::t_csc_133_reader_uses_letter_details_and_reply_prefill",
+    "cs-client::m11::letters_runtime::tests::t_csc_133_reader_sender_is_the_name_alone_and_empty_for_system_letters", # Q-1825
+    "cs-client::m11::letters_runtime::tests::t_csc_133_reader_buttons_follow_the_tab_the_letter_was_opened_from", # Q-1825
+    "cs-client::m11::letters_runtime::tests::t_csc_133_receive_takes_only_money_or_an_item", # Q-1825
 ]
 
 [id."CSC-134"]
@@ -14137,6 +14155,7 @@ file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/letters_runtime.rs"]
 tested = [
     "cs-client::m11::letters_runtime::tests::t_csc_134_delete_checks_are_page_scoped_and_history_cannot_take",
+    "cs-client::m11::letters_runtime::tests::t_csc_133_reader_buttons_follow_the_tab_the_letter_was_opened_from", # Q-1825
 ]
 
 [id."CSC-135"]

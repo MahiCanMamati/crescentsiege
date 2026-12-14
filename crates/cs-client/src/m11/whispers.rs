@@ -113,7 +113,7 @@ impl FrontRuntime {
                 pair.flashing.get_or_insert(self.time.now);
             }
         }
-        self.push_whisper(index, delivery.line.text, colour);
+        self.push_whisper(index, delivery.text, colour);
     }
 
     fn whisper_index(&self, name: &str) -> Option<usize> {
@@ -145,8 +145,11 @@ impl FrontRuntime {
         } else {
             None
         };
-        let open = self.ui.windows.instantiate_copy(OPEN, nation)?;
-        let Some(bar) = self.ui.windows.instantiate_copy(FOLDED, nation) else {
+        // Windows a behaviour builds from a layout at run time keep the authored drawing order (UIS-028): a
+        // reversed copy would draw the background over the bar, the bar over the name and the background over
+        // the lines.
+        let open = self.ui.windows.instantiate_layout(OPEN, nation)?;
+        let Some(bar) = self.ui.windows.instantiate_layout(FOLDED, nation) else {
             self.ui.windows.drop_window(open);
             return None;
         };
@@ -187,12 +190,14 @@ impl FrontRuntime {
                 .and_then(|window| window.tree.node_mut(node))
         {
             node.right_click = true;
+            // Lines fill the output from its top row (CSC-122).
+            if let ControlState::Text(state) = &mut node.control {
+                state.rows_from_top = true;
+            }
         }
-        let [x, bottom] = self.whisper_origin();
-        if let Some(window) = self.ui.windows.window(open) {
-            let [_, top, _, end] = window.rect();
-            self.social_place(open, [x, bottom - (end - top)]);
-        }
+        // Every full window starts with its top-left at the anchor and keeps its place until dragged.
+        let anchor = self.whisper_origin();
+        self.social_place(open, anchor);
         let index = self.social.whispers.pairs.len();
         self.social.whispers.pairs.push(Pair {
             name: name.to_owned(),
@@ -260,6 +265,7 @@ impl FrontRuntime {
         }
     }
 
+    /// The top-left of every new full window and of the first folded bar (CSC-121, CSC-126).
     fn whisper_origin(&self) -> [i32; 2] {
         let settings = HudSettings::from_profile(&self.content.profile);
         let scale = self.ui.windows.scale();
@@ -270,8 +276,9 @@ impl FrontRuntime {
     }
 
     pub(super) fn advance_whispers(&mut self) {
-        let [mut x, mut bottom] = self.whisper_origin();
-        let stack_bottom = bottom;
+        let [mut x, anchor] = self.whisper_origin();
+        // The top of the bar placed last in the current column.
+        let mut above: Option<i32> = None;
         let mut column_width = 0;
         let hidden = self.input.hud_hidden()
             || self
@@ -383,15 +390,15 @@ impl FrontRuntime {
             }
             if !dragged && let Some(window) = self.ui.windows.window(bar) {
                 let [l, t, r, b] = window.rect();
-                let height = b - t;
-                if bottom - height < 0 && column_width > 0 {
+                let mut top = above.map_or(anchor, |above| above - (b - t));
+                if top < 0 && column_width > 0 {
                     x = x.saturating_add(column_width);
-                    bottom = stack_bottom;
+                    top = anchor;
                     column_width = 0;
                 }
                 column_width = column_width.max(r - l);
-                bottom -= height;
-                self.social_place(bar, [x, bottom]);
+                above = Some(top);
+                self.social_place(bar, [x, top]);
             }
         }
     }
@@ -490,16 +497,17 @@ impl FrontRuntime {
         {
             return;
         }
-        let line = self.social_chat_line(self.social_name(), &input);
+        // The server's echo carries the chat form; the window shows the text alone (CSC-122).
+        let echo = self.social_chat_line(self.social_name(), &input);
         if let Some(pair) = self.social.whispers.pairs.get_mut(index) {
             if pair.local_echo.len() >= 64 {
                 pair.local_echo.pop_front();
             }
-            pair.local_echo.push_back(line.clone());
+            pair.local_echo.push_back(echo);
         }
         self.push_whisper(
             index,
-            line,
+            input,
             int(&self.content.profile, "whisper.own_colour", 0xff80ffffu32),
         );
     }
@@ -534,11 +542,11 @@ impl FrontRuntime {
             .measure(&spec.font, scale, "M")
             .line_height
             .max(1.0);
-        let row = ((f64::from(node.rect[3]) - cursor.y) / f64::from(advance)).max(0.0) as usize;
+        let row = ((cursor.y - f64::from(node.rect[1])) / f64::from(advance)).max(0.0) as usize;
         let text = state
             .rows
             .as_ref()
-            .and_then(|rows| rows.iter().rev().nth(row))
+            .and_then(|rows| rows.get(row))
             .map(|(line, _)| line.clone());
         if let Some(input) = window.tree.node_mut(entry) {
             input.text = text;
