@@ -3,6 +3,7 @@
 
 use cs_bot::proto::{ClientMessage, EntityKind, Interact};
 use cs_formats::walk::{Flags, WalkGrid};
+use cs_server::data::NpcFeature;
 
 use super::*;
 
@@ -2229,5 +2230,170 @@ async fn q_1751_a_type_no_template_carries_is_sent_and_keeps_the_own_routing() {
         assert_eq!(spawn_types(&arena.messages(0).await, file), [Some(npc_type)]);
         assert_eq!(npc_menu_of(&mut arena, file).await, [menu]);
     }
+    arena.stop().await;
+}
+
+/// Templates 1 (type 7, no menu, no feature), 2 (type 11, menu 2), 3 (type 8, the `board`
+/// feature) and 4 (type 12, no menu, no feature), with `zone` as the zone's spawn rows and corpses
+/// gone at once. No template has type 167.
+fn featured_content(zone: &str) -> Content {
+    ai().part("npc", "corpse_time = 0.0\n")
+        .templates(&rows(&[
+            (1, "kind = 'npc'\ntype = 7\nnation = 2"),
+            (2, "kind = 'npc'\ntype = 11\nnation = 2"),
+            (3, "kind = 'npc'\ntype = 8\nnation = 2"),
+            (4, "kind = 'npc'\ntype = 12\nnation = 2"),
+        ]))
+        .combat(&rows(&[
+            (1, "aggression = 'peaceful'"),
+            (2, "aggression = 'peaceful'\nmenu = 2"),
+            (3, "aggression = 'peaceful'\nfeature = 'board'"),
+            (4, "aggression = 'peaceful'"),
+        ]))
+        .file("tables/npc_menus.toml", TYPED_MENUS)
+        .zone(zone)
+}
+
+/// Template 1's zone spawn at (5, 5), respawning after 0.25 s.
+fn featured_zone() -> String {
+    format!("{}respawn = 0.25\n", spawns(&[(1, 5.0, 5.0)]))
+}
+
+/// What player 0 gets on interacting with `npc`: `board` for the war board (WAR-007), `menu N`
+/// for an NPC menu and `talk` for the plain talk action.
+async fn interact_reply(arena: &mut Arena, npc: EntityId) -> Vec<String> {
+    arena.bots[0].interact(npc).unwrap();
+    arena
+        .messages(0)
+        .await
+        .into_iter()
+        .filter_map(|message| match message {
+            ServerMessage::Board(board) if board.npc == npc => Some("board".to_owned()),
+            ServerMessage::NpcMenu(menu) if menu.npc == npc => Some(format!("menu {}", menu.menu)),
+            ServerMessage::EntityAction(action) if action.id == npc => Some("talk".to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Spawns a held replay NPC of `template` at (x, z) with type `npc_type` and, when given, the
+/// routing feature `feature`.
+async fn featured_spawn(
+    arena: &mut Arena,
+    template: u32,
+    [x, z]: [f32; 2],
+    npc_type: u8,
+    feature: Option<Option<NpcFeature>>,
+) -> EntityId {
+    let server = arena.harness.server();
+    let npc = server
+        .spawn_npc_typed_for_test(WORLD, 1, template, [x, 0.0, z], 0.0, true, npc_type)
+        .await
+        .unwrap();
+    if let Some(feature) = feature {
+        server
+            .set_npc_feature_for_test(WORLD, 1, npc, feature)
+            .await
+            .unwrap();
+    }
+    arena.tick(1).await;
+    arena.messages(0).await;
+    npc
+}
+
+/// Q-1819 (REF-020A, WAR-007): a replay NPC whose assigned type no template carries (167) keeps
+/// its own routing (Q-1751: the talk action), unless the placement gives it a `feature`: then
+/// `Interact` opens that feature, here the war board, through NQS-002's dispatch. The feature
+/// on the zone's own spawn, adopted with that type, opens the board too.
+#[tokio::test]
+async fn q_1819_a_replay_feature_opens_on_interact_while_no_template_has_the_type() {
+    let _timed = Timed::start("q_1819_feature_opens");
+    let mut arena = Arena::start(featured_content(&featured_zone()), &[player("Talker", 4.0, 4.0)]).await;
+    arena.messages(0).await;
+    let plain = featured_spawn(&mut arena, 1, [5.0, 4.0], 167, None).await;
+    let board = featured_spawn(&mut arena, 1, [4.0, 5.0], 167, Some(Some(NpcFeature::Board))).await;
+    assert_eq!(interact_reply(&mut arena, plain).await, ["talk"]);
+    assert_eq!(interact_reply(&mut arena, board).await, ["board"]);
+
+    let zone_npc = arena.npcs[&1];
+    let server = arena.harness.server();
+    server
+        .adopt_zone_npc_typed_for_test(WORLD, 1, 1, 167)
+        .await
+        .unwrap();
+    server
+        .set_npc_feature_for_test(WORLD, 1, zone_npc, Some(NpcFeature::Board))
+        .await
+        .unwrap();
+    arena.messages(0).await;
+    assert_eq!(interact_reply(&mut arena, zone_npc).await, ["board"]);
+    arena.stop().await;
+}
+
+/// Q-1819: with a template of the assigned type the routing is that template's (Q-1751) and the
+/// placement's `feature` is ignored: type 11 opens template 2's menu 2, type 12 gives template
+/// 4's talk action, not the board, and the template's own type 7 keeps its own routing.
+#[tokio::test]
+async fn q_1819_a_template_of_the_type_routes_and_the_feature_is_ignored() {
+    let _timed = Timed::start("q_1819_template_wins");
+    let mut arena = Arena::start(featured_content(&featured_zone()), &[player("Talker", 4.0, 4.0)]).await;
+    arena.messages(0).await;
+    let routed = featured_spawn(&mut arena, 1, [5.0, 4.0], 11, Some(Some(NpcFeature::Board))).await;
+    let plain = featured_spawn(&mut arena, 1, [4.0, 4.0], 12, Some(Some(NpcFeature::Board))).await;
+    let own = featured_spawn(&mut arena, 1, [4.0, 5.0], 7, Some(Some(NpcFeature::Board))).await;
+    assert_eq!(interact_reply(&mut arena, routed).await, ["menu 2"]);
+    assert_eq!(interact_reply(&mut arena, plain).await, ["talk"]);
+    assert_eq!(interact_reply(&mut arena, own).await, ["talk"]);
+    arena.stop().await;
+}
+
+/// Q-1819: `"none"` clears the routing feature: template 3, whose own `feature` opens the war
+/// board, assigned type 167 with no feature gives the talk action instead; without the placement
+/// feature it keeps its board.
+#[tokio::test]
+async fn q_1819_none_clears_the_routing_feature() {
+    let _timed = Timed::start("q_1819_none");
+    let mut arena = Arena::start(featured_content(&featured_zone()), &[player("Talker", 4.0, 4.0)]).await;
+    arena.messages(0).await;
+    let kept = featured_spawn(&mut arena, 3, [5.0, 4.0], 167, None).await;
+    let cleared = featured_spawn(&mut arena, 3, [4.0, 5.0], 167, Some(None)).await;
+    assert_eq!(interact_reply(&mut arena, kept).await, ["board"]);
+    assert_eq!(interact_reply(&mut arena, cleared).await, ["talk"]);
+    arena.stop().await;
+}
+
+/// Q-1819: an adopted zone spawn's respawn brings back its spawn's own routing, as it brings back
+/// the spawn's type (Q-1751): a spawn of type 167 (SVD-010), adopted with that type and the
+/// `board` feature, opens the board; released, killed and respawned, it keeps the spawn's type
+/// 167 and gives its own talk action again.
+#[tokio::test]
+async fn q_1819_a_respawn_restores_the_npcs_own_routing() {
+    let _timed = Timed::start("q_1819_respawn");
+    let zone = typed_spawn(5.0, 5.0, 167);
+    let mut arena = Arena::start(featured_content(&zone), &[player("Talker", 4.0, 4.0)]).await;
+    let zone_npc = arena.entries[0].npcs().next().unwrap().id;
+    arena.messages(0).await;
+    let server = arena.harness.server();
+    server
+        .adopt_zone_npc_typed_for_test(WORLD, 1, 1, 167)
+        .await
+        .unwrap();
+    server
+        .set_npc_feature_for_test(WORLD, 1, zone_npc, Some(NpcFeature::Board))
+        .await
+        .unwrap();
+    arena.messages(0).await;
+    assert_eq!(interact_reply(&mut arena, zone_npc).await, ["board"]);
+
+    arena
+        .harness
+        .server()
+        .release_npc_for_test(WORLD, 1, zone_npc)
+        .await
+        .unwrap();
+    arena.apply(Command::Kill(zone_npc)).await;
+    arena.tick(HZ).await;
+    assert_eq!(spawn_types(&arena.messages(0).await, zone_npc), [Some(167)]);
+    assert_eq!(interact_reply(&mut arena, zone_npc).await, ["talk"]);
     arena.stop().await;
 }

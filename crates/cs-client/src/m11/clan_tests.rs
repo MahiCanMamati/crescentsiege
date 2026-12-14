@@ -1446,3 +1446,24 @@ fn t_csc_180_required_strings_show_their_id_and_optional_ones_print_nothing() {
         })]
     );
 }
+
+/// CSC-180 with the profile's string bindings (specs/53 binds `clans.no_clan` to the release's own string): a text
+/// key the profile binds formats that string instead of showing the key's bracketed ID.
+#[test]
+fn t_csc_180_a_text_key_the_profile_binds_formats_the_bound_string() {
+    let mut f = Fixture::new(
+        "clans.create_tier = 2\nclans.no_clan = 'test.waiting'",
+        LAYOUTS,
+        |source| {
+            insert_tables(source);
+            source.insert(
+                "strings/en/test.toml",
+                "\"test.waiting\" = \"Roster on its way\"\n",
+            );
+        },
+    );
+    info(&mut f, 1, Some(record(0, false)));
+    f.front.open_clan_page();
+    f.front.advance_clan();
+    assert_eq!(f.text("clan", "Text_clan_MemberCount"), "Roster on its way");
+}

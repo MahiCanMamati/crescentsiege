@@ -263,6 +263,12 @@ impl Zone {
         if talk == NpcTalk::None {
             return;
         }
+        // Q-1822: a routing feature a replay placement set (Q-1819) opens right after NQS-002's
+        // case 2, before the NPC's quests; templates' own features stay in the `auto` case.
+        if let Some(Some(feature)) = self.replay_feature(id) {
+            self.open_npc_feature(entity, id, feature);
+            return;
+        }
         if !skip_quests && self.event_quest_list(entity, id, talk != NpcTalk::Quests) {
             return;
         }
@@ -279,24 +285,42 @@ impl Zone {
                     self.open_menu(entity, id, menu);
                     return;
                 }
+                use crate::{data::NpcFeature, war::rulers::Feature};
+                // Q-1819: a replay placement's routing feature stands for the routing column and
+                // the own template's ruler and board features.
+                let (feature, ruler, board) = match self.replay_feature(id) {
+                    Some(feature) => (
+                        feature,
+                        match feature {
+                            Some(NpcFeature::Election) => Some(Feature::Election),
+                            Some(NpcFeature::Treasury) => Some(Feature::Treasury),
+                            Some(NpcFeature::MapVote) => Some(Feature::MapVote),
+                            _ => None,
+                        },
+                        feature == Some(NpcFeature::Board),
+                    ),
+                    None => (
+                        npc.combat.feature,
+                        self.simulation.wars.ruler_feature(template),
+                        self.simulation.wars.board_npc(template),
+                    ),
+                };
                 if let Some(
-                    feature @ (crate::data::NpcFeature::CastleGuard
-                    | crate::data::NpcFeature::CastleAdmin
-                    | crate::data::NpcFeature::Cloaks),
-                ) = npc.combat.feature
+                    feature @ (NpcFeature::CastleGuard | NpcFeature::CastleAdmin | NpcFeature::Cloaks),
+                ) = feature
                 {
                     self.open_castle_npc(entity, id, feature, 0);
                     return;
                 }
-                if let Some(feature) = self.simulation.wars.ruler_feature(template) {
+                if let Some(feature) = ruler {
                     self.open_ruler_feature(entity, id, feature);
                     return;
                 }
-                if self.simulation.wars.board_npc(template) {
+                if board {
                     self.open_war_board(entity, id);
                     return;
                 }
-                if npc.combat.feature == Some(crate::data::NpcFeature::Arenas) {
+                if feature == Some(NpcFeature::Arenas) {
                     self.open_arenas(entity, id);
                     return;
                 }
@@ -352,6 +376,45 @@ impl Zone {
                 .and_then(|npc_type| self.simulation.data.type_template(npc_type))
                 .unwrap_or(npc.template),
         )
+    }
+
+    /// Opens WAR-007's `feature` window of NPC `id` for `entity`, as the `auto` case does for a
+    /// template's own feature (Q-1822).
+    fn open_npc_feature(&mut self, entity: EntityId, id: EntityId, feature: crate::data::NpcFeature) {
+        use crate::{data::NpcFeature, war::rulers::Feature};
+        match feature {
+            NpcFeature::CastleGuard | NpcFeature::CastleAdmin | NpcFeature::Cloaks => {
+                self.open_castle_npc(entity, id, feature, 0);
+            }
+            NpcFeature::Election => self.open_ruler_feature(entity, id, Feature::Election),
+            NpcFeature::Treasury => self.open_ruler_feature(entity, id, Feature::Treasury),
+            NpcFeature::MapVote => self.open_ruler_feature(entity, id, Feature::MapVote),
+            NpcFeature::Board => self.open_war_board(entity, id),
+            NpcFeature::Arenas => self.open_arenas(entity, id),
+        }
+    }
+
+    /// Q-1819 (REF-020A): the routing feature a replay placement's `feature` gave `npc`
+    /// (`Some(None)`: cleared), while its assigned type is one no template carries, so that
+    /// `routing_template` keeps its own routing (Q-1751). None otherwise: no such feature, or a
+    /// template of its type routes it.
+    fn replay_feature(&self, npc: EntityId) -> Option<Option<crate::data::NpcFeature>> {
+        #[cfg(feature = "test-hooks")]
+        {
+            let npc = self.npcs.entities.get(&npc)?;
+            let feature = npc.replay_feature()?;
+            let npc_type = npc.type_override()?;
+            self.simulation
+                .data
+                .type_template(npc_type)
+                .is_none()
+                .then_some(feature)
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        {
+            let _ = npc;
+            None
+        }
     }
 
     fn choose_npc_menu(&mut self, character: CharId, entity: EntityId, request: NpcMenuChoice) {

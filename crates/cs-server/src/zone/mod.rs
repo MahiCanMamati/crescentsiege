@@ -151,6 +151,9 @@ pub(crate) enum ZoneError {
     #[cfg(feature = "test-hooks")]
     #[error("invalid replay NPC movement speed")]
     ReplaySpeed,
+    #[cfg(feature = "test-hooks")]
+    #[error("replay mailbox capacity must be 1 to 200")]
+    ReplayMailCapacity,
     #[error("no such player")]
     GmPlayer,
     #[error("no such player")]

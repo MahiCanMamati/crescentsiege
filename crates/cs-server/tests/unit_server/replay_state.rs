@@ -603,3 +603,35 @@ async fn q_1760_quest_menu_hook_refuses_a_character_with_no_relevant_quest() {
     assert!(!seen.iter().any(is_quest_list), "{seen:?}");
     talk.end().await;
 }
+
+/// Q-1822 (REF-020A, Q-1819): a routing feature a replay placement sets opens right after
+/// NQS-002's case 2, before the NPC's quests: NPC 4 answers with its quest list, and adopted with
+/// type 167 (no template carries it) and the `board` feature, it opens the war board instead.
+#[tokio::test]
+async fn q_1822_a_replay_feature_opens_before_the_npcs_quests() {
+    use cs_server::data::NpcFeature;
+    let _timed = Timed::start("q_1822_feature_first");
+    let (mut talk, _onlooker, _) = quest_world("").await;
+    talk.talk(4);
+    quest_list(&mut talk).await;
+    let server = talk.world.server();
+    let (npc, _, _) = server
+        .adopt_zone_npc_typed_for_test(WORLD, 1, 4, 167)
+        .await
+        .unwrap();
+    assert_eq!(npc, talk.npcs[&4]);
+    server
+        .set_npc_feature_for_test(WORLD, 1, npc, Some(NpcFeature::Board))
+        .await
+        .unwrap();
+    talk.talk(4);
+    let replies = talk.no_dialogue().await;
+    assert!(
+        replies
+            .iter()
+            .any(|message| matches!(message, ServerMessage::Board(board) if board.npc == npc)),
+        "{replies:?}"
+    );
+    assert!(!replies.iter().any(is_quest_list), "{replies:?}");
+    talk.end().await;
+}

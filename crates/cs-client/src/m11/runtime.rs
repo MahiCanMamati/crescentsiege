@@ -61,18 +61,20 @@ impl State {
     }
 
     pub(super) fn owns_escape(&self, id: WindowId) -> bool {
-        self.whispers.owns(id)
+        self.whispers.owns(id) || self.letters.owns_escape(id)
     }
 }
 
 impl FrontRuntime {
-    pub(in crate::front) fn social_whisper_uses_enter(&self, frame: &UiFrame) -> bool {
+    /// A focused whisper box or mail alarm (CSC-131) takes Enter, so it does not also open chat.
+    pub(in crate::front) fn social_uses_enter(&self, frame: &UiFrame) -> bool {
         unhandled_enter(frame)
             && self
                 .ui
                 .windows
                 .focused()
                 .is_some_and(|id| self.social.whispers.owns(id))
+            || self.mail_alarm_takes_enter(frame)
     }
 
     pub(super) fn social_boxes_take_keys(&self) -> bool {
@@ -193,6 +195,7 @@ impl FrontRuntime {
         }
         self.player_menu_input(frame);
         self.friends_input(frame);
+        self.letters_escape(escape);
         self.letters_input(frame);
         self.rooms_input(frame);
         self.rename_social_input(frame);
@@ -240,7 +243,19 @@ impl FrontRuntime {
     }
 
     fn social_format(&self, id: &str, args: &[(&str, Value<'_>)]) -> String {
-        self.social_text().optional_format(id, args).unwrap_or_default()
+        self.social_text()
+            .optional_format(self.social_id(id), args)
+            .unwrap_or_default()
+    }
+
+    /// CSC-180 with the profile's string bindings (specs/53 binds `mail.page_text` to a string ID, for example): the
+    /// string ID a text key's profile entry names, else the key itself as the string ID.
+    pub(super) fn social_id<'k>(&'k self, key: &'k str) -> &'k str {
+        self.content
+            .profile
+            .str(key)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(key)
     }
 
     fn social_line(&mut self, id: &str, args: &[(&str, Value<'_>)], colour: u32) {

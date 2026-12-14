@@ -126,6 +126,8 @@ pub(super) struct Placement {
     pub template: Option<u32>,
     #[serde(rename = "type")]
     pub npc_type: Option<u16>,
+    /// REF-020A (Q-1819): with `type`, the NPC's routing feature: one of WAR-007's actions, or `"none"`.
+    pub feature: Option<String>,
     #[serde(default)]
     pub dead: bool,
     pub name: Option<String>,
@@ -196,6 +198,35 @@ impl Placement {
         self.ground.is_some() || self.ahead.is_some() || self.within.is_some()
     }
 
+    /// REF-020A (Q-1819): the routing feature the placement's `feature` gives the NPC beside its `type`: None
+    /// without one, `Some(None)` for `"none"` (it clears the NPC's feature), else one of WAR-007's actions.
+    pub fn routing_feature(&self) -> Result<Option<Option<cs_server::data::NpcFeature>>> {
+        use cs_server::data::NpcFeature;
+        let Some(feature) = &self.feature else {
+            return Ok(None);
+        };
+        Ok(Some(match feature.as_str() {
+            "none" => None,
+            "board" => Some(NpcFeature::Board),
+            "election" => Some(NpcFeature::Election),
+            "treasury" => Some(NpcFeature::Treasury),
+            "castle_guard" => Some(NpcFeature::CastleGuard),
+            "castle_admin" => Some(NpcFeature::CastleAdmin),
+            "cloaks" => Some(NpcFeature::Cloaks),
+            "arenas" => Some(NpcFeature::Arenas),
+            "map_vote" => Some(NpcFeature::MapVote),
+            _ => {
+                return Err(format!(
+                    "{} placement {:?}: feature {feature:?} is not one of board, election, treasury, castle_guard, \
+                     castle_admin, cloaks, arenas, map_vote or none",
+                    self.kind.name(),
+                    self.id
+                )
+                .into());
+            }
+        }))
+    }
+
     pub fn validate(&self) -> Result<()> {
         model::identifier(&self.id, "placement id")?;
         if [self.ground.is_some(), self.ahead.is_some(), self.within.is_some()]
@@ -247,6 +278,18 @@ impl Placement {
                 )
                 .into());
             }
+            // Q-1819: `feature` comes with `type` and names one of WAR-007's actions or `none`.
+            if let Some(feature) = &self.feature {
+                if self.npc_type.is_none() {
+                    return Err(format!(
+                        "{} placement {:?}: feature {feature:?} needs a type",
+                        self.kind.name(),
+                        self.id
+                    )
+                    .into());
+                }
+                self.routing_feature()?;
+            }
         }
         if self.kind == PlacementKind::Player {
             if self.online == Some(false) && (self.party || self.hold) {
@@ -254,6 +297,7 @@ impl Placement {
             }
             if self.template.is_some()
                 || self.npc_type.is_some()
+                || self.feature.is_some()
                 || self.hold
                 || self.name.as_ref().is_some_and(|name| name.trim().is_empty())
                 || self.nation.as_ref().is_some_and(|nation| !nation.is_valid())
@@ -1371,5 +1415,66 @@ entity = "guard"
             "{message}"
         );
         parse(&SCENARIO.replace("type = 2", "type = 255")).unwrap();
+    }
+
+    /// REF-020A (Q-1819): a placement's `feature` comes with its `type` and is one of WAR-007's actions, or `none`,
+    /// which clears the NPC's feature; a feature without a type, on a player, or naming anything else is refused.
+    #[test]
+    fn q1819_placement_feature_needs_a_type_and_names_a_war_action() {
+        use cs_server::data::NpcFeature;
+        let guard =
+            |feature: &str| SCENARIO.replace("type = 2\n", &format!("type = 2\nfeature = {feature:?}\n"));
+        let feature = |scenario: &str| {
+            let start = parse(scenario).unwrap();
+            let guard = start
+                .placements
+                .iter()
+                .find(|placement| placement.id == "guard")
+                .unwrap();
+            guard.routing_feature().unwrap()
+        };
+        assert_eq!(feature(SCENARIO), None);
+        assert_eq!(feature(&guard("board")), Some(Some(NpcFeature::Board)));
+        assert_eq!(feature(&guard("map_vote")), Some(Some(NpcFeature::MapVote)));
+        assert_eq!(feature(&guard("none")), Some(None));
+        for (scenario, refused) in [
+            (
+                guard("shop"),
+                "npc placement \"guard\": feature \"shop\" is not one of board, election",
+            ),
+            (
+                SCENARIO.replace("type = 2\n", "feature = 'board'\n"),
+                "npc placement \"guard\": feature \"board\" needs a type",
+            ),
+            (
+                SCENARIO.replace(
+                    "name = \"Friendly Bot\"\n",
+                    "name = \"Friendly Bot\"\nfeature = 'board'\n",
+                ),
+                "invalid player fields for placement \"friend\"",
+            ),
+        ] {
+            let message = refusal(&scenario);
+            assert!(message.contains(refused), "{refused:?} missing in {message}");
+        }
+    }
+
+    /// Q-1818 (REF-020A): an unread letter in the start raises the entry alarm, which the replay closes before the
+    /// first step unless the start gives `mail_alarm = "open"`; read letters raise none.
+    #[test]
+    fn q1818_unread_letters_close_the_entry_alarm_unless_mail_alarm_is_open() {
+        let read = "read = true, coins_taken = true }]";
+        let unread = "read = false }]";
+        assert!(SCENARIO.contains(read));
+        assert!(!parse(SCENARIO).unwrap().closes_mail_alarm());
+        let start = parse(&SCENARIO.replace(read, unread)).unwrap();
+        assert_eq!(start.mail_alarm, None);
+        assert!(start.closes_mail_alarm());
+        for (value, closes) in [("open", false), ("closed", true)] {
+            let start =
+                parse(&SCENARIO.replace(read, &format!("{unread}\nmail_alarm = \"{value}\""))).unwrap();
+            assert_eq!(start.closes_mail_alarm(), closes, "{value}");
+        }
+        assert!(parse(&SCENARIO.replace(read, &format!("{unread}\nmail_alarm = \"shut\""))).is_err());
     }
 }

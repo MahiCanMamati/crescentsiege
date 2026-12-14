@@ -114,7 +114,9 @@ impl FrontRuntime {
     }
 
     fn clan_string(&self, id: &str, args: &[(&str, Value<'_>)]) -> Option<String> {
-        if REQUIRED_STRINGS.contains(&id) {
+        let required = REQUIRED_STRINGS.contains(&id);
+        let id = self.social_id(id);
+        if required {
             // CSC-180: required strings follow STR-004 (a missing ID shows in brackets) instead of printing nothing.
             Some(self.clan_text().format(id, args))
         } else {
@@ -1002,7 +1004,7 @@ impl FrontRuntime {
         self.clan.decisions.remove(role);
         self.close_box(role);
         let text = if matches!(pending, Decision::WarChallenge(_)) {
-            Some(self.clan_text().format(id, args))
+            Some(self.clan_text().format(self.social_id(id), args))
         } else {
             self.clan_string(id, args)
         };

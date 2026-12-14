@@ -276,6 +276,14 @@ impl Embedded {
             let _ = runtime.block_on(server.shutdown());
             return Err("embedded server has no running world to set mall.enabled on".into());
         }
+        // Q-1824 (REF-020A): the start's `mail_capacity` is the character's mailbox capacity, before it logs in.
+        if let (Some(start), Some((character, _))) = (start, replay)
+            && let Some(capacity) = start.mail_capacity
+            && let Err(error) = server.set_mail_capacity_for_test(world, character, Some(capacity))
+        {
+            let _ = runtime.block_on(server.shutdown());
+            return Err(format!("mail_capacity {capacity}: {error}").into());
+        }
         // Q-1733: the start's war opens before anyone enters, so the server sends its state on entry and admits the
         // character to the zones it holds.
         if let Some(war) = war
@@ -395,7 +403,8 @@ impl Embedded {
     }
 
     /// Places an npc or monster placement. REF-020A: a placement's `type` spawns it with that NPC type
-    /// (`spawn_npc_typed_for_test`, or `adopt_zone_npc_typed_for_test` for the zone's own spawn), and a `dead`
+    /// (`spawn_npc_typed_for_test`, or `adopt_zone_npc_typed_for_test` for the zone's own spawn), and its `feature`
+    /// then gives it that routing feature (Q-1819, `set_npc_feature_for_test`); a `dead`
     /// placement is a corpse to be: the NPC is held and stays alive until [`Self::kill_corpse`] (Q-1764). Q-1761: a
     /// `monster` placement is always held, so it does not attack on its own; only the events (`remote_attack`,
     /// `die`) drive its fight.
@@ -464,6 +473,7 @@ impl Embedded {
             };
             hook_refusal(&what, &error, "the server has no live entity for it")
         })?;
+        self.runtime.block_on(self.set_feature(placement, zone, id))?;
         Ok(Placed {
             id,
             position,
@@ -472,12 +482,31 @@ impl Embedded {
         })
     }
 
+    /// REF-020A (Q-1819): gives the placed NPC `id` its placement's `feature`, after its `type`'s routing
+    /// (`set_npc_feature_for_test`). The server uses it only while no template of the release has that type.
+    async fn set_feature(&self, placement: &Placement, zone: u16, id: EntityId) -> Result<()> {
+        let Some(feature) = placement.routing_feature()? else {
+            return Ok(());
+        };
+        self.server
+            .set_npc_feature_for_test(self.world, zone, id, feature)
+            .await
+            .map_err(|error| {
+                let what = format!(
+                    "placement {:?}: the feature {:?}",
+                    placement.id,
+                    placement.feature.as_deref().unwrap_or_default()
+                );
+                hook_refusal(&what, &error, "the NPC is not alive in the replay zone").into()
+            })
+    }
+
     /// Q-1731: an npc with a template and no position is the zone's own spawn of it, at its own place: the
     /// placement binds to that NPC, so events and entity clicks reach it, and nothing new is spawned. The server
     /// adopts the NPC as a held replay NPC, so the NPC remotes drive it; it keeps its own heading unless the
     /// placement gives one, and without `hold` it is released to its own behaviour, as a replay spawn without
     /// `hold` is. REF-020A (Q-1749): a placement's `type` is given to the adopted NPC, which its viewers get again
-    /// with that type.
+    /// with that type, and then its `feature` (Q-1819).
     async fn bind_zone_spawn(&self, placement: &Placement) -> Result<Placed> {
         let template = placement.template.ok_or("NPC placement needs template")?;
         let (world, zone) = (self.world, self.replay.ok_or("missing replay zone")?.1);
@@ -496,6 +525,7 @@ impl Embedded {
             ReplayHookErrorKind::NoEntity => no_zone_spawn(placement, template),
             _ => format!("placement {:?}: {error}", placement.id),
         })?;
+        self.set_feature(placement, zone, id).await?;
         let heading = match placement.heading {
             Some(degrees) => {
                 let heading = radians(degrees);
@@ -2300,6 +2330,19 @@ fn seed_social(
     } else {
         None
     };
+    // Q-1823: `letters` lists letters in the order they were sent, so each entry is sent after the one before it
+    // and the last is the newest.
+    let last = start.letters.len().saturating_sub(1);
+    // Q-1824: each letter expires as CSS-111 would post it: `mail.unread_days`, or for a read letter `mail.read_days`
+    // when `mail.read_extends`.
+    let profile = &content.profile;
+    let days = |name: &str| profile.int(name).unwrap_or(7).max(0);
+    let unread_age = days("mail.unread_days") * cs_storage::SECS_PER_DAY;
+    let read_age = if profile.bool("mail.read_extends") == Some(true) {
+        days("mail.read_days") * cs_storage::SECS_PER_DAY
+    } else {
+        unread_age
+    };
     for (index, entry) in start.letters.iter().enumerate() {
         let letter = social::Letter {
             id: 0,
@@ -2311,9 +2354,9 @@ fn seed_social(
             text: entry.text.clone(),
             money: if entry.coins_taken { 0 } else { entry.coins },
             item: None,
-            sent: now - index as i64,
+            sent: now - (last - index) as i64,
             read: entry.read,
-            expires: now + cs_storage::SECS_PER_DAY,
+            expires: now + if entry.read { read_age } else { unread_age },
         };
         let reply = storage.world_request(&WorldRequest::Social(Box::new(social::Request::Send(
             social::MailSend {

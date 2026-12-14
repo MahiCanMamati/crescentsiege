@@ -70,6 +70,20 @@ pub fn random_hex(bytes: usize) -> Result<String, Error> {
 
 const REALM: &str = "playtest";
 
+/// The longest password a playtest account gets: the smallest `front.login.password_max_bytes` a package sets
+/// (GST-040; 20), so the printed password fits every package's login entry, which stops at that limit.
+const PASSWORD_MAX_BYTES: usize = 20;
+
+/// A playtest account's password, in random bytes: written as hex, 16 characters, within [`PASSWORD_MAX_BYTES`] and
+/// over the server's default `login.password_min_bytes` (8).
+const PASSWORD_RANDOM_BYTES: usize = 8;
+const _: () = assert!(2 * PASSWORD_RANDOM_BYTES <= PASSWORD_MAX_BYTES && 2 * PASSWORD_RANDOM_BYTES >= 8);
+
+/// A playtest account's password ([`PASSWORD_RANDOM_BYTES`] as lowercase hex).
+fn account_password() -> Result<String, Error> {
+    random_hex(PASSWORD_RANDOM_BYTES)
+}
+
 fn main() -> ExitCode {
     let options = match args::parse(std::env::args_os().skip(1)) {
         Ok(options) => options,
@@ -869,8 +883,8 @@ fn playtest(options: &Options) -> Result<(), Error> {
         run: run.clone(),
     };
     server.admin(&["migrate"], None)?;
-    let player_password = random_hex(12)?;
-    let gm_password = random_hex(12)?;
+    let player_password = account_password()?;
+    let gm_password = account_password()?;
     server.admin(&["account", "create", "Playtester"], Some(&player_password))?;
     server.admin(&["account", "create", "PlaytestGM"], Some(&gm_password))?;
     server.admin(&["account", "set-gm", "PlaytestGM", "2"], None)?;
@@ -1307,6 +1321,10 @@ mod tests {
         let hex = random_hex(6).unwrap();
         assert!(hex.len() == 12 && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
         assert_ne!(random_hex(16).unwrap(), random_hex(16).unwrap());
+        // GST-040: a printed password fits the smallest login entry a package sets, and the server's default minimum.
+        let password = account_password().unwrap();
+        assert!((8..=PASSWORD_MAX_BYTES).contains(&password.len()), "{password}");
+        assert_eq!(password.len(), 16);
         let stamp = created().unwrap();
         let bytes = stamp.as_bytes();
         assert_eq!(bytes.len(), 20, "{stamp}");

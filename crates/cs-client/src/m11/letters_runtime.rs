@@ -51,6 +51,10 @@ pub(super) struct Letters {
     pub(super) count: Option<(usize, u16)>,
     unread: u16,
     alarm_shown: bool,
+    /// CSC-131: what the alarm shows while it is raised, and the window once it has opened. The text is put back
+    /// whenever the box is shown, so it never draws empty.
+    alarm: Option<Alarm>,
+    alarm_window: Option<cs_ui::windows::WindowId>,
     list_at: Option<f64>,
     letters: Vec<LetterHead>,
     tab: Tab,
@@ -67,6 +71,41 @@ pub(super) struct Letters {
     notified: bool,
     icon_dismissed: bool,
     drop_handled: bool,
+}
+
+#[derive(Clone)]
+struct Alarm {
+    text: String,
+    name: String,
+}
+
+impl Letters {
+    /// CSC-131 (Q-1818): Escape closes the raised alarm while it has the focus.
+    pub(super) fn owns_escape(&self, id: cs_ui::windows::WindowId) -> bool {
+        self.alarm.is_some() && self.alarm_window == Some(id)
+    }
+}
+
+/// CSC-132 (Q-1818): the received tab lists letters that are unread or hold money or an item; a read letter with
+/// neither shows only on the delete tab (CSC-134).
+fn on_received_tab(letter: &LetterHead) -> bool {
+    !letter.read || letter.money != 0 || letter.item.is_some()
+}
+
+/// CSC-132 (Q-1818): `system_first` sorts by the calendar day of `sent` (UTC, as `mail.date_text` shows it), oldest
+/// day first; within a day system and notice letters come first, then the others, each newest first. `newest`, the
+/// default, sorts newest first.
+fn sort_letters(letters: &mut [LetterHead], system_first: bool) {
+    const DAY: u64 = 86_400;
+    letters.sort_by_key(|letter| {
+        let day = if system_first { letter.sent / DAY } else { 0 };
+        (
+            day,
+            system_first && !matches!(letter.kind, LetterKind::System | LetterKind::Notice),
+            std::cmp::Reverse(letter.sent),
+            letter.id,
+        )
+    });
 }
 
 struct Reader {
@@ -109,13 +148,7 @@ impl FrontRuntime {
                 mail.letters.clone_from(letters);
                 mail.count = Some((letters.len(), *capacity));
                 let system_first = self.content.profile.str("mail.order") == Some("system_first");
-                mail.letters.sort_by_key(|letter| {
-                    (
-                        system_first && !matches!(letter.kind, LetterKind::System | LetterKind::Notice),
-                        std::cmp::Reverse(letter.sent),
-                        letter.id,
-                    )
-                });
+                sort_letters(&mut mail.letters, system_first);
                 mail.checks.clear();
                 if mail
                     .reader
@@ -251,8 +284,15 @@ impl FrontRuntime {
             }
             return;
         }
+        let alarm = self.social_window(ALARM).filter(|_| self.social_showing(ALARM));
         if self.social_show(MAIL).is_none() {
             return;
+        }
+        // Q-1818: opening the mail window leaves the alarm open, even when the window's styles hide the others.
+        if let Some(alarm) = alarm
+            && !self.social_showing(ALARM)
+        {
+            self.ui.windows.show_without_opening(alarm, true);
         }
         self.social_hide("status");
         self.social.letters.was_open = true;
@@ -329,17 +369,108 @@ impl FrontRuntime {
         }
     }
 
+    /// CSC-131: raises the alarm with `id`'s text and `name`. An alarm with nothing to show is not raised, and one
+    /// whose window or text controls are not ready yet opens once they are (Q-1818: the box is never empty).
     fn mail_alarm(&mut self, id: &str, name: String) {
+        let text = self.social_format(id, &[]);
+        if text.is_empty() && name.is_empty() {
+            tracing::debug!(id, "mail alarm has no text; not shown");
+            return;
+        }
+        self.social.letters.alarm = Some(Alarm { text, name });
+        self.social.letters.alarm_window = None;
+        self.open_mail_alarm();
+    }
+
+    fn open_mail_alarm(&mut self) {
+        let Some(alarm) = self.social.letters.alarm.clone() else {
+            return;
+        };
+        let shows_text = [("str_text", &alarm.text), ("str_username", &alarm.name)]
+            .into_iter()
+            .any(|(path, value)| !value.is_empty() && self.social_control(ALARM, path).is_some());
+        if !shows_text {
+            return;
+        }
         let above = self
             .ui
             .windows
             .scale()
             .pixels(int(&self.content.profile, "mail.alarm_above", 160i32));
-        if self.social_centre(ALARM, above).is_some() {
-            let text = self.social_format(id, &[]);
-            self.social_set(ALARM, "str_text", text);
-            self.social_set(ALARM, "str_username", name);
+        if let Some(id) = self.social_centre(ALARM, above) {
+            self.social.letters.alarm_window = Some(id);
+            self.fill_mail_alarm(&alarm);
         }
+    }
+
+    /// Puts the alarm's text in its controls when they do not hold it: a rebuilt layout (a width or nation variant)
+    /// or rebound controls start empty. `str_text` keeps the string's line feeds.
+    fn fill_mail_alarm(&mut self, alarm: &Alarm) {
+        for (path, value) in [("str_text", &alarm.text), ("str_username", &alarm.name)] {
+            let multi_line = path == "str_text" && value.contains('\n');
+            if let Some(node) = self.social_node_mut(ALARM, path) {
+                if node.text.as_deref() != Some(value.as_str()) {
+                    node.text = Some(value.clone());
+                }
+                if multi_line && let cs_formats::layout::NodeKind::Text(text) = &mut node.kind {
+                    text.single_line = false;
+                }
+            }
+        }
+    }
+
+    /// CSC-131 each frame: an alarm waiting for its window opens, an open one keeps its text, and a box shown with no
+    /// alarm raised (a restored window, say) closes, so it never shows empty (Q-1818).
+    fn sync_mail_alarm(&mut self) {
+        let showing = self.social_showing(ALARM);
+        match (
+            self.social.letters.alarm.clone(),
+            self.social.letters.alarm_window,
+        ) {
+            (Some(_), None) => self.open_mail_alarm(),
+            (Some(alarm), Some(_)) if showing => self.fill_mail_alarm(&alarm),
+            (None, _) if showing => self.social_hide(ALARM),
+            _ => {}
+        }
+    }
+
+    fn close_mail_alarm(&mut self) {
+        self.social_hide(ALARM);
+        self.social.letters.alarm = None;
+        self.social.letters.alarm_window = None;
+    }
+
+    /// CSC-131 (Q-1818): the alarm takes Enter while it has the focus, so the key does not also open chat.
+    pub(super) fn mail_alarm_takes_enter(&self, frame: &UiFrame) -> bool {
+        super::unhandled_enter(frame) && self.mail_alarm_focused()
+    }
+
+    fn mail_alarm_focused(&self) -> bool {
+        self.social.letters.alarm_window.is_some()
+            && self.social_showing(ALARM)
+            && self.ui.windows.focused() == self.social.letters.alarm_window
+    }
+
+    /// CSC-131 (Q-1818): Escape on the focused alarm closes it.
+    pub(super) fn letters_escape(&mut self, escape: Option<cs_ui::windows::WindowId>) {
+        if escape.is_some() && escape == self.social.letters.alarm_window {
+            self.close_mail_alarm();
+        }
+    }
+
+    /// REF-020A (Q-1818): whether the client has the server's first mail count, which raises the entry alarm.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn replay_mail_counted(&self) -> bool {
+        self.social.letters.notified
+    }
+
+    /// REF-020A (Q-1818): the replay closes the entry alarm as its `btn_ok` does, before the first step, as the
+    /// capture operators did; `false` when no alarm was raised.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn replay_close_mail_alarm(&mut self) -> bool {
+        let raised = self.social.letters.alarm.is_some();
+        self.close_mail_alarm();
+        raised
     }
 
     fn mail_icon(&self) -> Option<(cs_ui::windows::WindowId, cs_ui::NodeId)> {
@@ -352,8 +483,10 @@ impl FrontRuntime {
     }
 
     pub(super) fn letters_input(&mut self, frame: &UiFrame) {
-        if self.social_clicked(frame, ALARM, "btn_ok") {
-            self.social_hide(ALARM);
+        self.sync_mail_alarm();
+        // CSC-131 (Q-1818): `btn_ok`, and Enter while the alarm has the focus, close it.
+        if self.social_clicked(frame, ALARM, "btn_ok") || self.mail_alarm_takes_enter(frame) {
+            self.close_mail_alarm();
         }
         if let Some((bar, node)) = self.mail_icon()
             && frame.input.left.release
@@ -435,10 +568,8 @@ impl FrontRuntime {
             let max = if pages == 0 {
                 0
             } else {
-                self.social
-                    .letters
-                    .letters
-                    .len()
+                self.mail_tab_letters(history)
+                    .count()
                     .div_ceil(pages)
                     .saturating_sub(1)
             };
@@ -740,12 +871,22 @@ impl FrontRuntime {
         self.render_mail_reader();
     }
 
+    /// The letters a list tab shows, in order: the delete tab every letter, the received tab those
+    /// [`on_received_tab`] keeps.
+    fn mail_tab_letters(&self, history: bool) -> impl Iterator<Item = &LetterHead> {
+        self.social
+            .letters
+            .letters
+            .iter()
+            .filter(move |letter| history || on_received_tab(letter))
+    }
+
     fn render_mail_page(&mut self, history: bool) {
         let paths = self.mail_page_groups(history);
         let pages = if paths.is_empty() {
             0
         } else {
-            self.social.letters.letters.len().div_ceil(paths.len())
+            self.mail_tab_letters(history).count().div_ceil(paths.len())
         };
         let page = self.social.letters.page.min(pages.saturating_sub(1));
         self.social.letters.page = page;
@@ -767,10 +908,7 @@ impl FrontRuntime {
         };
         self.social_set(MAIL, &format!("{group}/{page_control}"), text);
         let letters = self
-            .social
-            .letters
-            .letters
-            .iter()
+            .mail_tab_letters(history)
             .skip(page * paths.len())
             .take(paths.len())
             .cloned()
@@ -1051,13 +1189,23 @@ impl FrontRuntime {
             &hud.items.rows,
             &options,
         );
+        // The HUD draws an overlay quad with the window whose root owns it, so each icon is keyed by its window's
+        // root; a hidden control shows none.
         let mut draw = |window: &str, path: &str, item: Option<&ItemInst>, fallback: Option<&str>| {
-            let Some((node, rect)) = self
-                .social_control(window, path)
-                .zip(self.social_rect(window, path))
+            let Some((tree, control)) = self
+                .social_window(window)
+                .and_then(|id| self.ui.windows.window(id))
+                .map(|window| &window.tree)
+                .zip(self.social_control(window, path))
             else {
                 return;
             };
+            let (Some(node), Some(rect)) = (tree.root(), tree.node(control).map(|node| node.rect)) else {
+                return;
+            };
+            if !tree.is_visible(control) {
+                return;
+            }
             if let Some(item) = item {
                 let mut list = UiDrawList::default();
                 data.draw_icon(&mut list, item, window, rect.map(|n| n as f32), false);

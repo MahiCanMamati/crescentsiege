@@ -1,4 +1,6 @@
+use cs_formats::layout::registry;
 use cs_platform::input::CursorPosition;
+use cs_profile::MemorySource;
 use cs_proto::{self as p, ClientMessage as Request, ServerMessage as Reply};
 
 use super::*;
@@ -8,6 +10,11 @@ const RECEIVE_LINE: &str = "group_receive_item/group_mail00";
 const DELETE_LINE: &str = "group_remove_item/group_remove_mail00";
 
 fn fixture(config: &str) -> Fixture {
+    fixture_with(config, |_| {})
+}
+
+/// The letters fixture, with `edit` applied to the package last (to replace a string or a registry entry).
+fn fixture_with(config: &str, edit: impl FnOnce(&mut MemorySource)) -> Fixture {
     Fixture::new(
         config,
         &[
@@ -90,8 +97,32 @@ fn fixture(config: &str) -> Fixture {
                 "strings/en/social.toml",
                 "\"social.code.self\"='Cannot send to {name}'",
             );
+            edit(source);
         },
     )
+}
+
+/// Replaces a text asset of the fixture package with `edit` of it.
+fn edit_asset(source: &mut MemorySource, id: &str, edit: impl FnOnce(String) -> String) {
+    let text = String::from_utf8(source.remove(id).unwrap()).unwrap();
+    let edited = edit(text.clone());
+    assert_ne!(edited, text, "{id} unchanged");
+    source.insert(id, edited);
+}
+
+fn key(named: cs_ui::input::NamedKey) -> UiFrame {
+    use cs_platform::input::{KeyEvent, PhysicalKey};
+    use cs_ui::input::{ButtonState, KeyboardEvent, LogicalKey};
+    let mut frame = UiFrame::default();
+    frame.unhandled_keyboard.push(KeyboardEvent::Key(KeyEvent {
+        physical: PhysicalKey::Unidentified(None),
+        logical: LogicalKey::Named(named),
+        location: Default::default(),
+        state: ButtonState::Pressed,
+        repeat: false,
+        synthetic: false,
+    }));
+    frame
 }
 
 fn open(f: &mut Fixture) {
@@ -314,11 +345,8 @@ fn t_csc_133_reader_uses_letter_details_and_reply_prefill() {
     assert!(!f.node(READ, "btn_receive_item").hidden);
     let mut icons = Vec::new();
     f.front.mail_icon_overlay(&mut icons);
-    assert!(
-        icons
-            .iter()
-            .all(|(node, _)| *node != f.control(READ, "area_mailitem"))
-    );
+    let area = f.node(READ, "area_mailitem").rect.map(|n| n as f32);
+    assert!(icons.iter().all(|(_, quad)| quad.rect != area));
     assert_eq!(f.text(READ, "str_itemcount"), "");
     click(&mut f, READ, "btn_remail");
     assert!(!f.visible(READ));
@@ -463,7 +491,10 @@ fn t_csc_137_take_clears_contents_and_delete_clears_reader_and_rows() {
     assert_eq!(f.requests(), [Request::MailTake(p::MailTake { id: 1 })]);
     result(&mut f, p::SocialAction::MailTake, p::SocialCode::Ok, vec![]);
     assert!(!f.visible(READ));
-    read(&mut f, false, 1);
+    // Read and emptied, the letter shows only on the delete tab (CSC-132, Q-1818).
+    assert!(f.node(MAIL, RECEIVE_LINE).hidden);
+    click(&mut f, MAIL, "group_receive_item/btn_remove_item");
+    read(&mut f, true, 1);
     assert!(f.node(READ, "btn_receive_item").hidden);
     click(&mut f, READ, "btn_remove");
     assert_eq!(
@@ -475,4 +506,302 @@ fn t_csc_137_take_clears_contents_and_delete_clears_reader_and_rows() {
     assert!(f.node(MAIL, RECEIVE_LINE).hidden);
     assert_eq!(f.text(MAIL, "group_receive_item/str_page"), "");
     assert_eq!(f.text(MAIL, "group_receive_item/str_mailcount"), "0 of 8");
+}
+
+const ALARM_TEXT: &str = "Hello\n\nA new letter has arrived.\n\nPlease click on the letter icon.";
+
+/// Mail strings as a package may give them: a multi-line alarm text, and a name string with no `{name}`.
+fn package_alarm_strings(source: &mut MemorySource) {
+    edit_asset(source, "strings/en/mail.toml", |text| {
+        text.replace(
+            "\"mail.alarm_text\" = \"New letter\"",
+            "\"mail.alarm_text\" = \"Hello\\n\\nA new letter has arrived.\\n\\nPlease click on the letter icon.\"",
+        )
+        .replace("\"mail.alarm_name\" = \"For {name}\"", "\"mail.alarm_name\" = \"%s\"")
+    });
+}
+
+// CSC-131 (Q-1818): the alarm keeps its text when its layout is rebuilt (here a width variant after a resize): the
+// open box shows the text again before it is drawn, with the string's line feeds, never as an empty box.
+#[test]
+fn t_csc_131_alarm_keeps_its_text_when_its_layout_is_rebuilt() {
+    let mut f = fixture_with("", |source| {
+        package_alarm_strings(source);
+        let layout = source.remove("ui/mail_alarm.cslayout").unwrap();
+        source.insert("ui/mail_alarm.cslayout", layout.clone());
+        source.insert("ui/mail_alarm_wide.cslayout", layout);
+        edit_asset(source, registry::ASSET_ID, |text| {
+            text.replace(
+                "[mail_alarm]\nlayout='ui/mail_alarm.cslayout'\n",
+                "[mail_alarm]\nlayout='ui/mail_alarm.cslayout'\nplace = { by_width = [{ min_width = 0, layout = \
+                 'ui/mail_alarm.cslayout' }, { min_width = 800, layout = 'ui/mail_alarm_wide.cslayout' }] }\n",
+            )
+        });
+    });
+    notify(&mut f, 1, false);
+    assert!(f.visible(ALARM));
+    assert_eq!(f.text(ALARM, "str_text"), ALARM_TEXT);
+    assert_eq!(f.text(ALARM, "str_username"), "%s");
+    assert!(
+        matches!(&f.node(ALARM, "str_text").kind, cs_formats::layout::NodeKind::Text(text) if !text.single_line)
+    );
+    f.front
+        .resize_ui([1024, 768], cs_ui::placement::UiScale::default());
+    assert_eq!(f.text(ALARM, "str_text"), "", "the rebuilt layout starts empty");
+    f.front.letters_input(&UiFrame::default());
+    assert!(f.visible(ALARM));
+    assert_eq!(f.text(ALARM, "str_text"), ALARM_TEXT);
+    assert_eq!(f.text(ALARM, "str_username"), "%s");
+    assert!(
+        matches!(&f.node(ALARM, "str_text").kind, cs_formats::layout::NodeKind::Text(text) if !text.single_line)
+    );
+}
+
+// CSC-131 (Q-1818): an alarm box is never empty. One with no text to show is not opened, and the box shown with no
+// alarm raised (a restored window) is closed.
+#[test]
+fn t_csc_131_alarm_box_is_never_shown_empty() {
+    let mut f = fixture_with("", |source| {
+        edit_asset(source, "strings/en/mail.toml", |text| {
+            text.replace("\"mail.alarm_text\" = \"New letter\"\n", "")
+                .replace("\"mail.alarm_name\" = \"For {name}\"\n", "")
+        });
+    });
+    notify(&mut f, 1, false);
+    f.front.letters_input(&UiFrame::default());
+    assert!(!f.visible(ALARM));
+    let alarm = f.window(ALARM);
+    f.front.ui.windows.show(alarm, true);
+    assert!(f.visible(ALARM));
+    f.front.letters_input(&UiFrame::default());
+    assert!(!f.visible(ALARM));
+    // A send result still raises it with its own text.
+    result(
+        &mut f,
+        p::SocialAction::MailSend,
+        p::SocialCode::MailboxFull,
+        vec![],
+    );
+    assert!(f.visible(ALARM));
+    assert_eq!(f.text(ALARM, "str_text"), "Mailbox full");
+}
+
+// CSC-131 (Q-1818): opening `mail` leaves the alarm open even when the mail window hides the others; `btn_ok`,
+// and Enter and Escape on the focused alarm, close it, and the alarm takes Enter from chat.
+#[test]
+fn t_csc_131_alarm_closes_on_ok_enter_and_escape_not_on_opening_mail() {
+    use cs_ui::input::NamedKey;
+    let mut f = fixture_with("", |source| {
+        edit_asset(source, registry::ASSET_ID, |text| {
+            text.replace(
+                "[mail]\nlayout='ui/mail.cslayout'\n",
+                "[mail]\nlayout='ui/mail.cslayout'\nstyles = ['hides_others']\n",
+            )
+        });
+    });
+    notify(&mut f, 1, false);
+    assert!(f.visible(ALARM));
+    open(&mut f);
+    assert!(f.visible(MAIL));
+    assert!(f.visible(ALARM), "opening mail leaves the alarm open");
+    f.front.letters_input(&UiFrame::default());
+    assert!(f.visible(ALARM));
+    click(&mut f, ALARM, "btn_ok");
+    assert!(!f.visible(ALARM));
+
+    let alarm = f.window(ALARM);
+    for close in [NamedKey::Enter, NamedKey::Escape] {
+        result(
+            &mut f,
+            p::SocialAction::MailSend,
+            p::SocialCode::MailboxFull,
+            vec![],
+        );
+        assert!(f.visible(ALARM));
+        f.front.ui.windows.focus(alarm);
+        assert_eq!(f.front.ui.windows.focused(), Some(alarm));
+        let mut frame = key(close);
+        if close == NamedKey::Enter {
+            assert!(
+                f.front.social_uses_enter(&frame),
+                "the alarm takes Enter from chat"
+            );
+            f.front.social_input(&mut frame, None, false);
+        } else {
+            assert!(f.front.social.owns_escape(alarm));
+            f.front.social_input(&mut frame, Some(alarm), false);
+        }
+        assert!(!f.visible(ALARM), "{close:?} closes the alarm");
+    }
+    let mut frame = key(NamedKey::Enter);
+    assert!(
+        !f.front.social_uses_enter(&frame),
+        "a closed alarm leaves Enter to chat"
+    );
+    f.front.social_input(&mut frame, None, false);
+}
+
+// CSC-132 (Q-1818): `system_first` orders by the calendar day of `sent`, oldest day first; within a day system and
+// notice letters come first, then the others newest first.
+#[test]
+fn t_csc_132_system_first_orders_by_day_then_system_then_newest() {
+    let day = 86_400;
+    let mut f = fixture("mail.order='system_first'");
+    open(&mut f);
+    f.requests();
+    mail(
+        &mut f,
+        vec![
+            letter(1, p::LetterKind::Player, 100, 0),
+            letter(2, p::LetterKind::System, 50, 0),
+            letter(3, p::LetterKind::Player, 200, 0),
+            letter(4, p::LetterKind::Notice, day + 10, 0),
+            letter(5, p::LetterKind::Player, day + 500, 0),
+            letter(6, p::LetterKind::System, 20, 0),
+        ],
+    );
+    let order: Vec<_> = f
+        .front
+        .social
+        .letters
+        .letters
+        .iter()
+        .map(|letter| letter.id)
+        .collect();
+    assert_eq!(order, [2, 6, 3, 1, 4, 5]);
+    assert_eq!(f.text(MAIL, &format!("{RECEIVE_LINE}/str_subject")), "Letter 2");
+    // `newest`, the default, is newest first across days and kinds.
+    let mut f = fixture("");
+    open(&mut f);
+    f.requests();
+    mail(
+        &mut f,
+        vec![
+            letter(1, p::LetterKind::Player, 100, 0),
+            letter(2, p::LetterKind::System, 50, 0),
+            letter(4, p::LetterKind::Notice, day + 10, 0),
+            letter(5, p::LetterKind::Player, day + 500, 0),
+        ],
+    );
+    let order: Vec<_> = f
+        .front
+        .social
+        .letters
+        .letters
+        .iter()
+        .map(|letter| letter.id)
+        .collect();
+    assert_eq!(order, [5, 4, 1, 2]);
+}
+
+// CSC-132 (Q-1818): the received tab lists letters that are unread or hold money or an item. A letter with neither
+// leaves it as soon as its `MailBody` arrives: the page and `str_page` are redrawn and the reader stays open. The
+// delete tab still lists it (CSC-134).
+#[test]
+fn t_csc_132_read_letter_without_contents_leaves_the_received_tab_on_body() {
+    let mut f = fixture("");
+    open(&mut f);
+    f.requests();
+    let mut kept = letter(3, p::LetterKind::Player, 1, 0);
+    kept.read = true;
+    kept.item = Some(p::LetterItem { item: 7, count: 1 });
+    let mut gone = letter(4, p::LetterKind::Player, 0, 0);
+    gone.read = true;
+    mail(
+        &mut f,
+        vec![
+            letter(1, p::LetterKind::Player, 3, 0),
+            letter(2, p::LetterKind::Player, 2, 15),
+            kept,
+            gone,
+        ],
+    );
+    assert_eq!(f.text(MAIL, "group_receive_item/str_page"), "1 of 3");
+    assert_eq!(f.text(MAIL, &format!("{RECEIVE_LINE}/str_subject")), "Letter 1");
+    read(&mut f, false, 1);
+    assert!(f.visible(READ));
+    assert_eq!(f.text(READ, "str_mailsubject"), "Letter 1");
+    assert_eq!(f.text(MAIL, "group_receive_item/str_page"), "1 of 2");
+    assert_eq!(f.text(MAIL, &format!("{RECEIVE_LINE}/str_subject")), "Letter 2");
+    f.front.letters_input(&UiFrame::default());
+    assert!(f.visible(READ), "the reader stays open");
+    // Money keeps a read letter on the tab.
+    read(&mut f, false, 2);
+    assert_eq!(f.text(MAIL, "group_receive_item/str_page"), "1 of 2");
+    assert_eq!(f.text(MAIL, &format!("{RECEIVE_LINE}/str_subject")), "Letter 2");
+    click(&mut f, MAIL, "group_receive_item/btn_remove_item");
+    assert_eq!(f.text(MAIL, "group_remove_item/str_remove_page"), "1 of 4");
+}
+
+// REF-020A (Q-1818): the replay closes the entry alarm once the client has its mail count.
+#[test]
+fn ref_020a_replay_closes_the_entry_alarm() {
+    let mut f = fixture("");
+    assert!(!f.front.replay_mail_counted());
+    notify(&mut f, 1, false);
+    assert!(f.front.replay_mail_counted());
+    assert!(f.visible(ALARM));
+    assert!(f.front.replay_close_mail_alarm());
+    assert!(!f.visible(ALARM));
+    f.front.letters_input(&UiFrame::default());
+    assert!(!f.visible(ALARM));
+    assert!(!f.front.replay_close_mail_alarm());
+}
+
+/// CSC-132 and CSC-180 with the profile's string bindings (specs/53 binds `mail.page_text` and `mail.count_text` to
+/// the release's own strings): the page and count lines format the string IDs the profile names.
+#[test]
+fn t_csc_132_page_and_count_lines_format_the_strings_the_profile_binds() {
+    let mut f = fixture_with(
+        "mail.page_text='test.page'\nmail.count_text='test.count'",
+        |source| {
+            source.insert(
+                "strings/en/test.toml",
+                "\"test.page\" = \"Page {page}/{pages}\"\n\"test.count\" = \"Letters {count}/{max}\"\n",
+            );
+        },
+    );
+    open(&mut f);
+    f.requests();
+    mail(&mut f, vec![letter(1, p::LetterKind::Player, 1, 0)]);
+    assert_eq!(f.text(MAIL, "group_receive_item/str_page"), "Page 1/1");
+    assert_eq!(f.text(MAIL, "group_receive_item/str_mailcount"), "Letters 1/8");
+}
+
+/// CSC-132: a received line's `area_item` shows `mail.icon_letter` for a letter with neither item nor money, and
+/// `mail.icon_money` for one with money, as a quad the mail window's root owns so the HUD draws it.
+#[test]
+fn t_csc_132_received_lines_show_the_letter_and_money_icons() {
+    let mut f = fixture("mail.icon_letter='ui/letter.png'\nmail.icon_money='ui/money.png'");
+    open(&mut f);
+    f.requests();
+    mail(&mut f, vec![letter(1, p::LetterKind::Player, 1, 0)]);
+    // The HUD draws a quad with the window whose root owns it (an icon keyed by its control is never drawn).
+    let root = f
+        .front
+        .ui
+        .windows
+        .window(f.window(MAIL))
+        .unwrap()
+        .tree
+        .root()
+        .unwrap();
+    let area = f
+        .node(MAIL, &format!("{RECEIVE_LINE}/area_item"))
+        .rect
+        .map(|n| n as f32);
+    let icon = |f: &mut Fixture| {
+        let mut icons = Vec::new();
+        f.front.mail_icon_overlay(&mut icons);
+        icons
+            .into_iter()
+            .filter(|(node, quad)| *node == root && quad.rect == area)
+            .find_map(|(_, quad)| match quad.texture {
+                cs_ui::draw::UiTexture::MappedAsset { id, .. } => Some(id),
+                _ => None,
+            })
+    };
+    assert_eq!(icon(&mut f).as_deref(), Some("ui/letter.png"));
+    mail(&mut f, vec![letter(2, p::LetterKind::Player, 1, 50)]);
+    assert_eq!(icon(&mut f).as_deref(), Some("ui/money.png"));
 }

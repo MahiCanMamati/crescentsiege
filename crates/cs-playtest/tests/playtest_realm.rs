@@ -98,6 +98,10 @@ fn playtest_round_trip(home: &Path, assets: &Path) {
     let run = PathBuf::from(value("Building release binaries. Run directory "));
     let player = value("Playtester password ");
     let gm = value("PlaytestGM (GM level 2) password ");
+    // GST-040: the printed passwords fit the smallest login entry a package sets (20 bytes), so a player can type them.
+    for password in [&player, &gm] {
+        assert!((8..=20).contains(&password.len()), "{password}");
+    }
     // State and logs are in the PLAT-030 logs folder.
     assert!(
         run.starts_with(home.join("state/crescentsiege/logs/playtest")),

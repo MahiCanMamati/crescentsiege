@@ -707,6 +707,21 @@ impl<'a> Live<'a> {
             }
             Target::External(_) => {}
         }
+        // Q-1818 (REF-020A): unread letters raise CSC-131's entry alarm; the capture operators closed it with its
+        // `btn_ok` before the steps, so the replay does too unless the start keeps it open.
+        if matches!(self.target, Target::Embedded(_)) && start.closes_mail_alarm() {
+            if !self.receive_until(FrontRuntime::replay_mail_counted) {
+                self.notes.push(
+                    "mail_alarm: the client had no mail count before the first step, so no entry alarm was closed \
+                     (Q-1818)"
+                        .into(),
+                );
+            } else if !self.front.replay_close_mail_alarm() {
+                self.notes.push(
+                    "mail_alarm: the start's unread letters raised no entry alarm to close (Q-1818)".into(),
+                );
+            }
+        }
         if start.npcs.is_some() {
             self.notes
                 .push("npcs scenario setup is unavailable for this replay".into());

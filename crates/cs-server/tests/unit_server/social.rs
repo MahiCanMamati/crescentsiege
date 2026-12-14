@@ -913,3 +913,46 @@ async fn css_101_second_block_change_inside_the_interval_is_too_soon_until_it_pa
     let _timed = Timed::start("css_101_interval");
     second_change_inside_the_interval_is_too_soon_until_it_passes(List::Blocks).await;
 }
+
+/// REF-020A (Q-1824): a capture replay's mailbox capacity for a character, set before it logs in,
+/// goes before the `mail.capacity` rule in its mail list; `None` restores the rule, and a capacity
+/// outside 1 – 200 is refused.
+#[tokio::test]
+async fn q_1824_a_replay_mail_capacity_goes_before_the_rule() {
+    use cs_server::server::ReplayHookErrorKind;
+    let _timed = Timed::start("q_1824_mail_capacity");
+    let world = World::start(mail_content_with("capacity = 3", "")).await;
+    let alice = world.player(Seed::new("Alice")).await;
+    let server = world.server();
+    server.set_mail_capacity_for_test(WORLD, alice, Some(10)).unwrap();
+    for refused in [0, 201] {
+        let error = server
+            .set_mail_capacity_for_test(WORLD, alice, Some(refused))
+            .unwrap_err();
+        assert_eq!(error.kind(), ReplayHookErrorKind::Refused, "{refused}");
+    }
+    let (mut a, a_entity, _) = world.join("Alice", alice).await;
+    let capacity = async |bot: &mut Bot| {
+        bot.mail_list_request().unwrap();
+        answered(&world, bot, a_entity, |message| {
+            matches!(message, ServerMessage::MailList(_))
+        })
+        .await
+        .iter()
+        .find_map(|message| match message {
+            ServerMessage::MailList(list) => Some(list.capacity),
+            _ => None,
+        })
+        .unwrap()
+    };
+    assert_eq!(capacity(&mut a).await, 10);
+    world
+        .server()
+        .set_mail_capacity_for_test(WORLD, alice, None)
+        .unwrap();
+    // CSS-112's list requests are two seconds apart.
+    world.advance(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(capacity(&mut a).await, 3);
+    drop(a);
+    world.end().await;
+}

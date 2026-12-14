@@ -33,6 +33,8 @@ pub(crate) enum NpcAction {
     Attack(EntityId),
     /// Kills any live NPC of the zone, as if the resident character dealt the last hit.
     Kill(Option<CharId>),
+    /// Q-1819 (REF-020A placement `feature`): the NPC's routing feature, none for `"none"`.
+    Feature(Option<crate::data::NpcFeature>),
 }
 
 impl ZoneHandle {

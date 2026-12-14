@@ -568,6 +568,10 @@ impl Zone {
     }
 
     fn mail_capacity(&self, service: &Social, owner: &ZoneSession) -> u16 {
+        // REF-020A (Q-1824): a capture replay's capacity for the character goes before the rule.
+        if let Some(capacity) = service.replay_capacity(owner.char_id) {
+            return capacity;
+        }
         let view = self.residents.get(&owner.entity).map(|player| {
             rules::player_view(
                 &player.character,

@@ -51,6 +51,9 @@ pub(super) struct Start {
     pub clan: Option<setup::Clan>,
     #[serde(default)]
     pub letters: Vec<setup::Letter>,
+    /// Q-1818 (REF-020A): `open` keeps the entry alarm that unread `letters` raise; otherwise the replay closes it
+    /// with its `btn_ok` before the first step, as the capture operators did.
+    pub mail_alarm: Option<MailAlarm>,
     #[serde(default)]
     pub placements: Vec<setup::Placement>,
     #[serde(default)]
@@ -63,6 +66,9 @@ pub(super) struct Start {
     /// Q-1770 (REF-020A): `false` when the recorded server had the premium store off; the replay's embedded server
     /// runs with `mall.enabled` on otherwise ([`Start::mall_enabled`]).
     pub mall: Option<bool>,
+    /// Q-1824 (REF-020A): the character's mailbox capacity as the recorded client showed it (10 without premium, 20
+    /// with), 1 – 200.
+    pub mail_capacity: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +108,24 @@ impl Account {
                 world,
             }) => (name, password.as_deref(), *world),
         }
+    }
+}
+
+/// Q-1818 (REF-020A): the start's `mail_alarm`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MailAlarm {
+    /// The entry alarm stays open for the first step.
+    Open,
+    /// The replay closes it before the first step (the default).
+    Closed,
+}
+
+impl Start {
+    /// Q-1818 (REF-020A): whether the replay closes the entry alarm before the first step: the start has an unread
+    /// letter, which raises it (CSC-131), and does not give `mail_alarm = "open"`.
+    pub fn closes_mail_alarm(&self) -> bool {
+        self.mail_alarm != Some(MailAlarm::Open) && self.letters.iter().any(|letter| !letter.read)
     }
 }
 
@@ -661,6 +685,12 @@ impl Start {
     }
 
     pub fn validate(&self, rate: f64) -> Result<()> {
+        if self
+            .mail_capacity
+            .is_some_and(|capacity| !(1..=200).contains(&capacity))
+        {
+            return Err("session.start.mail_capacity must be 1 to 200 (Q-1824)".into());
+        }
         let (name, password, world) = self.login();
         if name.is_some_and(|name| name.trim().is_empty())
             || password.is_some_and(str::is_empty)
@@ -1479,6 +1509,23 @@ tracker = { quests = [101], minimized = true }
         let start = parse(&format!("mall = false\n{MACHINE}"))?;
         assert_eq!((start.mall, start.mall_enabled()), (Some(false), false));
         assert!(parse(&format!("mall = \"off\"\n{MACHINE}")).is_err());
+        Ok(())
+    }
+
+    /// Q-1824 (REF-020A `[session.start]`): the optional `mail_capacity` key, 1 – 200.
+    #[test]
+    fn q1824_mail_capacity_is_an_optional_capacity_of_1_to_200() -> Result<()> {
+        assert_eq!(parse(MACHINE)?.mail_capacity, None);
+        for capacity in [1, 10, 20, 200] {
+            let start = parse(&format!("mail_capacity = {capacity}\n{MACHINE}"))?;
+            assert_eq!(start.mail_capacity, Some(capacity));
+        }
+        for capacity in ["0", "201", "\"ten\""] {
+            assert!(
+                parse(&format!("mail_capacity = {capacity}\n{MACHINE}")).is_err(),
+                "{capacity}"
+            );
+        }
         Ok(())
     }
 }

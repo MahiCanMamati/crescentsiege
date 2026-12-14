@@ -133,6 +133,8 @@ fn respawn(id: EntityId, ctx: &mut Zone) {
     {
         npc.replay_held = None;
         npc.replay_corpse = false;
+        // Q-1819: and with its spawn's own routing feature.
+        npc.replay_feature = None;
     }
     // SKS-084: statuses that outlived the death (no `death` in `ends_on`) end at the respawn.
     let refresh_statuses = !npc.skill_timers.is_empty();

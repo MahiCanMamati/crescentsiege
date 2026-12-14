@@ -294,10 +294,10 @@ impl FrontRuntime {
         } else {
             self.clan.members.as_ref().map_or_else(
                 // CSC-180: both strings are required, so a missing one shows its ID (STR-004).
-                || Some(text.format("clans.no_clan", &[])),
+                || Some(text.format(self.social_id("clans.no_clan"), &[])),
                 |(count, max, _)| {
                     Some(text.format(
-                        "clans.member_count",
+                        self.social_id("clans.member_count"),
                         &[
                             ("count", Value::UInt(*count as u64)),
                             ("max", Value::UInt(u64::from(*max))),

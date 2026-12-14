@@ -14109,6 +14109,9 @@ file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/letters_runtime.rs"]
 tested = [
     "cs-client::m11::letters_runtime::tests::t_csc_131_unread_indicator_tracks_count_and_alarm_appears_once",
+    "cs-client::m11::letters_runtime::tests::t_csc_131_alarm_keeps_its_text_when_its_layout_is_rebuilt", # Q-1818
+    "cs-client::m11::letters_runtime::tests::t_csc_131_alarm_box_is_never_shown_empty", # Q-1818
+    "cs-client::m11::letters_runtime::tests::t_csc_131_alarm_closes_on_ok_enter_and_escape_not_on_opening_mail", # Q-1818
 ]
 
 [id."CSC-132"]
@@ -14116,6 +14119,10 @@ file = "2F-clans-social.md"
 implemented = ["crates/cs-client/src/m11/letters_runtime.rs"]
 tested = [
     "cs-client::m11::letters_runtime::tests::t_csc_132_received_rows_sort_page_and_render_utc_date_and_days",
+    "cs-client::m11::letters_runtime::tests::t_csc_132_page_and_count_lines_format_the_strings_the_profile_binds",
+    "cs-client::m11::letters_runtime::tests::t_csc_132_received_lines_show_the_letter_and_money_icons",
+    "cs-client::m11::letters_runtime::tests::t_csc_132_system_first_orders_by_day_then_system_then_newest", # Q-1818
+    "cs-client::m11::letters_runtime::tests::t_csc_132_read_letter_without_contents_leaves_the_received_tab_on_body", # Q-1818
 ]
 
 [id."CSC-133"]
@@ -14211,6 +14218,7 @@ implemented = [
 ]
 tested = [
     "cs-client::m11::clan_runtime::tests::t_csc_180_required_strings_show_their_id_and_optional_ones_print_nothing",
+    "cs-client::m11::clan_runtime::tests::t_csc_180_a_text_key_the_profile_binds_formats_the_bound_string",
 ]
 
 [file."2G-war-king-siege.md"]
@@ -21040,6 +21048,7 @@ implemented = [
     "crates/cs-server/src/zone/npc/mod.rs::spawn", # Q-1749: EntitySpawn.npc_type
     "crates/cs-server/src/zone/inventory/windows.rs::routing_template", # Q-1749: talk, menu and shop routing
     "crates/cs-server/src/zone/rules.rs::npc_view", # Q-1749: rules see the effective type
+    "crates/cs-server/src/zone/inventory/windows.rs::replay_feature", # Q-1819: a replay placement's feature while no template has the type
 ]
 tested = [
     "cs-formats::t_svd_03_reads_every_spawn_field_and_trigger",
@@ -21051,6 +21060,8 @@ tested = [
     "cs-server/tests/unit_world/npc.rs::svd_010_a_spawn_file_type_reaches_spawns_routes_interact_and_survives_respawn",
     "cs-server/tests/unit_world/npc.rs::q_1751_a_type_no_template_carries_is_sent_and_keeps_the_own_routing",
     "cs-server/tests/zone/replay.rs::spawn_npc_typed_for_test",
+    "cs-server/tests/unit_world/npc.rs::q_1819_a_template_of_the_type_routes_and_the_feature_is_ignored", # Q-1819
+    "cs-server/tests/unit_world/npc.rs::q_1819_a_respawn_restores_the_npcs_own_routing", # Q-1819
 ]
 
 [id."SVD-011"]
@@ -21597,6 +21608,9 @@ reason = "The capture mode is a run of the client binary that renders off-screen
 # NPC the placement's type (SVD-010's effective type: rules, routing, EntitySpawn.npc_type); a typed adoption that
 # changes the type sends the NPC's EntitySpawn again to the players who see it (ENT-014), and its respawn brings
 # the spawn's own type back. Q-1751: both take any u8; a type no template carries keeps the NPC's own routing.
+# Q-1819: set_npc_feature_for_test(world, zone, npc, feature) gives a live replay NPC a placement's `feature` (None
+# for "none"), which Interact uses in place of its routing feature only while its assigned type has no template;
+# a respawn clears it.
 # Q-1750: quest_menu's `greeting` and `npc` are engine template and entity ids, as quest_menu_for_test takes; and
 # Server::quest_menu_for_test(world, zone, character, greeting, npc) sends NQS-005's NpcQuestList of NPC
 # template `greeting`, at the live NPC `npc` (the talk path, session included) or NPC-less (npc 0, no session).
@@ -21656,6 +21670,9 @@ implemented = [
     "crates/cs-server/src/server/replay.rs::adopt_zone_npc_typed_for_test", # Q-1749: a placement's type on the zone's own spawn
     "crates/cs-server/src/zone/live.rs::respawn_for_viewers", # Q-1749: the typed adoption's spawn again (ENT-014)
     "crates/cs-server/src/zone/inventory/windows.rs::routing_template", # Q-1749: routing by the effective type
+    "crates/cs-server/src/server/replay.rs::set_npc_feature_for_test", # Q-1819: a placement's feature beside its type
+    "crates/cs-server/src/zone/inventory/windows.rs::replay_feature", # Q-1819: used while no template has the type
+    "crates/cs-client/src/capture/session/server.rs::set_feature", # Q-1819
     "crates/cs-server/src/content.rs::familiar_record", # Q-1735: a worn familiar item's record, at a level
     "crates/cs-server/src/zone/familiars/mod.rs::seed_record", # Q-1735
     "crates/cs-server/src/zone/familiars/mod.rs::new_record", # Q-1735: shared with hatching and familiarmake
@@ -21712,8 +21729,18 @@ implemented = [
     "crates/cs-client/src/capture/session/server.rs::clan_symbol", # Q-1806: a reference-repository PNG of clans.symbol.size
     "crates/cs-client/src/capture/session/server.rs::change_clan", # Q-1806: the seeded clan's record written whole
     "crates/cs-server/src/clans/mod.rs::seed_symbol", # Q-1806: the approved symbol, version 1
+    "crates/cs-client/src/capture/session/start.rs::closes_mail_alarm", # Q-1818: unread letters, unless mail_alarm = "open"
+    "crates/cs-client/src/capture/session/live.rs::setup", # Q-1818: closes the entry alarm before the first step
+    "crates/cs-client/src/m11/letters_runtime.rs::replay_close_mail_alarm", # Q-1818: as its btn_ok does
 ]
 tested = [
+    "cs-client::capture::session::setup::tests::q1818_unread_letters_close_the_entry_alarm_unless_mail_alarm_is_open", # Q-1818
+    "cs-client::capture::session::server::setup_tests::q1823_start_letters_are_sent_in_list_order", # Q-1823
+    "cs-client::capture::session::server::setup_tests::q1824_start_letters_expire_as_posted", # Q-1824
+    "cs-client::capture::session::start::tests::q1824_mail_capacity_is_an_optional_capacity_of_1_to_200", # Q-1824
+    "cs-client::capture::session::server::setup_tests::q1824_mail_capacity_is_the_capacity_the_mail_list_shows", # Q-1824
+    "cs-server/tests/unit_server/social.rs::q_1824_a_replay_mail_capacity_goes_before_the_rule", # Q-1824
+    "cs-client::m11::letters_runtime::tests::ref_020a_replay_closes_the_entry_alarm", # Q-1818
     "cs-client::capture::session::start::tests::q1761_gm_character_enters_visible_unless_the_start_keeps_it_invisible",
     "cs-client::capture::session::server::setup_tests::q1761_placed_monsters_do_not_attack_on_their_own",
     "cs-client::capture::session::setup::tests::q1747_room_join_takes_an_optional_password",
@@ -21821,6 +21848,13 @@ tested = [
     "cs-client::capture::session::server::setup_tests::ref_020a_die_of_a_placed_npc_runs_the_zone_death_path",
     "cs-client::capture::session::server::setup_tests::ref_020a_dead_placement_is_a_corpse_that_stays",
     "cs-client::capture::session::server::setup_tests::ref_020a_placement_type_spawns_with_the_server_npc_type",
+    "cs-client::capture::session::server::setup_tests::q1819_placement_feature_reaches_the_server_and_the_npc_opens_the_board", # Q-1819
+    "cs-client::capture::session::setup::tests::q1819_placement_feature_needs_a_type_and_names_a_war_action", # Q-1819
+    "cs-server/tests/unit_world/npc.rs::q_1819_a_replay_feature_opens_on_interact_while_no_template_has_the_type", # Q-1819
+    "cs-server/tests/unit_server/replay_state.rs::q_1822_a_replay_feature_opens_before_the_npcs_quests", # Q-1822
+    "cs-server/tests/unit_world/npc.rs::q_1819_a_template_of_the_type_routes_and_the_feature_is_ignored", # Q-1819
+    "cs-server/tests/unit_world/npc.rs::q_1819_none_clears_the_routing_feature", # Q-1819
+    "cs-server/tests/unit_world/npc.rs::q_1819_a_respawn_restores_the_npcs_own_routing", # Q-1819
     "cs-client::capture::session::server::setup_tests::ref_020a_party_status_turns_the_member_layer_on_and_off",
     "cs-client::capture::session::server::setup_tests::ref_020a_quest_menu_sends_the_greeting_quest_list",
     "cs-client/tests/net_session/reference.rs::ref_020a_setup_hook_events_reach_the_character_client",

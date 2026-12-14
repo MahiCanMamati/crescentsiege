@@ -36,6 +36,9 @@ pub(crate) struct Social {
     stats: Arc<Stats>,
     rules: Rules,
     friends: Mutex<Friends>,
+    /// REF-020A (Q-1824): mailbox capacities a capture replay set per character, in place of the `mail_capacity` rule.
+    #[cfg(feature = "test-hooks")]
+    replay_capacity: Mutex<BTreeMap<CharId, u16>>,
 }
 
 /// A letter's receiver as [`Social::mail_recipient`] found it for CSS-110's checks.
@@ -83,6 +86,8 @@ impl Social {
             stats,
             rules: Rules::new(source)?,
             friends: Mutex::default(),
+            #[cfg(feature = "test-hooks")]
+            replay_capacity: Mutex::default(),
         })
     }
 
@@ -384,6 +389,36 @@ impl Social {
 
     pub(crate) fn custom_capacity(&self) -> bool {
         self.rules.is_scripted("mail_capacity")
+    }
+
+    /// REF-020A (Q-1824): sets (or with `None` clears) the mailbox capacity a capture replay gives `id`.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn set_replay_capacity(&self, id: CharId, capacity: Option<u16>) {
+        let mut capacities = self
+            .replay_capacity
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match capacity {
+            Some(capacity) => capacities.insert(id, capacity),
+            None => capacities.remove(&id),
+        };
+    }
+
+    /// REF-020A (Q-1824): the mailbox capacity a capture replay gave `id`, if any.
+    pub(crate) fn replay_capacity(&self, id: CharId) -> Option<u16> {
+        #[cfg(feature = "test-hooks")]
+        {
+            self.replay_capacity
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&id)
+                .copied()
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        {
+            let _ = id;
+            None
+        }
     }
 
     pub(crate) fn capacity(&self, view: Option<&Value>) -> u16 {

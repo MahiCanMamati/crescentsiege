@@ -2508,6 +2508,48 @@ fn ref_020a_typed_zone_spawn_reaches_the_client_with_its_npc_type() {
     local.shutdown().unwrap();
 }
 
+/// REF-020A (Q-1819, WAR-007): a placement's `feature` beside a `type` no template of the release has (167) reaches the
+/// server after the type, so the character's `Interact` on the NPC (its right click) gets the war board instead of
+/// the NPC's own talk action, for a new spawn and for the zone's own spawn alike. Without the feature the NPC keeps
+/// its own routing (Q-1751).
+#[test]
+fn q1819_placement_feature_reaches_the_server_and_the_npc_opens_the_board() {
+    let fields = |extra: &str| format!("kind = 'npc'\ntemplate = 1\ntype = 167\n{extra}");
+    let entries = [
+        fields("id = 'plain'\nground = [6, 4]\n"),
+        fields("id = 'board'\nfeature = 'board'\nground = [4, 6]\n"),
+        // The zone's own spawn of template 1, adopted with the type and the feature.
+        fields("id = 'keeper'\nfeature = 'board'\n"),
+    ];
+    let start: String = entries
+        .iter()
+        .map(|entry| format!("[[session.start.placements]]\n{entry}"))
+        .collect();
+    let temp = tempfile::tempdir().unwrap();
+    let local = hook_replay(temp.path(), &placement_start(&start, "")).unwrap();
+    let mut own = Own::enter(&local);
+    let placed = |entry: &str| {
+        let placement: Placement = toml::from_str(entry).unwrap();
+        placement.validate().unwrap();
+        local.spawn(&placement, [5.0, 0.0, 5.0], 0.0).unwrap().id
+    };
+    let [plain, board, keeper] = entries.map(|entry| placed(&entry));
+    let reply = |own: &mut Own, npc: EntityId| {
+        own.send(cs_proto::ClientMessage::Interact(cs_proto::Interact {
+            target: npc,
+        }));
+        own.receives(&local, "the NPC's reply to Interact", |message| match message {
+            ServerMessage::Board(board) if board.npc == npc => Some("board"),
+            ServerMessage::EntityAction(action) if action.id == npc => Some("talk"),
+            _ => None,
+        })
+    };
+    assert_eq!(reply(&mut own, plain), "talk");
+    assert_eq!(reply(&mut own, board), "board");
+    assert_eq!(reply(&mut own, keeper), "board");
+    local.shutdown().unwrap();
+}
+
 /// REF-020A (Q-1749 (3), (4)): `party_status` may name the character without a party, which gets its own
 /// `StatusUpdate`; a `party_status` that changes nothing (the layer already in that state) sends nothing, and the
 /// event returns the note the replay reports instead of waiting for a message.
@@ -2939,4 +2981,107 @@ fn q1793_strip_entries_carry_their_style_and_order_to_the_entry_items() {
         let error = items(&profile(styles, ""), strip).unwrap_err().to_string();
         assert!(error.contains(field), "{strip}: {error}");
     }
+}
+
+/// Q-1823 (REF-020A): `letters` lists letters in the order they were sent; each entry is sent after the one before
+/// it, so the last is the newest.
+#[test]
+fn q1823_start_letters_are_sent_in_list_order() {
+    use cs_storage::social;
+    let temp = tempfile::tempdir().unwrap();
+    let start = format!(
+        "[session.start]\ncompare = 'ui'\nletters = [\
+         {{ from = 'Sender', title = 'One', text = 'a' }}, \
+         {{ from = 'Sender', title = 'Two', text = 'b' }}, \
+         {{ from = 'Sender', title = 'Three', text = 'c' }}]\n{CHARACTER}"
+    );
+    let local = replay(temp.path(), &start).unwrap();
+    let (character, _) = local.replay.unwrap();
+    let reply = local
+        .runtime
+        .block_on(
+            local
+                .server
+                .storage()
+                .world_request(WorldRequest::Social(Box::new(social::Request::Mailbox(
+                    character,
+                ))))
+                .unwrap(),
+        )
+        .unwrap();
+    let WorldResponse::Social(social::Response::Mailbox(letters)) = reply else {
+        panic!("{reply:?}")
+    };
+    let mut sent = letters
+        .iter()
+        .map(|letter| (letter.subject.as_str(), letter.sent))
+        .collect::<Vec<_>>();
+    sent.sort_by_key(|&(_, sent)| sent);
+    assert_eq!(
+        sent.iter().map(|&(subject, _)| subject).collect::<Vec<_>>(),
+        ["One", "Two", "Three"],
+        "{sent:?}"
+    );
+    assert!(sent.windows(2).all(|pair| pair[0].1 < pair[1].1), "{sent:?}");
+    local.shutdown().unwrap();
+}
+
+/// Q-1824 (REF-020A): a start letter expires as CSS-111 would post it: `mail.unread_days` (7 by default) after it was
+/// sent, and a read letter the same while `mail.read_extends` is off.
+#[test]
+fn q1824_start_letters_expire_as_posted() {
+    use cs_storage::social;
+    let temp = tempfile::tempdir().unwrap();
+    let start = format!(
+        "[session.start]\ncompare = 'ui'\nletters = [\
+         {{ from = 'Sender', title = 'Unread', text = 'a' }}, \
+         {{ from = 'Sender', title = 'Read', text = 'b', read = true }}]\n{CHARACTER}"
+    );
+    let local = replay(temp.path(), &start).unwrap();
+    let (character, _) = local.replay.unwrap();
+    let reply = local
+        .runtime
+        .block_on(
+            local
+                .server
+                .storage()
+                .world_request(WorldRequest::Social(Box::new(social::Request::Mailbox(
+                    character,
+                ))))
+                .unwrap(),
+        )
+        .unwrap();
+    let WorldResponse::Social(social::Response::Mailbox(letters)) = reply else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(letters.len(), 2, "{letters:?}");
+    for letter in &letters {
+        // `sent` steps back one second per later entry (Q-1823); the lifetime is counted from the replay's start.
+        let age = letter.expires - letter.sent;
+        assert!(
+            (7 * cs_storage::SECS_PER_DAY..=7 * cs_storage::SECS_PER_DAY + 2).contains(&age),
+            "{}: {age}",
+            letter.subject
+        );
+    }
+    local.shutdown().unwrap();
+}
+
+/// Q-1824 (REF-020A): the start's `mail_capacity` is the capacity the character's mail list shows, in place of the
+/// release's own.
+#[test]
+fn q1824_mail_capacity_is_the_capacity_the_mail_list_shows() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = format!("[session.start]\ncompare = 'ui'\nmail_capacity = 10\n{CHARACTER}");
+    let local = hook_replay(temp.path(), &start).unwrap();
+    let mut own = Own::enter(&local);
+    own.send(cs_proto::ClientMessage::MailListRequest(
+        cs_proto::MailListRequest {},
+    ));
+    let capacity = own.receives(&local, "the character's MailList", |message| match message {
+        ServerMessage::MailList(list) => Some(list.capacity),
+        _ => None,
+    });
+    assert_eq!(capacity, 10);
+    local.shutdown().unwrap();
 }

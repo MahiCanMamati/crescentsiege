@@ -55,6 +55,7 @@ impl ReplayHookError {
             ZoneError::Closed => ZoneUnavailable,
             ZoneError::Placement
             | ZoneError::ReplaySpeed
+            | ZoneError::ReplayMailCapacity
             | ZoneError::NpcTemplate
             | ZoneError::InventoryBusy
             | ZoneError::Full
@@ -235,6 +236,32 @@ impl Server {
             .await?)
     }
 
+    /// Gives a live replay NPC (a replay spawn, or a zone spawn the replay adopted) a routing
+    /// feature, as a REF-020A placement's `feature` does beside its `type` (Q-1819): `Some` is one
+    /// of WAR-007's actions, `None` (the placement's `"none"`) clears it.
+    ///
+    /// It is set after Q-1751's routing: while the NPC's assigned type (`spawn_npc_typed_for_test`,
+    /// `adopt_zone_npc_typed_for_test`) is one no template of the release carries, `Interact`
+    /// takes it in place of the `feature` routing column and of the war board and ruler features
+    /// of the NPC's own template, and opens it right after NQS-002's case 2 (`talk = none` still
+    /// opens nothing), before the NPC's quests and menu (Q-1822). With a template of that type, that template's routing
+    /// wins and the feature is ignored, as it is on an NPC of its template's own type. Nothing
+    /// else changes: rules, `EntitySpawn` and the other routing columns are as before.
+    ///
+    /// The feature stays while the NPC lives, a later adoption included; an adopted spawn's
+    /// respawn brings back its spawn's own routing. Fails as the NPC remotes do: with
+    /// [`ReplayHookErrorKind::NoEntity`] for a dead, unknown or non-replay NPC.
+    pub async fn set_npc_feature_for_test(
+        &self,
+        world: WorldId,
+        zone: ZoneId,
+        npc: EntityId,
+        feature: Option<crate::data::NpcFeature>,
+    ) -> Result<(), ReplayHookError> {
+        self.replay_npc(world, zone, npc, NpcAction::Feature(feature))
+            .await
+    }
+
     /// Enables autonomous behavior on a surviving replay NPC. On the corpse of a held NPC that
     /// `kill_npc_for_test` killed, it lets the corpse go (see there); other dead NPCs are refused.
     pub async fn release_npc_for_test(
@@ -401,6 +428,25 @@ impl Server {
             .await?)
     }
 
+    /// REF-020A (Q-1824): the mailbox capacity (1 – 200) the character's `MailList` and `MailNotify` show, in place
+    /// of the `mail_capacity` rule; `None` restores the rule. It may be set before the character logs in.
+    pub fn set_mail_capacity_for_test(
+        &self,
+        world: WorldId,
+        character: CharId,
+        capacity: Option<u16>,
+    ) -> Result<(), ReplayHookError> {
+        if capacity.is_some_and(|capacity| !(1..=200).contains(&capacity)) {
+            return Err(ZoneError::ReplayMailCapacity.into());
+        }
+        let simulation = self.simulation.as_ref().ok_or(ZoneError::Closed)?;
+        simulation
+            .social(world)
+            .ok_or(ZoneError::Closed)?
+            .set_replay_capacity(character, capacity);
+        Ok(())
+    }
+
     /// Appoints a resident chief in the first open war that includes its nation.
     pub async fn set_command_rank_for_test(
         &self,
@@ -428,6 +474,7 @@ mod tests {
         for refused in [
             ZoneError::Placement,
             ZoneError::ReplaySpeed,
+            ZoneError::ReplayMailCapacity,
             ZoneError::NpcTemplate,
             ZoneError::InventoryBusy,
             ZoneError::WarEntry,

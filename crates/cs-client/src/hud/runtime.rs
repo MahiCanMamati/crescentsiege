@@ -650,7 +650,7 @@ impl FrontRuntime {
             self.save_hud_setting("interface.names", toml::Value::Boolean(shown));
         }
         if self.board_uses_enter(frame)
-            || self.social_whisper_uses_enter(frame)
+            || self.social_uses_enter(frame)
             || self.companion_commands_uses_enter(frame)
         {
             self.input

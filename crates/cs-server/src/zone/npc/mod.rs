@@ -124,6 +124,12 @@ pub(super) struct Npc {
     /// `release_npc_for_test`.
     #[cfg(feature = "test-hooks")]
     replay_corpse: bool,
+    /// Q-1819 (REF-020A): the routing feature a replay placement's `feature` gave the NPC, none
+    /// (`Some(None)`) for `"none"`. Interact uses it in place of the `feature` routing column while
+    /// the NPC's assigned type has no template (`Zone::replay_feature`). A respawn clears it, as it
+    /// restores the spawn's own type.
+    #[cfg(feature = "test-hooks")]
+    replay_feature: Option<Option<crate::data::NpcFeature>>,
 }
 
 #[derive(Default)]
@@ -234,6 +240,8 @@ impl Npc {
             replay_held: None,
             #[cfg(feature = "test-hooks")]
             replay_corpse: false,
+            #[cfg(feature = "test-hooks")]
+            replay_feature: None,
             npc_type: origin.npc_type.filter(|npc_type| *npc_type != template.r#type),
             delay: idle_ticks,
             last_action: tick,
@@ -375,6 +383,13 @@ impl Npc {
     pub(super) fn assign_type(&mut self, npc_type: Option<u8>, template_type: u8) -> bool {
         let npc_type = npc_type.filter(|npc_type| *npc_type != template_type);
         std::mem::replace(&mut self.npc_type, npc_type) != npc_type
+    }
+
+    /// Q-1819: the routing feature a replay placement gave the NPC (`Some(None)`: cleared), if
+    /// any, whether or not its assigned type lets it apply.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn replay_feature(&self) -> Option<Option<crate::data::NpcFeature>> {
+        self.replay_feature
     }
 
     fn record_damage(&mut self, player: Option<CharId>, credited_hp: u32, limit: usize) {
