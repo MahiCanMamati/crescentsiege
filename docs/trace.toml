@@ -13314,6 +13314,9 @@ implemented = [
 ]
 tested = [
     "cs-client/tests/world_session/m10/audit.rs::t_nqp_03_dialogue_and_quest_list_title_order",
+    "cs-client::front::nqp_runtime::dialogue::tests::q1828_extra_entries_follow_quests_and_page_ten_at_a_time", # Q-1828: extra appended, 64 entries paged
+    "cs-client::front::nqp_runtime::dialogue::tests::q1828_a_full_last_page_offers_no_next_page", # Q-1828
+    "cs-client::front::nqp_runtime::dialogue::tests::q1828_an_untitled_quest_is_listed_with_an_empty_label", # Q-1828: empty label
 ]
 source = "auto"
 
@@ -16726,8 +16729,10 @@ file = "32-messages.md"
 # `attack_interval`; the schema range checks it on encode and decode.
 # Q-1780: `SelfStats` (0x030A) gains a trailing `attack_centre_limit option<f32>` (0 - 1,000 m, 0 = off, finite)
 # after `attack_reach`; the schema range checks it on encode and decode.
-implemented = ["crates/cs-proto/protocol/messages.toml", "crates/cs-proto/protocol/codegen.rs", "crates/cs-proto/build.rs", "crates/cs-proto/src/constraints.rs::check_entity_spawn", "crates/cs-client/src/hud/plates.rs::npc_type", "crates/cs-client/src/hud/plates.rs::effective_npc_type", "crates/cs-world/src/entities/mod.rs::set_npc_type", "crates/cs-client/src/world/entities.rs::resolve", "crates/cs-client/src/net/mapping.rs::spawn", "crates/cs-client/src/world/entities.rs::apply"]
-tested = ["cs-proto/tests/m5_messages.rs::msg_001_percentages_are_checked_on_encode_and_decode", "cs-proto/tests/combat_messages.rs::msg_001_combat_rejects_invalid_percent_and_nonfinite_respawn_placement", "cs-proto/tests/m10_messages.rs::t_msg_01_50_60_77_m10_round_trips_at_bounds", "cs-proto/tests/m11_messages.rs::t_msg_01_40_m11_round_trips_at_wire_bounds", "cs-proto/tests/m13_messages.rs::t_msg_01_64_68_73_77_m13_round_trips_at_bounds", "cs-proto/tests/round_trip.rs::t_msg_01_every_message_round_trips_random_valid_values", "cs-proto/tests/round_trip.rs::msg_001_unreliable_messages_are_exactly_the_specified_set", "cs-proto/tests/schema.rs::t_msg_01_strategy_generator_covers_every_schema_type", "cs-proto/tests/m5_messages.rs::q_1473_entity_spawn_arrival_is_trailing_and_player_only", "cs-proto/tests/m5_messages.rs::q_1749_entity_spawn_npc_type_is_trailing_and_npc_or_monster_only", "cs-proto/tests/m5_messages.rs::q_1539_self_stats_attack_interval_is_bounded_and_trailing", "cs-proto/tests/m5_messages.rs::q_1753_self_stats_attack_reach_is_bounded_and_trailing", "cs-proto/tests/m5_messages.rs::q_1780_self_stats_attack_centre_limit_is_bounded_and_trailing", "cs-server/tests/unit_items/inventory.rs::q_1753_self_stats_attack_reach_on_entry_and_after_each_change", "cs-server/tests/unit_world/skills/statuses.rs::q_1753_a_status_that_changes_attack_reach_sends_it", "cs-server::world::stats::tests::q_1753_q_1762_wire_attack_reach_clamps_to_the_wire_range", "cs-proto/tests/m10_messages.rs::q_1503_npc_dialog_fallback_title_is_trailing", "cs-proto/tests/m10_messages.rs::q_1498_quest_reward_national_points_is_added_last", "cs-server/tests/zone/network.rs::q_1473_entry_spawns_carry_enter_and_walking_into_range_none", "cs-proto/tests/item_messages.rs::isv_083_service_effect_wire_shape_seed_and_bounds", "cs-server/tests/unit_session.rs::t_msg_33_skill_cast_power_over_100_closes_the_connection", "cs-proto/tests/m5_messages.rs::q_1718_event_effect_wire_shape_states_seed_and_bounds", "cs-client::net::mapping::tests::fxr_098_q_1718_event_effect_maps_to_a_world_event_in_its_three_states", "cs-client::hud::plates::type_tests::q_1749_plates_prefer_the_assigned_npc_type_until_a_spawn_without_it", "cs-client::front::pick::audit_tests::q_1749_interaction_prefers_the_assigned_npc_type", "cs-client::world::entities::npc_type_tests::q_1749_spawn_traits_prefer_the_assigned_npc_type", "cs-client::net::mapping::tests::q_1749_maps_the_wire_npc_type_with_and_without_it", "cs-client::net::mapping::tests::inp_064_q_1780_self_stats_maps_the_attack_centre_limit", "cs-client::hud::plates::type_tests::q_1749_a_typed_spawn_sets_the_plate_type_and_a_spawn_without_it_resets_it", "cs-client/tests/net_session/reference.rs::ref_020a_typed_npc_hooks_reach_the_character_client_npc_type"]
+# Q-1828: `NpcQuestList` (0x0A06) gains a trailing `extra option<list<NpcQuest, 32>>` after `more` (VER-003): entries
+# that follow `quests`, sent only by the NPC-less replay list past 32 entries; the client appends them.
+implemented = ["crates/cs-client/src/net/mapping.rs::received", "crates/cs-client/src/session/m10.rs::validate_message", "crates/cs-proto/protocol/messages.toml", "crates/cs-proto/protocol/codegen.rs", "crates/cs-proto/build.rs", "crates/cs-proto/src/constraints.rs::check_entity_spawn", "crates/cs-client/src/hud/plates.rs::npc_type", "crates/cs-client/src/hud/plates.rs::effective_npc_type", "crates/cs-world/src/entities/mod.rs::set_npc_type", "crates/cs-client/src/world/entities.rs::resolve", "crates/cs-client/src/net/mapping.rs::spawn", "crates/cs-client/src/world/entities.rs::apply"]
+tested = ["cs-proto/tests/m5_messages.rs::msg_001_percentages_are_checked_on_encode_and_decode", "cs-proto/tests/combat_messages.rs::msg_001_combat_rejects_invalid_percent_and_nonfinite_respawn_placement", "cs-proto/tests/m10_messages.rs::t_msg_01_50_60_77_m10_round_trips_at_bounds", "cs-proto/tests/m11_messages.rs::t_msg_01_40_m11_round_trips_at_wire_bounds", "cs-proto/tests/m13_messages.rs::t_msg_01_64_68_73_77_m13_round_trips_at_bounds", "cs-proto/tests/round_trip.rs::t_msg_01_every_message_round_trips_random_valid_values", "cs-proto/tests/round_trip.rs::msg_001_unreliable_messages_are_exactly_the_specified_set", "cs-proto/tests/schema.rs::t_msg_01_strategy_generator_covers_every_schema_type", "cs-proto/tests/m5_messages.rs::q_1473_entity_spawn_arrival_is_trailing_and_player_only", "cs-proto/tests/m5_messages.rs::q_1749_entity_spawn_npc_type_is_trailing_and_npc_or_monster_only", "cs-proto/tests/m5_messages.rs::q_1539_self_stats_attack_interval_is_bounded_and_trailing", "cs-proto/tests/m5_messages.rs::q_1753_self_stats_attack_reach_is_bounded_and_trailing", "cs-proto/tests/m5_messages.rs::q_1780_self_stats_attack_centre_limit_is_bounded_and_trailing", "cs-server/tests/unit_items/inventory.rs::q_1753_self_stats_attack_reach_on_entry_and_after_each_change", "cs-server/tests/unit_world/skills/statuses.rs::q_1753_a_status_that_changes_attack_reach_sends_it", "cs-server::world::stats::tests::q_1753_q_1762_wire_attack_reach_clamps_to_the_wire_range", "cs-proto/tests/m10_messages.rs::q_1503_npc_dialog_fallback_title_is_trailing", "cs-proto/tests/m10_messages.rs::q_1828_npc_quest_list_extra_is_trailing_after_more", "cs-proto/tests/m10_messages.rs::q_1498_quest_reward_national_points_is_added_last", "cs-server/tests/zone/network.rs::q_1473_entry_spawns_carry_enter_and_walking_into_range_none", "cs-proto/tests/item_messages.rs::isv_083_service_effect_wire_shape_seed_and_bounds", "cs-server/tests/unit_session.rs::t_msg_33_skill_cast_power_over_100_closes_the_connection", "cs-proto/tests/m5_messages.rs::q_1718_event_effect_wire_shape_states_seed_and_bounds", "cs-client::net::mapping::tests::fxr_098_q_1718_event_effect_maps_to_a_world_event_in_its_three_states", "cs-client::hud::plates::type_tests::q_1749_plates_prefer_the_assigned_npc_type_until_a_spawn_without_it", "cs-client::front::pick::audit_tests::q_1749_interaction_prefers_the_assigned_npc_type", "cs-client::world::entities::npc_type_tests::q_1749_spawn_traits_prefer_the_assigned_npc_type", "cs-client::net::mapping::tests::q_1749_maps_the_wire_npc_type_with_and_without_it", "cs-client::net::mapping::tests::inp_064_q_1780_self_stats_maps_the_attack_centre_limit", "cs-client::hud::plates::type_tests::q_1749_a_typed_spawn_sets_the_plate_type_and_a_spawn_without_it_resets_it", "cs-client/tests/net_session/reference.rs::ref_020a_typed_npc_hooks_reach_the_character_client_npc_type"]
 
 [id."MSG-002"]
 file = "32-messages.md"
@@ -19082,8 +19087,8 @@ side = "server"
 
 [id."NQS-001"]
 file = "48-npc-quest-party-server.md"
-implemented = ["crates/cs-profile/src/engine/npcs.rs::combat_columns", "crates/cs-server/src/zone/inventory/windows.rs::dispatch_npc_talk"]
-tested = ["cs-server::t_svd_02_and_03_load_all_fields_in_hosted_release", "cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::nqs_001_002_004_talk_columns_choose_each_dispatch_case"]
+implemented = ["crates/cs-profile/src/engine/npcs.rs::combat_columns", "crates/cs-server/src/zone/inventory/windows.rs::dispatch_npc_talk", "crates/cs-server/src/zone/events/quests.rs::quest_text"]
+tested = ["cs-server::t_svd_02_and_03_load_all_fields_in_hosted_release", "cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::nqs_001_002_004_talk_columns_choose_each_dispatch_case", "cs-server/tests/unit_server/replay_state.rs::q_1828_npcless_list_text_is_the_setup_text_over_the_greetings"]
 
 [id."NQS-002"]
 file = "48-npc-quest-party-server.md"
@@ -21685,6 +21690,9 @@ reason = "The capture mode is a run of the client binary that renders off-screen
 # Q-1750: quest_menu's `greeting` and `npc` are engine template and entity ids, as quest_menu_for_test takes; and
 # Server::quest_menu_for_test(world, zone, character, greeting, npc) sends NQS-005's NpcQuestList of NPC
 # template `greeting`, at the live NPC `npc` (the talk path, session included) or NPC-less (npc 0, no session).
+# Q-1828: the hook also takes the setup's `quest_menu.text` (Option<String>, NPC-less only); the NPC-less list is one
+# entry per fitting giver entry (quest id, then entry order; not done; a record or level_min met), at most 64, past 32
+# in NpcQuestList.extra; `quest_menu.portrait` is client-side state set by the replay before the event fires.
 # A war's provisions get no hook: no provisions state or message exists, and no operator or GM command sets one.
 [id."REF-020A"]
 file = "61-reference-captures.md"
@@ -21754,13 +21762,18 @@ implemented = [
     "crates/cs-client/src/capture/session/server.rs::alliance_tier",
     "crates/cs-client/src/capture/session/server.rs::party_invite_pacing", # NQS-061: the start's party at the invite interval
     "crates/cs-server/src/server/replay_state.rs::set_party_status_for_test", # SKS-070 layer, NQS-065 PartyStatus
-    "crates/cs-server/src/server/replay_state.rs::quest_menu_for_test", # NQS-005 list at an NPC; Q-1760: NPC-less, the quest helper's list of every giver
+    "crates/cs-server/src/server/replay_state.rs::quest_menu_for_test", # NQS-005 list at an NPC; Q-1760, Q-1828: NPC-less, one entry per fitting giver entry, with the setup text
     "crates/cs-server/src/zone/replay_state.rs",
     "crates/cs-server/src/zone/skills/statuses.rs::replay_layer",
     "crates/cs-server/src/zone/events/quests.rs::npc_quest_list", # shared with the talk path
-    "crates/cs-server/src/zone/events/quests.rs::npcless_quest_list", # Q-1760: every giver's relevant quests, the greeting's text only
-    "crates/cs-server/src/zone/events/quests.rs::relevant_quests", # Q-1760: Giver::Any, active quests included
-    "crates/cs-server/src/zone/events/quests/state.rs::giver_fits", # Q-1760: a giver entry of any template
+    "crates/cs-server/src/zone/events/quests.rs::npcless_quest_list", # Q-1828: 32 in quests, the rest in extra; the setup text, else the greeting's
+    "crates/cs-server/src/zone/events/quests.rs::npcless_entries", # Q-1828: one entry per fitting giver entry, quest id then entry order, at most 64
+    "crates/cs-server/src/zone/events/quests.rs::quest_text", # Q-1828: the greeting's quest_text when the setup gives no text (NQS-001)
+    "crates/cs-server/src/zone/events/quests/state.rs::giver_entry_fits", # Q-1828: one giver entry's classes and nations (Q-1142)
+    "crates/cs-client/src/capture/session/server.rs::quest_menu_ids", # Q-1828: quest_menu.text and .portrait the release lacks are refused
+    "crates/cs-client/src/capture/session/server.rs::release_text", # Q-1828
+    "crates/cs-client/src/capture/session/live.rs", # Q-1828: the setup's portrait, set before a quest_menu fires
+    "crates/cs-client/src/m10/runtime/dialogue.rs::set_replay_list_portrait", # Q-1828: the portrait of a list addressed to no NPC, replay only
     "crates/cs-client/src/capture/session/server.rs::spawn", # a placement's type; a dead placement spawns held and alive (Q-1764)
     "crates/cs-client/src/capture/session/server.rs::kill_corpse", # Q-1764: the dead placement's kill, with Q-1749's note
     "crates/cs-client/src/capture/session/live.rs::corpse_kill_time", # Q-1764: corpse.remain / 2 before the first step naming it, else at setup
@@ -21907,6 +21920,13 @@ tested = [
     "cs-server/tests/unit_server/replay_state.rs::ref_020a_quest_menu_hook_refuses_bad_input",
     "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc", # Q-1760
     "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_refuses_a_character_with_no_relevant_quest", # Q-1760
+    "cs-server/tests/unit_server/replay_state.rs::q_1828_npcless_list_has_one_entry_per_fitting_giver_entry_of_each_listed_quest", # Q-1828
+    "cs-server/tests/unit_server/replay_state.rs::q_1828_npcless_list_caps_at_64_entries_with_those_past_32_in_extra", # Q-1828
+    "cs-server/tests/unit_server/replay_state.rs::q_1828_npcless_list_text_is_the_setup_text_over_the_greetings", # Q-1828
+    "cs-client::capture::session::setup::tests::q1828_quest_menu_takes_an_optional_text_key_and_portrait", # Q-1828
+    "cs-client::capture::session::server::setup_tests::q_1828_quest_menu_text_replaces_the_greeting_text_of_the_npcless_list", # Q-1828
+    "cs-client::capture::session::server::setup_tests::q_1828_quest_menu_text_or_portrait_the_release_lacks_is_refused", # Q-1828
+    "cs-client::front::nqp_runtime::dialogue::tests::q1828_npcless_list_shows_the_replay_portrait_only_when_set", # Q-1828
     "cs-server/tests/zone/replay.rs::kill_npc_for_test", # kill_npc_for_test
     "cs-server/tests/zone/replay.rs::kill_npc_for_test_keeps_a_held_corpse_until_release", # held corpse until release_npc_for_test
     "cs-server/tests/zone/replay.rs::spawn_npc_typed_for_test", # spawn_npc_typed_for_test

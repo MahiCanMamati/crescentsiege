@@ -526,10 +526,14 @@ pub(super) enum Event {
     },
     /// The quest list of the NPC template `greeting` (an engine template ID, as a placement's `template`; REF-020A,
     /// Q-1750). `npc` 0 sends it with no NPC; any other `npc`, also an engine template ID, is the template of the NPC
-    /// it opens at: the first npc placement of that template that is alive, else the zone's own spawn of it.
+    /// it opens at: the first npc placement of that template that is alive, else the zone's own spawn of it. For no
+    /// NPC, `text` (a string key) replaces the greeting's text and `portrait` (a `portraits` ID) is the portrait the
+    /// client shows (Q-1828).
     QuestMenu {
         greeting: u32,
         npc: u32,
+        text: Option<String>,
+        portrait: Option<u32>,
     },
     AllianceInvite {
         from: String,
@@ -735,6 +739,19 @@ impl Event {
             }
             Self::QuestMenu { greeting: 0, .. } => {
                 return Err("quest_menu.greeting must be a positive NPC template".into());
+            }
+            // Q-1828: a string key as a message's text ID (at most 128 bytes); a positive `portraits` ID.
+            Self::QuestMenu { text: Some(text), .. }
+                if text.is_empty()
+                    || text.len() > 128
+                    || text.chars().any(|c| c.is_whitespace() || c.is_control()) =>
+            {
+                return Err("quest_menu.text must be a string key of 1 to 128 bytes".into());
+            }
+            Self::QuestMenu {
+                portrait: Some(0), ..
+            } => {
+                return Err("quest_menu.portrait must be a positive portraits ID".into());
             }
             Self::Provisions { nation, .. } if !nation.is_valid() => {
                 return Err("provisions.nation must be a positive ID or a name".into());
@@ -1415,6 +1432,61 @@ entity = "guard"
             "{message}"
         );
         parse(&SCENARIO.replace("type = 2", "type = 255")).unwrap();
+    }
+
+    /// REF-020A (Q-1828): a `quest_menu` may give `text`, a string key of 1 to 128 bytes, and `portrait`, a positive
+    /// `portraits` ID; both are optional.
+    #[test]
+    fn q1828_quest_menu_takes_an_optional_text_key_and_portrait() {
+        let with =
+            |body: &str| format!("{SCENARIO}\n[[server_events]]\nt = 4\nevent = 'quest_menu'\n{body}\n");
+        for (body, text, portrait) in [
+            ("greeting = 3\nnpc = 0", None, None),
+            (
+                "greeting = 3\nnpc = 0\ntext = 'quest.pick_one'\nportrait = 7",
+                Some("quest.pick_one"),
+                Some(7),
+            ),
+            ("greeting = 3\nnpc = 0\nportrait = 1", None, Some(1)),
+        ] {
+            let start = parse(&with(body)).unwrap();
+            let Event::QuestMenu {
+                text: parsed,
+                portrait: shown,
+                ..
+            } = &start.server_events.last().unwrap().event
+            else {
+                panic!("{body}");
+            };
+            assert_eq!((parsed.as_deref(), *shown), (text, portrait), "{body}");
+        }
+        let long = format!("text = '{}'", "k".repeat(129));
+        for (body, refused) in [
+            (
+                "greeting = 3\nnpc = 0\nportrait = 0",
+                "quest_menu.portrait must be a positive portraits ID",
+            ),
+            (
+                "greeting = 3\nnpc = 0\ntext = ''",
+                "quest_menu.text must be a string key of 1 to 128 bytes",
+            ),
+            (
+                "greeting = 3\nnpc = 0\ntext = 'two words'",
+                "quest_menu.text must be a string key of 1 to 128 bytes",
+            ),
+            (
+                long.as_str(),
+                "quest_menu.text must be a string key of 1 to 128 bytes",
+            ),
+        ] {
+            let body = if body.starts_with("text") {
+                format!("greeting = 3\nnpc = 0\n{body}")
+            } else {
+                body.to_owned()
+            };
+            let message = refusal(&with(&body));
+            assert!(message.contains(refused), "{refused:?} missing in {message}");
+        }
     }
 
     /// REF-020A (Q-1819): a placement's `feature` comes with its `type` and is one of WAR-007's actions, or `none`,

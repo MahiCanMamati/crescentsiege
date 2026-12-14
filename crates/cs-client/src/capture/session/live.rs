@@ -935,6 +935,12 @@ impl<'a> Live<'a> {
     }
 
     fn fire(&mut self, index: usize, timed: &TimedEvent) -> Result<()> {
+        // REF-020A (Q-1828): a quest list addressed to no NPC shows the setup's portrait, in the replay only (no wire
+        // field); a `quest_menu` without one shows none.
+        if let Event::QuestMenu { npc, portrait, .. } = &timed.event {
+            let portrait = portrait.filter(|_| *npc == 0);
+            self.front.set_replay_list_portrait(portrait);
+        }
         let Target::Embedded(server) = self.target else {
             return Err("server_events require embedded replay".into());
         };
@@ -1076,7 +1082,7 @@ impl<'a> Live<'a> {
             self.notes.push(format!("{note} ({:.1} s)", timed.t));
             return Ok(());
         }
-        if let Event::QuestMenu { greeting, npc } = &timed.event {
+        if let Event::QuestMenu { greeting, npc, .. } = &timed.event {
             // NQS-005: the quest list, or at an NPC with one quest and no `more`, that quest's dialogue.
             self.link.borrow_mut().wait_for_world(
                 &format!("quest_menu (greeting {greeting}, NPC {npc})'s quest list"),

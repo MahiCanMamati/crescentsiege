@@ -19,6 +19,18 @@ fn release(
     extra: &[(&str, &str)],
     assets: &[(&str, &[u8])],
 ) -> std::path::PathBuf {
+    release_roles(root, (hud, mode), extra, assets, &BTreeMap::new())
+}
+
+/// As [`release`], with package roles by compiled asset ID that replace the builder's (a client table such as
+/// `tables/portraits.cstbl`).
+fn release_roles(
+    root: &Path,
+    (hud, mode): (Option<&str>, &str),
+    extra: &[(&str, &str)],
+    assets: &[(&str, &[u8])],
+    roles: &BTreeMap<&str, cs_pack_core::Role>,
+) -> std::path::PathBuf {
     fixture::release_with_roles(
         root,
         |files| {
@@ -82,7 +94,7 @@ fn release(
                 files.insert((*path).into(), bytes.to_vec());
             }
         },
-        &BTreeMap::new(),
+        roles,
     );
     root.join("channels/live.release")
 }
@@ -2645,8 +2657,18 @@ fn ref_020a_party_status_turns_the_member_layer_on_and_off() {
     local.shutdown().unwrap();
 }
 
-/// REF-020A, NQS-005: `quest_menu` sends the character a quest list (`quest_menu_for_test`): with `npc` 0 the quest
-/// helper's list of every giver's relevant quests, addressed to no NPC, with the greeting's text only (Q-1760); with an
+/// A `quest_menu` of `greeting` at `npc` without a setup text or portrait.
+fn quest_menu(greeting: u32, npc: u32) -> Event {
+    Event::QuestMenu {
+        greeting,
+        npc,
+        text: None,
+        portrait: None,
+    }
+}
+
+/// REF-020A, NQS-005: `quest_menu` sends the character a quest list (`quest_menu_for_test`): with `npc` 0 the list for
+/// no particular NPC, one entry per giver entry, addressed to no NPC, with the greeting's text only (Q-1760, Q-1828); with an
 /// NPC template (Q-1750: engine template ids) that NPC's own list at the first live placement of it, else at the
 /// zone's own spawn of it, also once that placement died (Q-1749). A template with no live NPC is refused, naming the
 /// event.
@@ -2661,7 +2683,7 @@ fn ref_020a_quest_menu_sends_the_greeting_quest_list() {
         .runtime
         .block_on(zone_spawn(&local.server, local.world, zone, 4))
         .unwrap();
-    let menu = |npc: u32| Event::QuestMenu { greeting: 4, npc };
+    let menu = |npc: u32| quest_menu(4, npc);
     // The list, or at an NPC with one quest and no more, that quest's dialogue; with its NPC.
     let opened = |own: &mut Own| {
         own.receives(&local, "the quest list", |message| match message {
@@ -2705,10 +2727,9 @@ fn ref_020a_quest_menu_sends_the_greeting_quest_list() {
     .unwrap();
     own.fire_with(&local, &mut npcs, menu(4)).unwrap();
     assert_eq!(opened(&mut own), (spawned, vec![42]));
-    // Q-1760: a greeting that gives no quest itself still opens the helper's list of every giver's quests, at no
-    // NPC, with no title and no `more`.
-    own.fire_with(&local, &mut npcs, Event::QuestMenu { greeting: 1, npc: 0 })
-        .unwrap();
+    // Q-1760, Q-1828: a greeting that gives no quest itself still opens the NPC-less list of every giver entry's
+    // quests, at no NPC, with no title and no `more`.
+    own.fire_with(&local, &mut npcs, quest_menu(1, 0)).unwrap();
     let helper = own.receives(&local, "the quest helper's list", |message| match message {
         ServerMessage::NpcQuestList(list) => Some((
             list.npc,
@@ -2729,8 +2750,8 @@ fn ref_020a_quest_menu_sends_the_greeting_quest_list() {
     local.shutdown().unwrap();
 }
 
-/// REF-020A (Q-1760): a `quest_menu` with `npc` 0 for a character that no giver has a relevant quest for is refused,
-/// naming the event.
+/// REF-020A (Q-1760, Q-1828): a `quest_menu` with `npc` 0 whose list would be empty (the only giver's quest needs
+/// level 50) is refused, naming the event.
 #[test]
 fn q_1760_quest_menu_without_an_npc_is_refused_with_no_relevant_quest() {
     let temp = tempfile::tempdir().unwrap();
@@ -2744,7 +2765,7 @@ fn q_1760_quest_menu_without_an_npc_is_refused_with_no_relevant_quest() {
     let own = Own::enter(&local);
     let mut npcs = BTreeMap::new();
     let error = own
-        .fire_with(&local, &mut npcs, Event::QuestMenu { greeting: 4, npc: 0 })
+        .fire_with(&local, &mut npcs, quest_menu(4, 0))
         .unwrap_err()
         .to_string();
     assert!(
@@ -2752,6 +2773,80 @@ fn q_1760_quest_menu_without_an_npc_is_refused_with_no_relevant_quest() {
         "{error}"
     );
     local.shutdown().unwrap();
+}
+
+/// REF-020A (Q-1828): a `quest_menu`'s `text` is the NPC-less list's text in place of the greeting's `quest_text`
+/// (`test.quest` here); without it the greeting's is sent.
+#[test]
+fn q_1828_quest_menu_text_replaces_the_greeting_text_of_the_npcless_list() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = hook_replay(temp.path(), &placement_start("", "")).unwrap();
+    let mut own = Own::enter(&local);
+    let mut npcs = BTreeMap::new();
+    for (text, expected) in [(Some("test.setup"), "test.setup"), (None, "test.quest")] {
+        let event = Event::QuestMenu {
+            greeting: 4,
+            npc: 0,
+            text: text.map(str::to_owned),
+            portrait: Some(3),
+        };
+        own.fire_with(&local, &mut npcs, event).unwrap();
+        let list = own.receives(&local, "the NPC-less list", |message| match message {
+            ServerMessage::NpcQuestList(list) => Some((list.npc, list.text.clone())),
+            _ => None,
+        });
+        assert_eq!(list, (0, expected.to_owned()), "{text:?}");
+    }
+    local.shutdown().unwrap();
+}
+
+/// REF-020A (Q-1828): a `quest_menu`'s `text` must be a string key of the release and its `portrait` a row of its
+/// `portraits` table; one the release lacks is refused before the replay logs in, naming the event. Known ones start.
+#[test]
+fn q_1828_quest_menu_text_or_portrait_the_release_lacks_is_refused() {
+    let table = strings::parse_source("en", "test", b"\"test.setup\" = 'Pick one'\n").unwrap();
+    let names = (
+        strings::asset_path("en", "test").unwrap(),
+        strings::write(&table).unwrap(),
+    );
+    let mut files = NPC_HOOKS.to_vec();
+    files.push(("tables/portraits.toml", "[[row]]\nid = 3\n"));
+    let menu = |extra: &str| {
+        placement_start(
+            "",
+            &format!(
+                "[[session.start.server_events]]\nt = 1\nevent = 'quest_menu'\ngreeting = 4\nnpc = 0\n{extra}"
+            ),
+        )
+    };
+    for (extra, refused) in [
+        (
+            "text = 'test.unknown'\nportrait = 3\n",
+            Some("quest_menu (greeting 4, NPC 0): the release has no text \"test.unknown\""),
+        ),
+        (
+            "text = 'test.setup'\nportrait = 4\n",
+            Some("quest_menu (greeting 4, NPC 0): the release has no portrait 4"),
+        ),
+        ("text = 'test.setup'\nportrait = 3\n", None),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let release = release_roles(
+            &temp.path().join("content"),
+            (None, "per_level"),
+            &files,
+            &[(&names.0, &names.1)],
+            &BTreeMap::from([("tables/portraits.cstbl", cs_pack_core::Role::Client)]),
+        );
+        match (replay_release(temp.path(), &menu(extra), &release), refused) {
+            (Err(error), Some(refused)) => assert_eq!(error.to_string(), refused),
+            (Ok(local), None) => local.shutdown().unwrap(),
+            (result, refused) => panic!(
+                "{extra}: {:?} for {refused:?}",
+                result.err().map(|e| e.to_string())
+            ),
+        }
+    }
 }
 
 /// REF-020A (Q-1750): a `quest_menu`'s `greeting` and nonzero `npc` are engine NPC template ids, as a placement's
@@ -2775,7 +2870,7 @@ fn q_1750_quest_menu_template_the_release_lacks_is_refused_naming_it() {
         ),
     ] {
         let error = own
-            .fire_with(&local, &mut npcs, Event::QuestMenu { greeting, npc })
+            .fire_with(&local, &mut npcs, quest_menu(greeting, npc))
             .unwrap_err()
             .to_string();
         assert_eq!(error, expected);

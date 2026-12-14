@@ -170,12 +170,14 @@ pub(super) fn validate_message(message: &ServerMessage) -> Result<(), String> {
             text,
             args,
             quests,
+            extra,
             ..
         } => {
             validate_optional_id(title.as_ref())?;
             validate_id(text)?;
             validate_args(args)?;
             limit("NpcQuestList.quests", quests.len(), 32)?;
+            limit("NpcQuestList.extra", extra.len(), 32)?;
         }
         StatResetResult { detail, .. } | QuestResult { detail, .. } | PartyResult { detail, .. } => {
             validate_detail(detail)?;

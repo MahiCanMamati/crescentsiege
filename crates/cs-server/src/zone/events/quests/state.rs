@@ -10,7 +10,7 @@ use crate::{
     data::{
         ServerData,
         events::uint,
-        quests::{Config, Filters, Quest, Repeat, Step},
+        quests::{Config, Filters, Giver, Quest, Repeat, Step},
     },
     inventory::{InventoryProfile, Places},
 };
@@ -153,7 +153,12 @@ pub(super) fn giver_fits(
     quest
         .givers
         .iter()
-        .any(|giver| template(giver.template) && filters(data, character, &giver.filters).is_ok())
+        .any(|giver| template(giver.template) && giver_entry_fits(data, character, giver))
+}
+
+/// True when the `giver` entry `giver` counts for `character`: its classes and nations fit (Q-1142).
+pub(super) fn giver_entry_fits(data: &ServerData, character: &Character, giver: &Giver) -> bool {
+    filters(data, character, &giver.filters).is_ok()
 }
 
 fn filters(data: &ServerData, character: &Character, filters: &Filters) -> Result<(), QuestCode> {

@@ -315,9 +315,19 @@ async fn quest_world(settings: &str) -> (Talk, Player, CharId) {
 }
 
 async fn quest_menu(talk: &Talk, greeting: u32, npc: Option<EntityId>) -> Result<(), ReplayHookError> {
+    quest_menu_text(talk, greeting, npc, None).await
+}
+
+/// As [`quest_menu`], with the setup's `quest_menu.text` (Q-1828).
+async fn quest_menu_text(
+    talk: &Talk,
+    greeting: u32,
+    npc: Option<EntityId>,
+    text: Option<&str>,
+) -> Result<(), ReplayHookError> {
     talk.world
         .server()
-        .quest_menu_for_test(WORLD, 1, talk.character, greeting, npc)
+        .quest_menu_for_test(WORLD, 1, talk.character, greeting, npc, text.map(str::to_owned))
         .await
 }
 
@@ -335,9 +345,9 @@ fn is_quest_list(message: &ServerMessage) -> bool {
 
 /// REF-020A, NQS-005, NQS-006: `quest_menu_for_test` with an NPC sends the list that talking to
 /// that NPC sends, and opens its session (a choice from the list opens the quest's dialogue);
-/// without one it sends the quest helper's list (Q-1760: here the same quest) addressed to NPC 0
-/// with the greeting's text only (no title, no `more`), whose choice is ignored. Only the
-/// character gets them.
+/// without one it sends the NPC-less list (Q-1828: quest 41 once per giver entry, templates 4
+/// and 16) addressed to NPC 0 with the greeting's text only (no title, no `more`), whose choice
+/// is ignored. Only the character gets them.
 #[tokio::test]
 async fn ref_020a_quest_menu_hook_sends_the_npc_and_npcless_quest_lists() {
     let _timed = Timed::start("ref_020a_quest_menu");
@@ -361,6 +371,8 @@ async fn ref_020a_quest_menu_hook_sends_the_npc_and_npcless_quest_lists() {
             npc: 0,
             title: None,
             more: false,
+            quests: [talked.quests.clone(), talked.quests.clone()].concat(),
+            extra: None,
             ..talked
         }
     );
@@ -390,7 +402,7 @@ async fn ref_020a_quest_menu_hook_follows_the_one_quest_shortcut_at_an_npc_only(
             npcless.more,
             npcless.quests.iter().map(|quest| quest.quest).collect::<Vec<_>>()
         ),
-        (0, false, vec![41])
+        (0, false, vec![41, 41])
     );
     talk.end().await;
 }
@@ -419,13 +431,13 @@ async fn ref_020a_quest_menu_hook_refuses_bad_input() {
     }
     let server = talk.world.server();
     assert_eq!(
-        kind(server.quest_menu_for_test(WORLD, 1, absent, 4, None).await),
+        kind(server.quest_menu_for_test(WORLD, 1, absent, 4, None, None).await),
         NoEntity
     );
     assert_eq!(
         kind(
             server
-                .quest_menu_for_test(WORLD, 2, talk.character, 4, None)
+                .quest_menu_for_test(WORLD, 2, talk.character, 4, None, None)
                 .await
         ),
         NoEntity
@@ -433,7 +445,7 @@ async fn ref_020a_quest_menu_hook_refuses_bad_input() {
     assert_eq!(
         kind(
             server
-                .quest_menu_for_test(WORLD, 99, talk.character, 4, None)
+                .quest_menu_for_test(WORLD, 99, talk.character, 4, None, None)
                 .await
         ),
         ZoneUnavailable
@@ -486,6 +498,16 @@ fn helper_steps(quests: &[u32]) -> String {
 /// `StorySage` (level 1) at (4, 0, 4) in the world of [`talk_content`] with `quests` (steps for
 /// `steps`) as its quest table, holding `records`.
 async fn helper_world(quests: &str, steps: &[u32], records: BTreeMap<u32, QuestRecord>) -> Talk {
+    helper_world_at(quests, steps, records, (1, 0)).await
+}
+
+/// As [`helper_world`], with `StorySage` at `level` with `experience`.
+async fn helper_world_at(
+    quests: &str,
+    steps: &[u32],
+    records: BTreeMap<u32, QuestRecord>,
+    (level, experience): (u16, u64),
+) -> Talk {
     let content = talk_content(TALK, "return {}", "", "")
         .file("tables/quests.toml", quests)
         .file("tables/quest_steps.toml", &helper_steps(steps));
@@ -493,6 +515,8 @@ async fn helper_world(quests: &str, steps: &[u32], records: BTreeMap<u32, QuestR
     let sage = world.player(Seed::new("StorySage").at(4.0, 4.0)).await;
     let mut state = world.saved(sage).await;
     state.events.quests = records;
+    state.level = level;
+    state.experience = experience;
     world
         .storage()
         .save_character_state(sage, state)
@@ -503,8 +527,12 @@ async fn helper_world(quests: &str, steps: &[u32], records: BTreeMap<u32, QuestR
 }
 
 fn active(step: u8) -> QuestRecord {
+    record(StoredStatus::Active, step)
+}
+
+fn record(status: StoredStatus, step: u8) -> QuestRecord {
     QuestRecord {
-        status: StoredStatus::Active,
+        status,
         step,
         variant: 0,
         counters: [0; 4],
@@ -521,12 +549,13 @@ fn listed(list: &NpcQuestList) -> Vec<(u32, Option<QuestStatus>)> {
         .collect()
 }
 
-/// REF-020A, NQS-005 (Q-1760): with no NPC the hook sends the quest helper's list: the relevant
-/// quests of every giver (templates 1, 4 and 16), the active 53 included although its step is at
-/// another NPC, in `list_order` then id order, without the level-5 quest 52. The greeting gives
-/// only the text: greeting 2 offers no quest of its own and still lists the others, with the
-/// profile's default text, and neither greeting's title or `more` is sent. At NPC 4 the hook
-/// still sends only that NPC's list.
+/// REF-020A (Q-1760, Q-1828): with no NPC the hook sends the list the legacy client builds for
+/// every NPC's offers, not NQS-005's: one entry per giver entry (41 at templates 4 and 16 twice;
+/// 51 to 54 at template 1 once each), in quest id order (not `list_order`), the active 53
+/// included with its status although its step is at another NPC, without the level-5 quest 52.
+/// The greeting gives only the text: greeting 2 offers no quest of its own and still gets the
+/// same list, with the profile's default text, and neither greeting's title or `more` is sent.
+/// At NPC 4 the hook still sends only that NPC's NQS-005 list.
 #[tokio::test]
 async fn q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc() {
     let _timed = Timed::start("q_1760_quest_menu_helper");
@@ -537,10 +566,11 @@ async fn q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_np
     )
     .await;
     let helper = vec![
-        (51, None),
-        (54, None),
-        (53, Some(QuestStatus::Active)),
         (41, None),
+        (41, None),
+        (51, None),
+        (53, Some(QuestStatus::Active)),
+        (54, None),
     ];
 
     quest_menu(&talk, 4, None).await.unwrap();
@@ -551,9 +581,10 @@ async fn q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_np
             npcless.npc,
             npcless.title.as_deref(),
             npcless.text.as_str(),
-            npcless.more
+            npcless.more,
+            npcless.extra
         ),
-        (0, None, "test.quest_text", false)
+        (0, None, "test.quest_text", false, None)
     );
 
     quest_menu(&talk, 2, None).await.unwrap();
@@ -580,9 +611,172 @@ async fn q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_np
     talk.end().await;
 }
 
-/// REF-020A (Q-1760): with no NPC, a character with no relevant quest of any giver (the only
-/// quest needs level 5) is refused (`Refused`) and sent nothing; an unknown greeting is still
-/// refused.
+/// The quests of the Q-1828 NPC-less list tests, for `StorySage` (nation 1, class 1) at level 3
+/// with 40 experience. 59 (`list_order` 9) is listed before 60 (`list_order` 0); 60 has two
+/// entries of one template; of 61's four entries the nation-1 and class-1 ones fit; 62 needs
+/// level 4; 63 level 3 with 50 experience; 64 level 3 with 40 (met); 65 level 2 (above it);
+/// 66 to 68 need level 9 but have an active, ready and available record; 69 is done although
+/// its level is met; 70 has no giver.
+const NPCLESS_QUESTS: &str = "
+[[row]]
+id=59
+title='test.quest'
+giver=[{template=16}]
+list_order=9
+[[row]]
+id=60
+title='test.quest'
+giver=[{template=1},{template=1}]
+[[row]]
+id=61
+title='test.quest'
+giver=[{template=1,nations=[2]},{template=4,nations=[1]},{template=16,classes=[2]},{template=16,classes=[1]}]
+[[row]]
+id=62
+title='test.quest'
+giver=[{template=4}]
+level_min=4
+[[row]]
+id=63
+title='test.quest'
+giver=[{template=4}]
+level_min=3
+experience_min=50
+[[row]]
+id=64
+title='test.quest'
+giver=[{template=4}]
+level_min=3
+experience_min=40
+[[row]]
+id=65
+title='test.quest'
+giver=[{template=4}]
+level_min=2
+[[row]]
+id=66
+title='test.quest'
+giver=[{template=4}]
+level_min=9
+[[row]]
+id=67
+title='test.quest'
+giver=[{template=4}]
+level_min=9
+[[row]]
+id=68
+title='test.quest'
+giver=[{template=4}]
+level_min=9
+[[row]]
+id=69
+title='test.quest'
+giver=[{template=4}]
+[[row]]
+id=70
+title='test.quest'
+";
+
+/// REF-020A (Q-1828): the NPC-less list is one entry per giver entry whose nations and classes
+/// fit the character, in quest id then entry order, repeats not merged; a quest is listed when
+/// it is not done and has an available, active or ready record or meets `level_min` (level
+/// above it, or equal with experience at least `experience_min`). Each entry carries the
+/// record's status; with 32 entries or fewer `extra` is absent.
+#[tokio::test]
+async fn q_1828_npcless_list_has_one_entry_per_fitting_giver_entry_of_each_listed_quest() {
+    let _timed = Timed::start("q_1828_npcless_entries");
+    let mut talk = helper_world_at(
+        NPCLESS_QUESTS,
+        &[59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70],
+        BTreeMap::from([
+            (66, active(1)),
+            (67, record(StoredStatus::Ready, 1)),
+            (68, record(StoredStatus::Available, 1)),
+            (69, record(StoredStatus::Done, 1)),
+        ]),
+        (3, 40),
+    )
+    .await;
+    quest_menu(&talk, 4, None).await.unwrap();
+    let npcless = quest_list(&mut talk).await;
+    assert_eq!(
+        listed(&npcless),
+        [
+            (59, None),
+            (60, None),
+            (60, None),
+            (61, None),
+            (61, None),
+            (64, None),
+            (65, None),
+            (66, Some(QuestStatus::Active)),
+            (67, Some(QuestStatus::Ready)),
+            (68, Some(QuestStatus::Available)),
+        ]
+    );
+    assert_eq!((npcless.npc, npcless.extra), (0, None));
+    talk.end().await;
+}
+
+/// `count` quests from id 100, each with two giver entries (templates 1 and 4), and their steps.
+fn paired_quests(count: u32) -> (String, Vec<u32>) {
+    let ids: Vec<u32> = (100..100 + count).collect();
+    let rows = ids
+        .iter()
+        .map(|id| format!("[[row]]\nid={id}\ntitle='test.quest'\ngiver=[{{template=1}},{{template=4}}]\n"))
+        .collect();
+    (rows, ids)
+}
+
+/// REF-020A (Q-1828): the NPC-less list holds at most 64 entries: the first 32 in `quests`, the
+/// rest in the trailing `extra`. 17 quests of two entries give 32 in `quests` and 2 in `extra`;
+/// 40 give 32 and 32, the last 16 entries dropped.
+#[tokio::test]
+async fn q_1828_npcless_list_caps_at_64_entries_with_those_past_32_in_extra() {
+    let _timed = Timed::start("q_1828_npcless_cap");
+    let entries = |ids: std::ops::Range<u32>| -> Vec<u32> { ids.flat_map(|id| [id, id]).collect() };
+    for (count, quests, extra) in [
+        (17, entries(100..116), Some(entries(116..117))),
+        (40, entries(100..116), Some(entries(116..132))),
+    ] {
+        let (rows, ids) = paired_quests(count);
+        let mut talk = helper_world(&rows, &ids, BTreeMap::new()).await;
+        quest_menu(&talk, 4, None).await.unwrap();
+        let npcless = quest_list(&mut talk).await;
+        assert_eq!(
+            (
+                npcless.quests.iter().map(|entry| entry.quest).collect::<Vec<_>>(),
+                npcless
+                    .extra
+                    .as_ref()
+                    .map(|extra| extra.iter().map(|entry| entry.quest).collect::<Vec<_>>())
+            ),
+            (quests, extra),
+            "{count} quests"
+        );
+        talk.end().await;
+    }
+}
+
+/// REF-020A (Q-1828): the setup's `quest_menu.text` (a string key) replaces the greeting
+/// template's `quest_text` (NQS-001) on the NPC-less list; without it the greeting's is sent.
+#[tokio::test]
+async fn q_1828_npcless_list_text_is_the_setup_text_over_the_greetings() {
+    let _timed = Timed::start("q_1828_npcless_text");
+    let (mut talk, _, _) = quest_world("").await;
+    for (text, expected) in [
+        (Some("test.setup_text"), "test.setup_text"),
+        (None, "test.quest_text"),
+    ] {
+        quest_menu_text(&talk, 4, None, text).await.unwrap();
+        let npcless = quest_list(&mut talk).await;
+        assert_eq!((npcless.npc, npcless.text.as_str()), (0, expected), "{text:?}");
+    }
+    talk.end().await;
+}
+
+/// REF-020A (Q-1760, Q-1828): with no NPC, a character with an empty list (the only quest needs
+/// level 5) is refused (`Refused`) and sent nothing; an unknown greeting is still refused.
 #[tokio::test]
 async fn q_1760_quest_menu_hook_refuses_a_character_with_no_relevant_quest() {
     let _timed = Timed::start("q_1760_quest_menu_none");

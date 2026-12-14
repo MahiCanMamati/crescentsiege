@@ -54,15 +54,18 @@ impl Server {
     /// With `npc`, a live NPC of template `greeting` in the zone, this is NQS-005 at that NPC:
     /// that NPC's relevant quests, `quest_text`, `dialogue_title` and `more`; it opens the NPC
     /// session, and a single relevant quest without `more` is shown directly as its dialogue.
-    /// With `None` it is the quest helper's list (REF-020A, Q-1760): every quest of any giver
-    /// that passes NQS-005's relevance test for the character, its active quests included, in
-    /// NQS-005's order and limit, with only the text from `greeting` (no title, no `more`).
-    /// Addressed to NPC 0 (none), it opens no session and is sent even for a single quest; a
-    /// choice from it is ignored (NQS-006: no NPC session).
+    /// With `None` it is the list the legacy client builds for no particular NPC (REF-020A,
+    /// Q-1760, Q-1828): one entry per `giver` entry of a quest whose `nations` and `classes` fit
+    /// the character, in quest id order then entry order, repeats not merged, for each quest that
+    /// is not `done` and has a record or meets `level_min` (with `experience_min` at that level);
+    /// at most 64 entries, those past 32 in `NpcQuestList.extra`. Its text is `text` (a string
+    /// key) when given, else `greeting`'s `quest_text` (NQS-001); no title, no `more`. Addressed
+    /// to NPC 0 (none), it opens no session and is sent even for a single entry; a choice from it
+    /// is ignored (NQS-006: no NPC session). `text` is unused at an NPC.
     ///
     /// Errors: `NoEntity` when the character is not in this zone or is dead, or `npc` is not a
-    /// live NPC here; `Refused` for an unknown template, an NPC of another template, or no
-    /// relevant quest (at that NPC, or with `None` of any giver); `ZoneUnavailable` for an
+    /// live NPC here; `Refused` for an unknown template, an NPC of another template, or an empty
+    /// list (no relevant quest at that NPC, or with `None` no entry); `ZoneUnavailable` for an
     /// unknown or closed zone.
     pub async fn quest_menu_for_test(
         &self,
@@ -71,6 +74,7 @@ impl Server {
         character: CharId,
         greeting: u32,
         npc: Option<EntityId>,
+        text: Option<String>,
     ) -> Result<(), ReplayHookError> {
         self.replay_state(
             world,
@@ -79,6 +83,7 @@ impl Server {
                 character,
                 greeting,
                 npc,
+                text,
             },
         )
         .await

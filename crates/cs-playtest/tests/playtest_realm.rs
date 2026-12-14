@@ -62,14 +62,30 @@ fn t_tst_07_keep_without_a_run_fails_and_creates_nothing() {
     keep_refusals(temp.path(), &assets);
 }
 
+/// The tool with the PLAT-030 folders of a private user under `home`. The XDG variables move them on Linux only:
+/// Windows takes Local AppData from the shell's known folders, not from the environment. The end-to-end tests that
+/// use this are ignored by default and run on Linux; a test the release's Windows run executes uses
+/// [`portable_tool`] instead.
 fn tool(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cs-playtest"));
-    // PLAT-030 folders of a private user.
     command
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CACHE_HOME", home.join("cache"))
         .stdin(Stdio::null());
     command
+}
+
+/// A copy of the tool in `install` beside a `portable.toml`, so its settings, cache and logs live under `install`
+/// on every platform (PLAT-030 portable mode) and never in the user's own folders. Returns the command and the
+/// playtest state folder it uses.
+fn portable_tool(install: &Path) -> (Command, PathBuf) {
+    fs::create_dir_all(install).unwrap();
+    let copy = install.join(format!("cs-playtest{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_cs-playtest"), &copy).unwrap();
+    fs::write(install.join("portable.toml"), "").unwrap();
+    let mut command = Command::new(copy);
+    command.stdin(Stdio::null());
+    (command, install.join("logs").join("playtest"))
 }
 
 /// The tool's standard output, line by line.
@@ -361,31 +377,48 @@ fn keep_round_trip(temp: &Path, assets: &Path) {
 /// `--keep` with no earlier run, and with a folder that is not a run: the tool fails with a message naming the
 /// folder and creates nothing.
 fn keep_refusals(temp: &Path, assets: &Path) {
-    let home = temp.join("empty-home");
-    fs::create_dir(&home).unwrap();
-    let state = home.join("state/crescentsiege/logs/playtest");
+    let install = temp.join("install");
+    let (_, state) = portable_tool(&install);
+    let installed = || {
+        let mut names: Vec<_> = fs::read_dir(&install)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = installed();
     let refused = |extra: &[&std::ffi::OsStr], expected: &[String]| {
         let mut args = vec!["--crescent".as_ref(), assets.as_os_str(), "--keep".as_ref()];
         args.extend_from_slice(extra);
         args.push("--no-client".as_ref());
-        let output = tool(&home).args(&args).output().unwrap();
+        let output = portable_tool(&install).0.args(&args).output().unwrap();
         let said = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{said}");
         for text in expected {
             assert!(said.contains(text.as_str()), "{text:?} not in {said}");
         }
-        assert_eq!(fs::read_dir(&home).unwrap().count(), 0, "{said}");
+        // Nothing beside the tool and its portable.toml: no logs, state or cache folder.
+        assert_eq!(installed(), before, "{said}");
     };
+    // The folder's unique tail: Windows may print the temporary folder's prefix in its short or long form.
+    let tail = Path::new(temp.file_name().unwrap()).join(state.strip_prefix(temp).unwrap());
     refused(
         &[],
-        &["no earlier playtest run".to_owned(), state.display().to_string()],
+        &["no earlier playtest run".to_owned(), tail.display().to_string()],
     );
     let folder = temp.join("not-a-run");
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("notes.txt"), "mine").unwrap();
     refused(
         &[folder.as_os_str()],
-        &["is not a playtest run".to_owned(), folder.display().to_string()],
+        &[
+            "is not a playtest run".to_owned(),
+            Path::new(temp.file_name().unwrap())
+                .join("not-a-run")
+                .display()
+                .to_string(),
+        ],
     );
     let left: Vec<_> = fs::read_dir(&folder)
         .unwrap()

@@ -11,12 +11,13 @@ pub(crate) enum StateAction {
     /// (NQS-065).
     PartyStatus { member: CharId, layer: u8, on: bool },
     /// Sends the character NQS-005's quest list of the live NPC `npc` of template `greeting`
-    /// or, with none, the NPC-less quest helper's list of every giver with `greeting`'s text
-    /// (Q-1760).
+    /// or, with none, the NPC-less list (Q-1760, Q-1828) with the text `text`, else
+    /// `greeting`'s; `text` is unused at an NPC.
     QuestMenu {
         character: CharId,
         greeting: u32,
         npc: Option<EntityId>,
+        text: Option<String>,
     },
 }
 
@@ -39,13 +40,14 @@ impl Zone {
                 character,
                 greeting,
                 npc,
+                text,
             } => {
                 let entity = self.replay_resident(character)?;
                 if self.simulation.data.npc(greeting).is_none() {
                     return Err(ZoneError::NpcTemplate);
                 }
                 let Some(npc) = npc else {
-                    return self.npcless_quest_list(entity, greeting).map(|()| true);
+                    return self.npcless_quest_list(entity, greeting, text).map(|()| true);
                 };
                 let template = self
                     .npcs

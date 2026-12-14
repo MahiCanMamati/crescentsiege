@@ -34,35 +34,10 @@ pub(in crate::zone) struct List {
     more: bool,
 }
 
-/// Whose quests NQS-005's relevance test looks at: one NPC template's, or every giver's (the
-/// quest helper's list, Q-1760).
-#[derive(Clone, Copy)]
-enum Giver {
-    Template(u32),
-    #[cfg_attr(
-        not(feature = "test-hooks"),
-        expect(dead_code, reason = "only the replay's quest helper list asks every giver")
-    )]
-    Any,
-}
-
-impl Giver {
-    /// True when the NPC template `template` is (one of) the giver(s) asked about.
-    fn is(self, template: u32) -> bool {
-        match self {
-            Self::Template(giver) => giver == template,
-            Self::Any => true,
-        }
-    }
-
-    /// The keys of `QuestData::givers` to look through.
-    fn templates(self) -> std::ops::RangeInclusive<u32> {
-        match self {
-            Self::Template(giver) => giver..=giver,
-            Self::Any => 0..=u32::MAX,
-        }
-    }
-}
+/// The most entries the NPC-less replay list holds: 32 in `NpcQuestList.quests`, the rest in
+/// `extra` (REF-020A, Q-1828).
+#[cfg(feature = "test-hooks")]
+const NPCLESS_LIST_MAX: usize = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::zone) enum Work {
@@ -233,8 +208,7 @@ impl Zone {
         {
             return false;
         }
-        let Some((ids, message)) = self.npc_quest_list(player, Giver::Template(template), template, npc)
-        else {
+        let Some((ids, message)) = self.npc_quest_list(player, template, npc) else {
             return false;
         };
         let more = message.more;
@@ -255,42 +229,30 @@ impl Zone {
         true
     }
 
-    /// NQS-005's quest list of `giver`'s relevant quests for `player`, addressed to `npc`, with the
-    /// NPC template `greeting`'s `quest_text`: the relevant quest ids and the `NpcQuestList`. At
-    /// one giver (`greeting` itself) it also carries the template's `dialogue_title` and `more`;
-    /// the quest helper's list of every giver takes only the text from the greeting (Q-1760).
-    /// None when no quest is relevant or `greeting` is unknown.
+    /// NQS-005's quest list of the NPC template `template` for `player`, addressed to `npc`: the
+    /// relevant quest ids and the `NpcQuestList`. None when no quest is relevant or the template
+    /// is unknown.
     fn npc_quest_list(
         &self,
         player: &Resident,
-        giver: Giver,
-        greeting: u32,
+        template: u32,
         npc: EntityId,
     ) -> Option<(Vec<u32>, NpcQuestList)> {
         let data = &self.simulation.data;
         let config = &data.events;
-        let ids = self.relevant_quests(player, giver);
+        let ids = self.relevant_quests(player, template);
         if ids.is_empty() {
             return None;
         }
-        let npc_data = data.npc(greeting)?;
-        let at_npc = matches!(giver, Giver::Template(_));
+        let npc_data = data.npc(template)?;
         let another_talk = match npc_data.combat.talk {
             NpcTalk::Quests => npc_data.combat.talk_arg != 0,
             NpcTalk::None => false,
             _ => true,
         };
-        let more = at_npc && config.quest_more && another_talk;
-        let text = npc_data
-            .combat
-            .quest_text
-            .unwrap_or(&config.quest_text)
-            .to_owned();
-        let title = npc_data
-            .combat
-            .dialogue_title
-            .filter(|_| at_npc)
-            .map(str::to_owned);
+        let more = config.quest_more && another_talk;
+        let text = quest_text(data, template);
+        let title = npc_data.combat.dialogue_title.map(str::to_owned);
         let quests = ids
             .iter()
             .map(|&quest| NpcQuest {
@@ -311,36 +273,89 @@ impl Zone {
             args: Vec::new(),
             quests,
             more,
+            extra: None,
         };
         Some((ids, message))
     }
 
-    /// Sends the character at `entity` the quest helper's list for the capture replay (REF-020A,
-    /// Q-1760): every quest of any giver that passes NQS-005's relevance test for the character,
-    /// its active and ready quests included, in NQS-005's order and limit, addressed to NPC 0
-    /// (none, as `ClassChangeOffer`'s NPC-less offer). The NPC template `greeting` supplies only
-    /// the text (`quest_text`; the client shows its portrait): no title and no `more`. No NPC
-    /// session opens, so a choice from it is ignored (NQS-006), and it is sent even for a single
-    /// quest.
+    /// Sends the character at `entity` the capture replay's list for no particular NPC (REF-020A,
+    /// Q-1760, Q-1828; [`Self::npcless_entries`]), addressed to NPC 0 (none, as
+    /// `ClassChangeOffer`'s NPC-less offer): its first 32 entries in `quests`, the rest in
+    /// `extra`. The text is `text` (a string key) when given, else the NPC template `greeting`'s
+    /// `quest_text` (NQS-001); no title and no `more`. No NPC session opens, so a choice from it
+    /// is ignored (NQS-006), and it is sent even for a single entry. Refused when it would be
+    /// empty.
     #[cfg(feature = "test-hooks")]
     pub(in crate::zone) fn npcless_quest_list(
         &self,
         entity: EntityId,
         greeting: u32,
+        text: Option<String>,
     ) -> Result<(), crate::zone::ZoneError> {
         use crate::zone::ZoneError;
         let player = self.residents.get(&entity).ok_or(ZoneError::Missing)?;
-        if self.simulation.data.npc(greeting).is_none() {
+        let data = &self.simulation.data;
+        if data.npc(greeting).is_none() {
             return Err(ZoneError::NpcTemplate);
         }
-        let (_, message) = self
-            .npc_quest_list(player, Giver::Any, greeting, 0)
-            .ok_or(ZoneError::GmArgument("no quest is relevant for the character"))?;
+        let mut quests = self.npcless_entries(player);
+        if quests.is_empty() {
+            return Err(ZoneError::GmArgument("no quest is listed for the character"));
+        }
+        let extra = quests.split_off(quests.len().min(32));
+        let message = NpcQuestList {
+            npc: 0,
+            title: None,
+            text: text.unwrap_or_else(|| quest_text(data, greeting)),
+            args: Vec::new(),
+            quests,
+            more: false,
+            extra: (!extra.is_empty()).then_some(extra),
+        };
         player
             .output
             .send(Role::World, ServerMessage::NpcQuestList(message))
             .then_some(())
             .ok_or(ZoneError::Outbound)
+    }
+
+    /// The entries of the list the replay sends for no particular NPC (REF-020A, Q-1828, as the
+    /// legacy client builds it for every NPC's offers): one per `giver` entry whose `nations` and
+    /// `classes` fit the character (Q-1142), in quest id order then entry order, repeats not
+    /// merged, at most [`NPCLESS_LIST_MAX`]. A quest is listed when it is not `done` and either
+    /// has a record (`available`, `active` or `ready`) or the character meets its `level_min`:
+    /// level above it, or equal with experience at least `experience_min`. Each entry carries the
+    /// record's status.
+    #[cfg(feature = "test-hooks")]
+    fn npcless_entries(&self, player: &Resident) -> Vec<NpcQuest> {
+        let character = &player.character;
+        let data = &self.simulation.data;
+        let (level, experience) = (character.state.level, character.state.experience);
+        let mut entries = Vec::new();
+        for (&id, quest) in &data.quests.entries {
+            let record = character.state.events.quests.get(&id);
+            let listed = match record {
+                Some(record) => record.status != QuestStatus::Done,
+                None => {
+                    level > quest.level_min
+                        || (level == quest.level_min && experience >= quest.experience_min)
+                }
+            };
+            if !listed {
+                continue;
+            }
+            let status = record.map(|record| state::wire_status(record.status));
+            for giver in &quest.givers {
+                if !state::giver_entry_fits(data, character, giver) {
+                    continue;
+                }
+                if entries.len() == NPCLESS_LIST_MAX {
+                    return entries;
+                }
+                entries.push(NpcQuest { quest: id, status });
+            }
+        }
+        entries
     }
 
     pub(in crate::zone) fn event_quest_choose(&mut self, entity: EntityId, request: NpcQuestChoose) {
@@ -362,9 +377,7 @@ impl Zone {
             !list.more
         } else {
             !list.ids.contains(&request.quest)
-                || !self
-                    .relevant_quests(player, Giver::Template(template))
-                    .contains(&request.quest)
+                || !self.relevant_quests(player, template).contains(&request.quest)
         } {
             return;
         }
@@ -379,20 +392,17 @@ impl Zone {
         }
     }
 
-    /// NQS-005's relevant quests of `giver` for `player`, in `list_order` then id order, at most
-    /// 32 distinct ones. For [`Giver::Any`] (the quest helper, Q-1760) each test's template
-    /// condition holds for every template, and every `active` or `ready` quest counts.
-    fn relevant_quests(&self, player: &Resident, giver: Giver) -> Vec<u32> {
+    /// NQS-005's relevant quests of the NPC template `template` for `player`, in `list_order` then
+    /// id order, at most 32 distinct ones.
+    fn relevant_quests(&self, player: &Resident, template: u32) -> Vec<u32> {
         let character = &player.character;
         let data = &self.simulation.data;
         let now = state::now(&self.simulation);
         let records = &character.state.events.quests;
-        let gives = |template| giver.is(template);
         let mut ids = BTreeSet::new();
-        let offered = data.quests.givers.range(giver.templates());
-        for &id in offered.flat_map(|(_, ids)| ids) {
+        for &id in data.quests.givers.get(&template).into_iter().flatten() {
             if let Some(quest) = data.quests.entries.get(&id)
-                && state::giver_fits(data, character, quest, gives)
+                && state::giver_matches(data, character, quest, template)
                 && (records
                     .get(&id)
                     .is_some_and(|record| record.status == QuestStatus::Available)
@@ -407,20 +417,18 @@ impl Zone {
                 continue;
             };
             let relevant = match record.status {
-                QuestStatus::Active | QuestStatus::Ready => match giver {
-                    Giver::Template(template) => {
-                        quest.step(record.step, record.variant).and_then(|step| step.npc) == Some(template)
-                    }
-                    Giver::Any => true,
-                },
+                QuestStatus::Active | QuestStatus::Ready => {
+                    quest.step(record.step, record.variant).and_then(|step| step.npc) == Some(template)
+                }
                 QuestStatus::Done if data.quests.config.npc_list_done => {
                     state::terminal_step(data, character, quest, record)
                         .and_then(|(step, variant)| quest.step(step, variant))
                         .is_some_and(|step| {
                             step.done.is_some()
-                                && step
-                                    .npc
-                                    .map_or_else(|| state::giver_fits(data, character, quest, gives), gives)
+                                && step.npc.map_or_else(
+                                    || state::giver_matches(data, character, quest, template),
+                                    |npc| npc == template,
+                                )
                         })
                 }
                 QuestStatus::Available | QuestStatus::Done => false,
@@ -647,6 +655,15 @@ impl Run<'_> {
             Auto::None => {}
         }
     }
+}
+
+/// The line above the NPC template `template`'s quest list: its `quest_text`, else
+/// `quests.npc_text` (NQS-001).
+fn quest_text(data: &crate::data::ServerData, template: u32) -> String {
+    data.npc(template)
+        .and_then(|npc| npc.combat.quest_text)
+        .unwrap_or(&data.events.quest_text)
+        .to_owned()
 }
 
 fn label(text: &str) -> DialogChoice {

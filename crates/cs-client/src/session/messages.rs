@@ -704,6 +704,9 @@ pub enum ServerMessage {
         args: Args,
         quests: Vec<NpcQuest>,
         more: bool,
+        /// Entries that follow `quests` (the trailing `extra`, Q-1828); empty when absent.
+        #[serde(default)]
+        extra: Vec<NpcQuest>,
     },
     StatResetResult {
         query: bool,

@@ -45,6 +45,8 @@ enum Content {
         npc: EntityId,
         title: String,
         body: String,
+        /// The `portraits` row `img_npc` shows; 0 for none.
+        portrait: u32,
         choices: Vec<(u32, String)>,
     },
     Prompt {
@@ -119,6 +121,9 @@ pub(super) struct State {
     story_overlay: Option<Story>,
     intro_checked: bool,
     story_closing: Option<(f64, f64)>,
+    /// REF-020A (Q-1828): the portrait a quest list addressed to no NPC shows in the capture
+    /// replay, from its setup's `quest_menu.portrait`; none outside a replay.
+    replay_list_portrait: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -270,10 +275,13 @@ impl FrontRuntime {
                 args,
                 quests,
                 more,
+                extra,
             } => {
                 let show_done = self.content.profile.bool("quests.npc_list_done").unwrap_or(true);
+                // Q-1828: the trailing `extra` entries follow `quests` (the NPC-less replay list).
                 let mut listed: Vec<_> = quests
                     .iter()
+                    .chain(extra)
                     .filter_map(|entry| {
                         let status = entry
                             .status
@@ -288,7 +296,11 @@ impl FrontRuntime {
                         ))
                     })
                     .collect();
-                listed.sort_by_key(|&(order, id, _)| (order, id));
+                // A list addressed to no NPC (REF-020A) keeps the server's order: quest id, then
+                // giver entry (Q-1828).
+                if *npc != 0 {
+                    listed.sort_by_key(|&(order, id, _)| (order, id));
+                }
                 if let [(_, quest, _)] = listed.as_slice()
                     && !more
                     && self
@@ -327,8 +339,16 @@ impl FrontRuntime {
                         ),
                     ));
                 }
+                // REF-020A (Q-1828): a list addressed to no NPC shows the replay setup's portrait,
+                // if any; there is no wire field for it.
+                let portrait = if *npc == 0 {
+                    self.nqp.dialogue.replay_list_portrait.unwrap_or(0)
+                } else {
+                    0
+                };
                 self.open_nqp_dialogue(Content::List {
                     npc: *npc,
+                    portrait,
                     title: self.nqp_title(
                         Some(*npc),
                         title.as_ref().map(|id| id.as_str()),
@@ -732,11 +752,15 @@ impl FrontRuntime {
                         dialog.choices.iter().map(String::as_str).collect::<Vec<_>>(),
                     ),
                     Content::List {
-                        title, body, choices, ..
+                        title,
+                        body,
+                        portrait,
+                        choices,
+                        ..
                     } => (
                         title,
                         body,
-                        0,
+                        *portrait,
                         choices.iter().map(|(_, label)| label.as_str()).collect(),
                     ),
                     Content::Prompt { .. } => unreachable!("prompts are drawn separately"),
@@ -829,6 +853,13 @@ impl FrontRuntime {
                 .windows
                 .move_to(id, [(width - (right - left)) / 2, (height - (new_end - top)) / 2]);
         }
+    }
+
+    /// REF-020A (Q-1828): the portrait the capture replay's next quest lists addressed to no NPC
+    /// show, from the setup's `quest_menu.portrait`; `None` keeps none.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn set_replay_list_portrait(&mut self, portrait: Option<u32>) {
+        self.nqp.dialogue.replay_list_portrait = portrait;
     }
 
     pub(super) fn nqp_portrait(&self, id: u32) -> (Option<String>, Option<String>) {
@@ -1627,6 +1658,185 @@ mod tests {
                 Button::Next
             ]
         );
+    }
+
+    use crate::session::npc::NpcQuest;
+
+    /// `npc_dialogue_menu` with a title, text, portrait image and 14 choice groups, each holding its button.
+    fn menu_layout() -> String {
+        let mut layout = String::from(
+            "[[root.children]]\nid='txt_title'\nkind='text'\nrect=[0,0,200,16]\nfont={role='ui',size=12}\n\
+             [[root.children]]\nid='txt_talk'\nkind='text'\nrect=[0,16,200,40]\nfont={role='ui',size=12}\n\
+             [[root.children]]\nid='img_npc'\nkind='image'\nrect=[200,0,240,40]\n",
+        );
+        for index in 0..14 {
+            let top = 40 + index * 16;
+            layout.push_str(&format!(
+                "[[root.children]]\nkind='window'\nid='group_menu_{index}'\nrect=[0,{top},200,{}]\n\
+                 [[root.children.children]]\nkind='button'\nid='btn_{index}'\nrect=[0,0,160,16]\n",
+                top + 16
+            ));
+        }
+        layout
+    }
+
+    /// A runtime with quests 1 to 40 (titled `Q<id>`, `list_order` falling as the id rises), quest 41 whose title is
+    /// empty, portrait 3 and the menu window open.
+    fn menu_front() -> FrontRuntime {
+        let quests: String = (1..=41)
+            .map(|id| format!("[[row]]\nid={id}\ntitle='fx.q{id}'\nlist_order={}\n", 100 - id))
+            .collect();
+        let strings: String = (1..=40)
+            .map(|id| format!("'fx.q{id}'='Q{id}'\n"))
+            .chain(["'fx.q41'=''\n'fx.greet'='Pick one'\n".to_owned()])
+            .collect();
+        let layout = menu_layout();
+        let (mut front, _) = super::super::helper_tests::front_with(
+            "",
+            "[nqp.quests]\nskip_single=false",
+            &[
+                ("quests", quests.as_str()),
+                ("portraits", "[[row]]\nid=3\nfirst='tex/portrait-list.ktx2'\n"),
+            ],
+            &[(MENU, layout.as_str())],
+            &strings,
+        );
+        front.ui.windows.create(MENU, 1).unwrap();
+        front
+    }
+
+    fn quest_list(npc: EntityId, quests: &[u32], extra: &[u32]) -> ServerMessage {
+        let entries = |ids: &[u32]| {
+            ids.iter()
+                .map(|&quest| NpcQuest { quest, status: None })
+                .collect::<Vec<_>>()
+        };
+        ServerMessage::NpcQuestList {
+            npc,
+            title: None,
+            text: cs_formats::strings::StringId("fx.greet".into()),
+            args: vec![],
+            quests: entries(quests),
+            more: false,
+            extra: entries(extra),
+        }
+    }
+
+    /// The shown menu choices' labels, in button order.
+    fn labels(front: &FrontRuntime) -> Vec<String> {
+        let window = front.ui.windows.window(front.nqp_window(MENU).unwrap()).unwrap();
+        (0..14)
+            .filter_map(|index| {
+                let group = front.nqp_control(MENU, &format!("group_menu_{index}"))?;
+                let button = front.nqp_control(MENU, &format!("btn_{index}"))?;
+                let shown = !window.tree.node(group)?.hidden;
+                let label = window.tree.node(button)?.text.clone().unwrap_or_default();
+                shown.then_some(label)
+            })
+            .collect()
+    }
+
+    /// The `img_npc` texture, when shown.
+    fn portrait(front: &FrontRuntime) -> Option<String> {
+        let window = front.ui.windows.window(front.nqp_window(MENU).unwrap()).unwrap();
+        let node = window
+            .tree
+            .node(front.nqp_control(MENU, "img_npc").unwrap())
+            .unwrap();
+        match &node.kind {
+            NodeKind::Image { texture, .. } if !node.hidden => texture.clone(),
+            _ => None,
+        }
+    }
+
+    /// Clicks the menu's `btn_<index>`.
+    fn click(front: &mut FrontRuntime, index: usize) {
+        let node = front.nqp_control(MENU, &format!("btn_{index}")).unwrap();
+        let frame = UiFrame {
+            events: vec![UiEvent::Click { node }],
+            ..Default::default()
+        };
+        front.nqp_dialogue_input(&frame, None);
+    }
+
+    fn titles(ids: impl IntoIterator<Item = u32>) -> Vec<String> {
+        ids.into_iter().map(|id| format!("Q{id}")).collect()
+    }
+
+    /// REF-020A (Q-1828): a quest list addressed to no NPC shows the replay setup's portrait; without one, or for a
+    /// list at an NPC, `img_npc` stays empty as before.
+    #[test]
+    fn q1828_npcless_list_shows_the_replay_portrait_only_when_set() {
+        let mut front = menu_front();
+        front.observe_nqp_dialogue(&quest_list(0, &[1, 2], &[]));
+        assert_eq!(portrait(&front), None);
+        front.set_replay_list_portrait(Some(3));
+        front.observe_nqp_dialogue(&quest_list(0, &[1, 2], &[]));
+        assert_eq!(portrait(&front).as_deref(), Some("tex/portrait-list.ktx2"));
+        front.observe_nqp_dialogue(&quest_list(12, &[1, 2], &[]));
+        assert_eq!(portrait(&front), None);
+        front.set_replay_list_portrait(None);
+        front.observe_nqp_dialogue(&quest_list(0, &[1, 2], &[]));
+        assert_eq!(portrait(&front), None);
+    }
+
+    /// NQP-027 (Q-1828): `extra` follows `quests`, so a list of 64 entries (repeats included) pages ten at a time
+    /// through seven pages; Next page shows only while entries remain, and the list addressed to no NPC keeps the
+    /// server's order although `list_order` falls as the id rises.
+    #[test]
+    fn q1828_extra_entries_follow_quests_and_page_ten_at_a_time() {
+        let mut front = menu_front();
+        let quests: Vec<u32> = (1..=32).collect();
+        let extra: Vec<u32> = (33..=40).chain(33..=40).chain(1..=16).collect();
+        front.observe_nqp_dialogue(&quest_list(0, &quests, &extra));
+        let all: Vec<u32> = quests.iter().chain(&extra).copied().collect();
+        assert_eq!(all.len(), 64);
+        let next = front.nqp_text("quests.menu.next", &[]);
+        let previous = front.nqp_text("quests.menu.previous", &[]);
+        for page in 0..7 {
+            let shown = labels(&front);
+            let start = page * 10;
+            let end = (start + 10).min(all.len());
+            let mut expected = Vec::new();
+            if page > 0 {
+                expected.push(previous.clone());
+            }
+            expected.extend(titles(all[start..end].iter().copied()));
+            if end < all.len() {
+                expected.push(next.clone());
+            }
+            assert_eq!(shown, expected, "page {page}");
+            if page < 6 {
+                click(&mut front, shown.len() - 1);
+            }
+        }
+        // The last page (4 entries) offers no Next page.
+        assert!(!labels(&front).contains(&next));
+        // At an NPC the list is still sorted by `list_order`.
+        front.observe_nqp_dialogue(&quest_list(12, &[1, 2, 3], &[]));
+        assert_eq!(labels(&front), titles([3, 2, 1]));
+    }
+
+    /// NQP-027 (Q-1828): a page that ends the list offers no Next page, also when it is full.
+    #[test]
+    fn q1828_a_full_last_page_offers_no_next_page() {
+        let mut front = menu_front();
+        let quests: Vec<u32> = (1..=20).collect();
+        front.observe_nqp_dialogue(&quest_list(0, &quests, &[]));
+        let next = front.nqp_text("quests.menu.next", &[]);
+        assert_eq!(labels(&front).last(), Some(&next));
+        click(&mut front, 10);
+        let mut expected = vec![front.nqp_text("quests.menu.previous", &[])];
+        expected.extend(titles(11..=20));
+        assert_eq!(labels(&front), expected);
+    }
+
+    /// NQP-027 (Q-1828): a quest whose title is empty in the client's language stays listed, with an empty label.
+    #[test]
+    fn q1828_an_untitled_quest_is_listed_with_an_empty_label() {
+        let mut front = menu_front();
+        front.observe_nqp_dialogue(&quest_list(0, &[1, 41, 2], &[]));
+        assert_eq!(labels(&front), ["Q1", "", "Q2"]);
     }
 
     #[test]

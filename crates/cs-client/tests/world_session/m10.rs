@@ -246,6 +246,7 @@ fn t_msg_50_t_msg_60_m10_catalogue_round_trips_through_both_stub_entry_points() 
                     },
                 ],
                 more: true,
+                extra: vec![],
             },
         ),
         (

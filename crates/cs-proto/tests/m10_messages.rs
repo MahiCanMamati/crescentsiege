@@ -156,6 +156,7 @@ fn server_messages(full: bool) -> [ServerMessage; 33] {
             args: if full { vec!["x".repeat(64); 8] } else { vec![] },
             quests: if full { vec![npc_quest(full); 32] } else { vec![] },
             more: full,
+            extra: full.then(|| vec![npc_quest(full); 32]),
         }),
         ServerMessage::StatResetResult(StatResetResult {
             query: full,
@@ -516,6 +517,7 @@ fn t_msg_50_nested_options_can_be_absent_in_a_nonempty_list() {
             args: vec![],
             quests: vec![npc_quest(false), npc_quest(true)],
             more: false,
+            extra: Some(vec![npc_quest(true), npc_quest(false)]),
         }),
         ServerMessage::WarpList(WarpList {
             token: 1,
@@ -962,6 +964,60 @@ fn q_1503_npc_dialog_fallback_title_is_trailing() {
         ServerMessage::NpcDialog(ref row) if row.title.is_none() && row.fallback_title.as_deref() == Some("npc.title")
     ));
     assert_eq!(decoded.encode(0).unwrap(), body);
+}
+
+/// Q-1828 (VER-003): `NpcQuestList.extra` is a trailing option after `more`. Absent, the body is the one without it,
+/// ending at `more`, and decodes as absent; present (empty, or up to 32 entries), it is that body followed by the
+/// option's tag and list, so an older decoder reads every earlier field from the same bytes and stops before it.
+/// A cut list and a 33-entry list are refused.
+#[test]
+fn q_1828_npc_quest_list_extra_is_trailing_after_more() {
+    let decode = |body: &[u8]| ServerMessage::decode(0x0a06, body, 0);
+    for full in [false, true] {
+        let [_, _, _, list, ..] = server_messages(full);
+        let ServerMessage::NpcQuestList(mut list) = list else {
+            unreachable!()
+        };
+        list.extra = None;
+        let absent = ServerMessage::NpcQuestList(list.clone());
+        let legacy = absent.encode(0).unwrap();
+        // A body from before Q-1828 ends at `more`.
+        assert_eq!(legacy.last(), Some(&u8::from(list.more)));
+        assert_eq!(decode(&legacy).unwrap(), absent);
+        for count in [0_u16, 1, 32] {
+            let entries: Vec<_> = (0..u32::from(count))
+                .map(|quest| NpcQuest {
+                    quest: quest + 33,
+                    status: (quest % 2 == 0).then_some(QuestStatus::Active),
+                })
+                .collect();
+            list.extra = Some(entries.clone());
+            let present = ServerMessage::NpcQuestList(list.clone());
+            let body = present.encode(0).unwrap();
+            assert!(body.len() <= present.max_body_len());
+            let mut tail = vec![1];
+            tail.extend_from_slice(&count.to_le_bytes());
+            for entry in &entries {
+                tail.extend_from_slice(&entry.quest.to_le_bytes());
+                match entry.status {
+                    Some(_) => tail.extend_from_slice(&[1, 1]),
+                    None => tail.push(0),
+                }
+            }
+            assert_eq!(body, [&legacy[..], &tail].concat(), "{count}");
+            assert_eq!(decode(&body).unwrap(), present);
+            for len in legacy.len() + 1..body.len() {
+                assert!(decode(&body[..len]).is_err(), "{count} cut at {len}");
+            }
+        }
+        list.extra = Some(vec![npc_quest(full); 33]);
+        assert!(ServerMessage::NpcQuestList(list).encode(0).is_err());
+        let mut long = [&legacy[..], &[1], &33_u16.to_le_bytes()].concat();
+        for _ in 0..33 {
+            long.extend_from_slice(&[0; 5]);
+        }
+        assert!(decode(&long).is_err());
+    }
 }
 
 #[test]

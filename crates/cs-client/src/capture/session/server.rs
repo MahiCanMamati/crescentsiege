@@ -181,6 +181,8 @@ impl Embedded {
         if let Some(start) = start {
             // Q-1793: a strip style the release does not name is refused before the replay logs in.
             entry_strip_items(&content.profile, &start.strip)?;
+            // Q-1828: a `quest_menu` text or portrait the release lacks too.
+            quest_menu_ids(&content, source, &start.server_events)?;
         }
         let war_opens = start
             .map(|start| war_opens(&content, &start.server_events))
@@ -728,7 +730,9 @@ impl Embedded {
                     )));
                 }
             }
-            Event::QuestMenu { greeting, npc } => {
+            Event::QuestMenu {
+                greeting, npc, text, ..
+            } => {
                 let what = format!("quest_menu (greeting {greeting}, NPC {npc})");
                 let template = |template: u32| {
                     self.quest_template(template)
@@ -749,7 +753,7 @@ impl Embedded {
                     ),
                 };
                 server
-                    .quest_menu_for_test(world, player_zone, player, *greeting, at)
+                    .quest_menu_for_test(world, player_zone, player, *greeting, at, text.clone())
                     .await
                     .map_err(|error| {
                         hook_refusal(
@@ -2721,6 +2725,54 @@ fn skill_page(skills: &SkillTables, source: &Content, language: &str, class: u16
         let row = skills.pages.as_ref()?.iter().find(|row| row.key == name)?;
         u8::try_from(row.id).ok()
     })
+}
+
+/// REF-020A (Q-1828): each `quest_menu`'s `text` is a string key of the release (in the profile's default language)
+/// and its `portrait` a row of its client `portraits` table; one the release lacks is refused, naming the event.
+fn quest_menu_ids(content: &ContentBundle, source: &Content, events: &[TimedEvent]) -> Result<()> {
+    let language = fonts::default_language(&content.profile);
+    let portraits = source
+        .read(&cs_profile::compiled_table_id("portraits"), package_asset_limit())
+        .ok()
+        .and_then(|bytes| cs_formats::table::Table::from_bytes(&bytes).ok());
+    for timed in events {
+        let Event::QuestMenu {
+            greeting,
+            npc,
+            text,
+            portrait,
+        } = &timed.event
+        else {
+            continue;
+        };
+        let what = format!("quest_menu (greeting {greeting}, NPC {npc})");
+        if let Some(key) = text
+            && !release_text(source, language, key)
+        {
+            return Err(format!("{what}: the release has no text {key:?}").into());
+        }
+        if let Some(portrait) = portrait
+            && portraits
+                .as_ref()
+                .and_then(|table| table.get(*portrait))
+                .is_none()
+        {
+            return Err(format!("{what}: the release has no portrait {portrait}").into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether the release has a text for the string key `key` in `language`.
+fn release_text(source: &Content, language: &str, key: &str) -> bool {
+    let found = || {
+        let (namespace, _) = key.split_once('.')?;
+        let path = strings::asset_path(language, namespace).ok()?;
+        let bytes = source.read(&path, strings::MAX_FILE_BYTES).ok()?;
+        let text = strings::read(bytes, &path).ok()?;
+        Some(text.get(key).is_some())
+    };
+    found() == Some(true)
 }
 
 /// Whether the text `key` names matches: the key itself or its text in `language`.

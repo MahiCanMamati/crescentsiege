@@ -3870,6 +3870,7 @@ fields = [
     { name = "args", type = "Args", since = 0 },
     { name = "quests", type = "list<NpcQuest, 32>", since = 0 },
     { name = "more", type = "bool", since = 0 },
+    { name = "extra", type = "option<list<NpcQuest, 32>>", since = 0, trailing = true, doc = "Entries that follow quests: sent only by the NPC-less replay list (REF-020A) past 32 entries; an older decoder stops before it (VER-003, Q-1828)." },
 ]
 
 [[messages]]
