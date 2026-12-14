@@ -231,6 +231,17 @@ fn start_with(
     settings: &str,
     frame: &str,
 ) -> (FrontRuntime, FrameLoop, Recording) {
+    start_shaped(script, allow_drop, settings, frame, |_| {})
+}
+
+/// [`start_with`], then `shape` edits the content (a window's layout, say) before the session starts.
+fn start_shaped(
+    script: WorldScript,
+    allow_drop: bool,
+    settings: &str,
+    frame: &str,
+    shape: impl FnOnce(&mut FrontContent),
+) -> (FrontRuntime, FrameLoop, Recording) {
     use cs_profile::{Entry, ProfileSource, ValueType};
     let overrides: toml::Table = settings.parse().unwrap();
     let with_service_hotkeys = overrides.contains_key("hotkeys")
@@ -381,6 +392,7 @@ bag_buttons = [{control='btn_bag_a',area='extra_a'},{control='btn_bag_b',area='e
         fixture_tables(content);
         fixture_layouts(content);
         npc_windows::configure(content);
+        shape(content);
         if with_service_hotkeys {
             service_hotkey::configure(content);
         }

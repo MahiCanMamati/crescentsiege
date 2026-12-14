@@ -1016,7 +1016,7 @@ fn t_csc_12_t_csc_01_m11_mail_date_page_one_and_zero_replies_and_delete() {
     for _ in 0..4 {
         clock.run(&mut front);
     }
-    assert_eq!(get(&front, "group_remove_item/str_remove_page"), "");
+    assert_eq!(get(&front, "group_remove_item/str_remove_page"), "1 of 1"); // CSC-132 (Q-1837): an empty tab is page 1 of 1
     assert!(control(&front, "mail", "group_remove_item/group_remove_mail00").hidden);
     assert_eq!(
         requests(&log),

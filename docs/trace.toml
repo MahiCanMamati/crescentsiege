@@ -12103,7 +12103,12 @@ tested = [
 [id."IWN-002"]
 file = "2C-item-windows.md"
 implemented = ["crates/cs-profile/src/engine/items_ui/layouts.rs", "crates/cs-client/src/items/inventory.rs::cells", "crates/cs-client/src/items/storage.rs::cells", "crates/cs-client/src/items/trade.rs::cells", "crates/cs-client/src/items/tooltip/source.rs::area"]
-tested = ["cs-client::items::tests::t_iwn_01_item_bindings_and_missing_controls", "cs-client::items::tooltip::tests::t_iwn_06_area_ids_and_keys_show_item_info_in_inventory_and_bag_copies"]
+tested = [
+    "cs-client::items::tests::t_iwn_01_item_bindings_and_missing_controls",
+    "cs-client::items::tooltip::tests::t_iwn_06_area_ids_and_keys_show_item_info_in_inventory_and_bag_copies",
+    "cs-profile::engine::items_ui::layouts::tests::iwn_002_paired_count_text_only_with_count_offset_zero",
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_006_shop_bag_counts_survive_the_merchant_no_count_rule",
+]
 
 [id."IWN-003"]
 file = "2C-item-windows.md"
@@ -12134,7 +12139,10 @@ implemented = [
     "crates/cs-client/src/items/core.rs::refresh_cell",
     "crates/cs-client/src/hud/mod.rs::set_text_effect",
 ]
-tested = ["cs-client/tests/world_session/item_windows.rs::t_iwn_02_scripted_inventory_draw_lists"]
+tested = [
+    "cs-client/tests/world_session/item_windows.rs::t_iwn_02_scripted_inventory_draw_lists",
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_006_shop_bag_counts_survive_the_merchant_no_count_rule",
+]
 
 [id."IWN-007"]
 file = "2C-item-windows.md"
@@ -12424,11 +12432,16 @@ implemented = [
     "crates/cs-client/src/items/npc/shop.rs::buy",
     "crates/cs-client/src/items/npc/shop.rs::sell",
     "crates/cs-client/src/items/npc/shop.rs::count_answer",
+    "crates/cs-client/src/items/npc/shop.rs::drop_cells",
+    "crates/cs-client/src/items/npc/interaction.rs::npc_item_input",
     "crates/cs-client/src/items/runtime.rs::open_item_child",
 ]
 tested = [
     "cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_menu_shop_and_repair",
     "cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_profiled_shop_paging_right_click_and_count_failures",
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_bag_drop_on_a_merchant_cell_past_page_size_sells",
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_bag_drop_on_an_empty_merchant_cell_inside_page_size_sells",
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_merchant_cell_past_page_size_shows_no_entry_and_buys_nothing",
 ]
 
 [id."IWN-064"]
@@ -13820,10 +13833,22 @@ source = "auto"
 
 [id."CSC-020"]
 file = "2F-clans-social.md"
-implemented = ["crates/cs-client/src/m11/clan_page.rs::open_clan_page"]
+implemented = [
+    "crates/cs-client/src/m11/clan_page.rs::open_clan_page",
+    "crates/cs-client/src/m11/clan_page.rs::clan_tab_ids", # Q-1839
+    "crates/cs-client/src/m11/clan_page.rs::diagnose_clan_tabs", # Q-1839
+    "crates/cs-profile/src/engine/ui_bindings/social.rs::tab_ids", # Q-1839
+    "crates/cs-profile/src/engine/ui_bindings/mod.rs::expand_for_class", # Q-1839
+]
 tested = [
     "cs-client/tests/smoke_session.rs::t_tst_03_smoke_session",
     "cs-client/tests/world_session/m11_clans.rs::t_csc_03_pages_selection_shared_scroll_and_refresh_gate",
+    "cs-client::m11::clan_runtime::tests::t_csc_020_tabs_without_active_images_switch_pages", # Q-1839
+    "cs-client::m11::clan_runtime::tests::t_csc_020_empty_active_names_use_no_status_control", # Q-1839
+    "cs-client::m11::clan_runtime::tests::t_csc_020_absent_tab_keys_keep_the_default_active_images", # Q-1839
+    "cs-profile::engine::ui_bindings::tests::t_csc_020_empty_clan_tab_active_names_need_no_active_image", # Q-1839
+    "cs-profile::engine::ui_bindings::tests::t_csc_020_empty_clan_tab_active_leaves_a_present_control_unbound", # Q-1839
+    "cs-profile::engine::ui_bindings::tests::t_csc_020_absent_clan_tab_keeps_the_default_active_images", # Q-1839
 ]
 
 [id."CSC-021"]
@@ -13833,9 +13858,13 @@ tested = ["cs-client::m11::clan_runtime::tests::t_csc_021_clan_fields_follow_ros
 
 [id."CSC-022"]
 file = "2F-clans-social.md"
-implemented = ["crates/cs-client/src/m11/clan_page.rs"]
+implemented = [
+    "crates/cs-client/src/m11/clan_page.rs",
+    "crates/cs-client/src/m11/clan_runtime.rs",
+]
 tested = [
     "cs-client::m11::clan_runtime::tests::t_csc_022_member_rows_keep_wire_order_colours_and_selection",
+    "cs-client::m11::clan_runtime::tests::t_csc_022_each_member_list_selects_its_first_row", # Q-1837
 ]
 
 [id."CSC-023"]
@@ -14164,6 +14193,7 @@ tested = [
     "cs-client::m11::letters_runtime::tests::t_csc_132_received_lines_show_the_letter_and_money_icons",
     "cs-client::m11::letters_runtime::tests::t_csc_132_system_first_orders_by_day_then_system_then_newest", # Q-1818
     "cs-client::m11::letters_runtime::tests::t_csc_132_read_letter_without_contents_leaves_the_received_tab_on_body", # Q-1818
+    "cs-client::m11::letters_runtime::tests::t_csc_132_a_tab_listing_no_letters_is_page_one_of_one", # Q-1837
 ]
 
 [id."CSC-133"]
@@ -14845,8 +14875,17 @@ tested = ["cs-client::front::screens::helper::views::tests::hlp_017_faq_view_sea
 
 [id."HLP-020"]
 file = "2H-helper-guide.md"
-implemented = ["crates/cs-profile/src/engine/ui_bindings/foundation.rs", "crates/cs-client/src/m10/helper/task_bar.rs"]
-tested = ["cs-client::front::nqp_runtime::task_bar::tests::hlp_020_show_when_terms_must_all_hold_and_off_zones_make_a_click_inert"]
+implemented = [
+    "crates/cs-profile/src/engine/ui_bindings/foundation.rs",
+    "crates/cs-client/src/m10/helper/task_bar.rs",
+    "crates/cs-profile/src/engine/hud/rows.rs::visible_when", # Q-1840: in_party, party_leader
+    "crates/cs-client/src/hud/runtime.rs::hud_player", # Q-1840: party state bits, read each frame
+]
+tested = [
+    "cs-client::front::nqp_runtime::task_bar::tests::hlp_020_show_when_terms_must_all_hold_and_off_zones_make_a_click_inert",
+    "cs-profile::engine::hud::rows::tests::hlp_020_show_when_accepts_the_party_terms", # Q-1840
+    "cs-client::front::nqp_runtime::helper_tests::hlp_020_party_terms_follow_party_changes", # Q-1840
+]
 
 [id."HLP-021"]
 file = "2H-helper-guide.md"

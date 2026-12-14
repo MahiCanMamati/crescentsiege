@@ -329,6 +329,8 @@ fn clan_controls(windows: &mut BTreeMap<String, Spec>, profile: &Profile) {
     }
 }
 
+/// The clan tab `[control, active]` names for the `clan` and `clan_alt` pages (CSC-020). A key left out of the
+/// profile takes its default; an empty active name means the tab has no active image (Q-1839).
 pub fn tab_ids(profile: &Profile) -> [[&str; 2]; 2] {
     let tab = profile.get("clans.tab");
     [

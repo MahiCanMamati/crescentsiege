@@ -673,8 +673,12 @@ impl Layouts {
                 continue;
             };
             let count_number = offset(number, cell.count_offset);
+            // IWN-002 (Q-1838): a text sharing the area's ID is its count only with count_offset 0; a non-zero
+            // offset always names the text numerically, so two grids that share area IDs keep their own counts.
             let count = path.split_last().and_then(|(_, parent)| {
-                find_child(root, parent, actual, is_text)
+                (cell.count_offset == 0)
+                    .then(|| find_child(root, parent, actual, is_text))
+                    .flatten()
                     .or_else(|| counts.get(parent, count_number?, cell.role == CellRole::Copy))
             });
             result.record(
@@ -1097,4 +1101,67 @@ pub(in crate::engine) fn search_groups(
         }
     }
     groups
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use cs_formats::layout;
+
+    use super::{CellRole, Layouts};
+    use crate::{
+        MANIFEST_ID, MemorySource, Profile,
+        engine::{engine_tables, items_ui::FILE, profile_schema},
+    };
+
+    // IWN-002 (Q-1838): a shop whose merchant grid (count_offset 100) and bag grid (count_offset 0) share area IDs in
+    // one group binds bag cell N to text N and merchant cell N to text 100 + N, never to the bag's text N.
+    #[test]
+    fn iwn_002_paired_count_text_only_with_count_offset_zero() {
+        let source = MemorySource::new()
+            .with(MANIFEST_ID, "name='layout-test'\nversion='1.0.0'\nprofile_api='1.4'")
+            .with(
+                FILE,
+                "[iwn]\narea_kinds = [\n\
+                 {kind=3, role='shop', window='shop', count_offset=100},\n\
+                 {kind=11, role='inv', area=1, window='shop'},\n]",
+            )
+            .with(
+                "strings/en/items.toml",
+                "items.cannot_equip='Cannot equip'\nitems.destroy_confirm='Destroy?'\n[items.count]\nquantity='Quantity'",
+            );
+        let profile = Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();
+        let mut text =
+            "format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,100,100]\n".to_owned();
+        for (id, kind) in [
+            ("0", "kind='area'\narea_kind=11"),
+            ("1", "kind='area'\narea_kind=11"),
+            ("0", "kind='area'\narea_kind=3"),
+            ("1", "kind='area'\narea_kind=3"),
+            ("0", "kind='text'\nfont={role='default',size=10}"),
+            ("1", "kind='text'\nfont={role='default',size=10}"),
+            ("100", "kind='text'\nfont={role='default',size=10}"),
+            ("101", "kind='text'\nfont={role='default',size=10}"),
+        ] {
+            text += &format!("[[root.children]]\nid='{id}'\nrect=[0,0,20,20]\n{kind}\n");
+        }
+        let layout = layout::read(text.as_bytes()).unwrap();
+        let bindings = Layouts::new(&profile, |_| None).resolve("shop", &layout.root);
+        let mut cells: Vec<_> = bindings
+            .cells
+            .iter()
+            .map(|cell| (cell.role, cell.index, cell.control.clone(), cell.count.clone()))
+            .collect();
+        cells.sort_by_key(|(_, _, control, _)| control.clone());
+        assert_eq!(
+            cells,
+            [
+                (CellRole::Inv, 0, vec![0], Some(vec![4])),
+                (CellRole::Inv, 1, vec![1], Some(vec![5])),
+                (CellRole::Shop, 0, vec![2], Some(vec![6])),
+                (CellRole::Shop, 1, vec![3], Some(vec![7])),
+            ]
+        );
+    }
 }

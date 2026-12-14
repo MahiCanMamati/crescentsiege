@@ -56,6 +56,14 @@ const LAYOUTS: &[(&str, &[&str])] = &[
 ];
 
 fn fixture(extra: &str) -> Fixture {
+    fixture_with(extra, LAYOUTS, |_| {})
+}
+
+fn fixture_with(
+    extra: &str,
+    layouts: &[(&str, &[&str])],
+    edit: impl FnOnce(&mut cs_profile::MemorySource),
+) -> Fixture {
     let config = format!(
         r#"
 clans.create_tier = 2
@@ -71,7 +79,7 @@ clans.points.fields = [{{control="text_realm", text="clans.balance"}}]
 {extra}
 "#
     );
-    Fixture::new(&config, LAYOUTS, |source| {
+    Fixture::new(&config, layouts, |source| {
         source.insert(
             "strings/en/clans.toml",
             r#"
@@ -120,6 +128,7 @@ clans.points.fields = [{{control="text_realm", text="clans.balance"}}]
             "\"social.code.offline\"='Unavailable {name}'",
         );
         insert_tables(source);
+        edit(source);
     })
 }
 
@@ -421,6 +430,89 @@ fn t_csc_022_member_rows_keep_wire_order_colours_and_selection() {
     }
 }
 
+const MEMBER_COLUMNS: [&str; 4] = [
+    "List_clan_Grade",
+    "List_clan_ChrID",
+    "List_clan_Level",
+    "List_clan_Job",
+];
+
+fn selections(f: &Fixture) -> Vec<Option<usize>> {
+    MEMBER_COLUMNS
+        .iter()
+        .map(|column| list(f, "clan", column).selected())
+        .collect()
+}
+
+fn members(f: &mut Fixture, names: &[&str]) {
+    let members = names
+        .iter()
+        .map(|name| p::ClanMember {
+            name: (*name).into(),
+            duty: 1,
+            level: 12,
+            class: 1,
+            online: true,
+        })
+        .collect();
+    f.reply(Reply::ClanMembers(p::ClanMembers { max: 20, members }));
+}
+
+// CSC-022 (Q-1837): each `ClanMembers` selects the first row in all four lists, so the chief listed first sees
+// Transfer, not Appoint (CSC-023). A scroll keeps the selection, a refill goes back to the first row whoever it
+// is, and an empty list selects nothing (`me:selected_self` false).
+#[test]
+fn t_csc_022_each_member_list_selects_its_first_row() {
+    let mut f = fixture("");
+    info(&mut f, 1, Some(record(0, false)));
+    f.front.open_clan_page();
+    members(&mut f, &["Aster", "Mica", "Elm"]);
+    f.front.clan_input(&UiFrame::default());
+    assert_eq!(selections(&f), [Some(0); 4]);
+    assert!(f.node("clan", "Btn_clan_Appoint").hidden);
+    assert!(!f.node("clan", "Btn_clan_transfer").hidden);
+    // A scroll keeps the selection on the chief: the scroll bar, and the wheel over a list (which moves the list's
+    // own selection a row).
+    let scrollbar = f.control("clan", "scrollbar_list");
+    f.front.clan_input(&UiFrame {
+        events: vec![UiEvent::ValueChanged {
+            node: scrollbar,
+            value: 1,
+        }],
+        ..Default::default()
+    });
+    assert_eq!(selections(&f), [Some(0); 4]);
+    let mut wheel = UiFrame {
+        events: vec![UiEvent::SelectionChanged {
+            node: f.control("clan", "List_clan_ChrID"),
+            selected: Some(1),
+        }],
+        ..Default::default()
+    };
+    wheel.input.wheel[1] = -1.0;
+    f.front.clan_input(&wheel);
+    assert_eq!(selections(&f), [Some(0); 4]);
+    assert!(!f.node("clan", "Btn_clan_transfer").hidden);
+    // A refill selects its first row again, not the name selected before.
+    select(&mut f, "clan", "List_clan_ChrID", 1);
+    assert_eq!(selections(&f), [Some(1); 4]);
+    members(&mut f, &["Elm", "Mica", "Aster"]);
+    f.front.clan_input(&UiFrame::default());
+    assert_eq!(list(&f, "clan", "List_clan_ChrID").first_row(), 0);
+    assert_eq!(selections(&f), [Some(0); 4]);
+    assert!(!f.node("clan", "Btn_clan_Appoint").hidden);
+    assert!(f.node("clan", "Btn_clan_transfer").hidden);
+    members(&mut f, &["Aster"]);
+    f.front.clan_input(&UiFrame::default());
+    assert_eq!(selections(&f), [Some(0); 4]);
+    assert!(!f.node("clan", "Btn_clan_transfer").hidden);
+    // No rows, no selection.
+    members(&mut f, &[]);
+    f.front.clan_input(&UiFrame::default());
+    assert_eq!(selections(&f), [None; 4]);
+    assert!(f.node("clan", "Btn_clan_transfer").hidden);
+}
+
 #[test]
 fn t_csc_023_member_actions_recheck_selection_confirmation_and_gate() {
     let mut f = fixture("");
@@ -493,6 +585,145 @@ fn t_csc_024_visible_clan_page_refreshes_only_for_gated_events() {
     f.reply(event(p::ClanEventKind::Joined));
     f.front.advance_clan();
     assert!(f.requests().is_empty());
+}
+
+const EMPTY_ACTIVE: &str =
+    "clans.tab = {control='btn_clan', alt_control='btn_knights', active='', alt_active=''}";
+
+/// `LAYOUTS` with another status window.
+fn with_status<'a>(status: &'a [&'a str]) -> Vec<(&'a str, &'a [&'a str])> {
+    LAYOUTS
+        .iter()
+        .map(|&(name, paths)| (name, if name == "status" { status } else { paths }))
+        .collect()
+}
+
+/// Status window controls reported as unresolved.
+fn missing_tabs(f: &Fixture) -> Vec<String> {
+    f.front
+        .hud
+        .as_ref()
+        .unwrap()
+        .windows
+        .missing()
+        .filter(|(layout, _)| *layout == "ui/status.cslayout")
+        .map(|(_, control)| control.to_owned())
+        .collect()
+}
+
+fn show_status(f: &mut Fixture) {
+    let status = f.window("status");
+    f.front.ui.windows.show(status, true);
+}
+
+fn pressed(f: &Fixture, path: &str) -> bool {
+    f.node("status", path).button_visual == ButtonVisual::Pressed
+}
+
+#[test]
+fn t_csc_020_tabs_without_active_images_switch_pages() {
+    // Q-1839: empty active names with no active images in the layout.
+    let mut f = fixture(EMPTY_ACTIVE);
+    assert_eq!(missing_tabs(&f), Vec::<String>::new());
+    info(&mut f, 1, Some(record(0, false)));
+    f.front.advance_clan();
+    show_status(&mut f);
+    click(&mut f, "status", "btn_clan");
+    assert!(f.visible("clan") && !f.visible("clan_alt"));
+    assert!(!f.node("status", "btn_clan").hidden && pressed(&f, "btn_clan"));
+    assert!(f.node("status", "btn_knights").hidden);
+    info(&mut f, 1, Some(record(10, false)));
+    f.front.advance_clan();
+    click(&mut f, "status", "btn_knights");
+    assert!(f.visible("clan_alt") && !f.visible("clan"));
+    assert!(!f.node("status", "btn_knights").hidden && pressed(&f, "btn_knights"));
+    assert!(f.node("status", "btn_clan").hidden);
+}
+
+#[test]
+fn t_csc_020_empty_active_names_use_no_status_control() {
+    // The layout keeps its active images and an unnamed image; an empty active name uses neither.
+    let status = r#"format=1
+design_size=[640,480]
+[root]
+id='root'
+kind='window'
+rect=[0,0,160,120]
+[[root.children]]
+id='btn_clan'
+kind='button'
+rect=[0,0,48,19]
+[[root.children]]
+id='btn_clan_active'
+kind='image'
+rect=[50,0,98,19]
+[[root.children]]
+id='btn_knights'
+kind='button'
+rect=[100,0,148,19]
+[[root.children]]
+id='btn_knights_active'
+kind='image'
+rect=[0,20,48,39]
+[[root.children]]
+id='btn_close'
+kind='button'
+rect=[50,20,98,39]
+[[root.children]]
+id=''
+kind='image'
+rect=[100,20,148,39]
+"#;
+    let mut f = fixture_with(EMPTY_ACTIVE, LAYOUTS, |source| {
+        let layout = cs_formats::layout::read(status.as_bytes()).unwrap();
+        source.insert("ui/status.cslayout", cs_formats::layout::write(&layout).unwrap());
+    });
+    assert_eq!(missing_tabs(&f), Vec::<String>::new());
+    let images = ["btn_clan_active", "btn_knights_active", ""];
+    let shown = |f: &Fixture| images.map(|path| f.node("status", path).hidden);
+    let before = shown(&f);
+    info(&mut f, 1, Some(record(0, false)));
+    f.front.advance_clan();
+    show_status(&mut f);
+    click(&mut f, "status", "btn_clan_active");
+    assert!(!f.visible("clan"));
+    assert!(f.requests().is_empty());
+    click(&mut f, "status", "btn_clan");
+    assert!(f.visible("clan"));
+    assert!(!f.node("status", "btn_clan").hidden && pressed(&f, "btn_clan"));
+    assert_eq!(shown(&f), before);
+    info(&mut f, 1, Some(record(10, false)));
+    f.front.advance_clan();
+    click(&mut f, "status", "btn_knights");
+    assert!(f.visible("clan_alt"));
+    assert!(!f.node("status", "btn_knights").hidden && pressed(&f, "btn_knights"));
+    assert_eq!(shown(&f), before);
+}
+
+#[test]
+fn t_csc_020_absent_tab_keys_keep_the_default_active_images() {
+    let status = [
+        "btn_clan",
+        "btn_clan_active",
+        "btn_knights",
+        "btn_knights_active",
+        "btn_close",
+    ];
+    let mut f = fixture_with("", &with_status(&status), |_| {});
+    assert_eq!(missing_tabs(&f), Vec::<String>::new());
+    info(&mut f, 1, Some(record(0, false)));
+    f.front.advance_clan();
+    show_status(&mut f);
+    click(&mut f, "status", "btn_clan");
+    assert!(f.visible("clan"));
+    assert!(f.node("status", "btn_clan").hidden && !pressed(&f, "btn_clan"));
+    assert!(!f.node("status", "btn_clan_active").hidden);
+    assert!(f.node("status", "btn_knights").hidden && f.node("status", "btn_knights_active").hidden);
+    click(&mut f, "status", "btn_clan_active");
+    assert!(f.visible("clan"));
+    // The defaults stay required: a layout without them reports both.
+    let f = fixture("");
+    assert_eq!(missing_tabs(&f), ["btn_clan_active", "btn_knights_active"]);
 }
 
 #[test]

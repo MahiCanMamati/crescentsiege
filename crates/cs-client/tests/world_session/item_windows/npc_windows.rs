@@ -1012,6 +1012,356 @@ fn t_iwn_08_storage_moves_and_money() {
     );
 }
 
+/// A shop window laid out as a converted package's: the merchant grid (area kind 3) and the bag grid (area kind 11)
+/// reuse the area IDs `0`, `1`, … in one group, the bag's count strings are the texts `0`, `1`, … and the merchant's
+/// are `100`, `101`, … (`count_offset` 100). Root children: bag areas 0 – 3, merchant areas 4 – 5, bag counts 6 – 9,
+/// merchant counts 10 – 11.
+fn shared_id_shop(content: &mut FrontContent) {
+    let text = "kind='text'\nfont={role='default',size=12}";
+    let button = "kind='button'";
+    let mut controls = Vec::new();
+    for (index, x) in [5, 35, 65, 95].into_iter().enumerate() {
+        controls.push((
+            index.to_string(),
+            format!("[{x},68,{},88]", x + 20),
+            "kind='area'\narea_kind=11",
+        ));
+    }
+    for (index, x) in [5, 35].into_iter().enumerate() {
+        controls.push((
+            index.to_string(),
+            format!("[{x},40,{},60]", x + 20),
+            "kind='area'\narea_kind=3",
+        ));
+    }
+    for (index, x) in [5, 35, 65, 95].into_iter().enumerate() {
+        controls.push((index.to_string(), format!("[{x},78,{},88]", x + 20), text));
+    }
+    for (index, x) in [5, 35].into_iter().enumerate() {
+        controls.push(((index + 100).to_string(), format!("[{x},50,{},60]", x + 20), text));
+    }
+    for (id, rect, kind) in [
+        ("btn_close", "[150,5,178,23]", button),
+        ("btn_page_up", "[85,5,105,23]", button),
+        ("btn_page_down", "[110,5,130,23]", button),
+        ("string_page", "[5,5,80,23]", text),
+        ("string_item_name", "[5,95,145,115]", text),
+        ("text_weight", "[5,116,130,138]", text),
+        ("btn_gold", "[140,95,160,115]", button),
+    ] {
+        controls.push((id.to_owned(), rect.to_owned(), kind));
+    }
+    let children: String = controls
+        .iter()
+        .map(|(id, rect, kind)| node("root.children", id, rect, kind))
+        .collect();
+    content.layouts.insert(
+        "ui/shop-test.cslayout".into(),
+        layout_source("[0,0,180,140]", &children),
+    );
+}
+
+fn root_child(front: &FrontRuntime, window: &str, index: usize) -> cs_ui::NodeId {
+    let tree = window_tree(front, window);
+    *tree
+        .node(tree.root().unwrap())
+        .unwrap()
+        .children()
+        .get(index)
+        .unwrap()
+}
+
+fn centre(front: &FrontRuntime, window: &str, node: cs_ui::NodeId) -> CursorPosition {
+    let [l, t, r, b] = window_tree(front, window).node(node).unwrap().rect;
+    CursorPosition {
+        x: f64::from(l + r) / 2.0,
+        y: f64::from(t + b) / 2.0,
+    }
+}
+
+// IWN-002, IWN-006, IWN-062, IWN-063: in a shop whose merchant and bag grids share area IDs, each cell's count
+// string is its own row's (`count_offset`): the merchant rule `roles = ["shop"], show = "none"` clears only the
+// merchant counts, the bag cells (role `inv`) show their stacks, a 1 included, and dragging the 7-stack onto the
+// merchant grid opens the count dialog at 7.
+#[test]
+fn iwn_006_shop_bag_counts_survive_the_merchant_no_count_rule() {
+    let item = |serial: u64, count: u32| ItemInst {
+        serial,
+        ..stack(100, count)
+    };
+    let script = WorldScript::new(OWN)
+        .at(
+            0,
+            snapshot(
+                20,
+                0,
+                100,
+                vec![
+                    (at(BAG, 0), item(1, 7)),
+                    (at(BAG, 1), item(2, 45)),
+                    (at(BAG, 2), item(3, 1)),
+                ],
+            ),
+        )
+        .on_send(
+            ClientMessage::Emote { action: 0 },
+            [(
+                0,
+                ServerMessage::ShopOpen {
+                    npc: NPC,
+                    shop: 3,
+                    currency: 0,
+                    tax_percent: 0,
+                    grant: None,
+                    pages: 1,
+                    page_size: 2,
+                    entries: vec![ShopEntry {
+                        item: 100,
+                        page: 0,
+                        place: 0,
+                        price: 13,
+                        stock: None,
+                    }],
+                },
+            )],
+        );
+    let (mut front, mut clock, log) = start_shaped(
+        script,
+        false,
+        r#"
+[iwn]
+count_hide_at_most = 0
+area_kinds = [
+    {kind=3, role='shop', window='shop', count_offset=100},
+    {kind=11, role='inv', area=1, window='shop'},
+    {kind='items_bag',role='inv',area='bag',count_offset=20},
+    {kind='items_worn',role='inv',area='worn'},
+    {kind='items_extra',role='inv',area='extra_a'},
+    {kind='items_loot',role='loot'},
+    {kind='items_storage',role='storage'},
+]
+count_rules = [
+    {when='', show='none', roles=['shop']},
+    {when='', show='count', windows=['item_service'], hide_at_most=1},
+    {when='stack_max > 1', show='count'},
+]
+[iwn.shop]
+sell_confirm = 'false'
+"#,
+        "0.05",
+        shared_id_shop,
+    );
+    fired(&mut front, &mut clock, 0);
+    assert!(shown(&front, "shop"));
+    let counts: Vec<_> = (6..12)
+        .map(|index| {
+            window_tree(&front, "shop")
+                .node(root_child(&front, "shop", index))
+                .unwrap()
+                .text
+                .clone()
+        })
+        .collect();
+    let some = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        counts,
+        [some("7"), some("45"), some("1"), some(""), some(""), some("")],
+        "bag counts 0 – 3, then merchant counts 100 – 101"
+    );
+    let from = centre(&front, "shop", root_child(&front, "shop", 0));
+    let to = centre(&front, "shop", root_child(&front, "shop", 4));
+    mouse(
+        &mut front,
+        &mut clock,
+        MouseButton::Left,
+        ButtonState::Pressed,
+        from,
+    );
+    mouse(
+        &mut front,
+        &mut clock,
+        MouseButton::Left,
+        ButtonState::Released,
+        to,
+    );
+    frames(&mut front, &mut clock, 8);
+    assert!(shown(&front, "count_dialog"));
+    assert_eq!(text(&front, "count_dialog", "edit_trade"), "7");
+    named_key(&mut front, &mut clock, KeyCode::Enter, NamedKey::Enter);
+    frames(&mut front, &mut clock, 8);
+    assert!(log.messages().iter().any(|entry| matches!(
+        entry.message,
+        ClientMessage::ShopSell {
+            npc: NPC,
+            at: Pos { area: BAG, index: 0 },
+            serial: 1,
+            count: 7,
+            ..
+        }
+    )));
+}
+
+/// A shop window whose merchant grid has 24 cells, four rows of six (`shop0` – `shop23`), above four bag cells.
+fn grid_shop(content: &mut FrontContent) {
+    let text = "kind='text'\nfont={role='default',size=12}";
+    let button = "kind='button'";
+    let mut controls = Vec::new();
+    for index in 0..24 {
+        let (x, y) = (5 + 30 * (index % 6), 30 + 25 * (index / 6));
+        controls.push((
+            format!("shop{index}"),
+            format!("[{x},{y},{},{}]", x + 20, y + 20),
+            "kind='area'\narea_kind='items_shop'",
+        ));
+    }
+    for index in 0..4 {
+        let x = 5 + 30 * index;
+        controls.push((
+            format!("bag{index}"),
+            format!("[{x},135,{},155]", x + 20),
+            "kind='area'\narea_kind='items_bag'",
+        ));
+    }
+    for (id, rect, kind) in [
+        ("btn_close", "[150,5,178,23]", button),
+        ("btn_page_up", "[85,5,105,23]", button),
+        ("btn_page_down", "[110,5,130,23]", button),
+        ("string_page", "[5,5,80,23]", text),
+        ("string_item_name", "[5,160,145,175]", text),
+        ("text_weight", "[5,176,130,188]", text),
+        ("btn_gold", "[150,160,170,180]", button),
+    ] {
+        controls.push((id.to_owned(), rect.to_owned(), kind));
+    }
+    let children: String = controls
+        .iter()
+        .map(|(id, rect, kind)| node("root.children", id, rect, kind))
+        .collect();
+    content.layouts.insert(
+        "ui/shop-test.cslayout".into(),
+        layout_source("[0,0,200,190]", &children),
+    );
+}
+
+/// Opens a one-page shop with `page_size` 12 on the 24-cell grid, listing `places`, with a 7-stack (serial 1) in
+/// bag place 0.
+fn grid_shop_session(places: &[u8]) -> (FrontRuntime, FrameLoop, Recording) {
+    let script = WorldScript::new(OWN)
+        .at(
+            0,
+            snapshot(
+                200,
+                0,
+                100,
+                vec![(
+                    at(BAG, 0),
+                    ItemInst {
+                        serial: 1,
+                        ..stack(100, 7)
+                    },
+                )],
+            ),
+        )
+        .on_send(
+            ClientMessage::Emote { action: 0 },
+            [(
+                0,
+                ServerMessage::ShopOpen {
+                    npc: NPC,
+                    shop: 3,
+                    currency: 0,
+                    tax_percent: 0,
+                    grant: None,
+                    pages: 1,
+                    page_size: 12,
+                    entries: places
+                        .iter()
+                        .map(|&place| ShopEntry {
+                            item: 100,
+                            page: 0,
+                            place,
+                            price: 13,
+                            stock: None,
+                        })
+                        .collect(),
+                },
+            )],
+        );
+    let (mut front, mut clock, log) = start_shaped(
+        script,
+        false,
+        "[iwn.shop]\nsell_confirm = 'false'",
+        "0.05",
+        grid_shop,
+    );
+    fired(&mut front, &mut clock, 0);
+    assert!(shown(&front, "shop"));
+    (front, clock, log)
+}
+
+fn sold_seven(log: &Recording) -> bool {
+    log.messages().iter().any(|entry| {
+        matches!(
+            entry.message,
+            ClientMessage::ShopSell {
+                npc: NPC,
+                at: Pos { area: BAG, index: 0 },
+                serial: 1,
+                count: 7,
+                ..
+            }
+        )
+    })
+}
+
+// IWN-063: dragging a bag icon onto the shop grid sells, and the grid is every merchant cell: with `page_size` 12
+// on a 24-cell grid, an empty cell of the third row (index 14) takes the drop like the listed ones, opening the
+// count dialog at the whole stack.
+#[test]
+fn iwn_063_bag_drop_on_a_merchant_cell_past_page_size_sells() {
+    let (mut front, mut clock, log) = grid_shop_session(&[0]);
+    drag(&mut front, &mut clock, "shop", "bag0", "shop14");
+    assert!(shown(&front, "count_dialog"));
+    assert_eq!(text(&front, "count_dialog", "edit_trade"), "7");
+    named_key(&mut front, &mut clock, KeyCode::Enter, NamedKey::Enter);
+    frames(&mut front, &mut clock, 8);
+    assert!(sold_seven(&log), "{:?}", log.messages());
+}
+
+// IWN-063: an empty merchant cell below `page_size` is part of the grid too, so a bag icon dropped there sells.
+#[test]
+fn iwn_063_bag_drop_on_an_empty_merchant_cell_inside_page_size_sells() {
+    let (mut front, mut clock, log) = grid_shop_session(&[0]);
+    drag(&mut front, &mut clock, "shop", "bag0", "shop5");
+    assert!(shown(&front, "count_dialog"));
+    assert_eq!(text(&front, "count_dialog", "edit_trade"), "7");
+    named_key(&mut front, &mut clock, KeyCode::Enter, NamedKey::Enter);
+    frames(&mut front, &mut clock, 8);
+    assert!(sold_seven(&log), "{:?}", log.messages());
+}
+
+// IWN-063: only selling reaches past `page_size`. A listing at place 14 (past `page_size` 12) holds no entry, and a
+// right click or a drag from that cell buys nothing, while the listing at place 0 still buys.
+#[test]
+fn iwn_063_merchant_cell_past_page_size_shows_no_entry_and_buys_nothing() {
+    let (mut front, mut clock, log) = grid_shop_session(&[0, 14]);
+    assert!(item_core(&front).item(Source::Shop(0, 0)).is_some());
+    assert_eq!(item_core(&front).item(Source::Shop(0, 14)), None);
+    ui_click(&mut front, &mut clock, "shop", "shop14", MouseButton::Right);
+    assert!(!shown(&front, "count_dialog"));
+    drag(&mut front, &mut clock, "shop", "shop14", "bag2");
+    assert!(!shown(&front, "count_dialog"));
+    assert!(
+        !log.messages()
+            .iter()
+            .any(|entry| matches!(entry.message, ClientMessage::ShopBuy { .. })),
+        "{:?}",
+        log.messages()
+    );
+    ui_click(&mut front, &mut clock, "shop", "shop0", MouseButton::Right);
+    assert!(shown(&front, "count_dialog"));
+}
+
 fn loot_contents(money: u64, indices: &[u8]) -> ServerMessage {
     ServerMessage::LootContents {
         bundle: BUNDLE,

@@ -979,10 +979,11 @@ fn condition_term(term: &str) -> bool {
             .is_some_and(|nation| nation.parse::<u8>().is_ok())
 }
 
+/// HLP-020's `show_when` terms (`in_party` and `party_leader` since Q-1840).
 fn visible_when(term: &str) -> bool {
     matches!(
         term,
-        "sitting" | "standing" | "helper_ready" | "helper_locked" | "never"
+        "sitting" | "standing" | "helper_ready" | "helper_locked" | "in_party" | "party_leader" | "never"
     ) || term
         .strip_prefix("nation:")
         .is_some_and(|nation| nation.parse::<u8>().is_ok())
@@ -1147,5 +1148,43 @@ fn validate_effects(profile: &Profile, source: &dyn ProfileSource, problems: &mu
             Err(error) => error.to_string(),
         };
         problems.push(Problem::key(FILE, &path, ProblemKind::Invalid(message)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        MANIFEST_ID, MemorySource, Profile,
+        engine::{engine_tables, profile_schema},
+    };
+
+    fn load(buttons: &str) -> Result<Profile, String> {
+        let source = MemorySource::new()
+            .with(
+                MANIFEST_ID,
+                "name='hud-fixture'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['hud']",
+            )
+            .with(super::FILE, format!("taskbar.buttons=[{buttons}]"));
+        Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap())
+            .map_err(|error| error.to_string())
+    }
+
+    // HLP-020 (Q-1840): `in_party` and `party_leader` are task-bar button conditions, alone or with other terms; an
+    // unknown term is still refused.
+    #[test]
+    fn hlp_020_show_when_accepts_the_party_terms() {
+        for show_when in [
+            "['party_leader']",
+            "['in_party']",
+            "'party_leader'",
+            "['in_party','standing','nation:1']",
+        ] {
+            let loaded = load(&format!(
+                "{{control='btn_00',action='none',show_when={show_when}}}"
+            ));
+            assert!(loaded.is_ok(), "{show_when}: {:?}", loaded.err());
+        }
+        let unknown = load("{control='btn_00',action='none',show_when=['party_member']}").unwrap_err();
+        assert!(unknown.contains("unknown button condition"), "{unknown}");
     }
 }

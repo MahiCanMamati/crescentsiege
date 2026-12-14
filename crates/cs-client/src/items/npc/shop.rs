@@ -291,13 +291,37 @@ impl Shop {
         Vec::new()
     }
 
+    /// The merchant cells that show and quote entries and that buying picks from: those below `page_size`.
     pub fn cells(&self, ui: &WindowManager, windows: &Windows, data: &Data<'_>, core: &Core) -> Vec<Cell> {
+        self.grid(ui, windows, data, core, false)
+    }
+
+    /// The cells a held icon is dropped on. IWN-063: a bag icon dropped anywhere on the shop grid sells, so every
+    /// merchant cell counts, those at or past `page_size` included; they hold no entry and buy nothing.
+    pub fn drop_cells(
+        &self,
+        ui: &WindowManager,
+        windows: &Windows,
+        data: &Data<'_>,
+        core: &Core,
+    ) -> Vec<Cell> {
+        self.grid(ui, windows, data, core, true)
+    }
+
+    fn grid(
+        &self,
+        ui: &WindowManager,
+        windows: &Windows,
+        data: &Data<'_>,
+        core: &Core,
+        all: bool,
+    ) -> Vec<Cell> {
         let Some(session) = &self.session else {
             return Vec::new();
         };
         controls::cells(ui, windows, data, core, NAME, |cell| {
             let place = u8::try_from(cell.index).ok()?;
-            (cell.role == CellRole::Shop && place < session.page_size)
+            (cell.role == CellRole::Shop && (all || place < session.page_size))
                 .then_some(Source::Shop(self.page, place))
         })
     }

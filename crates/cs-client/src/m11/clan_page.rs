@@ -207,7 +207,8 @@ impl FrontRuntime {
                 if idle_node.is_none() {
                     hud.windows.warn("status", asset, idle);
                 }
-                if active_node.is_none() {
+                // Q-1839: an empty active name asks for no active image.
+                if !active.is_empty() && active_node.is_none() {
                     hud.windows.warn("status", asset, active);
                 }
             }
@@ -228,10 +229,15 @@ impl FrontRuntime {
                 tree.node(id)
                     .is_some_and(|node| matches!(node.kind, NodeKind::Button { .. }))
             });
-            let active = find(active).filter(|&id| {
-                tree.node(id)
-                    .is_some_and(|node| matches!(node.kind, NodeKind::Button { .. } | NodeKind::Image { .. }))
-            });
+            // CSC-020 (Q-1839): an empty active name uses no control; the idle tab shows the pressed state.
+            let active = Some(active)
+                .filter(|name| !name.is_empty())
+                .and_then(find)
+                .filter(|&id| {
+                    tree.node(id).is_some_and(|node| {
+                        matches!(node.kind, NodeKind::Button { .. } | NodeKind::Image { .. })
+                    })
+                });
             (idle, active)
         }))
     }

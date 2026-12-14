@@ -661,7 +661,9 @@ impl<'a> WindowTable<'a> {
                             .into_iter()
                             .zip(["clan", "clan_alt"])
                         {
-                            for (path, kind) in [(idle, Kind::Button), (active, Kind::ButtonOrImage)] {
+                            // An empty active name binds no active image (Q-1839).
+                            let active = (!active.is_empty()).then_some((active, Kind::ButtonOrImage));
+                            for (path, kind) in std::iter::once((idle, Kind::Button)).chain(active) {
                                 let node = items
                                     .controls
                                     .get(path)
@@ -2305,6 +2307,91 @@ rect=[0,0,10,10]
                 .bindings
                 .iter()
                 .any(|entry| matches!(entry.path.as_str(), "btn_fold" | "btn_unfold"))
+        );
+    }
+
+    /// CSC-020: the status window with both clan pages registered, so the clan tab bindings are required.
+    fn clan_tab_bindings(social: &str, children: &str) -> Expanded<Vec<usize>> {
+        let registry = MemorySource::new().with(cs_formats::layout::registry::ASSET_ID, "[clan]\n[clan_alt]");
+        let profile = profile_with_source(registry, &[("profile/social.toml", social)], "'social'");
+        expand(
+            &profile,
+            "status",
+            1,
+            &written_fixture(children),
+            &BTreeMap::new(),
+        )
+    }
+
+    fn clan_tabs(extra: &str) -> String {
+        fixture_control("btn_clan", "button") + &fixture_control("btn_knights", "button") + extra
+    }
+
+    const EMPTY_ACTIVE: &str =
+        "clans.tab = {control='btn_clan', alt_control='btn_knights', active='', alt_active=''}";
+
+    fn tab_binding<'a>(
+        result: &'a Expanded<Vec<usize>>,
+        path: &str,
+    ) -> Option<&'a ExpandedBinding<Vec<usize>>> {
+        result.bindings.iter().find(|entry| entry.path == path)
+    }
+
+    #[test]
+    fn t_csc_020_empty_clan_tab_active_names_need_no_active_image() {
+        // Q-1839: a profile naming no active images passes a layout that has none; the tabs stay required.
+        let result = clan_tab_bindings(EMPTY_ACTIVE, &clan_tabs(""));
+        assert!(!result.bindings.iter().any(|entry| entry.path.is_empty()));
+        assert!(
+            !result
+                .missing_required()
+                .any(|path| path.is_empty() || path.ends_with("_active")),
+            "{:?}",
+            result.missing_required().collect::<Vec<_>>()
+        );
+        for (path, index) in [("btn_clan", 0), ("btn_knights", 1)] {
+            let tab = tab_binding(&result, path).unwrap();
+            assert_eq!(tab.requirement, Requirement::Required);
+            assert_eq!(tab.node.as_deref(), Some([index].as_slice()));
+        }
+        let missing: Vec<_> = clan_tab_bindings(EMPTY_ACTIVE, "")
+            .missing_required()
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            missing.iter().any(|path| path == "btn_clan") && missing.iter().any(|path| path == "btn_knights")
+        );
+    }
+
+    #[test]
+    fn t_csc_020_empty_clan_tab_active_leaves_a_present_control_unbound() {
+        let children =
+            fixture_control("btn_clan_active", "image") + &fixture_control("btn_knights_active", "image");
+        let result = clan_tab_bindings(EMPTY_ACTIVE, &clan_tabs(&children));
+        assert!(tab_binding(&result, "btn_clan_active").is_none());
+        assert!(tab_binding(&result, "btn_knights_active").is_none());
+        assert!(!result.bindings.iter().any(|entry| entry.path.is_empty()));
+    }
+
+    #[test]
+    fn t_csc_020_absent_clan_tab_keeps_the_default_active_images() {
+        let missing = clan_tab_bindings("", &clan_tabs(""));
+        for path in ["btn_clan_active", "btn_knights_active"] {
+            let binding = tab_binding(&missing, path).unwrap();
+            assert_eq!(binding.requirement, Requirement::Required);
+            assert_eq!(binding.kind, Kind::ButtonOrImage);
+            assert!(missing.missing_required().any(|missing| missing == path));
+        }
+        let children =
+            fixture_control("btn_clan_active", "image") + &fixture_control("btn_knights_active", "image");
+        let found = clan_tab_bindings("", &clan_tabs(&children));
+        assert_eq!(
+            tab_binding(&found, "btn_clan_active").unwrap().node.as_deref(),
+            Some([2].as_slice())
+        );
+        assert_eq!(
+            tab_binding(&found, "btn_knights_active").unwrap().node.as_deref(),
+            Some([3].as_slice())
         );
     }
 }

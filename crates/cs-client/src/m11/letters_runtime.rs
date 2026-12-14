@@ -906,24 +906,24 @@ impl FrontRuntime {
 
     fn render_mail_page(&mut self, history: bool) {
         let paths = self.mail_page_groups(history);
+        // CSC-132 (Q-1837): a tab listing no letters is page 1 of 1, on either tab.
         let pages = if paths.is_empty() {
-            0
+            1
         } else {
-            self.mail_tab_letters(history).count().div_ceil(paths.len())
+            self.mail_tab_letters(history)
+                .count()
+                .div_ceil(paths.len())
+                .max(1)
         };
-        let page = self.social.letters.page.min(pages.saturating_sub(1));
+        let page = self.social.letters.page.min(pages - 1);
         self.social.letters.page = page;
-        let text = if pages > 0 {
-            self.social_format(
-                "mail.page_text",
-                &[
-                    ("page", Value::UInt((page + 1) as u64)),
-                    ("pages", Value::UInt(pages as u64)),
-                ],
-            )
-        } else {
-            String::new()
-        };
+        let text = self.social_format(
+            "mail.page_text",
+            &[
+                ("page", Value::UInt((page + 1) as u64)),
+                ("pages", Value::UInt(pages as u64)),
+            ],
+        );
         let (group, prefix, page_control) = if history {
             (DELETE, "group_remove_mail", "str_remove_page")
         } else {

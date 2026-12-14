@@ -925,3 +925,120 @@ fn q1805_the_start_party_forms_without_the_recruit_opening() {
         }
     }
 }
+
+/// Applies a world message to the entity store, the HUD and the party runtime, as the session does.
+fn receive(front: &mut FrontRuntime, message: &ServerMessage) {
+    let content = &front.content;
+    if let Some(world) = front.world_entities.as_mut() {
+        world.observe(message, content, 0.0);
+    }
+    front.observe_hud(message, None);
+    front.observe_nqp(message);
+}
+
+/// HLP-020 (Q-1840): the task-bar terms `in_party` (state bit 10) and `party_leader` (bit 9) follow the player's party
+/// changes. Each frame's HUD pass shows or hides the buttons after joining as a member, taking the lead, leaving and a
+/// disband, with no entry, posture or helper change in between.
+#[test]
+fn hlp_020_party_terms_follow_party_changes() {
+    use crate::session::{
+        messages::state_bits::{IN_PARTY, PARTY_LEADER},
+        npc::{Member, PartyDisbandedReason, PartyLootMode, PartyRemovedReason},
+    };
+    let button = |id: &str, x: u32| {
+        format!(
+            "[[root.children]]\nid='{id}'\nkind='button'\nrect=[{x},0,{},20]\n",
+            x + 20
+        )
+    };
+    let layout = [button("btn_00", 0), button("btn_01", 20), button("btn_02", 40)].concat();
+    let (mut front, _) = front_parts(
+        "",
+        "",
+        &[(
+            "hud",
+            "profile/hud.toml",
+            "taskbar.buttons=[{control='btn_00',action='none',show_when='party_leader'},\
+             {control='btn_01',action='none',show_when=['in_party']},{control='btn_02',action='none'}]",
+        )],
+        &[],
+        &[("task_bar", &layout)],
+        "",
+    );
+    front.enter_hud();
+    // (leader button, member button) after one frame's HUD pass; the third button has no condition and always shows.
+    let shown = |front: &mut FrontRuntime| {
+        front.hud_before_input();
+        let hud = front.hud.as_ref().unwrap();
+        let tree = hud
+            .windows
+            .tree(&front.ui.windows, cs_profile::engine::hud::WindowRole::TaskBar)
+            .unwrap();
+        let [leader, member, plain] =
+            ["btn_00", "btn_01", "btn_02"].map(|id| !tree.node(tree.find([id]).unwrap()).unwrap().hidden);
+        assert!(plain, "a button without show_when shows");
+        (leader, member)
+    };
+    let member = |id: u64, leader: bool| ServerMessage::PartyMember {
+        member: Member {
+            id,
+            entity: None,
+            name: format!("Member {id}"),
+            leader,
+            level: 1,
+            class: 1,
+            race: 1,
+            nation: 1,
+            hp: 10,
+            hp_max: 10,
+            mp: 0,
+            mp_max: 0,
+            zone: 14,
+            online: true,
+        },
+    };
+    let state = |state| ServerMessage::EntityState {
+        id: OWN,
+        hp_pct: 100,
+        state,
+    };
+    let join = |front: &mut FrontRuntime, leader: u64, bits| {
+        receive(
+            front,
+            &ServerMessage::PartyInfo {
+                party: 4,
+                leader,
+                loot: PartyLootMode::Taker,
+                max_size: 8,
+            },
+        );
+        receive(front, &member(leader, true));
+        receive(front, &member(if leader == 1 { 2 } else { 1 }, false));
+        receive(front, &state(bits));
+    };
+    assert_eq!(shown(&mut front), (false, false), "solo");
+    join(&mut front, 2, IN_PARTY);
+    assert_eq!(shown(&mut front), (false, true), "a member");
+    receive(&mut front, &ServerMessage::PartyLeader { member: 1 });
+    receive(&mut front, &state(IN_PARTY | PARTY_LEADER));
+    assert_eq!(shown(&mut front), (true, true), "the leader");
+    receive(
+        &mut front,
+        &ServerMessage::PartyRemoved {
+            member: 1,
+            reason: PartyRemovedReason::Left,
+        },
+    );
+    receive(&mut front, &state(0));
+    assert_eq!(shown(&mut front), (false, false), "after leaving");
+    join(&mut front, 1, IN_PARTY | PARTY_LEADER);
+    assert_eq!(shown(&mut front), (true, true), "the leader of a new party");
+    receive(
+        &mut front,
+        &ServerMessage::PartyDisbanded {
+            reason: PartyDisbandedReason::Leader,
+        },
+    );
+    receive(&mut front, &state(0));
+    assert_eq!(shown(&mut front), (false, false), "after a disband");
+}

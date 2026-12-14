@@ -247,9 +247,10 @@ impl FrontRuntime {
                 self.clan.refreshing_members = false;
                 if self.clan.record.is_some() {
                     let limit = number(&self.content.profile, "clans.list_rows", 40) as usize;
-                    self.clan.members =
-                        Some((members.len(), *max, members.iter().take(limit).cloned().collect()));
-                    self.clan.selected = None;
+                    let rows: Vec<_> = members.iter().take(limit).cloned().collect();
+                    // CSC-022 (Q-1837): each fill selects its first row; with no rows nothing is selected.
+                    self.clan.selected = (!rows.is_empty()).then_some(0);
+                    self.clan.members = Some((members.len(), *max, rows));
                     self.clan.member_scroll = Scroll::default();
                     self.clan_render_members();
                 }

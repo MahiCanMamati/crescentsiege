@@ -250,7 +250,7 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
             ]
             .into(),
         ),
-        "Tab.",
+        "Clan tab controls; an empty `active` or `alt_active` shows no active image (CSC-020).",
     ))?;
     schema.register(binding(
         "clans.list_rows",

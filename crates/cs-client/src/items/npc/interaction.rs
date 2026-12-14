@@ -226,6 +226,8 @@ impl NpcWindows {
             let name = ui.window(id?)?.name();
             let cells = if name == inventory::NAME {
                 inventory.cells(ui, windows, data, core)
+            } else if dropping && name == SHOP {
+                self.npc.shop.drop_cells(ui, windows, data, core)
             } else {
                 self.npc_cells(core, ui, windows, data, name)
             };

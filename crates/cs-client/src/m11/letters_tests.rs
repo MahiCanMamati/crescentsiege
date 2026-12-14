@@ -505,8 +505,39 @@ fn t_csc_137_take_clears_contents_and_delete_clears_reader_and_rows() {
     result(&mut f, p::SocialAction::MailDelete, p::SocialCode::Ok, vec![1]);
     assert!(!f.visible(READ));
     assert!(f.node(MAIL, RECEIVE_LINE).hidden);
-    assert_eq!(f.text(MAIL, "group_receive_item/str_page"), "");
+    // An emptied tab is page 1 of 1 (CSC-132, Q-1837).
+    assert_eq!(f.text(MAIL, "group_receive_item/str_page"), "1 of 1");
     assert_eq!(f.text(MAIL, "group_receive_item/str_mailcount"), "0 of 8");
+}
+
+// CSC-132 (Q-1837): a tab listing no letters is page 1 of 1, on the received and the delete tab alike, while a tab
+// with letters still counts its pages.
+#[test]
+fn t_csc_132_a_tab_listing_no_letters_is_page_one_of_one() {
+    let mut f = fixture("");
+    open(&mut f);
+    f.requests();
+    mail(&mut f, vec![]);
+    assert!(f.node(MAIL, RECEIVE_LINE).hidden);
+    assert_eq!(f.text(MAIL, "group_receive_item/str_page"), "1 of 1");
+    // A read letter with no contents is on the delete tab only: the received tab lists nothing.
+    let mut gone = letter(1, p::LetterKind::Player, 0, 0);
+    gone.read = true;
+    mail(&mut f, vec![gone.clone()]);
+    assert!(f.node(MAIL, RECEIVE_LINE).hidden);
+    assert_eq!(f.text(MAIL, "group_receive_item/str_page"), "1 of 1");
+    click(&mut f, MAIL, "group_receive_item/btn_remove_item");
+    assert_eq!(f.text(MAIL, "group_remove_item/str_remove_page"), "1 of 1");
+    mail(&mut f, vec![]);
+    assert!(f.node(MAIL, DELETE_LINE).hidden);
+    assert_eq!(f.text(MAIL, "group_remove_item/str_remove_page"), "1 of 1");
+    click(&mut f, MAIL, "group_remove_item/btn_remove_next");
+    assert_eq!(f.text(MAIL, "group_remove_item/str_remove_page"), "1 of 1");
+    // With letters the delete tab still counts and turns its pages.
+    mail(&mut f, vec![gone, letter(2, p::LetterKind::Player, 1, 0)]);
+    assert_eq!(f.text(MAIL, "group_remove_item/str_remove_page"), "1 of 2");
+    click(&mut f, MAIL, "group_remove_item/btn_remove_next");
+    assert_eq!(f.text(MAIL, "group_remove_item/str_remove_page"), "2 of 2");
 }
 
 const ALARM_TEXT: &str = "Hello\n\nA new letter has arrived.\n\nPlease click on the letter icon.";
