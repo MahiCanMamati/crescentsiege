@@ -7,6 +7,8 @@
 //! Windows) or `--stop` from another terminal. It needs only the Rust toolchain, and Git LFS for
 //! the assets checkout. Its state and logs go in the PLAT-030 folders (see `folders`).
 //!
+//! With `--keep` (TST-046A) it continues an earlier run instead of starting a fresh realm (see `keep`).
+//!
 //! From a release download (Q-1711), the server, packer, client and launcher beside this tool are
 //! used as they are, and nothing is built (see `programs` for the rule).
 
@@ -16,6 +18,7 @@ mod config;
 mod fingerprint;
 mod folders;
 mod http;
+mod keep;
 mod programs;
 mod server;
 mod signals;
@@ -32,11 +35,13 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use args::{Mode, Options, USAGE};
+use args::{Keep, Mode, Options, USAGE};
 use config::{Content, RealmFile};
 use folders::{Folders, link_dir, link_file, private_dir, remove_any, write_atomic};
 use programs::Programs;
 use server::{Realm, STOP_TIMEOUT, Server, StopMethod};
+
+use base64::Engine as _;
 
 /// A failure, reported as `playtest: <message>`.
 #[derive(Debug)]
@@ -401,6 +406,27 @@ fn keygen(pack: &Path, run: &Path, file: &str) -> Result<String, Error> {
         .ok_or_else(|| Error::msg("cs-pack keygen printed no key"))
 }
 
+/// A signing key's realm-file inline table, as `cs-pack keygen` prints it.
+fn public_table(public: &cs_pack_core::TrustedKey) -> String {
+    format!(
+        "{{ id = \"{}\", key = \"{}\" }}",
+        public.id(),
+        base64::engine::general_purpose::STANDARD.encode(public.as_bytes())
+    )
+}
+
+/// The run's signing key in `file`: the one a kept run already has (TST-046A), else a new one from
+/// `cs-pack keygen`. Returns its realm-file inline table.
+fn signing_key(pack: &Path, run: &Path, file: &str) -> Result<String, Error> {
+    let path = run.join(file);
+    if path.is_file() {
+        let key = cs_pack_core::SecretKey::load(&path)
+            .map_err(|error| Error::msg(format!("{}: {error}", path.display())))?;
+        return Ok(public_table(&key.public_key()));
+    }
+    keygen(pack, run, file)
+}
+
 /// The UTC time as cs-pack's `--created` wants it.
 fn created() -> Result<String, Error> {
     let format = time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z");
@@ -415,6 +441,9 @@ struct Compose<'a> {
     store: &'a Path,
     package: &'a str,
     created: &'a str,
+    realm: &'a str,
+    /// 1 for a fresh run; above the kept run's last release with `--keep` (TST-046A).
+    number: NonZeroU64,
 }
 
 impl Compose<'_> {
@@ -422,6 +451,7 @@ impl Compose<'_> {
     fn compose<'p>(&self, entry: &Path, output: impl Fn() -> Output<'p>) -> Result<(), Error> {
         self.attach(entry)?;
         let store = self.store.as_os_str();
+        let number = self.number.to_string();
         tool(
             self.pack,
             &[
@@ -429,11 +459,11 @@ impl Compose<'_> {
                 os("--out"),
                 store,
                 os("--realm"),
-                os(REALM),
+                os(self.realm),
                 os("--channel"),
                 os("live"),
                 os("--number"),
-                os("1"),
+                os(&number),
                 os("--created"),
                 os(self.created),
                 os("--package"),
@@ -454,7 +484,7 @@ impl Compose<'_> {
             self.run,
             output(),
         )?;
-        let realm_file = format!("{REALM}.csrealm");
+        let realm_file = format!("{}.csrealm", self.realm);
         tool(
             self.pack,
             &[os("verify"), store, os("--realm-file"), os(&realm_file)],
@@ -502,21 +532,36 @@ fn prune_packs(cache: &Path, current: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Sign a release for a release-build client with a new key of this run (written to `signature`). Returns the
-/// key's realm-file inline table, as `cs-pack keygen` prints it.
-fn sign_for_client(release: &[u8], signature: &Path) -> Result<String, Error> {
-    use base64::Engine as _;
-    let key =
-        cs_pack_core::SecretKey::generate().map_err(|error| Error::msg(format!("signing key: {error}")))?;
+/// Sign a release for a release-build client with this run's key in `key_file`, made on the run's first start
+/// and kept with the run (TST-046A); the signature is written to `signature`. Returns the key's realm-file inline
+/// table, as `cs-pack keygen` prints it.
+fn sign_for_client(release: &[u8], signature: &Path, key_file: &Path) -> Result<String, Error> {
+    let key_error =
+        |error: cs_pack_core::SigningError| Error::msg(format!("{}: {error}", key_file.display()));
+    let key = if key_file.is_file() {
+        cs_pack_core::SecretKey::load(key_file).map_err(key_error)?
+    } else {
+        let key = cs_pack_core::SecretKey::generate().map_err(key_error)?;
+        key.save(key_file).map_err(key_error)?;
+        key
+    };
     let signed = cs_pack_core::sign_release(release, &[&key])
         .map_err(|error| Error::msg(format!("signing the client's release: {error}")))?;
     fs::write(signature, signed).map_err(|error| Error::io(signature, error))?;
-    let public = key.public_key();
-    Ok(format!(
-        "{{ id = \"{}\", key = \"{}\" }}",
-        public.id(),
-        base64::engine::general_purpose::STANDARD.encode(public.as_bytes())
-    ))
+    Ok(public_table(&key.public_key()))
+}
+
+/// The realm and release number of a given store's live release.
+fn store_release(store: &Path) -> Result<(String, NonZeroU64), Error> {
+    let path = store.join("channels/live.release");
+    let bytes = fs::read(&path).map_err(|error| Error::io(&path, error))?;
+    let manifest = cs_pack_core::ReleaseManifest::decode_zstd(&bytes, &cs_pack_core::Limits::default())
+        .map_err(|error| Error::msg(format!("{}: {error}", path.display())))?;
+    let release = manifest.identity();
+    if release.channel.as_str() != "live" {
+        return Err(Error::msg("invalid live release identity"));
+    }
+    Ok((release.realm.as_str().to_owned(), release.release))
 }
 
 /// A launch token for a release-build client (LCH-030), as the launcher gives one: 32 random bytes as hex,
@@ -588,9 +633,40 @@ fn playtest(options: &Options) -> Result<(), Error> {
     }
     let launcher = crescent && client_platform().is_some();
 
+    // TST-046A: the run --keep continues. These checks only read, so a refusal changes and creates nothing.
+    let kept = match &options.keep {
+        Some(Keep::Last) => Some(keep::choose(&folders, None)?),
+        Some(Keep::Run(folder)) => Some(keep::choose(&folders, Some(folder))?),
+        None => None,
+    };
+    if let (Some(kept), Some(store)) = (&kept, &supplied_store) {
+        let (realm, _) = store_release(store)?;
+        if realm != kept.realm {
+            return Err(Error::msg(format!(
+                "--keep: the release store is for realm {realm}, but {} is realm {}; nothing was changed",
+                kept.run.display(),
+                kept.realm
+            )));
+        }
+    }
+
     private_dir(&folders.state).map_err(|error| Error::io(&folders.state, error))?;
     let _lock = folders::lock(&folders.state)?;
-    let run = folders::new_run(&folders.state)?;
+    let run = match &kept {
+        Some(kept) => {
+            keep::refuse_running(&kept.run)?;
+            kept.run.clone()
+        }
+        None => folders::new_run(&folders.state)?,
+    };
+    // The kept run's last releases, read before anything is made again.
+    let last_content = kept
+        .as_ref()
+        .and_then(|kept| keep::last_content_release(&kept.run, &kept.realm));
+    let last_builds = kept
+        .as_ref()
+        .and_then(|_| keep::release_number(&run.join("http/builds/channels/live.release")));
+    let realm_id = kept.as_ref().map_or(REALM, |kept| kept.realm.as_str());
     let mut session = Session {
         run: run.clone(),
         current: folders.current(),
@@ -623,8 +699,38 @@ fn playtest(options: &Options) -> Result<(), Error> {
             .unwrap_or_else(|| Err(Error::msg("internal error: no build left")))
     };
     let step = Step::start_unless(programs.is_prebuilt(), "building client");
-    if launcher {
-        let bin = next_bin()?;
+    let launcher_bin = if launcher { Some(next_bin()?) } else { None };
+    let bin = next_bin()?;
+    Step::finish_some(step);
+    interrupted(&signals)?;
+    let step = Step::start_unless(programs.is_prebuilt(), "building server");
+    let server_bin = next_bin()?;
+    Step::finish_some(step);
+    interrupted(&signals)?;
+    let server = Server {
+        binary: server_bin.join(exe("cs-server")),
+        run: run.clone(),
+    };
+
+    // TST-046A: back up and migrate a kept database before anything in the run changes, so a refusal (a schema
+    // newer than this server) leaves the run as it was.
+    let backup = match &kept {
+        Some(kept) => {
+            let step = Step::start("backing up the kept database");
+            let file =
+                keep::backup_and_migrate(&server, time::OffsetDateTime::now_utc()).map_err(|error| {
+                    Error::msg(format!(
+                        "--keep: {error}; {} was left as it was",
+                        kept.run.display()
+                    ))
+                })?;
+            step.finish();
+            Some(file)
+        }
+        None => None,
+    };
+
+    if let Some(bin) = launcher_bin {
         let package_bin = run.join("build-package/bin");
         let launcher_dir = run.join("launcher");
         for folder in [&package_bin, &launcher_dir] {
@@ -646,26 +752,25 @@ fn playtest(options: &Options) -> Result<(), Error> {
         )?;
         let formats: serde_json::Value = serde_json::from_str(&formats)
             .map_err(|error| Error::msg(format!("cs-client --formats: {error}")))?;
-        let kept = serde_json::json!({ "format": formats.get("format"), "kinds": formats.get("kinds") });
+        let formats_kept =
+            serde_json::json!({ "format": formats.get("format"), "kinds": formats.get("kinds") });
         let path = run.join("build-package/formats.json");
-        fs::write(&path, kept.to_string()).map_err(|error| Error::io(&path, error))?;
+        fs::write(&path, formats_kept.to_string()).map_err(|error| Error::io(&path, error))?;
     }
-    let bin = next_bin()?;
-    Step::finish_some(step);
-    interrupted(&signals)?;
-    let step = Step::start_unless(programs.is_prebuilt(), "building server");
-    let server_bin = next_bin()?;
-    Step::finish_some(step);
-    interrupted(&signals)?;
 
-    let identity = tls::loopback().map_err(|error| Error::msg(format!("certificate: {error}")))?;
-    for (name, text) in [
-        ("server.crt", &identity.cert_pem),
-        ("server.key", &identity.key_pem),
-    ] {
-        let path = run.join(name);
-        fs::write(&path, text).map_err(|error| Error::io(&path, error))?;
-    }
+    // A kept run keeps its certificate and key, so the pin is unchanged (TST-046A).
+    let (cert, key) = (run.join("server.crt"), run.join("server.key"));
+    let identity = if kept.is_some() && cert.is_file() && key.is_file() {
+        let read = |path: &Path| fs::read_to_string(path).map_err(|error| Error::io(path, error));
+        tls::kept(read(&cert)?, read(&key)?)
+            .map_err(|error| Error::msg(format!("{}: {error}", key.display())))?
+    } else {
+        let identity = tls::loopback().map_err(|error| Error::msg(format!("certificate: {error}")))?;
+        for (path, text) in [(&cert, &identity.cert_pem), (&key, &identity.key_pem)] {
+            fs::write(path, text).map_err(|error| Error::io(path, error))?;
+        }
+        identity
+    };
 
     let step = Step::start("packing");
     let pack = bin.join(exe("cs-pack"));
@@ -676,17 +781,17 @@ fn playtest(options: &Options) -> Result<(), Error> {
     let store;
     if let Some(fingerprint) = &fingerprint {
         store = run.join("store");
-        realm_name = REALM.to_owned();
-        number = NonZeroU64::MIN;
-        let key = keygen(&pack, &run, "content-signing.pem")?;
+        realm_name = realm_id.to_owned();
+        number = keep::next_release(last_content)?;
+        let key = signing_key(&pack, &run, "content-signing.pem")?;
         let provisional = RealmFile {
-            id: REALM,
+            id: &realm_name,
             content_url: "http://127.0.0.1",
             content_key: Some(&key),
             pin: &identity.pin,
             builds: None,
         };
-        let realm_path = run.join(format!("{REALM}.csrealm"));
+        let realm_path = run.join(format!("{realm_name}.csrealm"));
         fs::write(&realm_path, provisional.text(1)).map_err(|error| Error::io(&realm_path, error))?;
         content_key = Some(key);
 
@@ -701,6 +806,8 @@ fn playtest(options: &Options) -> Result<(), Error> {
             store: &store,
             package: &fingerprint.package,
             created: &created,
+            realm: &realm_name,
+            number,
         };
         let verify_log = run.join("cache-verify.log");
         let entry_is_dir = fs::symlink_metadata(&entry).is_ok_and(|metadata| metadata.is_dir());
@@ -727,6 +834,8 @@ fn playtest(options: &Options) -> Result<(), Error> {
             fs::create_dir(&tmp).map_err(|error| Error::io(&tmp, error))?;
             session.cache_tmp = Some(tmp.clone());
             let staged = run.join("package");
+            // A kept run's staged copy is made again.
+            remove_any(&staged)?;
             let package_dir = if stage::prepare(&input, &staged)? {
                 staged
             } else {
@@ -762,16 +871,7 @@ fn playtest(options: &Options) -> Result<(), Error> {
         // A composed release already has a realm and release number. Keep both and mount the
         // store in place. The server validates the manifest at start.
         let supplied = supplied_store.unwrap_or_default();
-        let path = supplied.join("channels/live.release");
-        let bytes = fs::read(&path).map_err(|error| Error::io(&path, error))?;
-        let manifest = cs_pack_core::ReleaseManifest::decode_zstd(&bytes, &cs_pack_core::Limits::default())
-            .map_err(|error| Error::msg(format!("{}: {error}", path.display())))?;
-        let release = manifest.identity();
-        if release.channel.as_str() != "live" {
-            return Err(Error::msg("invalid live release identity"));
-        }
-        realm_name = release.realm.as_str().to_owned();
-        number = release.release;
+        (realm_name, number) = store_release(&supplied)?;
         store = supplied;
         println!("Using the composed release in place.");
     }
@@ -787,6 +887,9 @@ fn playtest(options: &Options) -> Result<(), Error> {
         let path = run.join("build-package/package.toml");
         fs::write(&path, descriptor).map_err(|error| Error::io(&path, error))?;
         let builds = run.join("http/builds");
+        // A kept run's build release is made again, numbered above its last one.
+        remove_any(&builds)?;
+        let build_number = keep::next_release(last_builds)?.to_string();
         tool(
             &pack,
             &[
@@ -811,7 +914,7 @@ fn playtest(options: &Options) -> Result<(), Error> {
                 os("--channel"),
                 os("live"),
                 os("--number"),
-                os("1"),
+                os(&build_number),
                 os("--created"),
                 os(&created),
                 os("--client-minimum"),
@@ -824,7 +927,7 @@ fn playtest(options: &Options) -> Result<(), Error> {
             &run,
             Output::Inherit,
         )?;
-        build_key = Some(keygen(&pack, &run, "build-signing.pem")?);
+        build_key = Some(signing_key(&pack, &run, "build-signing.pem")?);
         let release = builds.join("channels/live.release");
         tool(
             &pack,
@@ -878,16 +981,12 @@ fn playtest(options: &Options) -> Result<(), Error> {
     fs::write(&path, config::server_toml(&content)).map_err(|error| Error::io(&path, error))?;
 
     let step = Step::start("starting the server");
-    let server = Server {
-        binary: server_bin.join(exe("cs-server")),
-        run: run.clone(),
-    };
-    server.admin(&["migrate"], None)?;
-    let player_password = account_password()?;
-    let gm_password = account_password()?;
-    server.admin(&["account", "create", "Playtester"], Some(&player_password))?;
-    server.admin(&["account", "create", "PlaytestGM"], Some(&gm_password))?;
-    server.admin(&["account", "set-gm", "PlaytestGM", "2"], None)?;
+    if kept.is_none() {
+        server.admin(&["migrate"], None)?;
+    }
+    let [player_password, gm_password] = keep::test_accounts(&server, kept.is_some(), account_password)?;
+    // The run has its configuration and database: --keep may continue it from now on.
+    keep::record(&folders, &run)?;
     let method = StopMethod::choose(&server.run_help());
     #[cfg(windows)]
     if method == StopMethod::Console {
@@ -917,7 +1016,11 @@ fn playtest(options: &Options) -> Result<(), Error> {
         // A release client checks the release's signature against its realm file, and a store supplied as-is
         // was signed with a key this run does not know: sign the client's copy with a key of the run.
         let bytes = fs::read(&release).map_err(|error| Error::io(&release, error))?;
-        client_key = sign_for_client(&bytes, &release.with_extension("release.sig"))?;
+        client_key = sign_for_client(
+            &bytes,
+            &release.with_extension("release.sig"),
+            &run.join("client-signing.pem"),
+        )?;
         client_realm_file.content_key = Some(&client_key);
     } else {
         let signature = store.join("channels/live.release.sig");
@@ -932,8 +1035,17 @@ fn playtest(options: &Options) -> Result<(), Error> {
     fs::write(&marker, format!("live {number}\n")).map_err(|error| Error::io(&marker, error))?;
     write_current(&folders, &run, method)?;
 
+    if let (Some(kept), Some(backup)) = (&kept, &backup) {
+        println!(
+            "\nKept realm {} from {} (database backed up to {})",
+            kept.realm,
+            kept.run.display(),
+            backup.display()
+        );
+    }
     println!(
-        "\nRealm {realm_name} at 127.0.0.1:{port} (login and world), PID {}",
+        "{}Realm {realm_name} at 127.0.0.1:{port} (login and world), PID {}",
+        if kept.is_some() { "" } else { "\n" },
         realm.child.id()
     );
     println!("Server log {}", realm.log.display());
@@ -1085,7 +1197,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let release = b"release bytes as the store holds them";
         let signature = dir.path().join("live-7.release.sig");
-        let key = sign_for_client(release, &signature).unwrap();
+        let key_file = dir.path().join("client-signing.pem");
+        let key = sign_for_client(release, &signature, &key_file).unwrap();
         let realm = RealmFile {
             id: "store-realm",
             content_url: "http://127.0.0.1",
@@ -1098,8 +1211,10 @@ mod tests {
         let signed = cs_pack_core::SignatureFile::parse(&fs::read(&signature).unwrap()).unwrap();
         signed.verify(release, realm.content_keys()).unwrap();
         assert!(signed.verify(b"other bytes", realm.content_keys()).is_err());
-        // Each run signs with a key of its own.
-        assert_ne!(sign_for_client(release, &signature).unwrap(), key);
+        // Each run signs with a key of its own, which a kept run keeps (TST-046A).
+        let other = dir.path().join("other-signing.pem");
+        assert_ne!(sign_for_client(release, &signature, &other).unwrap(), key);
+        assert_eq!(sign_for_client(release, &signature, &key_file).unwrap(), key);
 
         let token = launch_token(dir.path()).unwrap();
         assert_eq!(
@@ -1122,6 +1237,28 @@ mod tests {
         );
         assert_eq!(build_plan(false, false), [DEV_BUILD, SERVER_BUILD]);
         assert!(DEV_BUILD.contains(&"cs-client/dev") && !LAUNCHER_BUILD.contains(&"--features"));
+    }
+
+    #[test]
+    fn tst_046a_a_kept_run_keeps_its_signing_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-such-pack");
+        let key = cs_pack_core::SecretKey::generate().unwrap();
+        key.save(dir.path().join("content-signing.pem")).unwrap();
+        // The kept key's table, as `cs-pack keygen` printed it when the run began; no new key is made.
+        let table = signing_key(&missing, dir.path(), "content-signing.pem").unwrap();
+        assert_eq!(table, public_table(&key.public_key()));
+        let realm = format!(
+            "id = \"playtest\"\nname = \"P\"\ncontent_url = \"http://127.0.0.1\"\ncontent_keys = [{table}]\n\
+             channel = \"live\"\ntls_pins = []\n[login]\nhost = \"127.0.0.1\"\nport = 1\n"
+        );
+        let realm = cs_pack_core::Realm::parse(realm.as_bytes(), true).unwrap();
+        assert_eq!(realm.content_keys().len(), 1);
+        // A run without the key makes one with cs-pack.
+        let error = signing_key(&missing, dir.path(), "build-signing.pem").unwrap_err();
+        assert!(error.to_string().contains("no-such-pack keygen"), "{error}");
+        fs::write(dir.path().join("broken.pem"), "not a key").unwrap();
+        assert!(signing_key(&missing, dir.path(), "broken.pem").is_err());
     }
 
     #[test]

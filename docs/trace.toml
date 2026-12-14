@@ -21496,6 +21496,58 @@ tested = [
     "cs-playtest::tests::tst_046_printed_commands_quote_for_the_users_shell",
 ]
 
+[id."TST-046A"]
+file = "60-testing.md"
+# Q-1827: `--keep [<run folder>]` continues the run named, or else the last run, which every start records in
+# <logs>/playtest/last-run.toml once the run has its configuration and database; stopping leaves the record.
+# Without a recorded run, or for a folder without server.toml and realm.sqlite, the tool stops before it creates
+# anything. A ready file whose server is still alive (on Unix: its PID answers) refuses the run.
+# The database is backed up and migrated with `cs-server backup` / `migrate --db realm.sqlite` right after the
+# builds, before anything else in the run changes; a failure removes the new backup, so the run is as it was.
+# The certificate, key, realm id and signing keys (content, build and the release client's key for a given
+# store) are kept; the composed content and build releases are numbered above the run's last (its store's
+# manifest and its client cache's `current` marker and releases). Test-account passwords go to
+# `cs-server account set-password` / `create` on standard input.
+# Gap: T-TST-07's Windows half has not run; on Windows the tool is only checked by cross-compiling cs-playtest.
+implemented = [
+    "crates/cs-playtest/src/main.rs::playtest",
+    "crates/cs-playtest/src/main.rs::signing_key",
+    "crates/cs-playtest/src/main.rs::sign_for_client",
+    "crates/cs-playtest/src/args.rs::parse",
+    "crates/cs-playtest/src/args.rs::Keep",
+    "crates/cs-playtest/src/config.rs::realm_of",
+    "crates/cs-playtest/src/folders.rs::last_run",
+    "crates/cs-playtest/src/keep.rs::record",
+    "crates/cs-playtest/src/keep.rs::choose",
+    "crates/cs-playtest/src/keep.rs::refuse_running",
+    "crates/cs-playtest/src/keep.rs::last_content_release",
+    "crates/cs-playtest/src/keep.rs::next_release",
+    "crates/cs-playtest/src/keep.rs::backup_and_migrate",
+    "crates/cs-playtest/src/keep.rs::prune_backups",
+    "crates/cs-playtest/src/keep.rs::test_accounts",
+    "crates/cs-playtest/src/server.rs::may_be_running",
+    "crates/cs-playtest/src/server.rs::query",
+    "crates/cs-playtest/src/tls.rs::kept",
+    "docs/playtest.md",
+]
+tested = [
+    "cs-playtest/tests/playtest_realm.rs::t_tst_07_synthetic_realm_is_kept_between_sessions",
+    "cs-playtest/tests/playtest_realm.rs::t_tst_07_keep_without_a_run_fails_and_creates_nothing",
+    "cs-playtest::args::tests::tst_046a_keep_takes_an_optional_run_folder",
+    "cs-playtest::config::tests::tst_046a_the_kept_realm_id_is_read_from_the_server_config",
+    "cs-playtest::keep::tests::tst_046a_the_last_run_is_recorded_and_read_back",
+    "cs-playtest::keep::tests::tst_046a_keep_without_a_run_refuses_and_creates_nothing",
+    "cs-playtest::keep::tests::tst_046a_a_running_realm_is_refused",
+    "cs-playtest::keep::tests::tst_046a_backups_keep_the_newest_three",
+    "cs-playtest::keep::tests::tst_046a_a_signed_release_number_grows_past_the_kept_one",
+    "cs-playtest::keep::tests::tst_046a_the_database_is_backed_up_then_migrated_and_a_newer_schema_changes_nothing",
+    "cs-playtest::keep::tests::tst_046a_test_accounts_get_new_passwords_that_never_reach_the_run_folder",
+    "cs-playtest::keep::tests::tst_046a_account_names_come_from_the_list",
+    "cs-playtest::server::tests::tst_046a_a_ready_file_counts_as_running_unless_its_server_is_gone",
+    "cs-playtest::tls::tests::tst_046a_a_kept_certificate_keeps_its_pin",
+    "cs-playtest::tests::tst_046a_a_kept_run_keeps_its_signing_keys",
+]
+
 [file."61-reference-captures.md"]
 side = "client"
 

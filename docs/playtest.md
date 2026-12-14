@@ -13,12 +13,15 @@ engine and an assets repository it:
 - keeps the realm running until you press Ctrl-C (or Ctrl-Break on Windows) or run `--stop` from another
   terminal.
 
+With `--keep`, it continues an earlier run instead, so accounts and characters last between sessions (see
+[Keep a realm between sessions](#keep-a-realm-between-sessions)).
+
 It needs the engine's build requirements (see the [README](../README.md#requirements)) and Git LFS for the
 assets checkout. It does not use Bash, Python or OpenSSL. The release download needs no build requirements.
 
 ```text
-cs-playtest --crescent <assets-checkout> [--repack] [--trace-anim] [--no-client]
-cs-playtest --package-store <release-dir-or-store> [--trace-anim] [--no-client]
+cs-playtest --crescent <assets-checkout> [--repack] [--keep [<run-folder>]] [--trace-anim] [--no-client]
+cs-playtest --package-store <release-dir-or-store> [--keep [<run-folder>]] [--trace-anim] [--no-client]
 cs-playtest --stop
 ```
 
@@ -26,6 +29,7 @@ Run it from the engine checkout with `cargo run --release -p cs-playtest -- <opt
 `tools/playtest.sh <options>` does the same.
 
 - `--repack` rebuilds the packed assets even when the cache has them.
+- `--keep [<run-folder>]` continues the last run, or the run folder given, instead of starting a fresh realm.
 - `--trace-anim` adds the client's own-animation trace (`cs_client::own_animation=debug`, developer mode) to
   the client command.
 - `--no-client` prints the client command without starting the client.
@@ -224,7 +228,8 @@ prints the key and whether it reused or rebuilt the pack. It checks the release 
 them and rebuilds a broken entry.
 
 The cache holds the three most recently used packs. Every start still composes and signs its own release and
-creates fresh signing keys, TLS credentials, passwords and SQLite state. Pass `--repack` to rebuild the
+sets new passwords for the test accounts. A fresh start also creates fresh signing keys, TLS credentials and
+SQLite state; a start with `--keep` keeps those of its run. Pass `--repack` to rebuild the
 current key. To clear all packed entries, stop the playtest and delete the `_playtest` cache folder.
 
 ## Using a content package store
@@ -269,8 +274,54 @@ but the tool can no longer report it. With a server build that lacks `--stop-fil
 SIGTERM; on Windows, Ctrl-C still reaches the server directly, but Ctrl-Break ends it without saving and
 `--stop` reports that it needs the option.
 
-Starting again resets the realm with a new database, passwords and TLS pin. After stopping, delete the printed
-`run.*` folder to remove that run's database, logs, keys and client files.
+Starting again without `--keep` resets the realm with a new database, passwords and TLS pin. After stopping,
+delete the printed `run.*` folder to remove that run's database, backups, logs, keys and client files.
+
+## Keep a realm between sessions
+
+By default every start is a fresh realm. To carry on where you left off, with the same accounts, characters,
+items and mail, add `--keep` to the usual command:
+
+```sh
+cargo run --release -p cs-playtest -- --crescent ../assets --keep
+```
+
+On its own, `--keep` continues the last run: every start records its run folder in the state folder (the
+`logs/playtest` folder above), and stopping the realm does not forget it. To continue another run, name its
+folder: `--keep <run-folder>`, for example the `run.*` path a start printed. The tool stops with a message
+naming the folder, and changes nothing, when no run is recorded yet or the folder is not a playtest run (it has
+no `server.toml` and `realm.sqlite`). Like a second start, it refuses a run whose realm is still running.
+
+A kept run keeps:
+
+- its SQLite database, with every account, character, item and mail;
+- its TLS certificate and key, so the client's TLS pin is unchanged;
+- its realm id and its signing keys;
+- the client's settings and cache folders in the run folder.
+
+It makes these again, as a fresh start does:
+
+- the content release, from the assets checkout (`--crescent`, with `--repack` if given) or the store given
+  with `--package-store`. A release the tool signs gets a higher release number than the run's last one, so the
+  kept client takes it as an update. A package store keeps its own release number and signatures; it must be
+  for the run's realm;
+- `server.toml`, and the loopback port, which goes into the client's realm file.
+
+Before the server starts, the tool copies the database with `cs-server backup` into the run's `backups/` folder
+and keeps the newest three copies, then updates it with `cs-server migrate`. If the database is from a newer
+server than this one, the start stops with the server's message and the run is left as it was.
+
+`Playtester` and `PlaytestGM` keep their characters, but each start gives both a new password and makes
+`PlaytestGM` a level-2 GM again. An account that is missing is created. Other accounts, including the ones the
+server created when you logged in with a new name, keep their passwords. Passwords are only printed, never
+stored in the run folder. Before the passwords, the tool prints which realm it kept:
+
+```text
+Kept realm playtest from <run-folder> (database backed up to <run-folder>/backups/realm-<time>.sqlite)
+```
+
+Stopping works as for a fresh realm. A start without `--keep` is a fresh realm again in a new run folder; the
+kept run stays where it is until you delete its folder.
 
 ## Window size on tiling compositors
 

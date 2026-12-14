@@ -2,9 +2,12 @@
 //! logs in and enters the world, and `--stop` from another process brings the realm down with its
 //! database closed cleanly.
 //!
-//! The tool builds the release server, client and launcher, so these tests are ignored by default.
+//! T-TST-07, Linux half: `--keep` continues that run with its accounts, characters and bags, under the
+//! same TLS pin and with new passwords for the test accounts; without a run it fails and creates nothing.
+//!
+//! The tool builds the release server, client and launcher, so the realm tests are ignored by default.
 //! Run them by name with `--ignored`. The Crescent case needs `CS_PLAYTEST_CRESCENT` (an assets
-//! checkout with its Git LFS files) and is skipped without it.
+//! checkout with its Git LFS files) and is skipped without it. The `--keep` refusals need no build.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -42,6 +45,23 @@ fn t_tst_06_crescent_realm_logs_in_enters_the_world_and_stops() {
     playtest_round_trip(temp.path(), Path::new(&assets));
 }
 
+#[test]
+#[ignore = "builds the release server, client and launcher; run by name with --ignored"]
+fn t_tst_07_synthetic_realm_is_kept_between_sessions() {
+    let temp = tempfile::tempdir().unwrap();
+    let assets = temp.path().join("assets");
+    cs_testdata::smoke::generate(&assets.join("package")).unwrap();
+    keep_round_trip(temp.path(), &assets);
+}
+
+#[test]
+fn t_tst_07_keep_without_a_run_fails_and_creates_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let assets = temp.path().join("assets");
+    cs_testdata::smoke::generate(&assets.join("package")).unwrap();
+    keep_refusals(temp.path(), &assets);
+}
+
 fn tool(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cs-playtest"));
     // PLAT-030 folders of a private user.
@@ -68,36 +88,111 @@ fn lines(child: &mut Child) -> Receiver<String> {
     receiver
 }
 
-fn playtest_round_trip(home: &Path, assets: &Path) {
-    let mut playtest = tool(home)
-        .args(["--crescent".as_ref(), assets.as_os_str(), "--no-client".as_ref()])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let output = lines(&mut playtest);
-    let mut printed = Vec::new();
-    let deadline = Instant::now() + STARTUP;
-    while !printed.iter().any(|line: &String| line.starts_with("Stop with")) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match output.recv_timeout(left) {
-            Ok(line) => printed.push(line),
-            Err(error) => {
-                let _ = playtest.kill();
-                panic!("the playtest did not start ({error}): {}", printed.join("\n"));
+/// A playtest started by the test, running until [`Started::stop`].
+struct Started {
+    child: Child,
+    output: Receiver<String>,
+    /// What it printed up to its stop hint.
+    printed: Vec<String>,
+}
+
+impl Started {
+    /// Start the tool and wait until it prints how to stop the realm.
+    fn new(home: &Path, args: &[&std::ffi::OsStr]) -> Self {
+        let mut child = tool(home).args(args).stdout(Stdio::piped()).spawn().unwrap();
+        let output = lines(&mut child);
+        let mut printed = Vec::new();
+        let deadline = Instant::now() + STARTUP;
+        while !printed.iter().any(|line: &String| line.starts_with("Stop with")) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match output.recv_timeout(left) {
+                Ok(line) => printed.push(line),
+                Err(error) => {
+                    let _ = child.kill();
+                    panic!("the playtest did not start ({error}): {}", printed.join("\n"));
+                }
             }
         }
+        Self {
+            child,
+            output,
+            printed,
+        }
     }
-    let value = |prefix: &str| {
-        printed
+
+    /// The rest of the line that starts with `prefix`.
+    fn value(&self, prefix: &str) -> String {
+        self.printed
             .iter()
             .find_map(|line| line.strip_prefix(prefix))
             .unwrap_or_else(|| panic!("no {prefix:?} line"))
             .trim()
             .to_owned()
-    };
-    let run = PathBuf::from(value("Building release binaries. Run directory "));
-    let player = value("Playtester password ");
-    let gm = value("PlaytestGM (GM level 2) password ");
+    }
+
+    /// The run folder, the two test accounts' passwords, the realm's login address and its TLS pins.
+    fn realm(&self) -> (PathBuf, String, String, std::net::SocketAddr, Vec<String>) {
+        let run = PathBuf::from(self.value("Building release binaries. Run directory "));
+        let player = self.value("Playtester password ");
+        let gm = self.value("PlaytestGM (GM level 2) password ");
+        let realm =
+            cs_pack_core::Realm::read(run.join("client/settings/playtest/realm.csrealm"), true).unwrap();
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], realm.login().port.get()));
+        let pins = realm
+            .tls_pins()
+            .iter()
+            .map(|pin| base64::engine::general_purpose::STANDARD.encode(pin))
+            .collect();
+        (run, player, gm, address, pins)
+    }
+
+    /// `--stop` from another process; returns what the tool printed after its stop hint.
+    fn stop(mut self, home: &Path) -> Vec<String> {
+        let stop = tool(home).arg("--stop").output().unwrap();
+        let said = String::from_utf8_lossy(&stop.stdout);
+        assert!(stop.status.success(), "--stop failed: {said}");
+        assert!(said.contains("Playtest realm stopped."), "{said}");
+
+        let deadline = Instant::now() + Duration::from_secs(150);
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the playtest did not exit after --stop"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        // The reader ends with the tool's output.
+        let rest: Vec<String> = self.output.iter().collect();
+        assert!(status.success(), "the playtest exited with {status}: {rest:?}");
+        assert!(
+            rest.iter().any(|line| line == "Playtest realm stopped."),
+            "{rest:?}"
+        );
+        rest
+    }
+}
+
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(120), future)
+                .await
+                .expect("the headless client timed out")
+        })
+}
+
+fn playtest_round_trip(home: &Path, assets: &Path) {
+    let playtest = Started::new(
+        home,
+        &["--crescent".as_ref(), assets.as_os_str(), "--no-client".as_ref()],
+    );
+    let (run, player, gm, address, pins) = playtest.realm();
     // GST-040: the printed passwords fit the smallest login entry a package sets (20 bytes), so a player can type them.
     for password in [&player, &gm] {
         assert!((8..=20).contains(&password.len()), "{password}");
@@ -131,54 +226,17 @@ fn playtest_round_trip(home: &Path, assets: &Path) {
     assert_eq!(method, expected);
     eprintln!("T-TST-06: --stop uses the {method} path");
 
-    let realm = cs_pack_core::Realm::read(run.join("client/settings/playtest/realm.csrealm"), true).unwrap();
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], realm.login().port.get()));
-    let pins: Vec<String> = realm
-        .tls_pins()
-        .iter()
-        .map(|pin| base64::engine::general_purpose::STANDARD.encode(pin))
-        .collect();
     let creation = Creation::read(&assets.join("package"));
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let pins: Vec<&str> = pins.iter().map(String::as_str).collect();
-            tokio::time::timeout(Duration::from_secs(120), async {
-                enter_world(address, &pins, "Playtester", &player, &creation).await;
-                // The GM account's printed password works, and a new name creates an account
-                // (ACC-005A).
-                login(address, &pins, "PlaytestGM", &gm).await;
-                login(address, &pins, "Newcomer7", "fresh-password-1").await;
-            })
-            .await
-            .expect("the headless client timed out");
-        });
+    let pins: Vec<&str> = pins.iter().map(String::as_str).collect();
+    block_on(async {
+        enter_world(address, &pins, "Playtester", &player, "Fieldhand", &creation).await;
+        // The GM account's printed password works, and a new name creates an account
+        // (ACC-005A).
+        login(address, &pins, "PlaytestGM", &gm).await;
+        login(address, &pins, "Newcomer7", "fresh-password-1").await;
+    });
 
-    let stop = tool(home).arg("--stop").output().unwrap();
-    let said = String::from_utf8_lossy(&stop.stdout);
-    assert!(stop.status.success(), "--stop failed: {said}");
-    assert!(said.contains("Playtest realm stopped."), "{said}");
-
-    let deadline = Instant::now() + Duration::from_secs(150);
-    let status = loop {
-        if let Some(status) = playtest.try_wait().unwrap() {
-            break status;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the playtest did not exit after --stop"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    // The reader ends with the tool's output.
-    let rest: Vec<String> = output.iter().collect();
-    assert!(status.success(), "the playtest exited with {status}: {rest:?}");
-    assert!(
-        rest.iter().any(|line| line == "Playtest realm stopped."),
-        "{rest:?}"
-    );
+    playtest.stop(home);
 
     // The server shut down cleanly: every save confirmed and storage closed, which also ends
     // SQLite's write-ahead log.
@@ -197,6 +255,143 @@ fn playtest_round_trip(home: &Path, assets: &Path) {
     );
     let again = tool(home).arg("--stop").output().unwrap();
     assert!(String::from_utf8_lossy(&again.stdout).contains("No running playtest realm."));
+}
+
+fn keep_round_trip(temp: &Path, assets: &Path) {
+    let home = temp.join("home");
+    let crescent = ["--crescent".as_ref(), assets.as_os_str(), "--no-client".as_ref()];
+    let keep = [
+        "--crescent".as_ref(),
+        assets.as_os_str(),
+        "--keep".as_ref(),
+        "--no-client".as_ref(),
+    ];
+    let creation = Creation::read(&assets.join("package"));
+
+    // A fresh run: a character on Playtester and on an auto-registered account.
+    let first = Started::new(&home, &crescent);
+    let (run, player, gm, address, pins) = first.realm();
+    assert!(first.printed.iter().all(|line| !line.starts_with("Kept realm")));
+    let pin_refs: Vec<&str> = pins.iter().map(String::as_str).collect();
+    let (player_bag, other_bag) = block_on(async {
+        let player_bag = enter_world(address, &pin_refs, "Playtester", &player, "Fieldhand", &creation).await;
+        let other_bag = enter_world(
+            address,
+            &pin_refs,
+            "Newcomer7",
+            "fresh-password-1",
+            "Wanderer",
+            &creation,
+        )
+        .await;
+        (player_bag, other_bag)
+    });
+    first.stop(&home);
+    assert!(!run.join("backups").exists());
+    // Stopping leaves the record of the last run.
+    let last = fs::read_to_string(home.join("state/crescentsiege/logs/playtest/last-run.toml")).unwrap();
+    assert!(
+        last.contains(run.file_name().unwrap().to_str().unwrap()),
+        "{last}"
+    );
+
+    // --keep: the same run and pin, new passwords for the test accounts, and the characters with their bags.
+    let second = Started::new(&home, &keep);
+    let (kept_run, kept_player, kept_gm, address, kept_pins) = second.realm();
+    assert_eq!(kept_run, run);
+    assert_eq!(kept_pins, pins, "the TLS pin changed");
+    assert!(kept_player != player && kept_gm != gm);
+    for password in [&kept_player, &kept_gm] {
+        assert!((8..=20).contains(&password.len()), "{password}");
+    }
+    let kept_line = format!(
+        "Kept realm playtest from {} (database backed up to ",
+        run.display()
+    );
+    let at = |prefix: &str| second.printed.iter().position(|line| line.starts_with(prefix));
+    let kept_at = at(&kept_line).unwrap_or_else(|| panic!("no kept line: {:?}", second.printed));
+    assert!(kept_at < at("Playtester password ").unwrap());
+    let backups: Vec<PathBuf> = fs::read_dir(run.join("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let [backup] = backups.as_slice() else {
+        panic!("expected one backup: {backups:?}");
+    };
+    assert_eq!(
+        second.printed.get(kept_at),
+        Some(&format!("{kept_line}{})", backup.display()))
+    );
+    let pin_refs: Vec<&str> = kept_pins.iter().map(String::as_str).collect();
+    block_on(async {
+        let bag = enter_kept(address, &pin_refs, "Playtester", &kept_player, "Fieldhand").await;
+        assert_eq!(bag, player_bag);
+        let bag = enter_kept(address, &pin_refs, "Newcomer7", "fresh-password-1", "Wanderer").await;
+        assert_eq!(bag, other_bag);
+        login(address, &pin_refs, "PlaytestGM", &kept_gm).await;
+        // The old passwords are refused.
+        refused(address, &pin_refs, "Playtester", &player).await;
+        refused(address, &pin_refs, "PlaytestGM", &gm).await;
+    });
+    second.stop(&home);
+    let log = fs::read_to_string(run.join("server.log")).unwrap();
+    assert!(log.contains("cs-server stopped cleanly"), "{log}");
+
+    keep_refusals(temp, assets);
+
+    // A start without --keep is fresh again: a new run, without the characters.
+    let third = Started::new(&home, &crescent);
+    let (fresh_run, fresh_player, _, address, pins) = third.realm();
+    assert_ne!(fresh_run, run);
+    let pin_refs: Vec<&str> = pins.iter().map(String::as_str).collect();
+    block_on(async {
+        for (account, password) in [
+            ("Playtester", fresh_player.as_str()),
+            ("Newcomer7", "fresh-password-1"),
+        ] {
+            let (_, list) = world_session(address, &pin_refs, account, password).await;
+            assert!(list.slots.iter().all(Option::is_none), "{account}: {list:?}");
+        }
+    });
+    third.stop(&home);
+    // The kept run is still there.
+    assert!(run.join("realm.sqlite").is_file());
+}
+
+/// `--keep` with no earlier run, and with a folder that is not a run: the tool fails with a message naming the
+/// folder and creates nothing.
+fn keep_refusals(temp: &Path, assets: &Path) {
+    let home = temp.join("empty-home");
+    fs::create_dir(&home).unwrap();
+    let state = home.join("state/crescentsiege/logs/playtest");
+    let refused = |extra: &[&std::ffi::OsStr], expected: &[String]| {
+        let mut args = vec!["--crescent".as_ref(), assets.as_os_str(), "--keep".as_ref()];
+        args.extend_from_slice(extra);
+        args.push("--no-client".as_ref());
+        let output = tool(&home).args(&args).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{said}");
+        for text in expected {
+            assert!(said.contains(text.as_str()), "{text:?} not in {said}");
+        }
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0, "{said}");
+    };
+    refused(
+        &[],
+        &["no earlier playtest run".to_owned(), state.display().to_string()],
+    );
+    let folder = temp.join("not-a-run");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("notes.txt"), "mine").unwrap();
+    refused(
+        &[folder.as_os_str()],
+        &["is not a playtest run".to_owned(), folder.display().to_string()],
+    );
+    let left: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["notes.txt"]);
 }
 
 /// The release `cs-server` beside the tool's own target folder, as the tool builds it.
@@ -295,13 +490,13 @@ async fn login(address: std::net::SocketAddr, pins: &[&str], account: &str, pass
     bot
 }
 
-async fn enter_world(
+/// A world session at character select, with the account's character list.
+async fn world_session(
     address: std::net::SocketAddr,
     pins: &[&str],
     account: &str,
     password: &str,
-    creation: &Creation,
-) {
+) -> (Bot, proto::CharacterList) {
     let mut bot = login(address, pins, account, password).await;
     let ticket = bot.select_server(1).await.unwrap();
     assert_eq!(ticket.host, "127.0.0.1");
@@ -310,11 +505,55 @@ async fn enter_world(
         .await
         .unwrap();
     world.hello(hello(proto::Role::World)).await.unwrap().unwrap();
-    world.ticket(&ticket.ticket).await.unwrap();
+    let list = world.ticket(&ticket.ticket).await.unwrap();
+    (world, list)
+}
+
+/// A login with a wrong password fails.
+async fn refused(address: std::net::SocketAddr, pins: &[&str], account: &str, password: &str) {
+    let mut bot = Bot::connect(address, "127.0.0.1", BotTls::pinned(pins).unwrap())
+        .await
+        .unwrap();
+    bot.hello(hello(proto::Role::Login)).await.unwrap().unwrap();
+    let answer = bot.login(account, password).await.unwrap();
+    assert!(answer.is_err(), "{account} logged in with an old password");
+}
+
+/// Enter the world with the account's character `name` and return its bag.
+async fn enter_kept(
+    address: std::net::SocketAddr,
+    pins: &[&str],
+    account: &str,
+    password: &str,
+    name: &str,
+) -> proto::Inventory {
+    let (mut world, list) = world_session(address, pins, account, password).await;
+    let character = list
+        .slots
+        .iter()
+        .flatten()
+        .find(|character| character.name == name)
+        .unwrap_or_else(|| panic!("{account} has no {name}: {list:?}"));
+    let entered = world.select_character(character.id).await.unwrap();
+    let entry = world.zone_ready(entered.zone).await.unwrap();
+    world.close(proto::DisconnectReason::Other);
+    entry.inventory.expect("no bag snapshot")
+}
+
+/// Create the character `name` on the account, enter the world with it and return its bag.
+async fn enter_world(
+    address: std::net::SocketAddr,
+    pins: &[&str],
+    account: &str,
+    password: &str,
+    name: &str,
+    creation: &Creation,
+) -> proto::Inventory {
+    let (mut world, _) = world_session(address, pins, account, password).await;
     let created = world
         .create_character(proto::CreateCharacter {
             slot: 0,
-            name: "Fieldhand".into(),
+            name: name.into(),
             nation: creation.nation,
             race: creation.race,
             class: creation.class,
@@ -326,5 +565,7 @@ async fn enter_world(
     assert_eq!(created.result, proto::CreateCharacterReason::Ok, "{creation:?}");
     let entered = world.select_character(created.summary.unwrap().id).await.unwrap();
     eprintln!("entered zone {:?}", entered.zone);
+    let entry = world.zone_ready(entered.zone).await.unwrap();
     world.close(proto::DisconnectReason::Other);
+    entry.inventory.expect("no bag snapshot")
 }

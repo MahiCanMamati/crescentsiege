@@ -68,6 +68,15 @@ impl StopMethod {
     }
 }
 
+/// What a [`Server::query`] command works on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// `--config server.toml`.
+    Config,
+    /// `--db realm.sqlite`: the database alone, so the run's other files are not read.
+    Database,
+}
+
 /// The server binary and the run folder its configuration lives in.
 #[derive(Debug)]
 pub struct Server {
@@ -134,6 +143,36 @@ impl Server {
                 log_path.display()
             )))
         }
+    }
+
+    /// One command whose standard output is wanted, with the run's configuration or on its database alone
+    /// (`--db realm.sqlite`, which needs no content). A failure carries the server's own message.
+    pub fn query(&self, args: &[&OsStr], scope: Scope) -> Result<String, Error> {
+        let mut command = self.command();
+        command.args(args);
+        match scope {
+            Scope::Config => command.args(["--config", "server.toml"]),
+            Scope::Database => command.args(["--db", crate::config::DATABASE]),
+        };
+        let output = command
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| Error::msg(format!("could not run {}: {error}", self.binary.display())))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        if output.status.success() {
+            return Ok(stdout);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = [stderr.trim(), stdout.trim()]
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .unwrap_or("no message");
+        let name: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+        Err(Error::msg(format!(
+            "cs-server {} failed ({}): {message}",
+            name.join(" "),
+            output.status
+        )))
     }
 
     /// Start the server, logging to `server.log`:
@@ -290,6 +329,27 @@ pub fn login_port(log: &str) -> Option<u16> {
             let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
             digits.parse().ok()
         })
+}
+
+/// Whether the server whose ready file this is may still be running. The ready file holds its PID; on Unix a PID
+/// no process has means the server is gone (it ended without removing the file). Elsewhere, or when the file
+/// holds no PID, the file counts as a running server.
+pub fn may_be_running(ready: &Path) -> bool {
+    if !ready.exists() {
+        return false;
+    }
+    #[cfg(unix)]
+    if let Some(pid) = fs::read_to_string(ready)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        return !matches!(
+            rustix::process::test_kill_process(pid),
+            Err(rustix::io::Errno::SRCH)
+        );
+    }
+    true
 }
 
 /// `--stop` from another terminal: stop the realm a running playtest recorded.
@@ -471,6 +531,23 @@ mod tests {
                 .to_string()
                 .contains("server.log")
         );
+    }
+
+    #[test]
+    fn tst_046a_a_ready_file_counts_as_running_unless_its_server_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join(READY_FILE);
+        assert!(!may_be_running(&ready));
+        fs::write(&ready, format!("{}\n", std::process::id())).unwrap();
+        assert!(may_be_running(&ready));
+        fs::write(&ready, "starting\n").unwrap();
+        assert!(may_be_running(&ready));
+        #[cfg(unix)]
+        {
+            // A PID no process has: the server ended without removing its file.
+            fs::write(&ready, format!("{}\n", i32::MAX)).unwrap();
+            assert!(!may_be_running(&ready));
+        }
     }
 
     #[cfg(target_os = "linux")]

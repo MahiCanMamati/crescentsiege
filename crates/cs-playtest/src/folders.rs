@@ -1,7 +1,7 @@
 //! Where the playtest keeps its state (PLAT-030), and the file links it makes.
 //!
-//! - Runs, the lock and the pointer to the running realm: `<logs>/playtest/`, so every run's logs sit in
-//!   the logs folder.
+//! - Runs, the lock, the pointer to the running realm and the record of the last run (TST-046A):
+//!   `<logs>/playtest/`, so every run's logs sit in the logs folder.
 //! - Packed assets: `<content cache>/_playtest/<key>/`. The leading `_` keeps the name apart from realm
 //!   folders (PLAT-031), whose IDs never start with one.
 
@@ -29,6 +29,11 @@ impl Folders {
     /// The file naming the running realm's run folder and how to stop it.
     pub fn current(&self) -> PathBuf {
         self.state.join("current.toml")
+    }
+
+    /// The file naming the last run started, which `--keep` continues (TST-046A). Stopping leaves it.
+    pub fn last_run(&self) -> PathBuf {
+        self.state.join("last-run.toml")
     }
 }
 

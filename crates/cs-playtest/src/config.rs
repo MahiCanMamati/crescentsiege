@@ -3,6 +3,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+/// The realm's SQLite database in the run folder (`[storage] path`).
+pub const DATABASE: &str = "realm.sqlite";
+
 /// A TOML basic string, escaped (Windows paths carry backslashes).
 fn quote(value: &str) -> String {
     toml::Value::String(value.to_owned()).to_string()
@@ -88,7 +91,7 @@ key_file = "server.key"
 [content]
 {content}
 [storage]
-path = "realm.sqlite"
+path = "{DATABASE}"
 [server]
 shutdown_countdown = "0s"
 [log]
@@ -98,6 +101,22 @@ filter = "cs_server::zone::npc::combat=debug"
 console = true
 {limits}"#
     )
+}
+
+/// The realm id a run's `server.toml` names: a given store's `realm`, or the stem of a composed release's realm
+/// file (TST-046A keeps it).
+pub fn realm_of(server_toml: &str) -> Option<String> {
+    let config: toml::Table = server_toml.parse().ok()?;
+    let content = config.get("content")?.as_table()?;
+    let realm = match content.get("realm").and_then(toml::Value::as_str) {
+        Some(realm) => realm,
+        None => content.get("realm_file")?.as_str()?.strip_suffix(".csrealm")?,
+    };
+    let plain = !realm.is_empty()
+        && realm
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+    plain.then(|| realm.to_owned())
 }
 
 #[cfg(test)]
@@ -163,5 +182,23 @@ mod tests {
         let config: toml::Table = text.parse().unwrap();
         assert_eq!(config["content"]["realm"].as_str(), Some("demo-realm"));
         assert_eq!(config["limits"]["chat_rate"].as_integer(), Some(0));
+        assert_eq!(config["storage"]["path"].as_str(), Some(DATABASE));
+    }
+
+    #[test]
+    fn tst_046a_the_kept_realm_id_is_read_from_the_server_config() {
+        let composed = server_toml(&Content::Composed {
+            store: Path::new("store"),
+            realm_file: "playtest.csrealm",
+        });
+        assert_eq!(realm_of(&composed).as_deref(), Some("playtest"));
+        let given = server_toml(&Content::Store {
+            store: Path::new("/srv/store"),
+            realm: "demo-realm",
+        });
+        assert_eq!(realm_of(&given).as_deref(), Some("demo-realm"));
+        assert_eq!(realm_of("[content]\nrealm_file = \"../x.csrealm\"\n"), None);
+        assert_eq!(realm_of("[content]\nrelease_dir = \"store\"\n"), None);
+        assert_eq!(realm_of("not toml ["), None);
     }
 }

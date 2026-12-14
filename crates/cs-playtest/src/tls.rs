@@ -28,6 +28,17 @@ pub fn loopback() -> Result<Identity, rcgen::Error> {
     })
 }
 
+/// A kept run's certificate and key (TST-046A), with the key's pin: unchanged, so the client's realm file keeps
+/// trusting the realm.
+pub fn kept(cert_pem: String, key_pem: String) -> Result<Identity, rcgen::Error> {
+    let key = KeyPair::from_pem(&key_pem)?;
+    Ok(Identity {
+        pin: pin(&key.subject_public_key_info()),
+        cert_pem,
+        key_pem,
+    })
+}
+
 fn pin(spki: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(ring::digest::digest(&ring::digest::SHA256, spki))
 }
@@ -69,5 +80,15 @@ mod tests {
         );
         let parsed = cs_pack_core::Realm::parse(realm.as_bytes(), true).unwrap();
         assert_eq!(parsed.tls_pins()[0].as_slice(), digest.as_slice());
+    }
+
+    #[test]
+    fn tst_046a_a_kept_certificate_keeps_its_pin() {
+        let identity = loopback().unwrap();
+        let again = kept(identity.cert_pem.clone(), identity.key_pem.clone()).unwrap();
+        assert_eq!(again.pin, identity.pin);
+        assert_eq!(again.cert_pem, identity.cert_pem);
+        assert_ne!(loopback().unwrap().pin, identity.pin);
+        assert!(kept(identity.cert_pem, "not a key".to_owned()).is_err());
     }
 }
