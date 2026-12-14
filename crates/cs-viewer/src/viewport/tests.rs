@@ -4,6 +4,8 @@ use std::path::Path;
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
+use cs_engine::scene::zones_for_release;
+
 use std::num::NonZeroU64;
 
 use cs_pack_core::{
@@ -14,6 +16,7 @@ use semver::Version;
 use tempfile::TempDir;
 use time::OffsetDateTime;
 
+use super::prepare::{PREPARE_THREAD, PrepareHook};
 use super::*;
 use crate::package::open_folder;
 
@@ -60,11 +63,18 @@ fn with_effects(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn viewport_for(package: OpenedPackage) -> Viewport {
-    let gpu = GpuDevice::headless().unwrap();
+fn config_for(package: OpenedPackage) -> ViewportConfig {
     let mut config = ViewportConfig::new(package, FORMAT).unwrap();
     config.render_settings.resolution = PixelSize::new(RECT.width, RECT.height);
-    Viewport::new(&gpu, config).unwrap()
+    config
+}
+
+/// A viewport whose package is prepared.
+fn viewport_for(package: OpenedPackage) -> Viewport {
+    let gpu = GpuDevice::headless().unwrap();
+    let mut viewport = Viewport::new(&gpu, config_for(package)).unwrap();
+    viewport.wait_prepared(WAIT).unwrap();
+    viewport
 }
 
 /// A packed release of the layout preview fixture (a front-end `login` window with text and an image), unsigned.
@@ -821,8 +831,9 @@ fn eng_160_a_layout_window_and_an_effect_load_in_the_background() {
 }
 
 // ENG-161: the host rewrites an asset of a folder package and names it; the viewport reloads it as hot reload does,
-// keeping the camera. Naming an unchanged asset reloads nothing, and a rewrite that no longer loads keeps the old
-// package and subject.
+// keeping the camera, on its preparation thread (Q-1831): `reload` returns and a later update applies it. Naming an
+// unchanged asset reloads nothing, and a rewrite that no longer loads keeps the old package and subject, the error
+// returned by the update that finds it.
 #[test]
 fn eng_161_reload_picks_up_a_rewritten_asset_in_a_folder_package() {
     let folder = folder(base);
@@ -853,6 +864,8 @@ fn eng_161_reload_picks_up_a_rewritten_asset_in_a_folder_package() {
     let camera = viewport.camera().clone();
 
     viewport.reload(std::slice::from_ref(&target.id)).unwrap();
+    viewport.wait_prepared(WAIT).unwrap();
+    assert_eq!(viewport.state(), &ViewportState::Ready);
     assert!(
         Arc::ptr_eq(viewport.resolver(), &resolver),
         "an unchanged asset reloaded the package"
@@ -861,6 +874,8 @@ fn eng_161_reload_picks_up_a_rewritten_asset_in_a_folder_package() {
     let path = folder.path().join(target.id.as_str());
     std::fs::copy(folder.path().join(other.id.as_str()), &path).unwrap();
     viewport.reload(std::slice::from_ref(&target.id)).unwrap();
+    assert_eq!(viewport.state(), &ViewportState::Loading);
+    viewport.wait_prepared(WAIT).unwrap();
     assert_eq!(viewport.state(), &ViewportState::Ready);
     assert_eq!(
         viewport
@@ -881,11 +896,242 @@ fn eng_161_reload_picks_up_a_rewritten_asset_in_a_folder_package() {
 
     let reloaded = Arc::clone(viewport.resolver());
     std::fs::write(&path, b"not a mesh").unwrap();
-    viewport.reload(std::slice::from_ref(&target.id)).unwrap_err();
+    viewport.reload(std::slice::from_ref(&target.id)).unwrap();
+    let error = viewport.wait_prepared(WAIT).unwrap_err();
+    assert!(matches!(error, ViewportError::Reload(_)), "{error:?}");
     assert!(
         Arc::ptr_eq(viewport.resolver(), &reloaded),
         "a broken rewrite replaced the package"
     );
     assert_eq!(viewport.state(), &ViewportState::Ready);
     assert!(viewport.object().is_some());
+}
+
+/// A preparation hook that holds the package's preparation back until the test releases it, and reports the thread
+/// it runs on.
+struct PrepareGate {
+    started: mpsc::Receiver<Option<String>>,
+    release: mpsc::Sender<()>,
+}
+
+impl PrepareGate {
+    fn new() -> (Self, PrepareHook) {
+        let (report, started) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let hook: PrepareHook = Arc::new(move || {
+            let _ = report.send(std::thread::current().name().map(str::to_owned));
+            // A test that ended drops the sender, which lets the preparation go on.
+            let _ = released.lock().unwrap().recv_timeout(WAIT);
+        });
+        (Self { started, release }, hook)
+    }
+
+    /// The thread the held preparation runs on.
+    fn started(&self) -> Option<String> {
+        self.started
+            .recv_timeout(Duration::from_secs(10))
+            .expect("no preparation started")
+    }
+
+    fn release(&self) {
+        self.release.send(()).unwrap();
+    }
+}
+
+/// Every pixel inside the rectangle is one colour, and the host's outside it are kept.
+fn assert_placeholder(pixels: &[[u8; 4]]) {
+    let (rect, outside): (Vec<_>, Vec<_>) = pixels.iter().enumerate().partition(|(index, _)| inside(*index));
+    assert!(outside.iter().all(|(_, pixel)| **pixel == HOST));
+    assert!(
+        rect.iter()
+            .all(|(_, pixel)| **pixel == *rect[0].1 && **pixel != HOST),
+        "the placeholder is not one colour over the rectangle"
+    );
+}
+
+// ENG-160 (Q-1831): creating a viewport reads nothing on the caller's thread. With the package's preparation held
+// back, `Viewport::new` has returned, the preparation runs on the viewport's own thread, nothing of the package is
+// there yet (no caches, no zones), the state is Loading and the viewport draws a flat placeholder; a subject set
+// meanwhile waits while updates return. Once the preparation goes on, the subject loads and is Ready and drawn.
+#[test]
+fn eng_160_creating_a_viewport_returns_while_its_package_is_prepared_off_the_thread() {
+    let folder = folder(base);
+    let package = open_folder(folder.path(), Limits::default()).unwrap();
+    let gpu = GpuDevice::headless().unwrap();
+    let (gate, hook) = PrepareGate::new();
+    let mut viewport = Viewport::with_prepare_hook(&gpu, config_for(package), hook).unwrap();
+    assert_eq!(
+        gate.started().as_deref(),
+        Some(PREPARE_THREAD),
+        "the package was prepared on the caller's thread"
+    );
+    assert_eq!(viewport.state(), &ViewportState::Loading);
+    assert!(viewport.is_preparing());
+    assert!(viewport.assets().is_none() && viewport.parts().is_none());
+    assert!(viewport.zones().is_none() && viewport.zones_error().is_none());
+
+    let mesh = first_of(&viewport, AssetKind::Mesh, "meshes/");
+    viewport.set_subject(Subject::Model(mesh.clone()));
+    for _ in 0..3 {
+        viewport.update(STEP).unwrap();
+        assert_eq!(viewport.state(), &ViewportState::Loading);
+    }
+    assert!(viewport.object().is_none());
+    assert_placeholder(&draw(&mut viewport));
+    assert_eq!(viewport.state(), &ViewportState::Loading);
+
+    gate.release();
+    assert_eq!(viewport.wait_ready(WAIT), &ViewportState::Ready);
+    assert!(!viewport.is_preparing());
+    assert!(viewport.assets().is_some());
+    assert!(viewport.zones().is_some(), "{:?}", viewport.zones_error());
+    assert_eq!(viewport.subject(), Some(&Subject::Model(mesh)));
+    viewport.update(STEP).unwrap();
+    assert_drawn(&draw(&mut viewport), "a model set while the package was prepared");
+}
+
+// ENG-160 (Q-1831): changing the package reads nothing on the caller's thread. With the new package's preparation
+// held back, `replace_package` has returned, the state is Loading and the subject and package shown before stay
+// drawn and held; once the preparation goes on, an update applies the new package and the subject loaded again from
+// it, with the camera kept.
+#[test]
+fn eng_160_changing_the_package_returns_while_it_is_prepared_and_keeps_the_subject_drawn() {
+    let folder = folder(base);
+    let mut viewport = viewport(folder.path());
+    let mesh = first_of(&viewport, AssetKind::Mesh, "meshes/");
+    let before = show(&mut viewport, Subject::Model(mesh.clone()));
+    viewport.orbit(0.3, 0.1);
+    viewport.update(STEP).unwrap();
+    let before_resolver = Arc::clone(viewport.resolver());
+    let camera = viewport.camera().clone();
+
+    let reopened = open_folder(folder.path(), Limits::default()).unwrap();
+    let profile = RuntimeProfile::load(&reopened.resolver, &[]).unwrap();
+    let (gate, hook) = PrepareGate::new();
+    viewport.set_prepare_hook(Some(hook));
+    viewport
+        .replace_package(Arc::clone(&reopened.resolver), profile)
+        .unwrap();
+    assert_eq!(
+        gate.started().as_deref(),
+        Some(PREPARE_THREAD),
+        "the package was prepared on the caller's thread"
+    );
+    for _ in 0..3 {
+        viewport.update(STEP).unwrap();
+        assert_eq!(viewport.state(), &ViewportState::Loading);
+    }
+    assert!(Arc::ptr_eq(viewport.resolver(), &before_resolver));
+    assert!(
+        viewport.object().is_some(),
+        "the subject shown before was dropped"
+    );
+    let held = draw(&mut viewport);
+    assert_drawn(&held, "the subject shown while the package is prepared");
+
+    gate.release();
+    viewport.wait_prepared(WAIT).unwrap();
+    assert_eq!(viewport.state(), &ViewportState::Ready);
+    assert!(Arc::ptr_eq(viewport.resolver(), &reopened.resolver));
+    assert!(Arc::ptr_eq(
+        &viewport.assets().unwrap().resolver,
+        &reopened.resolver
+    ));
+    assert_eq!(viewport.subject(), Some(&Subject::Model(mesh)));
+    assert!(viewport.object().is_some(), "the subject was not loaded again");
+    assert_eq!(viewport.camera(), &camera, "the package change moved the camera");
+    viewport.update(STEP).unwrap();
+    assert_eq!(draw(&mut viewport), held);
+    assert_ne!(held, before, "the orbit did not change the picture");
+}
+
+// ENG-160 (Q-1831): a zones table the host already read is used as given, not read from the package: it is the
+// table the viewport holds (the same allocation) and its zones load, and a package without a zones table holds it
+// too, where reading would have found none.
+#[test]
+fn eng_160_a_host_supplied_zones_table_is_used_without_reading() {
+    let folder = folder(base);
+    let package = open_folder(folder.path(), Limits::default()).unwrap();
+    let profile = RuntimeProfile::load(&package.resolver, &[]).unwrap();
+    let zones = Arc::new(zones_for_release(&package.resolver, &profile).unwrap().unwrap());
+    let gpu = GpuDevice::headless().unwrap();
+
+    let mut config = config_for(package);
+    config.zones = Some(Arc::clone(&zones));
+    let mut viewport = Viewport::new(&gpu, config).unwrap();
+    viewport.wait_prepared(WAIT).unwrap();
+    assert!(
+        viewport.zones().is_some_and(|held| std::ptr::eq(held, &*zones)),
+        "the viewport read its own zones table"
+    );
+    assert_eq!(viewport.zones_error(), None);
+    let pixels = show(
+        &mut viewport,
+        Subject::Zone {
+            id: 1,
+            view: ZoneView::Default,
+        },
+    );
+    assert_drawn(&pixels, "a zone of the host's table");
+
+    let (_store, release) = layout_release();
+    let without = viewport_for(release.clone());
+    assert!(without.zones().is_none(), "the layout package has a zones table");
+    let mut config = config_for(release);
+    config.zones = Some(Arc::clone(&zones));
+    let mut viewport = Viewport::new(&gpu, config).unwrap();
+    viewport.wait_prepared(WAIT).unwrap();
+    assert!(viewport.zones().is_some_and(|held| std::ptr::eq(held, &*zones)));
+}
+
+// ENG-160 (Q-1831): a package that fails to prepare (a profile that does not load) or a preparation that panics
+// leaves the viewport Failed with the reason as a value; the update that finds it returns it, a subject set after
+// fails with it rather than waiting, and the viewport still draws its placeholder.
+#[test]
+fn eng_160_a_package_that_fails_to_prepare_is_failed_not_a_panic() {
+    let folder = folder(base);
+    let gpu = GpuDevice::headless().unwrap();
+    let package = || open_folder(folder.path(), Limits::default()).unwrap();
+    let mesh = Subject::Model(
+        package()
+            .resolver
+            .assets_for(Role::Both)
+            .map(|asset| asset.entry())
+            .find(|entry| entry.kind == AssetKind::Mesh)
+            .map(|entry| entry.id.clone())
+            .unwrap(),
+    );
+
+    let mut config = config_for(package());
+    config.profile_overrides = vec!["not an override".to_owned()];
+    let mut viewport = Viewport::new(&gpu, config).unwrap();
+    assert_eq!(viewport.state(), &ViewportState::Loading);
+    let error = viewport.wait_prepared(WAIT).unwrap_err();
+    assert_eq!(viewport.state(), &ViewportState::Failed(error.clone()));
+    assert!(viewport.assets().is_none());
+    viewport.set_subject(mesh.clone());
+    assert_eq!(viewport.update(STEP), Err(error.clone()));
+    assert_eq!(viewport.state(), &ViewportState::Failed(error));
+    assert_placeholder(&draw(&mut viewport));
+
+    let hook: PrepareHook = Arc::new(|| panic!("a synthetic preparation fault"));
+    let mut viewport = Viewport::with_prepare_hook(&gpu, config_for(package()), hook).unwrap();
+    viewport.set_subject(mesh);
+    let error = loop {
+        match viewport.update(STEP) {
+            Err(error) => break error,
+            Ok(()) => {
+                assert_eq!(viewport.state(), &ViewportState::Loading);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    };
+    let ViewportError::Load(reason) = &error else {
+        panic!("a panicking preparation failed with {error:?}");
+    };
+    assert!(reason.contains("a synthetic preparation fault"), "{reason}");
+    assert_eq!(viewport.state(), &ViewportState::Failed(error.clone()));
+    assert_eq!(viewport.wait_ready(WAIT), &ViewportState::Failed(error));
+    assert_placeholder(&draw(&mut viewport));
 }

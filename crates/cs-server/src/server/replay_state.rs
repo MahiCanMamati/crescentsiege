@@ -56,7 +56,7 @@ impl Server {
     /// session, and a single relevant quest without `more` is shown directly as its dialogue.
     /// With `None` it is the list the legacy client builds for no particular NPC (REF-020A,
     /// Q-1760, Q-1828): one entry per `giver` entry of a quest whose `nations` and `classes` fit
-    /// the character, in quest id order then entry order, repeats not merged, for each quest that
+    /// the character, in `list_order` then quest id then entry order (Q-1833), repeats not merged, for each quest that
     /// is not `done` and has a record or meets `level_min` (with `experience_min` at that level);
     /// at most 64 entries, those past 32 in `NpcQuestList.extra`. Its text is `text` (a string
     /// key) when given, else `greeting`'s `quest_text` (NQS-001); no title, no `more`. Addressed

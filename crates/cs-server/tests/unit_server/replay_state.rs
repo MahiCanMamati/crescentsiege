@@ -551,7 +551,8 @@ fn listed(list: &NpcQuestList) -> Vec<(u32, Option<QuestStatus>)> {
 
 /// REF-020A (Q-1760, Q-1828): with no NPC the hook sends the list the legacy client builds for
 /// every NPC's offers, not NQS-005's: one entry per giver entry (41 at templates 4 and 16 twice;
-/// 51 to 54 at template 1 once each), in quest id order (not `list_order`), the active 53
+/// 51 to 54 at template 1 once each), in `list_order` then quest id order (Q-1833: 51 and 54
+/// at 0, 53 at 1, 41 at 2), the active 53
 /// included with its status although its step is at another NPC, without the level-5 quest 52.
 /// The greeting gives only the text: greeting 2 offers no quest of its own and still gets the
 /// same list, with the profile's default text, and neither greeting's title or `more` is sent.
@@ -566,11 +567,11 @@ async fn q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_np
     )
     .await;
     let helper = vec![
-        (41, None),
-        (41, None),
         (51, None),
-        (53, Some(QuestStatus::Active)),
         (54, None),
+        (53, Some(QuestStatus::Active)),
+        (41, None),
+        (41, None),
     ];
 
     quest_menu(&talk, 4, None).await.unwrap();
@@ -612,7 +613,7 @@ async fn q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_np
 }
 
 /// The quests of the Q-1828 NPC-less list tests, for `StorySage` (nation 1, class 1) at level 3
-/// with 40 experience. 59 (`list_order` 9) is listed before 60 (`list_order` 0); 60 has two
+/// with 40 experience. 59 (`list_order` 9) is listed after the quests of `list_order` 0 (Q-1833); 60 has two
 /// entries of one template; of 61's four entries the nation-1 and class-1 ones fit; 62 needs
 /// level 4; 63 level 3 with 50 experience; 64 level 3 with 40 (met); 65 level 2 (above it);
 /// 66 to 68 need level 9 but have an active, ready and available record; 69 is done although
@@ -678,7 +679,7 @@ title='test.quest'
 ";
 
 /// REF-020A (Q-1828): the NPC-less list is one entry per giver entry whose nations and classes
-/// fit the character, in quest id then entry order, repeats not merged; a quest is listed when
+/// fit the character, in `list_order` then quest id then entry order (Q-1833), repeats not merged; a quest is listed when
 /// it is not done and has an available, active or ready record or meets `level_min` (level
 /// above it, or equal with experience at least `experience_min`). Each entry carries the
 /// record's status; with 32 entries or fewer `extra` is absent.
@@ -702,7 +703,6 @@ async fn q_1828_npcless_list_has_one_entry_per_fitting_giver_entry_of_each_liste
     assert_eq!(
         listed(&npcless),
         [
-            (59, None),
             (60, None),
             (60, None),
             (61, None),
@@ -712,9 +712,48 @@ async fn q_1828_npcless_list_has_one_entry_per_fitting_giver_entry_of_each_liste
             (66, Some(QuestStatus::Active)),
             (67, Some(QuestStatus::Ready)),
             (68, Some(QuestStatus::Available)),
+            (59, None),
         ]
     );
     assert_eq!((npcless.npc, npcless.extra), (0, None));
+    talk.end().await;
+}
+
+/// Quests whose `list_order` runs against their ids (Q-1833); 82 has none (0) and comes first.
+const LIST_ORDER_QUESTS: &str = "\
+[[row]]
+id=80
+title='test.quest'
+giver=[{template=4}]
+list_order=30
+[[row]]
+id=81
+title='test.quest'
+giver=[{template=4},{template=4}]
+list_order=10
+[[row]]
+id=82
+title='test.quest'
+giver=[{template=4}]
+[[row]]
+id=83
+title='test.quest'
+giver=[{template=4}]
+list_order=10
+";
+
+/// REF-020A (Q-1833): the NPC-less list follows `list_order` (MAP-545: the legacy helper rows'
+/// order), then quest id, then entry order.
+#[tokio::test]
+async fn q_1833_npcless_list_follows_list_order_then_quest_id() {
+    let _timed = Timed::start("q_1833_npcless_order");
+    let mut talk = helper_world_at(LIST_ORDER_QUESTS, &[80, 81, 82, 83], BTreeMap::new(), (3, 40)).await;
+    quest_menu(&talk, 4, None).await.unwrap();
+    let npcless = quest_list(&mut talk).await;
+    assert_eq!(
+        listed(&npcless),
+        [(82, None), (81, None), (81, None), (83, None), (80, None)]
+    );
     talk.end().await;
 }
 

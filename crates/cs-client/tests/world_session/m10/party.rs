@@ -29,6 +29,13 @@ fn layout_child(layout: &mut String, name: &str, kind: &str, rect: [i32; 4], ext
 }
 
 fn fixture_profile() -> cs_profile::MemorySource {
+    fixture_profile_with(&[])
+}
+
+/// The fixture with the named board filters' lists (`kind`, `zone`, `level`) each inside a group of its own,
+/// `group_filter_<name>`, holding a backing image `image_filter_<name>` and the list. The kind list has a
+/// non-canonical ID (`list_filter_kind`) mapped by `nqp.windows.party_board.ids`.
+fn fixture_profile_with(grouped: &[&str]) -> cs_profile::MemorySource {
     let mut party = String::new();
     for row in 0..3 {
         let y = row * 46;
@@ -99,13 +106,36 @@ font={role='ui',size=12}
             [x + 39, 0, x + 121, 24],
             "font={role='ui',size=12}",
         );
-        layout_child(
-            &mut board,
-            &format!("list_{name}"),
-            "list",
-            [x, 110, x + 120, 174],
-            "font={role='ui',size=12}",
-        );
+        if grouped.contains(&name) {
+            layout_child(
+                &mut board,
+                &format!("group_filter_{name}"),
+                "window",
+                [x, 110, x + 120, 174],
+                "",
+            );
+            let list = if name == "kind" {
+                "list_filter_kind".to_owned()
+            } else {
+                format!("list_{name}")
+            };
+            writeln!(
+                board,
+                "[[root.children.children]]\nid='image_filter_{name}'\nkind='image'\nrect=[0,0,120,64]\n\
+                 texture='tex/fixture-board-back.ktx2'\nuv=[0,0,1,1]\n\
+                 [[root.children.children]]\nid={list:?}\nkind='list'\nrect=[2,2,118,62]\n\
+                 font={{role='ui',size=12}}"
+            )
+            .unwrap();
+        } else {
+            layout_child(
+                &mut board,
+                &format!("list_{name}"),
+                "list",
+                [x, 110, x + 120, 174],
+                "font={role='ui',size=12}",
+            );
+        }
     }
     for (i, name) in [
         "search",
@@ -223,6 +253,11 @@ rect=[80,70,145,94]
         ("party_ask", &ask),
         ("quest_complete", progress_layout()),
     ]);
+    let board_ids = if grouped.contains(&"kind") {
+        "[nqp.windows.party_board.ids]\nlist_kind='list_filter_kind'\n"
+    } else {
+        ""
+    };
     use cs_profile::ProfileSource;
     let registry_id = cs_formats::layout::registry::ASSET_ID;
     let bytes = source.read(registry_id, cs_profile::MAX_FILE_BYTES).unwrap();
@@ -276,7 +311,7 @@ class_lines=[[1,9],[77]]
 level_bands=[[1,10],[11,20]]
 message_max=16
 "#)
-        .with("profile/ui/quests_party.toml", r#"
+        .with("profile/ui/quests_party.toml", board_ids.to_owned() + r#"
 [nqp.windows.party.ids]
 static_name_0='MEMBER_TOP'
 [nqp.party]
@@ -910,6 +945,157 @@ fn t_nqp_08_board_pages_filters_named_invite_and_auto() {
     assert_eq!(requests.iter().filter(|request| **request == ask).count(), 2);
     assert_eq!(requests.iter().filter(|request| **request == filtered).count(), 2);
     assert!(requests.contains(&any) && requests.contains(&next));
+}
+
+// NQP-072: the list that shows the board centres it in the viewport at the UI scale; a board already shown and
+// moved keeps its place on a page turn; closing and reopening centres it again.
+#[test]
+fn t_nqp_072_board_list_centres_the_shown_board_and_a_page_turn_keeps_it_in_place() {
+    let first = list_query(0, BoardQueryKind::All, None, 0);
+    let next = list_query(1, BoardQueryKind::All, None, 0);
+    let script = WorldScript::new(OWN)
+        .on_send(
+            first.clone(),
+            [(0, listing(0, 2, vec![entry(SCOUT, "Scout", BoardKind::Seeker)]))],
+        )
+        .on_send(
+            next.clone(),
+            [(0, listing(1, 2, vec![entry(72, "Courier", BoardKind::Seeker)]))],
+        )
+        .on_send(
+            first,
+            [(0, listing(0, 2, vec![entry(SCOUT, "Scout", BoardKind::Seeker)]))],
+        );
+    let (mut front, mut clock, recording) = launch(script);
+    front.resize_ui([1920, 1080], cs_ui::placement::UiScale::resolve(Some(1.5), 1.0));
+    let rect = |front: &FrontRuntime| {
+        let id = front.ui.windows.named_window(BOARD).unwrap();
+        front.ui.windows.window(id).unwrap().rect()
+    };
+    // The 400 × 300 layout root at (100, 100) is 600 × 450 at scale 1.5, centred in 1920 × 1080.
+    let centred = [660, 315, 1260, 765];
+
+    chat(&mut front, &mut clock, "/recruit");
+    crate::run_until(&mut front, &mut clock, |front| visible(front, BOARD));
+    assert_eq!(rect(&front), centred);
+    let board = front.ui.windows.named_window(BOARD).unwrap();
+    assert_eq!(front.ui.windows.focused(), Some(board));
+
+    front.ui.windows.move_to(board, [40, 30]);
+    ui_click(&mut front, &mut clock, BOARD, "btn_page_up");
+    advance(&mut front, &mut clock, 2);
+    assert_eq!(m10_requests(&recording).last(), Some(&next));
+    assert_eq!(text_control(&front, BOARD, "string_page"), "2");
+    assert_eq!(text_control(&front, BOARD, "text_04"), "Courier");
+    assert_eq!(rect(&front), [40, 30, 640, 480]);
+
+    ui_click(&mut front, &mut clock, BOARD, "btn_close");
+    assert!(!visible(&front, BOARD));
+    chat(&mut front, &mut clock, "/recruit");
+    crate::run_until(&mut front, &mut clock, |front| visible(front, BOARD));
+    assert_eq!(text_control(&front, BOARD, "text_04"), "Scout");
+    assert_eq!(rect(&front), centred);
+}
+
+/// Whether the board node at `path` (IDs from the window root) is visible with all its ancestors.
+fn board_path_visible(front: &FrontRuntime, path: &[&str]) -> bool {
+    let id = front.ui.windows.named_window(BOARD).unwrap();
+    let tree = &front.ui.windows.window(id).unwrap().tree;
+    tree.is_visible(tree.find(path.iter().copied()).unwrap())
+}
+
+/// The visibility of the kind and zone filter groups (each with its backing image and list) and of the level
+/// list directly under the root, in that order, and the number of backing image quads drawn.
+fn filter_state(front: &mut FrontRuntime) -> ([bool; 3], usize) {
+    for (name, list) in [("kind", "list_filter_kind"), ("zone", "list_zone")] {
+        let group = format!("group_filter_{name}");
+        let image = format!("image_filter_{name}");
+        let shown = board_path_visible(front, &[&group]);
+        assert_eq!(
+            board_path_visible(front, &[&group, list]),
+            shown,
+            "{list} follows {group}"
+        );
+        assert_eq!(
+            board_path_visible(front, &[&group, &image]),
+            shown,
+            "{image} follows {group}"
+        );
+    }
+    let mut draw = cs_ui::draw::UiDrawList::default();
+    front.draw_ui(&mut draw);
+    let backs = draw
+        .quads
+        .iter()
+        .filter(|quad| quad.texture.asset_id() == Some("tex/fixture-board-back.ktx2"))
+        .count();
+    (
+        [
+            board_path_visible(front, &["group_filter_kind"]),
+            board_path_visible(front, &["group_filter_zone"]),
+            board_path_visible(front, &["list_level"]),
+        ],
+        backs,
+    )
+}
+
+fn grouped_launch() -> (FrontRuntime, FrameLoop, crate::Recording) {
+    let query = list_query(0, BoardQueryKind::All, None, 0);
+    let script = WorldScript::new(OWN).on_send(
+        query,
+        [(0, listing(0, 1, vec![entry(SCOUT, "Scout", BoardKind::Seeker)]))],
+    );
+    let (mut front, mut clock, recording) =
+        crate::movement_session_from(script, &fixture_profile_with(&["kind", "zone"]), fixture_tables);
+    chat(&mut front, &mut clock, "/recruit");
+    crate::run_until(&mut front, &mut clock, |front| visible(front, BOARD));
+    (front, clock, recording)
+}
+
+// NQP-070 (Q-1834): a filter list in a group of its own shows and hides with the group and its backing image:
+// the board opens with every group hidden, a button shows its group and hides the others, the same button again
+// hides it, and picking an entry hides its group.
+#[test]
+fn t_nqp_070_filter_groups_show_and_hide_with_their_lists() {
+    let (mut front, mut clock, _recording) = grouped_launch();
+    assert_eq!(filter_state(&mut front), ([false; 3], 0));
+
+    ui_click(&mut front, &mut clock, BOARD, "btn_kind");
+    assert_eq!(filter_state(&mut front), ([true, false, false], 1));
+    ui_click(&mut front, &mut clock, BOARD, "btn_zone");
+    assert_eq!(filter_state(&mut front), ([false, true, false], 1));
+    ui_click(&mut front, &mut clock, BOARD, "btn_zone");
+    assert_eq!(filter_state(&mut front), ([false; 3], 0));
+
+    ui_click(&mut front, &mut clock, BOARD, "btn_kind");
+    assert_eq!(filter_state(&mut front), ([true, false, false], 1));
+    pick_list(&mut front, &mut clock, "list_kind", 1);
+    assert_eq!(text_control(&front, BOARD, "text_kind"), "Seekers");
+    assert_eq!(filter_state(&mut front), ([false; 3], 0));
+    assert!(board_path_visible(&front, &[]), "the board root stays shown");
+}
+
+// NQP-070: a filter list directly under the window root shows and hides alone, as before, next to grouped lists:
+// its button shows it and hides an open group, the same button again hides it, and picking an entry hides it,
+// while the board root stays shown throughout.
+#[test]
+fn t_nqp_070_a_filter_list_under_the_root_shows_and_hides_alone() {
+    let (mut front, mut clock, _recording) = grouped_launch();
+    assert!(board_path_visible(&front, &[]), "the board root is shown");
+    ui_click(&mut front, &mut clock, BOARD, "btn_kind");
+    assert_eq!(filter_state(&mut front), ([true, false, false], 1));
+    ui_click(&mut front, &mut clock, BOARD, "btn_level");
+    assert_eq!(filter_state(&mut front), ([false, false, true], 0));
+    assert!(board_path_visible(&front, &[]), "the board root stays shown");
+    ui_click(&mut front, &mut clock, BOARD, "btn_level");
+    assert_eq!(filter_state(&mut front), ([false; 3], 0));
+    assert!(board_path_visible(&front, &[]), "the board root stays shown");
+
+    ui_click(&mut front, &mut clock, BOARD, "btn_level");
+    pick_list(&mut front, &mut clock, "list_level", 1);
+    assert_eq!(text_control(&front, BOARD, "text_level"), "Early levels");
+    assert_eq!(filter_state(&mut front), ([false; 3], 0));
+    assert!(board_path_visible(&front, &[]), "the board root stays shown");
 }
 
 // T-NQP-08 (NQP-070 to NQP-075): each filter button opens its own list; the kind and zone filters are sent by

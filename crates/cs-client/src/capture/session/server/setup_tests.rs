@@ -3180,3 +3180,155 @@ fn q1824_mail_capacity_is_the_capacity_the_mail_list_shows() {
     assert_eq!(capacity, 10);
     local.shutdown().unwrap();
 }
+
+/// Q-1836's synthetic content: three creation stats (`strength` 1, `stamina` 2, `focus` 3) with two classes of
+/// different bases, the two point pools, levels up to 12, and rules where every maximum comes from a stat:
+/// `derive_stats` gives hp_max 10 × stamina (at least 1), mp_max 5 × focus and a `weight_limit` of 10 × strength,
+/// which `carry_capacity` returns; so a character with an empty stat list has maximum HP 1 and capacity 0.
+/// `level_rewards` gives 3 stat points while strength and the unspent points are below 20 + the new level, and
+/// 2 skill points.
+const BASE_STATS_FILES: &[(&str, &str)] = &[
+    (
+        "tables/classes.toml",
+        "[[row]]\nid = 1\nname = 'class.first'\ncreate_slot = 1\n\
+         [[row]]\nid = 2\nname = 'class.second'\ncreate_slot = 2\n\
+         [[row]]\nid = 3\nname = 'class.second_master'\nline = 2\n",
+    ),
+    (
+        "tables/creation_stats.toml",
+        "[[row]]\nid = 1\nname = 'stat.strength'\nui_key = 'strength'\norder = 1\n\
+         [[row]]\nid = 2\nname = 'stat.stamina'\nui_key = 'stamina'\norder = 2\n\
+         [[row]]\nid = 3\nname = 'stat.focus'\nui_key = 'focus'\norder = 3\n",
+    ),
+    (
+        "tables/creation.toml",
+        "[[row]]\nid = 1\nrace = 1\nclass = 1\nbase = [10, 10, 10]\npoints = 5\nright_hand = 0\nleft_hand = 0\nparts = []\n\
+         [[row]]\nid = 2\nrace = 1\nclass = 2\nbase = [5, 20, 15]\npoints = 5\nright_hand = 0\nleft_hand = 0\nparts = []\n",
+    ),
+    (
+        "tables/stats.toml",
+        "[[row]]\nid = 1\nkey = 'strength'\n[[row]]\nid = 2\nkey = 'stamina'\n[[row]]\nid = 3\nkey = 'focus'\n\
+         [[row]]\nid = 30\nkey = 'free_stat_points'\n[[row]]\nid = 31\nkey = 'free_skill_points'\n",
+    ),
+    (
+        "tables/levels.toml",
+        "[[row]]\nlevel = 1\nexperience = 100\n[[row]]\nlevel = 2\nexperience = 200\n\
+         [[row]]\nlevel = 3\nexperience = 300\n[[row]]\nlevel = 4\nexperience = 400\n\
+         [[row]]\nlevel = 5\nexperience = 500\n[[row]]\nlevel = 6\nexperience = 600\n\
+         [[row]]\nlevel = 7\nexperience = 700\n[[row]]\nlevel = 8\nexperience = 800\n\
+         [[row]]\nlevel = 9\nexperience = 900\n[[row]]\nlevel = 10\nexperience = 1000\n\
+         [[row]]\nlevel = 11\nexperience = 1100\n[[row]]\nlevel = 12\nexperience = 1200\n",
+    ),
+    (
+        "profile/rules/stats.luau",
+        r#"
+return {
+    derive_stats = function(c)
+        local s = c.stats
+        return {
+            hp_max = math.max(1, 10 * (s.stamina or 0)),
+            mp_max = 5 * (s.focus or 0),
+            attack_interval = 1.5,
+            attack_reach = 2,
+            values = { weight_limit = 10 * (s.strength or 0) },
+        }
+    end,
+    carry_capacity = function(c) return math.floor(c.stats.weight_limit or 0) end,
+    level_rewards = function(c, level)
+        local b = c.base_stats
+        local below = (b.strength or 0) + b.free_stat_points < 20 + level
+        return { stat_points = if below then 3 else 0, skill_points = 2 }
+    end,
+}
+"#,
+    ),
+];
+
+/// A level-12 start of class 2 with `character` added, replayed on [`BASE_STATS_FILES`].
+fn base_stats_replay(root: &Path, character: &str) -> Result<Embedded> {
+    class_stats_replay(root, 2, character)
+}
+
+/// A level-12 start of `class` with `character` added, replayed on [`BASE_STATS_FILES`].
+fn class_stats_replay(root: &Path, class: u16, character: &str) -> Result<Embedded> {
+    let start = format!(
+        "[session.start]\ncompare = 'ui'\n[session.start.character]\nrace = 1\nclass = {class}\nlevel = 12\nzone = 1\n\
+         position = [5, 0, 5]\nheading = 0\n{character}"
+    );
+    replay_files(root, &start, (None, "per_level"), BASE_STATS_FILES)
+}
+
+/// The replay character's stored stats as (id, value), by id.
+fn stored_stats(local: &Embedded) -> Vec<(u16, i32)> {
+    let (id, _) = local.replay.unwrap();
+    let character = local
+        .runtime
+        .block_on(local.server.storage().load_character(id).unwrap())
+        .unwrap()
+        .unwrap();
+    let mut stats: Vec<_> = character
+        .state
+        .stats
+        .iter()
+        .map(|stat| (stat.id, stat.value))
+        .collect();
+    stats.sort_unstable();
+    stats
+}
+
+/// The entered character's hp, hp_max, mp, mp_max and carry capacity, as its entry gives them.
+fn entered_vitals(local: &Embedded) -> (u32, u32, u32, u32, u32) {
+    let (enter, entry) = local.runtime.block_on(async {
+        let (_bot, enter, entry) = login_own(local).await;
+        (enter, entry)
+    });
+    let own = enter.self_state;
+    let capacity = entry.inventory.map(|inventory| inventory.capacity);
+    (own.hp, own.hp_max, own.mp, own.mp_max, capacity.unwrap())
+}
+
+/// Q-1836 (REF-020A): a start without `stats` starts from what creation gives: its race and class creation base
+/// stats (class 2's, not class 1's), with the stat points levels 2 to 12 earn under `level_rewards` unspent as
+/// `free_stat_points`. Each level's call sees the points the earlier ones gave, so the rule stops at level 10:
+/// 9 × 3 = 27, not 11 × 3. The maximums are derived from those stats, never the empty list's HP 1 and capacity 0, and
+/// a recorded `hp` above the maximum is clamped to it.
+#[test]
+fn q1836_start_without_stats_gets_the_creation_base_and_the_level_points() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = base_stats_replay(temp.path(), "hp = 5000\n").unwrap();
+    assert_eq!(stored_stats(&local), [(1, 5), (2, 20), (3, 15), (30, 27)]);
+    // hp_max 10 × 20, mp_max 5 × 15, capacity 10 × 5; hp 5000 clamped, mp left out so at its maximum.
+    assert_eq!(entered_vitals(&local), (200, 200, 75, 75, 50));
+    local.shutdown().unwrap();
+}
+
+/// Q-1836 (REF-020A): a class no creation row names (class 3, reached by a class change, `line` = 2) starts from
+/// its line's creation base, so a master class without `stats` is not left with an empty stat list.
+#[test]
+fn q1836_a_class_without_a_creation_row_starts_from_its_lines_base() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = class_stats_replay(temp.path(), 3, "").unwrap();
+    assert_eq!(stored_stats(&local), [(1, 5), (2, 20), (3, 15), (30, 27)]);
+    local.shutdown().unwrap();
+}
+
+/// Q-1836 (REF-020A): a start without `stats` that gives `free_stat_points` keeps that value over the level's
+/// points, on the creation base.
+#[test]
+fn q1836_explicit_free_stat_points_win_over_the_level_points() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = base_stats_replay(temp.path(), "free_stat_points = 4\n").unwrap();
+    assert_eq!(stored_stats(&local), [(1, 5), (2, 20), (3, 15), (30, 4)]);
+    local.shutdown().unwrap();
+}
+
+/// Q-1836 (REF-020A): a start with `stats` is seeded as before Q-1836: only the recorded stats, no creation base and
+/// no level points, so its maximums come from those stats alone (no stamina: HP 1).
+#[test]
+fn q1836_start_with_stats_is_seeded_as_recorded() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = base_stats_replay(temp.path(), "stats = { strength = 40 }\n").unwrap();
+    assert_eq!(stored_stats(&local), [(1, 40)]);
+    assert_eq!(entered_vitals(&local), (1, 1, 0, 0, 400));
+    local.shutdown().unwrap();
+}

@@ -1,8 +1,8 @@
 //! One frame of the shell: input, focus, the painter and host services.
 
 use std::{
-    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 use cs_formats::layout::Rect as LayoutRect;
@@ -17,7 +17,8 @@ use cs_ui::{
 use crate::{
     geom::Rect,
     paint::Painter,
-    picker::{PickKind, PickRequest, Picker},
+    picker::{PendingPick, PickKind, PickRequest, Picker, SharedPicker},
+    shell::{FramePart, FrameTimer, FrameTimes},
     theme::Theme,
     viewport::Viewports,
 };
@@ -58,13 +59,15 @@ pub struct FrameOutput<R> {
     pub unhandled_keys: Vec<KeyboardEvent>,
 }
 
-/// The shell's state between frames: theme, text engine, focus, viewports and the host picker.
+/// The shell's state between frames: theme, text engine, focus, viewports, the host picker and the
+/// frame timer.
 pub struct Context {
     theme: Theme,
     text: TextEngine,
     state: UiState,
     viewports: Viewports,
-    picker: Option<Box<dyn Picker>>,
+    picker: Option<SharedPicker>,
+    timer: FrameTimer,
 }
 
 impl std::fmt::Debug for Context {
@@ -92,6 +95,7 @@ impl Context {
             state: UiState::default(),
             viewports: Viewports::default(),
             picker: None,
+            timer: FrameTimer::default(),
         }
     }
 
@@ -100,9 +104,51 @@ impl Context {
         &self.theme
     }
 
-    /// Supplies the host's folder and file picker; `None` removes it.
-    pub fn set_picker(&mut self, picker: Option<Box<dyn Picker>>) {
-        self.picker = picker;
+    /// Supplies the host's folder and file picker; `None` removes it. The shell asks it on a thread
+    /// of its own ([`Ui::pick`]); a pick open meanwhile still answers.
+    pub fn set_picker(&mut self, picker: Option<Box<dyn Picker + Send>>) {
+        self.picker = picker.map(SharedPicker::new);
+    }
+
+    /// Sets the frame time over which a frame is logged with where its time went (ENG-162;
+    /// [`crate::shell::DEFAULT_FRAME_THRESHOLD`] until set).
+    pub fn set_frame_threshold(&mut self, threshold: Duration) {
+        self.timer.set_threshold(threshold);
+    }
+
+    /// The frame time over which a frame is logged.
+    #[must_use]
+    pub fn frame_threshold(&self) -> Duration {
+        self.timer.threshold()
+    }
+
+    /// Where the last ended frame's time went; `None` before the first one ended.
+    #[must_use]
+    pub fn last_frame_times(&self) -> Option<FrameTimes> {
+        self.timer.last()
+    }
+
+    /// How many frames took longer than the threshold (each was logged).
+    #[must_use]
+    pub fn slow_frames(&self) -> u64 {
+        self.timer.slow()
+    }
+
+    /// Where the last frame longer than the threshold spent its time.
+    #[must_use]
+    pub fn last_slow_frame(&self) -> Option<FrameTimes> {
+        self.timer.last_slow()
+    }
+
+    /// Ends the frame's timing, logging it if it took longer than the threshold, and returns its
+    /// times. The shell calls it once the frame is drawn; a host running frames itself calls it
+    /// after its own drawing, or the next [`Self::frame`] ends the frame before it.
+    pub fn end_frame(&mut self) -> Option<FrameTimes> {
+        self.timer.end()
+    }
+
+    pub(crate) fn timer(&mut self) -> &mut FrameTimer {
+        &mut self.timer
     }
 
     /// The viewport panes, for adding panes and for the GPU pass.
@@ -121,13 +167,16 @@ impl Context {
         platform: &mut dyn UiPlatform,
         run: impl FnOnce(&mut Ui<'_>) -> R,
     ) -> FrameOutput<R> {
+        let started = Instant::now();
         let Self {
             theme,
             text,
             state,
             viewports,
             picker,
+            timer,
         } = self;
+        timer.ui_frame();
         state.focus_claimed = false;
         state.keys_taken = false;
         state.wheel_taken = false;
@@ -150,10 +199,13 @@ impl Context {
             bounds,
             state,
             viewports,
-            picker: picker.as_deref_mut(),
+            picker: picker.as_ref(),
+            timer: &mut *timer,
             platform,
         };
+        let called = Instant::now();
         let value = run(&mut ui);
+        let host = called.elapsed();
         let Ui { state, platform, .. } = ui;
         if input.left.press && !state.focus_claimed {
             state.focus = None;
@@ -170,11 +222,14 @@ impl Context {
         } else {
             input.keyboard.clone()
         };
-        FrameOutput {
+        let output = FrameOutput {
             value,
             cursor: state.cursor,
             unhandled_keys,
-        }
+        };
+        timer.add(FramePart::Host, host);
+        timer.add(FramePart::Layout, started.elapsed().saturating_sub(host));
+        output
     }
 }
 
@@ -196,7 +251,8 @@ pub struct Ui<'a> {
     bounds: Rect,
     state: &'a mut UiState,
     pub(crate) viewports: &'a mut Viewports,
-    picker: Option<&'a mut (dyn Picker + 'static)>,
+    picker: Option<&'a SharedPicker>,
+    timer: &'a mut FrameTimer,
     platform: &'a mut dyn UiPlatform,
 }
 
@@ -350,13 +406,28 @@ impl<'a> Ui<'a> {
         self.picker.is_some()
     }
 
-    /// Asks the host's picker for a folder or a file. `None` without a picker or when cancelled.
-    pub fn pick(&mut self, kind: PickKind, request: &PickRequest) -> Option<PathBuf> {
-        let picker = self.picker.as_deref_mut()?;
-        match kind {
-            PickKind::Folder => picker.pick_folder(request),
-            PickKind::File => picker.pick_file(request),
-        }
+    /// Asks the host's picker for a folder or a file on a thread of its own and returns at once
+    /// (ENG-162): the [`PendingPick`] holds the answer once the user chose, for a later frame to
+    /// take. `None` without a picker, or while another pick is open ([`Self::picking`]).
+    pub fn pick(&mut self, kind: PickKind, request: &PickRequest) -> Option<PendingPick> {
+        self.picker?.ask(kind, request)
+    }
+
+    /// Whether a pick is open: the host's picker has not answered yet.
+    #[must_use]
+    pub fn picking(&self) -> bool {
+        self.picker.is_some_and(SharedPicker::is_open)
+    }
+
+    /// Sets the frame time over which a frame is logged (see [`Context::set_frame_threshold`]).
+    pub fn set_frame_threshold(&mut self, threshold: Duration) {
+        self.timer.set_threshold(threshold);
+    }
+
+    /// Where the last ended frame's time went (see [`Context::last_frame_times`]).
+    #[must_use]
+    pub fn last_frame_times(&self) -> Option<FrameTimes> {
+        self.timer.last()
     }
 }
 

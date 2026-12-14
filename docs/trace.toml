@@ -5787,13 +5787,19 @@ file = "20-engine-core.md"
 # load to the viewport's loader thread (Job, LoaderThread), which runs the engine's loaders into fresh caches whose
 # workers read and decode; updates return while it runs (state Loading, the previous subject still drawn) and the
 # update that finds it finished swaps it in. A newer subject discards the running load's result (generation
-# counter). Failures, a loader panic included, are ViewportError values and the state Failed.
+# counter). Failures, a loader panic included, are ViewportError values and the state Failed. Creating a viewport or
+# changing its package (replace_package, reload) reads and parses nothing on the caller's thread (Q-1831): a
+# Preparation on the viewport's own thread loads the profile, reads the zones table unless the host passed one in
+# (ViewportConfig::zones), builds the caches and the renderer; the viewport is Loading with a placeholder until an
+# update applies it, and a preparation that fails or panics is Failed.
 implemented = [
     "crates/cs-viewer/src/viewport.rs::Viewport",
     "crates/cs-viewer/src/viewport.rs::Subject",
     "crates/cs-viewer/src/viewport.rs::ViewportError",
     "crates/cs-viewer/src/viewport.rs::LoaderThread",
     "crates/cs-viewer/src/viewport.rs::wait_ready",
+    "crates/cs-viewer/src/viewport.rs::wait_prepared",
+    "crates/cs-viewer/src/viewport/prepare.rs::Preparation",
     "crates/cs-viewer/src/viewport/compose.rs::Compose",
     "crates/cs-viewer/src/viewport/layout.rs::LayoutScene",
     "crates/cs-viewer/src/capture/effects.rs::advance_looping",
@@ -5811,6 +5817,10 @@ tested = [
     "cs-viewer::viewport::tests::eng_160_a_subject_replaced_mid_load_ends_on_the_newest",
     "cs-viewer::viewport::tests::eng_160_a_background_load_that_fails_or_panics_is_failed",
     "cs-viewer::viewport::tests::eng_160_a_layout_window_and_an_effect_load_in_the_background",
+    "cs-viewer::viewport::tests::eng_160_creating_a_viewport_returns_while_its_package_is_prepared_off_the_thread",
+    "cs-viewer::viewport::tests::eng_160_changing_the_package_returns_while_it_is_prepared_and_keeps_the_subject_drawn",
+    "cs-viewer::viewport::tests::eng_160_a_host_supplied_zones_table_is_used_without_reading",
+    "cs-viewer::viewport::tests::eng_160_a_package_that_fails_to_prepare_is_failed_not_a_panic",
 ]
 
 [id."ENG-161"]
@@ -5833,6 +5843,9 @@ file = "20-engine-core.md"
 # system's draw list and text engine, viewport panes, a built-in theme and a host picker hook. The viewer pane
 # shows the cs-viewer library's Viewport (ENG-160) in a pane: created on the window's GpuDevice on its first frame,
 # drawn into the pane's texture at the pane's size, its camera moved by pane input as the viewer program moves it.
+# The shell never blocks its frame on the host (Q-1831): a pick button and Ui::pick ask the host's picker on a pick
+# thread and the path arrives in a later frame (PendingPick), one pick open at a time; the frame timer splits each
+# frame into layout, host callbacks, viewports and drawing and logs (and counts) a frame over the host's threshold.
 implemented = [
     "crates/cs-tool-shell/src/shell.rs::run",
     "crates/cs-tool-shell/src/panes.rs::PaneTree",
@@ -5853,6 +5866,9 @@ implemented = [
     "crates/cs-tool-shell/src/viewer.rs::CameraDrag",
     "crates/cs-tool-shell/src/theme.rs::Theme",
     "crates/cs-tool-shell/src/picker.rs::Picker",
+    "crates/cs-tool-shell/src/picker.rs::PickButton",
+    "crates/cs-tool-shell/src/picker.rs::PendingPick",
+    "crates/cs-tool-shell/src/shell.rs::FrameTimer",
 ]
 tested = [
     "cs-tool-shell::geom::tests::eng_162_rect_intersection_and_splits_keep_their_edges",
@@ -5876,6 +5892,8 @@ tested = [
     "cs-tool-shell::tests::eng_162_solid_colour_pane_clears_to_its_colour_in_either_texture_format",
     "cs-tool-shell::tests::eng_162_neutral_theme_draws_text_and_controls_without_a_package",
     "cs-tool-shell::tests::eng_162_pick_button_asks_the_host_picker_and_is_disabled_without_one",
+    "cs-tool-shell::tests::eng_162_pick_button_asks_off_the_ui_thread_and_delivers_the_path_in_a_later_frame",
+    "cs-tool-shell::tests::eng_162_frame_timer_records_a_frame_over_the_threshold_with_the_host_time",
     "cs-tool-shell::viewer::tests::eng_162_viewer_pane_input_orbits_pans_and_zooms_as_the_viewer_program",
     "cs-tool-shell::viewer::gpu_tests::eng_162_viewer_pane_draws_a_subject_into_its_texture_and_input_moves_the_camera",
 ]
@@ -13606,11 +13624,15 @@ source = "auto"
 
 [id."NQP-070"]
 file = "2E-npc-quest-party.md"
-implemented = ["crates/cs-profile/src/engine/ui_bindings/foundation.rs"]
+implemented = [
+    "crates/cs-profile/src/engine/ui_bindings/foundation.rs",
+    "crates/cs-client/src/m10/npc/party_board/runtime.rs::render_board_filters",
+]
 tested = [
     "cs-client/tests/world_session/m10/party.rs::t_nqp_08_board_pages_filters_named_invite_and_auto",
+    "cs-client/tests/world_session/m10/party.rs::t_nqp_070_filter_groups_show_and_hide_with_their_lists",
+    "cs-client/tests/world_session/m10/party.rs::t_nqp_070_a_filter_list_under_the_root_shows_and_hides_alone",
 ]
-source = "auto"
 
 [id."NQP-071"]
 file = "2E-npc-quest-party.md"
@@ -13634,6 +13656,7 @@ implemented = [
 tested = [
     "cs-client/tests/world_session/m10/party.rs::t_nqp_08_board_pages_filters_named_invite_and_auto",
     "cs-client/tests/world_session/m10/party.rs::t_nqp_08_kind_and_zone_filters_columns_and_auto_entry_interval_and_stops",
+    "cs-client/tests/world_session/m10/party.rs::t_nqp_072_board_list_centres_the_shown_board_and_a_page_turn_keeps_it_in_place",
 ]
 
 [id."NQP-073"]
@@ -21816,9 +21839,16 @@ implemented = [
     "crates/cs-client/src/capture/session/start.rs::closes_mail_alarm", # Q-1818: unread letters, unless mail_alarm = "open"
     "crates/cs-client/src/capture/session/live.rs::setup", # Q-1818: closes the entry alarm before the first step
     "crates/cs-client/src/m11/letters_runtime.rs::replay_close_mail_alarm", # Q-1818: as its btn_ok does
+    "crates/cs-client/src/capture/session/server.rs::seed_stats", # Q-1836: a start without stats starts from creation; its free_stat_points win
+    "crates/cs-client/src/capture/session/server.rs::creation_base", # Q-1836: the race and class creation base stats
+    "crates/cs-client/src/capture/session/server.rs::level_stat_points", # Q-1836: level_rewards for levels 2 to the start's, unspent
 ]
 tested = [
     "cs-client::capture::session::setup::tests::q1818_unread_letters_close_the_entry_alarm_unless_mail_alarm_is_open", # Q-1818
+    "cs-client::capture::session::server::setup_tests::q1836_start_without_stats_gets_the_creation_base_and_the_level_points", # Q-1836
+    "cs-client::capture::session::server::setup_tests::q1836_a_class_without_a_creation_row_starts_from_its_lines_base", # Q-1836
+    "cs-client::capture::session::server::setup_tests::q1836_explicit_free_stat_points_win_over_the_level_points", # Q-1836
+    "cs-client::capture::session::server::setup_tests::q1836_start_with_stats_is_seeded_as_recorded", # Q-1836
     "cs-client::capture::session::server::setup_tests::q1823_start_letters_are_sent_in_list_order", # Q-1823
     "cs-client::capture::session::server::setup_tests::q1824_start_letters_expire_as_posted", # Q-1824
     "cs-client::capture::session::start::tests::q1824_mail_capacity_is_an_optional_capacity_of_1_to_200", # Q-1824
@@ -21921,6 +21951,7 @@ tested = [
     "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc", # Q-1760
     "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_refuses_a_character_with_no_relevant_quest", # Q-1760
     "cs-server/tests/unit_server/replay_state.rs::q_1828_npcless_list_has_one_entry_per_fitting_giver_entry_of_each_listed_quest", # Q-1828
+    "cs-server/tests/unit_server/replay_state.rs::q_1833_npcless_list_follows_list_order_then_quest_id", # Q-1833
     "cs-server/tests/unit_server/replay_state.rs::q_1828_npcless_list_caps_at_64_entries_with_those_past_32_in_extra", # Q-1828
     "cs-server/tests/unit_server/replay_state.rs::q_1828_npcless_list_text_is_the_setup_text_over_the_greetings", # Q-1828
     "cs-client::capture::session::setup::tests::q1828_quest_menu_takes_an_optional_text_key_and_portrait", # Q-1828

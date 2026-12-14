@@ -321,7 +321,7 @@ impl Zone {
 
     /// The entries of the list the replay sends for no particular NPC (REF-020A, Q-1828, as the
     /// legacy client builds it for every NPC's offers): one per `giver` entry whose `nations` and
-    /// `classes` fit the character (Q-1142), in quest id order then entry order, repeats not
+    /// `classes` fit the character (Q-1142), in `list_order` then quest id then entry order (Q-1833), repeats not
     /// merged, at most [`NPCLESS_LIST_MAX`]. A quest is listed when it is not `done` and either
     /// has a record (`available`, `active` or `ready`) or the character meets its `level_min`:
     /// level above it, or equal with experience at least `experience_min`. Each entry carries the
@@ -332,7 +332,10 @@ impl Zone {
         let data = &self.simulation.data;
         let (level, experience) = (character.state.level, character.state.experience);
         let mut entries = Vec::new();
-        for (&id, quest) in &data.quests.entries {
+        // Q-1833: in `list_order` (MAP-545: the legacy helper rows' order), then quest id.
+        let mut quests: Vec<_> = data.quests.entries.iter().collect();
+        quests.sort_by_key(|&(&id, quest)| (quest.list_order, id));
+        for (&id, quest) in quests {
             let record = character.state.events.quests.get(&id);
             let listed = match record {
                 Some(record) => record.status != QuestStatus::Done,

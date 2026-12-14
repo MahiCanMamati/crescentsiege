@@ -1745,7 +1745,7 @@ fn seed(
     if let Some(points) = c.national_points {
         state.standing.points = points;
     }
-    seed_stats(content, c, &mut state)?;
+    seed_stats(content, c, zone, &mut state)?;
     if c.first_session != Some(true) {
         // Q-1726: a character past its first session has had the quests a first login starts. Q-1734: a quest the
         // start lists keeps the listed state, so only the unlisted ones are done; Q-1800: one listed as `none` has no
@@ -1800,18 +1800,19 @@ fn seed(
     Ok(cs_storage::Character { state, ..created })
 }
 
-/// Q-1002: seeds the recorded stat values and free points over the created character's, before entry.
+/// Q-1002: seeds the recorded stat values and free points over the created character's, before entry. Q-1836
+/// (REF-020A): a start without `stats` starts from what creation gives instead: the race and class creation base
+/// stats, with the stat points its level earned left unspent as `free_stat_points` (the start's own
+/// `free_stat_points` wins). The server clamps `hp` and `mp` to the maximums derived from them when it enters.
 fn seed_stats(
     content: &cs_server::content::ContentBundle,
     c: &super::start::Character,
+    zone: u16,
     state: &mut CharacterState,
 ) -> Result<()> {
     let free_skill_points = c
         .free_skill_points
         .or_else(|| c.skill_points.get(UNSPENT).copied().map(u32::from));
-    if c.stats.is_empty() && c.free_stat_points.is_none() && free_skill_points.is_none() {
-        return Ok(());
-    }
     // The server names a stat by its `stats` row key, or by its creation `ui_key` when no row names it.
     let mut ids = BTreeMap::new();
     for (name, column) in [
@@ -1831,6 +1832,21 @@ fn seed_stats(
             }
         }
     }
+    let mut free_stat_points = c.free_stat_points;
+    if c.stats.is_empty() {
+        let base = creation_base(content, c.race, c.class);
+        let earned = match c.free_stat_points {
+            Some(_) => None,
+            None => level_stat_points(content, c, zone, &ids, &base)?,
+        };
+        for stat in base {
+            match state.stats.iter_mut().find(|held| held.id == stat.id) {
+                Some(held) => held.value = stat.value,
+                None => state.stats.push(stat),
+            }
+        }
+        free_stat_points = free_stat_points.or(earned.filter(|&points| points != 0));
+    }
     let mut set = |key: &str, value: i32| -> Result<()> {
         let id = *ids
             .get(key)
@@ -1844,7 +1860,7 @@ fn seed_stats(
     for (key, &value) in &c.stats {
         set(key, value)?;
     }
-    if let Some(free) = c.free_stat_points {
+    if let Some(free) = free_stat_points {
         set(
             "free_stat_points",
             i32::try_from(free).map_err(|_| "free_stat_points is too large")?,
@@ -1857,6 +1873,132 @@ fn seed_stats(
         )?;
     }
     Ok(())
+}
+
+/// Q-1836 (REF-020A): the creation base stats of `race` and `class` as character creation stores them before any
+/// point is spent (CHA-002): the `creation` row's `base` values, one per creation stat in `creation_stats` `order`
+/// (GST-110), as NQS-091's default stat reset also restores them; for a class without a creation row, its line's.
+/// Empty when neither has a creation row. Mirrors the server's
+/// own creation lookup, which it does not export.
+fn creation_base(content: &ContentBundle, race: u16, class: u16) -> Vec<cs_storage::StatValue> {
+    let creation = &content.profile.front_data().creation;
+    // A class no creation row names (one reached by a class change) starts from its line's base class, the class its
+    // `classes` row names as `line` (GST-110, as GST-111 finds looks by line).
+    let line = || {
+        creation
+            .table("classes")
+            .and_then(|table| table.get(u32::from(class)))
+            .and_then(|row| match row.get("line") {
+                Some(Value::UInt(line)) => u32::try_from(line).ok(),
+                _ => None,
+            })
+    };
+    let Some(row) = creation
+        .creation(race.into(), class.into())
+        .or_else(|| line().and_then(|line| creation.creation(race.into(), line)))
+    else {
+        return Vec::new();
+    };
+    let mut order: Vec<_> = creation
+        .table("creation_stats")
+        .into_iter()
+        .flat_map(|table| table.rows())
+        .filter_map(|row| {
+            let KeyRef::U32(id) = row.key() else { return None };
+            let Some(Value::UInt(order)) = row.get("order") else {
+                return None;
+            };
+            Some((order, u16::try_from(id).ok()?))
+        })
+        .collect();
+    order.sort_unstable();
+    order
+        .into_iter()
+        .zip(row.base)
+        .map(|((_, id), value)| cs_storage::StatValue { id, value })
+        .collect()
+}
+
+/// Q-1836 (REF-020A): the stat points a character of the start's level has earned since creation, as WLD-094 awards
+/// them: the profile's `level_rewards` rule once for each level from 2 to the start's, each call seeing the pools the
+/// earlier ones filled (GM-002's `level`, Q-1578). The character view is the partial one WLD-110 allows: race, class,
+/// level, zone, the stored stats by name (the creation base and both pools) and no equipment, statuses or skill pages.
+/// `None` when the profile has no `free_stat_points` stat to hold them.
+fn level_stat_points(
+    content: &ContentBundle,
+    c: &super::start::Character,
+    zone: u16,
+    ids: &BTreeMap<String, u16>,
+    base: &[cs_storage::StatValue],
+) -> Result<Option<u32>> {
+    use cs_script::{Value as RuleValue, View};
+
+    const POOLS: [(&str, &str); 2] = [
+        ("stat_points", "free_stat_points"),
+        ("skill_points", "free_skill_points"),
+    ];
+    if !ids.contains_key("free_stat_points") {
+        return Ok(None);
+    }
+    let Some(host) = content.test_rule_host().filter(|_| c.level >= 2) else {
+        return Ok(Some(0));
+    };
+    let mut host = host.map_err(|error| format!("the profile rules did not load: {error}"))?;
+    if !host
+        .signatures()
+        .any(|signature| signature.name == "level_rewards")
+    {
+        return Ok(Some(0));
+    }
+    let names: BTreeMap<_, _> = ids.iter().map(|(key, &id)| (id, key.as_str())).collect();
+    let stats: BTreeMap<_, _> = base
+        .iter()
+        .filter_map(|stat| Some(((*names.get(&stat.id)?).to_owned(), i64::from(stat.value))))
+        .collect();
+    let mut pools = [0_i64; 2];
+    for level in 2..=c.level {
+        let mut held = stats.clone();
+        for ((_, pool), points) in POOLS.iter().zip(pools) {
+            held.insert((*pool).to_owned(), points);
+        }
+        let view = RuleValue::record([
+            ("race", RuleValue::Int(c.race.into())),
+            ("class", RuleValue::Int(c.class.into())),
+            ("level", RuleValue::Int(level.into())),
+            ("zone", RuleValue::Int(zone.into())),
+            ("hp", RuleValue::Nil),
+            (
+                "stats",
+                RuleValue::map(
+                    stats
+                        .iter()
+                        .map(|(key, &value)| (key.clone(), RuleValue::Int(value))),
+                ),
+            ),
+            ("equipment", RuleValue::map::<&str>([])),
+            ("statuses", RuleValue::List(Vec::new())),
+            (
+                "base_stats",
+                RuleValue::View(View::new(
+                    held.into_iter().map(|(key, value)| (key, RuleValue::Int(value))),
+                )),
+            ),
+            ("skill_pages", RuleValue::map::<&str>([])),
+        ]);
+        let rewards = host
+            .call("level_rewards", &[view, RuleValue::Int(level.into())])
+            .map_err(|error| format!("level_rewards at level {level}: {error}"))?;
+        // As the server adds a reward to its pool: only when the profile has the pool's stat, capped at u16.
+        for ((reward, pool), held) in POOLS.iter().zip(&mut pools) {
+            if let Some(points) = rewards.field(reward).and_then(|points| points.as_int())
+                && points != 0
+                && ids.contains_key(*pool)
+            {
+                *held = (*held + points).min(i64::from(u16::MAX));
+            }
+        }
+    }
+    Ok(Some(u32::try_from(pools[0]).unwrap_or(0)))
 }
 
 fn seed_items<'a>(

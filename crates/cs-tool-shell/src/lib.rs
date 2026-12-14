@@ -7,7 +7,11 @@
 //! renderer draws; a [`ViewerPane`] shows the engine's embeddable viewport
 //! ([`cs_viewer::viewport::Viewport`], ENG-160) with the camera on the pointer. Everything draws
 //! with a neutral built-in [`Theme`] that needs no content package. The shell has no file picker
-//! of its own; a host may supply a [`Picker`].
+//! of its own; a host may supply a [`Picker`], which the shell asks off the UI thread.
+//!
+//! The shell never blocks its frame on the host (Q-1831): a pick is answered in a later frame,
+//! the viewer pane's viewport prepares its package on its own threads, and a frame timer logs any
+//! frame longer than the host's threshold with where its time went ([`FrameTimes`]).
 //!
 //! Widgets keep their own state and draw into a UI draw list through a [`Ui`], so they also run
 //! headless: build a [`Context`], call [`Context::frame`] with sampled input, and inspect the
@@ -26,8 +30,8 @@ pub mod widgets;
 
 pub use geom::Rect;
 pub use panes::{Axis, PaneId, PaneLayout, PaneTree};
-pub use picker::{FileFilter, PickButton, PickKind, PickRequest, Picker};
-pub use shell::{ShellConfig, ShellError, ToolApp, run};
+pub use picker::{FileFilter, PendingPick, PickButton, PickKind, PickRequest, Picker};
+pub use shell::{DEFAULT_FRAME_THRESHOLD, FrameTimes, ShellConfig, ShellError, ToolApp, run};
 pub use theme::Theme;
 pub use ui::{Context, FrameOutput, HeadlessPlatform, Ui, WidgetId};
 pub use viewer::{CameraDrag, CameraMove, ViewerPane};

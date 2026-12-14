@@ -111,7 +111,19 @@ impl FrontRuntime {
                     window.tree.set_hidden(group, true);
                 }
                 if let Some(window) = self.nqp_window(BOARD) {
-                    self.ui.windows.show(window, true);
+                    // NQP-072: the list that shows the board centres it in the viewport by its placed (scaled)
+                    // rectangle, as shown windows are centred (LAY-041 `centre_on_show`). A board already shown
+                    // keeps its place on a page turn or search.
+                    if self.ui.windows.show(window, true)
+                        && let Some([left, top, right, bottom]) =
+                            self.ui.windows.window(window).map(|board| board.rect())
+                    {
+                        let [width, height] = self.ui.windows.viewport().map(|side| side as i32);
+                        self.ui.windows.move_to(
+                            window,
+                            [(width - (right - left)) / 2, (height - (bottom - top)) / 2],
+                        );
+                    }
                     let focus = self
                         .nqp
                         .board
@@ -545,7 +557,17 @@ impl FrontRuntime {
             let role = format!("list_{name}");
             let label = labels.get(selected).cloned().unwrap_or_default();
             self.nqp_set_text(BOARD, &format!("text_{name}"), label);
-            self.nqp_hidden(BOARD, &role, self.nqp.board.drop_down != Some(index));
+            let hidden = self.nqp.board.drop_down != Some(index);
+            self.nqp_hidden(BOARD, &role, hidden);
+            // NQP-070 (Q-1834): a list in a group of its own (with its backing image) shows and hides with that
+            // group; a list directly under the window root shows and hides alone.
+            if let Some(id) = self.nqp_control(BOARD, &role)
+                && let Some(tree) = self.ui.windows.window_mut(window).map(|window| &mut window.tree)
+                && let Some(group) = tree.node(id).and_then(|list| list.parent())
+                && tree.root() != Some(group)
+            {
+                tree.set_hidden(group, hidden);
+            }
             if let Some(id) = self.nqp_control(BOARD, &role)
                 && let Some(node) = self
                     .ui

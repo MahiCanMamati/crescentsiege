@@ -143,6 +143,16 @@ fn eng_162_viewer_pane_draws_a_subject_into_its_texture_and_input_moves_the_came
         picture.iter().any(|pixel| *pixel != picture[0]),
         "the model's picture is flat"
     );
+    // The empty pane's viewport prepares its package off the frame (Loading, a flat placeholder) before it is
+    // Empty.
+    let placeholder = frame(&mut harness, &gpu, empty, move_to(0.0, 0.0));
+    assert_eq!(viewer(&mut harness, empty).state(), ViewportState::Loading);
+    assert!(placeholder.iter().all(|pixel| *pixel == placeholder[0]));
+    viewer(&mut harness, empty)
+        .viewport_mut()
+        .unwrap()
+        .wait_prepared(WAIT)
+        .unwrap();
     let blank = frame(&mut harness, &gpu, empty, move_to(0.0, 0.0));
     assert_eq!(viewer(&mut harness, empty).state(), ViewportState::Empty);
     assert_ne!(blank, picture, "the subject did not reach the pane's texture");

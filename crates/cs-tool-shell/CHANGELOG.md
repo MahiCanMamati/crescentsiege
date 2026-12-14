@@ -27,3 +27,16 @@ Public-interface changes of the `cs-tool-shell` library (ENG-163). The API is ve
   host. Each frame the pane loads, advances and draws its subject at the pane's size. Input moves the camera as the
   `cs-viewer` program does, through `CameraDrag` and `CameraMove`: a left or right drag orbits
   (`ORBIT_RADIANS_PER_PIXEL`), a middle drag pans, the wheel zooms.
+- The shell never blocks its frame on the host's picker (ENG-162): `PickButton` and `Ui::pick` ask the host's
+  `Picker` on a thread of their own (`picker::PICK_THREAD`) and the chosen path arrives in a later frame. Breaking:
+  `Ui::pick` returns `Option<PendingPick>` (poll it with `PendingPick::take`; `None` without a picker or while a
+  pick is open) instead of the path; `Context::set_picker` and `ShellConfig::picker` take
+  `Box<dyn Picker + Send>`. `PickButton::show` returns the path in the frame that finds the answer; while a pick is
+  open the button is disabled, its label ends in `PickButton::WAITING`, and a second press asks nothing
+  (`PickButton::is_waiting`). New: `PendingPick` (`take`, `is_waiting`), `Ui::picking`.
+- Frame timer (ENG-162): the shell times each frame by part (`FrameTimes`: `total`, `layout`, `host`, `viewports`,
+  `drawing`) and logs a warning for a frame longer than a threshold, `DEFAULT_FRAME_THRESHOLD` (100 ms) unless the
+  host sets `ShellConfig::frame_threshold`, `Context::set_frame_threshold` or `Ui::set_frame_threshold`. The host
+  reads `Context::frame_threshold`, `Context::last_frame_times`, `Context::slow_frames`, `Context::last_slow_frame`
+  and `Ui::last_frame_times`; a host running frames itself ends each with `Context::end_frame` (or the next frame
+  does). Code that builds `ShellConfig` with a struct literal must set `frame_threshold`.

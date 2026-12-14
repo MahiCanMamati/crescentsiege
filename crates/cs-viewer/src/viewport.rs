@@ -21,9 +21,20 @@
 //! [`ViewportState::Failed`] with the reason as a [`ViewportError`] value and draws nothing of it. A host without a
 //! frame loop (a test, a headless tool) waits with [`Viewport::wait_ready`], or loads on its own thread with
 //! [`Viewport::load_pending`].
+//!
+//! Neither creating a viewport nor changing its package reads a file or parses a table on the host's thread (Q-1831).
+//! [`Viewport::new`], [`Viewport::replace_package`] and [`Viewport::reload`] return at once and prepare the package
+//! on a thread of the viewport's own: the runtime profile (unless the host gave one), the zones table (unless the
+//! host passed in one it read, [`ViewportConfig::zones`]), the asset caches and, the first time, the renderer. Until
+//! an update finds the preparation finished the viewport is [`ViewportState::Loading`]: a new viewport draws an
+//! empty placeholder picture, and on a package change the subject shown before stays drawn. A subject set meanwhile
+//! waits for the package. A preparation that fails (or panics) is a [`ViewportError`] value: a new viewport is
+//! [`ViewportState::Failed`]; a changed package that does not prepare keeps the package and subject shown before and
+//! the update that finds it returns the error. [`Viewport::wait_prepared`] waits for a preparation.
 
 mod compose;
 mod layout;
+mod prepare;
 #[cfg(test)]
 #[cfg(feature = "gpu")]
 mod tests;
@@ -41,17 +52,20 @@ use cs_engine::capture::model::Capture;
 use cs_engine::scene::camera::{Aabb, Camera};
 use cs_engine::scene::character::CharacterAction;
 use cs_engine::scene::{
-    DebugViews, Object, Preview, SceneRenderer, View, WorldEntry, WorldFrame, WorldScene, zones_for_release,
+    DebugViews, Object, Preview, SceneRenderer, View, WorldEntry, WorldFrame, WorldScene,
 };
 use cs_pack_core::{AssetId, AssetKind, Limits, Resolver};
 use cs_platform::window::PixelSize;
 use cs_render::passes::{FrameStats, PreparedScene};
 use cs_render::settings::Quality;
 use cs_render::ui::PreparedUi;
-use cs_render::{GpuDevice, RenderOptions, RenderSettings};
+use cs_render::{GpuDevice, ProfileSettings, RenderOptions, RenderSettings};
 use cs_world::effects::instance::EffectSerials;
-use cs_world::zone::Zones;
+/// The zones table a host may pass in through [`ViewportConfig::zones`].
+pub use cs_world::zone::Zones;
 use glam::Vec3;
+
+use prepare::{Outcome, Preparation, Prepared, Source};
 
 use crate::capture::effects::EffectScene;
 use crate::package::{OpenedPackage, PackageOrigin};
@@ -211,6 +225,10 @@ pub struct ViewportConfig {
     pub render_settings: RenderSettings,
     /// The format of the host targets [`Viewport::render`] draws into.
     pub target_format: wgpu::TextureFormat,
+    /// The package's zones table, when the host already read it (for instance with
+    /// `cs_engine::scene::zones_for_release`): the viewport uses it as given and does not read the package's. `None`
+    /// reads it on the viewport's preparation thread. A later package change reads the new package's table.
+    pub zones: Option<Arc<Zones>>,
 }
 
 impl ViewportConfig {
@@ -223,6 +241,7 @@ impl ViewportConfig {
             profile_overrides: Vec::new(),
             render_settings: default_render_settings()?,
             target_format,
+            zones: None,
         })
     }
 }
@@ -517,16 +536,33 @@ impl LoaderThread {
     }
 }
 
+/// A package preparation running on its own thread.
+struct Preparing {
+    results: mpsc::Receiver<Outcome>,
+    /// The state a package change that keeps the package returns to, when no newer subject waits.
+    before: ViewportState,
+}
+
 /// Draws one subject of an opened package (ENG-160). See the module documentation for the host contract.
 pub struct Viewport {
     gpu: GpuDevice,
+    /// The render options drawn with: the placeholder's until the package's renderer is prepared.
     options: RenderOptions,
     settings: RenderSettings,
+    target_format: wgpu::TextureFormat,
     origin: PackageOrigin,
     limits: Limits,
     profile_overrides: Vec<String>,
-    assets: Assets,
-    renderer: SceneRenderer,
+    /// The package's view: the one the host opened until a changed package is applied.
+    resolver: Arc<Resolver>,
+    /// The package's caches, once prepared.
+    assets: Option<Assets>,
+    /// The scene renderer, once prepared.
+    renderer: Option<SceneRenderer>,
+    /// The package preparation running, if any.
+    preparing: Option<Preparing>,
+    /// Why the package did not prepare, while the viewport has none.
+    prepare_error: Option<ViewportError>,
     zones: Option<Arc<Zones>>,
     zones_error: Option<String>,
     camera: Camera,
@@ -550,6 +586,8 @@ pub struct Viewport {
     compose: compose::Compose,
     #[cfg(test)]
     load_hook: Option<LoadHook>,
+    #[cfg(test)]
+    prepare_hook: Option<prepare::PrepareHook>,
 }
 
 impl std::fmt::Debug for Viewport {
@@ -559,6 +597,7 @@ impl std::fmt::Debug for Viewport {
             .field("resolution", &self.resolution)
             .field("subject", &self.subject)
             .field("state", &self.state)
+            .field("preparing", &self.preparing.is_some())
             .field(
                 "loading",
                 &self.loading.as_ref().map(|loading| &loading.pending.subject),
@@ -571,33 +610,54 @@ impl std::fmt::Debug for Viewport {
 impl Viewport {
     /// A viewport on the host's device for `config`'s package, with no subject. Its resolution starts at the
     /// render settings' resolution.
+    ///
+    /// It returns at once, [`ViewportState::Loading`], and prepares the package on a thread of its own (see the
+    /// module documentation); only the placeholder's final pass is made here, which reads no file. A package that
+    /// does not prepare leaves the viewport [`ViewportState::Failed`]. The only error returned here is a
+    /// preparation thread that does not start.
     pub fn new(gpu: &GpuDevice, config: ViewportConfig) -> Result<Self, ViewportError> {
-        let resolver = Arc::clone(&config.package.resolver);
-        let profile = match config.profile {
-            Some(profile) => profile,
-            None => RuntimeProfile::load(&resolver, &config.profile_overrides).map_err(load_error)?,
-        };
-        let options = config.render_settings.render_options(profile.render);
-        let (zones, zones_error) = match zones_for_release(&resolver, &profile) {
-            Ok(zones) => (zones, None),
-            Err(error) => (None, Some(error.to_string())),
-        };
-        let assets =
-            Assets::new(gpu.clone(), resolver, profile, &config.render_settings).map_err(load_error)?;
-        let renderer = SceneRenderer::new(gpu, options).map_err(render_error)?;
+        Self::create(
+            gpu,
+            config,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    /// As [`Self::new`], with a hook the preparation thread calls before it reads anything (a test's slow package).
+    #[cfg(all(test, feature = "gpu"))]
+    pub(crate) fn with_prepare_hook(
+        gpu: &GpuDevice,
+        config: ViewportConfig,
+        hook: prepare::PrepareHook,
+    ) -> Result<Self, ViewportError> {
+        Self::create(gpu, config, Some(hook))
+    }
+
+    fn create(
+        gpu: &GpuDevice,
+        config: ViewportConfig,
+        #[cfg(test)] prepare_hook: Option<prepare::PrepareHook>,
+    ) -> Result<Self, ViewportError> {
+        // The placeholder draws with the default profile's options until the package's renderer is prepared.
+        let options = config.render_settings.render_options(ProfileSettings::default());
         let compose = compose::Compose::new(gpu, options, config.target_format);
-        Ok(Self {
+        let mut viewport = Self {
             gpu: gpu.clone(),
             options,
             resolution: config.render_settings.resolution,
             settings: config.render_settings,
+            target_format: config.target_format,
             origin: config.package.origin,
             limits: config.limits,
             profile_overrides: config.profile_overrides,
-            assets,
-            renderer,
-            zones: zones.map(Arc::new),
-            zones_error,
+            resolver: Arc::clone(&config.package.resolver),
+            assets: None,
+            renderer: None,
+            preparing: None,
+            prepare_error: None,
+            zones: None,
+            zones_error: None,
             camera: Camera::default(),
             debug: DebugViews::default(),
             grid: 20,
@@ -607,13 +667,222 @@ impl Viewport {
             loading: None,
             latest: Arc::new(AtomicU64::new(0)),
             loader: None,
-            state: ViewportState::Empty,
+            state: ViewportState::Loading,
             scene: Scene::None,
             undrawn: Duration::ZERO,
             compose,
             #[cfg(test)]
             load_hook: None,
+            #[cfg(test)]
+            prepare_hook,
+        };
+        viewport.prepare(
+            Source::Opened {
+                resolver: config.package.resolver,
+                profile: config.profile.map(Box::new),
+            },
+            config.zones,
+        )?;
+        Ok(viewport)
+    }
+
+    /// Starts preparing the package from `source` on a thread of its own, replacing a preparation running. A subject
+    /// load running from the old package is discarded and its subject waits for the new one; a subject set and not
+    /// waiting is loaded again into the new package's caches there.
+    fn prepare(&mut self, source: Source, zones: Option<Arc<Zones>>) -> Result<(), ViewportError> {
+        if let Some(loading) = self.loading.take() {
+            self.supersede();
+            self.pending.get_or_insert(loading.pending);
+        }
+        let again = match (&self.pending, &self.subject) {
+            (None, Some(subject)) => Some(prepare::Again {
+                pending: Pending {
+                    subject: subject.clone(),
+                    frame_camera: false,
+                    fresh: false,
+                },
+                camera: self.camera.clone(),
+                resolution: self.resolution,
+            }),
+            _ => None,
+        };
+        let preparation = Preparation {
+            source,
+            overrides: self.profile_overrides.clone(),
+            zones,
+            gpu: self.gpu.clone(),
+            settings: self.settings.clone(),
+            target_format: self.target_format,
+            options: self.renderer.is_some().then_some(self.options),
+            carried: self.assets.as_ref().map(Carried::of),
+            again,
+            change: self.assets.is_some(),
+            #[cfg(test)]
+            hook: self.prepare_hook.clone(),
+        };
+        let results = preparation.spawn().map_err(|error| {
+            ViewportError::Load(format!(
+                "the viewport's preparation thread did not start: {error}"
+            ))
+        })?;
+        let before = match self.preparing.take() {
+            Some(replaced) => replaced.before,
+            None => self.state.clone(),
+        };
+        self.preparing = Some(Preparing { results, before });
+        self.state = ViewportState::Loading;
+        Ok(())
+    }
+
+    /// Whether the package is being prepared (creation, [`Self::replace_package`], [`Self::reload`]).
+    pub fn is_preparing(&self) -> bool {
+        self.preparing.is_some()
+    }
+
+    /// Waits up to `timeout` for the package's preparation to finish and applies it, for a host without a frame
+    /// loop; the update that found it would have returned the same result. `Ok` at once when nothing is being
+    /// prepared; an error when the time ran out (the preparation goes on, [`Self::is_preparing`]).
+    pub fn wait_prepared(&mut self, timeout: Duration) -> Result<(), ViewportError> {
+        if self.preparing.is_none() {
+            return Ok(());
+        }
+        let deadline = Instant::now() + timeout;
+        self.receive_prepared(Some(deadline)).unwrap_or_else(|| {
+            Err(ViewportError::Load(format!(
+                "the viewport's package was not prepared in {timeout:?}"
+            )))
         })
+    }
+
+    /// Applies the running preparation if it has finished, waiting for it until `deadline` if one is given. `None`
+    /// when none finished.
+    fn receive_prepared(&mut self, deadline: Option<Instant>) -> Option<Result<(), ViewportError>> {
+        let preparing = self.preparing.as_ref()?;
+        let stopped = || ViewportError::Load("the viewport's preparation thread stopped".to_owned());
+        let outcome = match deadline {
+            None => match preparing.results.try_recv() {
+                Ok(outcome) => outcome,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => Outcome::Failed(stopped()),
+            },
+            Some(deadline) => {
+                match preparing
+                    .results
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                {
+                    Ok(outcome) => outcome,
+                    Err(mpsc::RecvTimeoutError::Timeout) => return None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Outcome::Failed(stopped()),
+                }
+            }
+        };
+        let before = self.preparing.take().map(|preparing| preparing.before)?;
+        Some(self.apply_preparation(outcome, before))
+    }
+
+    /// Applies a finished preparation (see the module documentation).
+    fn apply_preparation(&mut self, outcome: Outcome, before: ViewportState) -> Result<(), ViewportError> {
+        match outcome {
+            Outcome::Unchanged => {
+                self.settle(before);
+                Ok(())
+            }
+            Outcome::Failed(error) if self.assets.is_some() => {
+                tracing::warn!(%error, "viewport package change failed; the package shown before is kept");
+                self.settle(before);
+                Err(error)
+            }
+            Outcome::Failed(error) => {
+                tracing::warn!(%error, "viewport package failed");
+                self.pending = None;
+                self.shown = None;
+                self.prepare_error = Some(error.clone());
+                self.state = ViewportState::Failed(error.clone());
+                Err(error)
+            }
+            Outcome::Prepared(prepared) => self.apply_prepared(*prepared, before),
+        }
+    }
+
+    fn apply_prepared(&mut self, prepared: Prepared, before: ViewportState) -> Result<(), ViewportError> {
+        let Prepared {
+            resolver,
+            loaded,
+            subject,
+            zones,
+            zones_error,
+            drawing,
+        } = prepared;
+        // The subject loaded again is still wanted unless the host set another or cleared it meanwhile.
+        let wanted = self.pending.is_none() && self.subject.is_some();
+        if wanted
+            && let Some(Err(error)) = &subject
+            && !matches!(self.scene, Scene::None)
+        {
+            // A subject shown before that no longer loads from the changed package keeps the old package.
+            let error = ViewportError::Reload(error.to_string());
+            tracing::warn!(%error, "viewport package change failed; the package shown before is kept");
+            drop(loaded);
+            self.settle(before);
+            return Err(error);
+        }
+        let LoadedScene {
+            scene,
+            assets,
+            camera,
+        } = loaded;
+        let old_resolver = std::mem::replace(&mut self.resolver, resolver);
+        let old_scene = std::mem::replace(&mut self.scene, Scene::None);
+        let old_assets = self.assets.replace(assets);
+        self.zones = zones;
+        self.zones_error = zones_error;
+        if let Some(drawing) = drawing {
+            self.options = drawing.options;
+            self.renderer = Some(drawing.renderer);
+            self.compose = drawing.compose;
+        }
+        self.prepare_error = None;
+        if old_assets.is_some() {
+            crate::reload::log_changes(&old_resolver, &self.resolver);
+        }
+        // The old scene holds handles into the old caches: it goes first.
+        drop(old_scene);
+        drop(old_assets);
+        match subject {
+            Some(Ok(())) if wanted => {
+                self.scene = scene;
+                if let Some(camera) = camera {
+                    self.camera = camera;
+                }
+                self.shown.clone_from(&self.subject);
+                self.state = ViewportState::Ready;
+                Ok(())
+            }
+            Some(Err(error)) if wanted => {
+                tracing::warn!(%error, "viewport subject failed");
+                self.shown = None;
+                self.state = ViewportState::Failed(error.clone());
+                Err(error)
+            }
+            _ => {
+                drop(scene);
+                self.shown = None;
+                self.settle(before);
+                Ok(())
+            }
+        }
+    }
+
+    /// The state after a preparation that left the subject as it was: loading a subject that waits, empty without a
+    /// subject, else what it was before the preparation.
+    fn settle(&mut self, before: ViewportState) {
+        self.state = if self.pending.is_some() {
+            ViewportState::Loading
+        } else if self.subject.is_none() {
+            ViewportState::Empty
+        } else {
+            before
+        };
     }
 
     /// Shows `subject`, with the camera framed on it, once its load (started by the next [`Self::update`]) is done; a
@@ -647,7 +916,11 @@ impl Viewport {
         self.shown = None;
         self.pending = None;
         self.scene = Scene::None;
-        self.state = ViewportState::Empty;
+        self.state = if self.preparing.is_some() {
+            ViewportState::Loading
+        } else {
+            ViewportState::Empty
+        };
     }
 
     /// Makes every load started so far out of date: its result is discarded.
@@ -660,6 +933,12 @@ impl Viewport {
     #[cfg(all(test, feature = "gpu"))]
     pub(crate) fn set_load_hook(&mut self, hook: Option<LoadHook>) {
         self.load_hook = hook;
+    }
+
+    /// Sets a hook the preparation thread calls before it reads a changed package (a test's slow package).
+    #[cfg(all(test, feature = "gpu"))]
+    pub(crate) fn set_prepare_hook(&mut self, hook: Option<prepare::PrepareHook>) {
+        self.prepare_hook = hook;
     }
 
     /// The subject shown or loading.
@@ -751,12 +1030,13 @@ impl Viewport {
         self.grid = half_extent;
     }
 
-    /// The package's resolved view.
+    /// The package's resolved view: the one the host opened, then each changed package once it is applied.
     pub fn resolver(&self) -> &Arc<Resolver> {
-        &self.assets.resolver
+        &self.resolver
     }
 
-    /// The package's zones table; `None` when it has none or it did not open ([`Self::zones_error`]).
+    /// The package's zones table; `None` while the package is prepared, when it has none or when it did not open
+    /// ([`Self::zones_error`]).
     pub fn zones(&self) -> Option<&Zones> {
         self.zones.as_deref()
     }
@@ -766,11 +1046,13 @@ impl Viewport {
         self.zones_error.as_deref()
     }
 
-    pub fn assets(&self) -> &Assets {
-        &self.assets
+    /// The package's caches; `None` until the package is prepared.
+    pub fn assets(&self) -> Option<&Assets> {
+        self.assets.as_ref()
     }
 
-    /// The render options the viewport's scene and UI passes are made for.
+    /// The render options the viewport's scene and UI passes are made for: the package profile's once the package
+    /// is prepared, the default profile's before.
     pub fn options(&self) -> RenderOptions {
         self.options
     }
@@ -791,25 +1073,27 @@ impl Viewport {
         }
     }
 
-    /// The engine state behind the viewport, borrowed together.
-    pub fn parts(&mut self) -> ViewportParts<'_> {
+    /// The engine state behind the viewport, borrowed together; `None` until the package is prepared.
+    pub fn parts(&mut self) -> Option<ViewportParts<'_>> {
+        let assets = self.assets.as_mut()?;
         let (object, world) = match &mut self.scene {
             Scene::Object(object) => (Some(object.as_mut()), None),
             Scene::World(state) => (None, Some(&mut state.world)),
             _ => (None, None),
         };
-        ViewportParts {
-            assets: &mut self.assets,
+        Some(ViewportParts {
+            assets,
             zones: self.zones.as_deref(),
             camera: &mut self.camera,
             debug: &mut self.debug,
             object,
             world,
-        }
+        })
     }
 
     /// Loads a subject waiting from [`Self::set_subject`] (or loading on the loader thread) now, on the caller's
-    /// thread, and returns the state it left. A host with a frame loop lets [`Self::update`] load it instead.
+    /// thread, and returns the state it left; a package being prepared is waited for first. A host with a frame
+    /// loop lets [`Self::update`] load it instead.
     pub fn load_pending(&mut self) -> &ViewportState {
         // The previous scene is never kept on failure here, so the result is always reflected in the state.
         let _ = self.load_pending_with(false);
@@ -821,6 +1105,15 @@ impl Viewport {
     /// with the subject and state it had, and the error is returned; otherwise the viewport is
     /// [`ViewportState::Failed`].
     pub(crate) fn load_pending_with(&mut self, keep_on_failure: bool) -> Result<(), ViewportError> {
+        if let Err(error) = self.wait_prepared(LOAD_TIMEOUT)
+            && (self.preparing.is_some() || self.assets.is_none())
+        {
+            return Err(error);
+        }
+        if self.assets.is_none() {
+            // The package failed to prepare: no subject loads.
+            return Err(self.unprepared());
+        }
         let Some(pending) = self
             .pending
             .take()
@@ -830,7 +1123,11 @@ impl Viewport {
         };
         self.supersede();
         let previous = std::mem::replace(&mut self.scene, Scene::None);
-        match self.loader().load(&pending, previous) {
+        let loaded = match self.loader() {
+            Some(mut loader) => loader.load(&pending, previous),
+            None => Err((self.unprepared(), previous)),
+        };
+        match loaded {
             Ok(scene) => {
                 self.scene = scene;
                 self.shown = Some(pending.subject);
@@ -853,14 +1150,19 @@ impl Viewport {
         }
     }
 
-    /// Starts the load of a waiting subject, or applies a finished one, else advances the subject shown by `dt`: a
-    /// character's animation, a zone's stages and effects and a fly-through's camera, an effect's loop (ENG-013's
-    /// tick). A load is never waited for: while it runs on the loader thread, the subject shown before keeps
-    /// advancing. The update
-    /// that applies a load does not advance it; a failed load is returned and leaves the viewport
-    /// [`ViewportState::Failed`]. A failed tick of a shown subject drops it and is returned, and leaves the viewport
-    /// [`ViewportState::Failed`] unless a newer subject is waiting or loading.
+    /// Applies a finished package preparation, starts the load of a waiting subject, or applies a finished one,
+    /// else advances the subject shown by `dt`: a character's animation, a zone's stages and effects and a
+    /// fly-through's camera, an effect's loop (ENG-013's tick). Neither a preparation nor a load is ever waited for:
+    /// while they run on their threads, the subject shown before keeps advancing, and a subject set waits for the
+    /// package. The update that applies a preparation or a load does not advance the subject; a failed one is
+    /// returned (a failed load or new package leaves the viewport [`ViewportState::Failed`]). A failed tick of a
+    /// shown subject drops it and is returned, and leaves the viewport [`ViewportState::Failed`] unless a newer
+    /// subject is waiting or loading or the package is being prepared.
     pub fn update(&mut self, dt: Duration) -> Result<(), ViewportError> {
+        if let Some(applied) = self.receive_prepared(None) {
+            let started = self.start_load().unwrap_or(Ok(()));
+            return applied.and(started);
+        }
         if let Some(finished) = self.start_load().or_else(|| self.receive(None)) {
             return finished;
         }
@@ -872,21 +1174,34 @@ impl Viewport {
         ticked
     }
 
-    /// Starts the load of a waiting subject, then waits up to `timeout` for the load to finish and applies it, for a
-    /// host without a frame loop (a test, a headless tool). Returns the state it left: still
-    /// [`ViewportState::Loading`] when the time ran out.
+    /// Waits for a package being prepared, starts the load of a waiting subject, then waits for the load to finish
+    /// and applies it, all within `timeout`, for a host without a frame loop (a test, a headless tool). Returns the
+    /// state it left: still [`ViewportState::Loading`] when the time ran out.
     pub fn wait_ready(&mut self, timeout: Duration) -> &ViewportState {
-        // A subject loaded here leaves its result in the state.
-        let _ = self.start_load();
         let deadline = Instant::now() + timeout;
+        // A preparation or a subject loaded here leaves its result in the state.
+        let _ = self.receive_prepared(Some(deadline));
+        let _ = self.start_load();
         while self.loading.is_some() && self.receive(Some(deadline)).is_some() {}
         &self.state
     }
 
-    /// Hands a waiting subject to the loader thread, starting the thread with the first load. Returns the failure
-    /// when the loader thread cannot take it.
+    /// Hands a waiting subject to the loader thread, starting the thread with the first load; a subject waits while
+    /// the package is being prepared. Returns the failure when the loader thread cannot take it or the package did
+    /// not prepare.
     fn start_load(&mut self) -> Option<Result<(), ViewportError>> {
+        if self.preparing.is_some() {
+            return None;
+        }
         let pending = self.pending.take()?;
+        let Some(assets) = self.assets.as_ref() else {
+            let error = self.unprepared();
+            self.failed_load(error.clone());
+            return Some(Err(error));
+        };
+        let resolver = Arc::clone(&assets.resolver);
+        let profile = assets.profile.clone();
+        let carried = Carried::of(assets);
         let generation = self.supersede();
         if self.loader.is_none() {
             match LoaderThread::spawn(Arc::clone(&self.latest)) {
@@ -909,9 +1224,9 @@ impl Viewport {
             camera: self.camera.clone(),
             zones: self.zones.clone(),
             zones_error: self.zones_error.clone(),
-            resolver: Arc::clone(&self.assets.resolver),
-            profile: self.assets.profile.clone(),
-            carried: Carried::of(&self.assets),
+            resolver,
+            profile,
+            carried,
             #[cfg(test)]
             hook: self.load_hook.clone(),
         };
@@ -976,7 +1291,7 @@ impl Viewport {
                 camera,
             }) => {
                 let old_scene = std::mem::replace(&mut self.scene, scene);
-                let old_assets = std::mem::replace(&mut self.assets, assets);
+                let old_assets = self.assets.replace(assets);
                 drop(old_scene);
                 drop(old_assets);
                 if let Some(camera) = camera {
@@ -998,30 +1313,45 @@ impl Viewport {
         tracing::warn!(%error, "viewport subject failed");
         self.loading = None;
         self.scene = Scene::None;
-        self.assets.prune();
+        if let Some(assets) = &mut self.assets {
+            assets.prune();
+        }
         self.shown = None;
         self.state = ViewportState::Failed(error);
     }
 
+    /// Why no subject loads: the package did not prepare.
+    fn unprepared(&self) -> ViewportError {
+        self.prepare_error
+            .clone()
+            .unwrap_or_else(|| ViewportError::Load("the viewport's package is not prepared".to_owned()))
+    }
+
     /// A shown subject that failed to tick or draw: it is dropped, and the viewport is failed unless a newer subject
-    /// is waiting or loading.
+    /// is waiting or loading. While the package is being prepared the viewport stays loading, and fails after if
+    /// the preparation leaves the subject as it was.
     fn fail(&mut self, error: ViewportError) {
         self.scene = Scene::None;
         self.shown = None;
-        if self.pending.is_none() && self.loading.is_none() {
+        if let Some(preparing) = &mut self.preparing {
+            preparing.before = ViewportState::Failed(error);
+        } else if self.pending.is_none() && self.loading.is_none() {
             self.state = ViewportState::Failed(error);
         }
     }
 
     fn tick(&mut self, dt: Duration) -> Result<(), ViewportError> {
         let size = self.resolution;
+        let Some(assets) = &self.assets else {
+            return Ok(());
+        };
         if size.is_empty() {
             return Ok(());
         }
         match &mut self.scene {
             Scene::None | Scene::Layout(_) => Ok(()),
             Scene::Object(object) => tick_scene(
-                &self.assets,
+                assets,
                 &mut self.camera,
                 None,
                 std::slice::from_mut(object.as_mut()),
@@ -1036,7 +1366,7 @@ impl Viewport {
                         .map_err(load_error)?;
                 }
                 tick_scene(
-                    &self.assets,
+                    assets,
                     &mut self.camera,
                     Some(&mut state.world),
                     &mut [],
@@ -1060,8 +1390,9 @@ impl Viewport {
     }
 
     /// Records the frame's draws at the viewport's resolution, for a host presenting them into its own scene pass.
-    /// With no subject (or one loading or failed) only the debug grid, if on, is drawn. A failed draw of the subject
-    /// leaves the viewport [`ViewportState::Failed`] and is returned; the next frame draws without it.
+    /// With no subject (or one loading or failed) only the debug grid, if on, is drawn; before the package is
+    /// prepared (or when it failed to) nothing is, the placeholder. A failed draw of the subject leaves the viewport
+    /// [`ViewportState::Failed`] and is returned; the next frame draws without it.
     pub fn prepare_frame(&mut self) -> Result<ViewportFrame, ViewportError> {
         let size = self.resolution;
         if size.is_empty() {
@@ -1070,19 +1401,26 @@ impl Viewport {
             ));
         }
         let elapsed = std::mem::take(&mut self.undrawn);
+        let (Some(renderer), Some(assets)) = (&mut self.renderer, &self.assets) else {
+            return Ok(ViewportFrame {
+                scene: None,
+                ui: None,
+                stats: FrameStats::default(),
+            });
+        };
         let prepared = match &mut self.scene {
             Scene::None => {
                 let view = View::preview(&self.camera, size, elapsed, self.debug);
-                draw_preview(&mut self.renderer, size, &self.assets, &mut [], &view, self.grid)
+                draw_preview(renderer, size, assets, &mut [], &view, self.grid)
                     .map(|scene| (Some(scene), None))
                     .map_err(render_error)
             }
             Scene::Object(object) => {
                 let view = View::preview(&self.camera, size, elapsed, self.debug);
                 draw_preview(
-                    &mut self.renderer,
+                    renderer,
                     size,
-                    &self.assets,
+                    assets,
                     std::slice::from_mut(object.as_mut()),
                     &view,
                     self.grid,
@@ -1090,7 +1428,7 @@ impl Viewport {
                 .map(|scene| (Some(scene), None))
                 .map_err(render_error)
             }
-            Scene::World(state) => draw_world(&mut state.world, size, &self.assets, &mut self.camera)
+            Scene::World(state) => draw_world(&mut state.world, size, assets, &mut self.camera)
                 .map(|scene| (Some(scene), None))
                 .map_err(render_error),
             Scene::Layout(layout) => layout.prepare(size).map(|ui| (None, Some(ui))),
@@ -1098,8 +1436,8 @@ impl Viewport {
                 let view = View::preview(&self.camera, size, elapsed, self.debug);
                 scene.effects.set_camera(self.camera.effect_camera());
                 scene
-                    .resize(&self.assets, self.options, size)
-                    .and_then(|()| scene.prepare(&self.assets, &mut [], &view))
+                    .resize(assets, self.options, size)
+                    .and_then(|()| scene.prepare(assets, &mut [], &view))
                     .map(|scene| (Some(scene), None))
                     .map_err(render_error)
             }
@@ -1131,12 +1469,14 @@ impl Viewport {
             .render(&self.gpu, frame, target, rect, self.resolution)
     }
 
-    /// ENG-161: the host changed the assets `changed` in the package folder. The folder is read again and, when any
-    /// of them differs from what the viewport holds, the subject is loaded again from it as hot reload does
-    /// (ENG-085): every cache starts over from the new package view and the camera stays. A package that does not
-    /// read, or a subject that no longer loads while it was shown, keeps the old package and subject and returns the
-    /// error; a subject that was not shown fails as any load does. A packed release cannot change and gives
-    /// [`ViewportError::Unsupported`].
+    /// ENG-161: the host changed the assets `changed` in the package folder. The folder is read again on the
+    /// viewport's preparation thread, not the caller's, and, when any of them differs from what the viewport holds,
+    /// the subject is loaded again from it as hot reload does (ENG-085): every cache starts over from the new package
+    /// view and the camera stays. The viewport is [`ViewportState::Loading`] meanwhile, the subject shown before still
+    /// drawn, and a later [`Self::update`] (or [`Self::wait_prepared`]) applies the result. A package that does not
+    /// read, or a subject that no longer loads while it was shown, keeps the old package and subject, and that
+    /// update returns the error ([`ViewportError::Reload`]); a subject that was not shown fails as any load does.
+    /// A packed release cannot change and gives [`ViewportError::Unsupported`] here.
     pub fn reload(&mut self, changed: &[AssetId]) -> Result<(), ViewportError> {
         let PackageOrigin::Folder(folder) = &self.origin else {
             return Err(ViewportError::Unsupported(
@@ -1146,94 +1486,52 @@ impl Viewport {
         if changed.is_empty() {
             return Ok(());
         }
-        let resolver = cs_pack::load_folder(folder, None, &self.limits, &crate::package::supported_formats())
-            .map_err(|error| ViewportError::Reload(error.to_string()))?;
-        let differs = changed.iter().any(|id| {
-            let before = self.assets.resolver.get(id).map(|asset| asset.entry());
-            let after = resolver.get(id).map(|asset| asset.entry());
-            before != after
-        });
-        if !differs {
-            return Ok(());
-        }
-        let profile = RuntimeProfile::load(&resolver, &self.profile_overrides)
-            .map_err(|error| ViewportError::Reload(error.to_string()))?;
-        self.replace_package(Arc::new(resolver), profile)
+        let source = Source::Folder {
+            folder: folder.clone(),
+            limits: self.limits,
+            changed: changed.to_vec(),
+            current: Arc::clone(&self.resolver),
+        };
+        self.prepare(source, None)
     }
 
     /// Replaces the package view and profile with a rebuilt one (a reloaded folder package), loading the subject
-    /// again from it with the camera kept, as [`Self::reload`] does.
+    /// again from it with the camera kept, as [`Self::reload`] does: on the viewport's preparation thread, which
+    /// reads the new package's zones table and builds its caches, applied by a later [`Self::update`] (or
+    /// [`Self::wait_prepared`]). The only error returned here is a preparation thread that does not start.
     pub fn replace_package(
         &mut self,
         resolver: Arc<Resolver>,
         profile: RuntimeProfile,
     ) -> Result<(), ViewportError> {
-        let zones = zones_for_release(&resolver, &profile)
-            .map_err(|error| ViewportError::Reload(error.to_string()))?;
-        let assets = Assets::new(self.gpu.clone(), Arc::clone(&resolver), profile, &self.settings)
-            .map_err(|error| ViewportError::Reload(error.to_string()))?;
-        // A load running from the old package is discarded; its subject waits to load from the new one.
-        if let Some(loading) = self.loading.take() {
-            self.supersede();
-            self.pending.get_or_insert(loading.pending);
-        }
-        let old_resolver = Arc::clone(&self.assets.resolver);
-        let old_scene = std::mem::replace(&mut self.scene, Scene::None);
-        let old_assets = std::mem::replace(&mut self.assets, assets);
-        let old_zones = std::mem::replace(&mut self.zones, zones.map(Arc::new));
-        let old_zones_error = self.zones_error.take();
-        let reload = match (&self.pending, &self.subject) {
-            (Some(_), _) | (None, None) => None,
-            (None, Some(subject)) => Some(Pending {
-                subject: subject.clone(),
-                frame_camera: false,
-                fresh: false,
-            }),
-        };
-        let shown = !matches!(old_scene, Scene::None);
-        if let Some(pending) = reload {
-            match self.loader().load(&pending, Scene::None) {
-                Ok(scene) => {
-                    self.scene = scene;
-                    self.state = ViewportState::Ready;
-                }
-                Err((error, _)) if shown => {
-                    self.assets = old_assets;
-                    self.zones = old_zones;
-                    self.zones_error = old_zones_error;
-                    self.scene = old_scene;
-                    return Err(ViewportError::Reload(error.to_string()));
-                }
-                Err((error, _)) => {
-                    self.shown = None;
-                    self.state = ViewportState::Failed(error);
-                }
-            }
-        }
-        crate::reload::log_changes(&old_resolver, &resolver);
-        drop(old_scene);
-        drop(old_assets);
-        Ok(())
+        self.prepare(
+            Source::Opened {
+                resolver,
+                profile: Some(Box::new(profile)),
+            },
+            None,
+        )
     }
 
-    /// The viewport's own caches, zones and camera, to load a subject into on the caller's thread.
-    fn loader(&mut self) -> Loader<'_> {
-        Loader {
+    /// The viewport's own caches, zones and camera, to load a subject into on the caller's thread; `None` until the
+    /// package is prepared.
+    fn loader(&mut self) -> Option<Loader<'_>> {
+        Some(Loader {
             gpu: &self.gpu,
             options: self.options,
             settings: &self.settings,
             resolution: self.resolution,
             zones: self.zones.as_deref(),
             zones_error: self.zones_error.as_deref(),
-            assets: &mut self.assets,
+            assets: self.assets.as_mut()?,
             camera: &mut self.camera,
-        }
+        })
     }
 }
 
 /// What a subject loads with: the package's caches, its zones and the render settings, and the camera a load frames
-/// or moves. The viewport's own on the caller's thread ([`Viewport::load_pending`], [`Viewport::reload`]); fresh
-/// caches and a copy of the camera on the loader thread.
+/// or moves. The viewport's own on the caller's thread ([`Viewport::load_pending`]); fresh caches and a copy of the
+/// camera on the loader thread and the preparation thread.
 struct Loader<'a> {
     gpu: &'a GpuDevice,
     options: RenderOptions,

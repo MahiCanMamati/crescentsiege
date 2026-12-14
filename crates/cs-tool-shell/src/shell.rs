@@ -1,7 +1,16 @@
 //! The window: opens it through the platform layer, renders the UI with the engine renderer, and
 //! runs the host's [`ToolApp`] once per frame.
+//!
+//! The shell keeps a frame timer (ENG-162, Q-1831): each frame's time is split into
+//! [`FrameTimes`], and a frame longer than the host's threshold ([`ShellConfig::frame_threshold`],
+//! [`Ui::set_frame_threshold`], 100 ms unless set) is logged as a warning with that split. The
+//! host and tests read the last frame's split with [`Ui::last_frame_times`] or
+//! [`Context::last_frame_times`].
 
-use std::{num::NonZeroU32, time::Duration};
+use std::{
+    num::NonZeroU32,
+    time::{Duration, Instant},
+};
 
 use cs_formats::layout::Rect as LayoutRect;
 use cs_platform::{
@@ -29,6 +38,139 @@ use crate::{
 /// Input events kept while no frame is drawn (a minimised window).
 const MAX_QUEUED_EVENTS: usize = 4096;
 
+/// The frame time over which the shell logs a frame unless the host sets another threshold.
+pub const DEFAULT_FRAME_THRESHOLD: Duration = Duration::from_millis(100);
+
+/// Where one frame's time went (ENG-162). The parts do not overlap; what is left of
+/// [`Self::total`] is the shell's own bookkeeping between them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameTimes {
+    /// From the frame's start to its end.
+    pub total: Duration,
+    /// The shell's layout work around the host's callback: sampling input, then starting and
+    /// ending the UI frame (focus, input method, text).
+    pub layout: Duration,
+    /// The host's callbacks: [`ToolApp::frame`], in which the host lays out its panes and shows
+    /// its widgets.
+    pub host: Duration,
+    /// Drawing the viewport panes ([`crate::ViewportPane::render`], the engine viewport's update
+    /// and draw included).
+    pub viewports: Duration,
+    /// Drawing the UI: preparing its draw list for the GPU and submitting the frame.
+    pub drawing: Duration,
+}
+
+/// A part of a frame the timer counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FramePart {
+    Layout,
+    Host,
+    Viewports,
+    Drawing,
+}
+
+/// The shell's frame timer: times each frame by part and logs one longer than the threshold.
+#[derive(Debug)]
+pub(crate) struct FrameTimer {
+    threshold: Duration,
+    /// When the open frame started.
+    started: Option<Instant>,
+    /// Whether the open frame has run its UI frame.
+    ran: bool,
+    current: FrameTimes,
+    last: Option<FrameTimes>,
+    last_slow: Option<FrameTimes>,
+    slow: u64,
+}
+
+impl Default for FrameTimer {
+    fn default() -> Self {
+        Self {
+            threshold: DEFAULT_FRAME_THRESHOLD,
+            started: None,
+            ran: false,
+            current: FrameTimes::default(),
+            last: None,
+            last_slow: None,
+            slow: 0,
+        }
+    }
+}
+
+impl FrameTimer {
+    pub(crate) fn threshold(&self) -> Duration {
+        self.threshold
+    }
+
+    pub(crate) fn set_threshold(&mut self, threshold: Duration) {
+        self.threshold = threshold;
+    }
+
+    /// Starts a frame, ending one still open.
+    pub(crate) fn begin(&mut self) {
+        self.end();
+        self.started = Some(Instant::now());
+        self.ran = false;
+        self.current = FrameTimes::default();
+    }
+
+    /// Called as a UI frame starts: starts a frame unless one is open that has not run its UI
+    /// frame yet (the shell started it before sampling input).
+    pub(crate) fn ui_frame(&mut self) {
+        if self.started.is_none() || self.ran {
+            self.begin();
+        }
+        self.ran = true;
+    }
+
+    /// Counts `time` to `part` of the open frame.
+    pub(crate) fn add(&mut self, part: FramePart, time: Duration) {
+        let total = match part {
+            FramePart::Layout => &mut self.current.layout,
+            FramePart::Host => &mut self.current.host,
+            FramePart::Viewports => &mut self.current.viewports,
+            FramePart::Drawing => &mut self.current.drawing,
+        };
+        *total = total.saturating_add(time);
+    }
+
+    /// Ends the open frame, if any: records its times and logs it when it took longer than the
+    /// threshold.
+    pub(crate) fn end(&mut self) -> Option<FrameTimes> {
+        let started = self.started.take()?;
+        let mut times = std::mem::take(&mut self.current);
+        times.total = started.elapsed();
+        self.last = Some(times);
+        if times.total > self.threshold {
+            self.slow += 1;
+            self.last_slow = Some(times);
+            let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+            tracing::warn!(
+                total_ms = ms(times.total),
+                layout_ms = ms(times.layout),
+                host_ms = ms(times.host),
+                viewports_ms = ms(times.viewports),
+                drawing_ms = ms(times.drawing),
+                threshold_ms = ms(self.threshold),
+                "slow tool shell frame"
+            );
+        }
+        Some(times)
+    }
+
+    pub(crate) fn last(&self) -> Option<FrameTimes> {
+        self.last
+    }
+
+    pub(crate) fn last_slow(&self) -> Option<FrameTimes> {
+        self.last_slow
+    }
+
+    pub(crate) fn slow(&self) -> u64 {
+        self.slow
+    }
+}
+
 /// A tool built on the shell.
 pub trait ToolApp {
     /// Called once per frame: lay out panes, show widgets and viewports, react to their responses.
@@ -51,10 +193,14 @@ pub struct ShellConfig {
     pub theme: Theme,
     /// The UI scale; `None` follows the display's scale factor.
     pub ui_scale: Option<f64>,
-    /// The host's folder and file picker, if any.
-    pub picker: Option<Box<dyn Picker>>,
+    /// The host's folder and file picker, if any. The shell asks it on a thread of its own.
+    pub picker: Option<Box<dyn Picker + Send>>,
     /// The most frames drawn per second.
     pub max_fps: u32,
+    /// The frame time over which the shell logs a frame with where its time went
+    /// ([`DEFAULT_FRAME_THRESHOLD`] unless set; the host may change it later with
+    /// [`Ui::set_frame_threshold`]).
+    pub frame_threshold: Duration,
 }
 
 impl std::fmt::Debug for ShellConfig {
@@ -66,12 +212,13 @@ impl std::fmt::Debug for ShellConfig {
             .field("ui_scale", &self.ui_scale)
             .field("picker", &self.picker.is_some())
             .field("max_fps", &self.max_fps)
+            .field("frame_threshold", &self.frame_threshold)
             .finish_non_exhaustive()
     }
 }
 
 impl ShellConfig {
-    /// A window of 1280 by 800 with the neutral theme and no picker.
+    /// A window of 1280 by 800 with the neutral theme, no picker and the default frame threshold.
     #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
         Self {
@@ -82,6 +229,7 @@ impl ShellConfig {
             ui_scale: None,
             picker: None,
             max_fps: 60,
+            frame_threshold: DEFAULT_FRAME_THRESHOLD,
         }
     }
 }
@@ -109,9 +257,11 @@ pub fn run(config: ShellConfig, app: &mut impl ToolApp) -> Result<(), ShellError
         ui_scale,
         picker,
         max_fps,
+        frame_threshold,
     } = config;
     let mut context = Context::new(theme)?;
     context.set_picker(picker);
+    context.set_frame_threshold(frame_threshold);
     let fps_cap = NonZeroU32::new(max_fps).map_or(FrameRateCap::Unlimited, FrameRateCap::Hz);
     let mode = WindowMode::Windowed {
         size: Some(PixelSize::new(width, height)),
@@ -194,7 +344,10 @@ impl<A: ToolApp> Shell<'_, A> {
             .ui_scale
             .unwrap_or_else(|| ctx.scale_factor())
             .clamp(0.5, 4.0) as f32;
+        self.context.timer().begin();
+        let sampled = Instant::now();
         let input = self.sampler.sample(monotonic_now(), self.events.drain(..));
+        self.context.timer().add(FramePart::Layout, sampled.elapsed());
         let mut list = UiDrawList::default();
         let app = &mut *self.app;
         let output = {
@@ -215,10 +368,13 @@ impl<A: ToolApp> Shell<'_, A> {
         let format = options
             .color_pipeline
             .color_texture_format(wgpu::TextureFormat::Rgba8Unorm);
+        let rendered = Instant::now();
         self.context.viewports().render(&gpu, format);
+        self.context.timer().add(FramePart::Viewports, rendered.elapsed());
         let Some(ui) = &mut self.ui_renderer else {
             return Ok(());
         };
+        let drawn = Instant::now();
         let viewports = self.context.viewports();
         let prepared = ui.prepare(size, &list, |id| viewports.texture_view(id))?;
         let [_, red, green, blue] = self.context.theme().colours.background.to_be_bytes();
@@ -232,6 +388,8 @@ impl<A: ToolApp> Shell<'_, A> {
             return Ok(());
         };
         self.pending = renderer.request_frame_with_ui(ctx, clear, |_, _| {}, prepared)?;
+        self.context.timer().add(FramePart::Drawing, drawn.elapsed());
+        self.context.end_frame();
         std::thread::sleep(renderer.retry_delay());
         Ok(())
     }

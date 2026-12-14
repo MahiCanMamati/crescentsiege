@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use cs_engine::assets::{Result, RuntimeProfile};
+use cs_engine::assets::{LOAD_TIMEOUT, Result, RuntimeProfile};
 use cs_engine::scene::camera::{Camera, CameraMode};
 use cs_engine::scene::{CLEAR, Object, Placement, Preview, WorldScene};
 use cs_pack_core::Limits;
@@ -198,7 +198,8 @@ impl ViewerApp {
         self.viewport.as_ref().and_then(Viewport::world).is_some()
     }
 
-    /// Opens the viewport on the window's device, with the camera and debug views the viewer starts with.
+    /// Opens the viewport on the window's device, with the camera and debug views the viewer starts with. The program
+    /// waits for the viewport's package to be prepared, as it always loaded it before its first frame.
     fn open_viewport(&mut self, gpu: &cs_render::GpuDevice, profile: RuntimeProfile) -> Result<Viewport> {
         let mut viewport = Viewport::new(
             gpu,
@@ -209,8 +210,10 @@ impl ViewerApp {
                 profile_overrides: Vec::new(),
                 render_settings: self.render_settings.clone(),
                 target_format: UNUSED_TARGET_FORMAT,
+                zones: None,
             },
         )?;
+        viewport.wait_prepared(LOAD_TIMEOUT)?;
         viewport.set_camera(self.camera.clone());
         viewport.set_grid_half_extent(self.grid_half_extent);
         viewport.debug_mut().grid = true;
@@ -239,6 +242,8 @@ impl ViewerApp {
         self.stage.leave();
         self.stage_reframe = true;
         viewport.replace_package(std::sync::Arc::clone(&resolver), profile)?;
+        // The program waits for the changed package, as it always applied it at once.
+        viewport.wait_prepared(LOAD_TIMEOUT)?;
         self.status_message = match viewport.state() {
             ViewportState::Failed(error) => Some(error.to_string()),
             _ => None,
@@ -261,7 +266,9 @@ impl ViewerApp {
             self.stats_window
                 .push(end, crate::stats::Sample::windowed(frame_ms, render));
         }
-        if let (Some(file), Some(viewport)) = (&mut self.stats_file, &self.viewport) {
+        if let (Some(file), Some(viewport)) = (&mut self.stats_file, &self.viewport)
+            && let Some(assets) = viewport.assets()
+        {
             let world = viewport.world();
             let entities =
                 usize::from(viewport.object().is_some_and(|object| {
@@ -271,7 +278,7 @@ impl ViewerApp {
                 begin,
                 end,
                 crate::stats::Sample::windowed(frame_ms, render),
-                || crate::stats::Gauges::read(viewport.assets(), world, entities).windowed(),
+                || crate::stats::Gauges::read(assets, world, entities).windowed(),
             )?;
         }
         Ok(())
@@ -306,13 +313,13 @@ impl ViewerApp {
             self.status_message = viewport.frame_subject().err().map(|error| error.to_string());
             return;
         }
-        if self.stage.world().is_some() {
-            let parts = viewport.parts();
-            if let Some(object) = parts.object {
-                crate::stage::frame_object(parts.camera, object);
-                self.status_message = Some("Framed bounds".to_owned());
-                return;
-            }
+        if self.stage.world().is_some()
+            && let Some(parts) = viewport.parts()
+            && let Some(object) = parts.object
+        {
+            crate::stage::frame_object(parts.camera, object);
+            self.status_message = Some("Framed bounds".to_owned());
+            return;
         }
         self.status_message = viewport.frame_subject().err().map(|error| error.to_string());
         if self.status_message.is_none() {
@@ -384,7 +391,7 @@ impl ViewerApp {
     fn sync_stage(&mut self, size: PixelSize, options: RenderOptions) -> std::result::Result<(), String> {
         let parts = match self.viewport.as_mut() {
             Some(viewport) if viewport.world().is_some() => return Ok(()),
-            Some(viewport) => Some(viewport.parts()),
+            Some(viewport) => viewport.parts(),
             None => None,
         };
         let Some((assets, zones, camera, mut object)) =
@@ -580,10 +587,13 @@ impl App for ViewerApp {
             viewport.set_resolution(size);
             let zone = viewport.world().map(WorldScene::id);
             let tick = if zone.is_none() && self.stage.world().is_some() {
-                let parts = viewport.parts();
-                self.stage
-                    .tick(parts.assets, parts.camera, object_slice(parts.object), size, dt)
-                    .map_err(|error| error.to_string())
+                match viewport.parts() {
+                    Some(parts) => self
+                        .stage
+                        .tick(parts.assets, parts.camera, object_slice(parts.object), size, dt)
+                        .map_err(|error| error.to_string()),
+                    None => Ok(()),
+                }
             } else {
                 viewport.update(dt).map_err(|error| error.to_string())
             };
@@ -729,7 +739,10 @@ impl App for ViewerApp {
         let mut world_control_error = None;
         let active_zone = viewport.world().map(WorldScene::id);
         let elapsed = monotonic_now().saturating_sub(self.started_at).as_secs_f64();
-        let parts = viewport.parts();
+        // The program waited for the package when it opened the viewport, so its parts are there.
+        let Some(parts) = viewport.parts() else {
+            return;
+        };
         let (zones, camera, debug) = (parts.zones, &*parts.camera, parts.debug);
         let (mut world, mut object, part_ids) = (parts.world, parts.object, &parts.assets.part_ids);
         let full_output = egui.run(elapsed, self.last_dt_secs, |ui| {
@@ -772,18 +785,17 @@ impl App for ViewerApp {
         if let Some(error) = world_control_error {
             self.status_message = Some(error.to_string());
         }
-        if let Some(action) = character_action {
-            let parts = viewport.parts();
-            if let Some(Object {
+        if let Some(action) = character_action
+            && let Some(parts) = viewport.parts()
+            && let Some(Object {
                 preview: Preview::Character(character),
                 ..
             }) = parts.object
-            {
-                self.status_message = character
-                    .apply(parts.assets, action)
-                    .err()
-                    .map(|error| error.to_string());
-            }
+        {
+            self.status_message = character
+                .apply(parts.assets, action)
+                .err()
+                .map(|error| error.to_string());
         }
         let overlay = overlay.prepare(&gpu, size, full_output, egui.context());
         // The time since the last draw, for the texture animation clocks; the tick advanced everything else.
@@ -793,8 +805,9 @@ impl App for ViewerApp {
                 Ok(frame) => frame,
                 Err(error) => return self.fail(ctx, format!("zone {id}: {error}")),
             }
-        } else if self.stage.world().is_some() {
-            let parts = viewport.parts();
+        } else if self.stage.world().is_some()
+            && let Some(parts) = viewport.parts()
+        {
             match self.stage.draw(
                 parts.assets,
                 parts.camera,
