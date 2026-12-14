@@ -5810,7 +5810,10 @@ file = "20-engine-core.md"
 # changing its package (replace_package, reload) reads and parses nothing on the caller's thread (Q-1831): a
 # Preparation on the viewport's own thread loads the profile, reads the zones table unless the host passed one in
 # (ViewportConfig::zones), builds the caches and the renderer; the viewport is Loading with a placeholder until an
-# update applies it, and a preparation that fails or panics is Failed.
+# update applies it, and a preparation that fails or panics is Failed. While it loads, Viewport::waiting_on names
+# the LoadStep the preparation or load is at (Q-1855), which their threads report through a shared Progress (the
+# texture cache's pending observer gives the textures still pending), and Viewport::cancel_load drops the running
+# load or preparation without waiting and returns to the subject shown, or to Empty.
 implemented = [
     "crates/cs-viewer/src/viewport.rs::Viewport",
     "crates/cs-viewer/src/viewport.rs::Subject",
@@ -5818,6 +5821,11 @@ implemented = [
     "crates/cs-viewer/src/viewport.rs::LoaderThread",
     "crates/cs-viewer/src/viewport.rs::wait_ready",
     "crates/cs-viewer/src/viewport.rs::wait_prepared",
+    "crates/cs-viewer/src/viewport.rs::waiting_on",
+    "crates/cs-viewer/src/viewport.rs::cancel_load",
+    "crates/cs-viewer/src/viewport/progress.rs::LoadStep",
+    "crates/cs-viewer/src/viewport/progress.rs::Progress",
+    "crates/cs-render/src/texture/mod.rs::set_pending_observer",
     "crates/cs-viewer/src/viewport/prepare.rs::Preparation",
     "crates/cs-viewer/src/viewport/compose.rs::Compose",
     "crates/cs-viewer/src/viewport/layout.rs::LayoutScene",
@@ -5840,6 +5848,11 @@ tested = [
     "cs-viewer::viewport::tests::eng_160_changing_the_package_returns_while_it_is_prepared_and_keeps_the_subject_drawn",
     "cs-viewer::viewport::tests::eng_160_a_host_supplied_zones_table_is_used_without_reading",
     "cs-viewer::viewport::tests::eng_160_a_package_that_fails_to_prepare_is_failed_not_a_panic",
+    "cs-viewer::viewport::tests::eng_160_a_character_with_an_empty_clip_table_reaches_ready_in_its_rest_pose",
+    "cs-viewer::viewport::tests::eng_160_waiting_on_names_each_step_of_a_slow_load",
+    "cs-viewer::viewport::tests::eng_160_cancel_load_mid_load_returns_to_the_subject_ready_before",
+    "cs-viewer::viewport::tests::eng_160_cancel_load_with_nothing_ready_ends_empty",
+    "cs-viewer::viewport::tests::eng_160_cancel_load_during_a_package_change_keeps_the_old_package_and_subject",
 ]
 
 [id."ENG-161"]
@@ -7887,6 +7900,8 @@ tested = [
     "cs-client/tests/world_session/m12_wave_a.rs::uis_052_focused_box_leaves_the_war_board_its_clicks_but_not_escape",
     "cs-client/tests/world_session/item_windows/skill_effects.rs::uis_052_focused_box_leaves_the_buff_bar_its_double_click",
     "cs-client/tests/world_session/item_windows/service_hotkey.rs::uis_052_focused_box_leaves_status_picking_its_right_click",
+    # Q-1850: `ui.message_box_modal` swallows the respawn prompt's buff double-click too
+    "cs-client/tests/world_session/item_windows/skill_effects.rs::q1850_respawn_prompt_leaves_the_buff_double_click_unless_boxes_are_modal",
 ]
 
 [id."UIS-060"]
@@ -13127,7 +13142,11 @@ implemented = [
     "crates/cs-client/src/skills/buffs/runtime.rs::StatusCancel",
     "crates/cs-client/src/hud/death.rs::StatusCancel",
 ]
-tested = ["cs-client/tests/world_session/item_windows/skill_effects.rs::t_skc_08_buff_icons_cancel_locks_tint_and_character_visuals"]
+tested = [
+    "cs-client/tests/world_session/item_windows/skill_effects.rs::t_skc_08_buff_icons_cancel_locks_tint_and_character_visuals",
+    # Q-1850: the respawn prompt's buff double-click, swallowed under `ui.message_box_modal`
+    "cs-client/tests/world_session/item_windows/skill_effects.rs::q1850_respawn_prompt_leaves_the_buff_double_click_unless_boxes_are_modal",
+]
 
 [id."SKC-072"]
 file = "2D-skills.md"

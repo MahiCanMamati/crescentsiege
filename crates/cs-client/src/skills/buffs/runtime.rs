@@ -185,14 +185,16 @@ impl FrontRuntime {
             .input
             .cursor
             .filter(|&point| {
-                // A box takes the mouse only while it holds it (UIS-052, Q-1842).
+                // A box takes the mouse only while it holds it (UIS-052, Q-1842). The respawn prompt leaves the
+                // buff double-click to the bar (SKC-071), except under `ui.message_box_modal` (Q-1850).
                 !trade_active
                     && (!self.box_pointer.holds
-                        || self.ui.messages.focused().is_some_and(|dialog| {
-                            frame.input.left.double
-                                && dialog.request().role == crate::hud::RESPAWN_PROMPT
-                                && !dialog.tree.hit_root(point)
-                        }))
+                        || !self.ui.messages.modal
+                            && self.ui.messages.focused().is_some_and(|dialog| {
+                                frame.input.left.double
+                                    && dialog.request().role == crate::hud::RESPAWN_PROMPT
+                                    && !dialog.tree.hit_root(point)
+                            }))
                     && self.screen == Screen::World
                     && window_at(&self.ui.windows, point, |_| true)
                         .is_some_and(|id| hud.windows.id(WindowRole::BuffBar) == Some(id))

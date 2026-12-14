@@ -427,6 +427,48 @@ fn uis_052_focused_box_leaves_the_buff_bar_its_double_click() {
     assert!(front.ui.messages.focused().is_some(), "the box stays open");
 }
 
+// SKC-071, UIS-052 (Q-1850): while the respawn prompt is focused, a double-click on a buff entry outside it still
+// cancels that buff, unless `ui.message_box_modal` swallows every click while a box is visible.
+#[test]
+fn q1850_respawn_prompt_leaves_the_buff_double_click_unless_boxes_are_modal() {
+    for modal in [false, true] {
+        let script = WorldScript::new(OWN).at(0, update(true, vec![entry(1, Some(10.0))], vec![]));
+        let (mut front, mut clock, log) = movement_session_from(script, &source(false), configure);
+        clock.run(&mut front);
+        front.ui.messages.modal = modal;
+        let rect = super::super::post_box(&mut front, "hud.death.respawn_prompt");
+        let status = buff_point(&front, 0);
+        assert!(
+            !super::super::inside(rect, status),
+            "the entry lies outside the box"
+        );
+        for _ in 0..2 {
+            mouse(
+                &mut front,
+                &mut clock,
+                MouseButton::Left,
+                ButtonState::Pressed,
+                status,
+            );
+            mouse(
+                &mut front,
+                &mut clock,
+                MouseButton::Left,
+                ButtonState::Released,
+                status,
+            );
+        }
+        let cancelled = log
+            .messages()
+            .iter()
+            .any(|entry| entry.message == ClientMessage::StatusCancel { instance: 1 });
+        assert_eq!(
+            cancelled, !modal,
+            "modal = {modal}: the double-click cancels the buff only without modal boxes"
+        );
+    }
+}
+
 // SKC-072: a status's `start_message` and `end_message` print in `skills.messages.colour_state`.
 #[test]
 fn skc_072_status_start_and_end_messages_use_the_state_colour() {

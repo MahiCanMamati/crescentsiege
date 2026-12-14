@@ -1066,12 +1066,16 @@ fn t_iwn_010_hand_uses_source_window_role_and_rounds_down() {
 
 /// Posts a focused OK message box (UIS-051), as an IWN-033 status warning would, and returns its rectangle.
 fn post_ok_box(front: &mut FrontRuntime) -> [i32; 4] {
+    post_box(front, "fixture.box")
+}
+
+fn post_box(front: &mut FrontRuntime, role: &str) -> [i32; 4] {
     use cs_ui::message_box::{BoxControls, BoxRequest, BoxStyle};
     front.ui.messages.post(
         &front.ui.windows,
         0,
         BoxRequest {
-            role: "fixture.box".into(),
+            role: role.into(),
             title: None,
             text: "Fixture box".into(),
             style: BoxStyle::Ok,

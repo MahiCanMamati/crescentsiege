@@ -311,6 +311,30 @@ fn eng_160_a_model_and_a_character_look_reach_ready_and_draw_in_the_host_rectang
     ));
 }
 
+fn rigid_hero(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    cs_testdata::generate(path)?;
+    std::fs::write(path.join("characters/hero/hero.csclips"), "clip = []\n")?;
+    Ok(())
+}
+
+// ENG-160, ENT-056: a character whose clip table is empty (a rigid character) reaches Ready and draws in its rest
+// pose, as a look with no clip named.
+#[test]
+fn eng_160_a_character_with_an_empty_clip_table_reaches_ready_in_its_rest_pose() {
+    let folder = folder(rigid_hero);
+    let mut viewport = viewport(folder.path());
+    let hero: AssetId = "characters/hero/hero.cschr".parse().unwrap();
+    let pixels = show(&mut viewport, Subject::Character(Look::new(hero)));
+    assert_drawn(&pixels, "a rigid character");
+    let Some(Preview::Character(character)) = viewport.object().map(|object| &object.preview) else {
+        panic!("the look did not load as a character");
+    };
+    assert!(
+        character.clips().clips().is_empty(),
+        "the fixture's clip table is not empty"
+    );
+}
+
 // ENG-160: a zone reaches Ready from a camera the host gives and along ENG-013's fly-through, whose camera moves
 // each update; the host moves the camera and changes the resolution between frames.
 #[test]
@@ -1134,4 +1158,329 @@ fn eng_160_a_package_that_fails_to_prepare_is_failed_not_a_panic() {
     assert_eq!(viewport.state(), &ViewportState::Failed(error.clone()));
     assert_eq!(viewport.wait_ready(WAIT), &ViewportState::Failed(error));
     assert_placeholder(&draw(&mut viewport));
+}
+
+/// A step hook that holds each step the preparation and loader threads report, while armed, until the test releases
+/// it, and hands the test each step it holds.
+struct StepGate {
+    steps: mpsc::Receiver<LoadStep>,
+    release: mpsc::Sender<()>,
+    armed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StepGate {
+    fn new() -> (Self, StepHook) {
+        let (report, steps) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let held = Arc::clone(&armed);
+        let hook: StepHook = Arc::new(move |step: &LoadStep| {
+            if !held.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = report.send(step.clone());
+            // A test that ended drops the sender, which lets the thread go on.
+            let _ = released.lock().unwrap().recv_timeout(WAIT);
+        });
+        (
+            Self {
+                steps,
+                release,
+                armed,
+            },
+            hook,
+        )
+    }
+
+    /// The next step held, if one is within `timeout`.
+    fn next(&self, timeout: Duration) -> Option<LoadStep> {
+        self.steps.recv_timeout(timeout).ok()
+    }
+
+    fn release(&self) {
+        self.release.send(()).unwrap();
+    }
+
+    /// Lets every step through from now on, and the one held, if any.
+    fn disarm(&self) {
+        self.armed.store(false, Ordering::Release);
+        while self.steps.try_recv().is_ok() {}
+        let _ = self.release.send(());
+    }
+}
+
+// ENG-160 (Q-1855): while it loads, the viewport says what it waits on. With the package's preparation held back it
+// waits on preparing the package, also for a subject set meanwhile; then on the runtime profile and the renderer;
+// then, with the look's load held, on the look's character by its ID, on the part it wears as that loads, and on the
+// textures with the count still pending. Each step held on its thread is the step `waiting_on` reports, and nothing
+// once Ready. A load replaced while it is held never shows its step: the newer subject's shows.
+#[test]
+fn eng_160_waiting_on_names_each_step_of_a_slow_load() {
+    let folder = folder(base);
+    let package = open_folder(folder.path(), Limits::default()).unwrap();
+    let gpu = GpuDevice::headless().unwrap();
+    let (prepare_gate, prepare_hook) = PrepareGate::new();
+    let (steps, step_hook) = StepGate::new();
+    let mut viewport = Viewport::with_hooks(&gpu, config_for(package), prepare_hook, step_hook).unwrap();
+    prepare_gate.started();
+    assert_eq!(viewport.waiting_on(), Some(LoadStep::Preparing));
+
+    let hero: AssetId = "characters/hero/hero.cschr".parse().unwrap();
+    let head: AssetId = "characters/hero/head.part.glb".parse().unwrap();
+    let mut look = Look::new(hero.clone());
+    look.parts = vec![("head".to_owned(), Some(head.clone()))];
+    viewport.set_subject(Subject::Character(look));
+    viewport.update(STEP).unwrap();
+    assert_eq!(
+        viewport.waiting_on(),
+        Some(LoadStep::Preparing),
+        "a subject waiting for the package did not report the package's step"
+    );
+
+    let gate = Gate::on(&mut viewport);
+    prepare_gate.release();
+    let mut seen = Vec::new();
+    let mut held_load = false;
+    let deadline = std::time::Instant::now() + WAIT;
+    while viewport.state() != &ViewportState::Ready {
+        if let Ok((subject, _)) = gate.started.try_recv() {
+            assert!(matches!(subject, Subject::Character(_)));
+            assert_eq!(
+                viewport.waiting_on(),
+                Some(LoadStep::Subject { asset: hero.clone() }),
+                "a look held before its load did not report its character"
+            );
+            held_load = true;
+            gate.release();
+        } else if let Some(step) = steps.next(Duration::from_millis(20)) {
+            assert_eq!(
+                viewport.waiting_on().as_ref(),
+                Some(&step),
+                "the step held on its thread is not the step reported"
+            );
+            seen.push(step);
+            steps.release();
+        } else {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the load never ended: {:?}",
+                viewport.state()
+            );
+            viewport.update(STEP).unwrap();
+        }
+    }
+    assert!(held_load, "the look's load was never held");
+    assert_eq!(viewport.waiting_on(), None, "a Ready viewport waits on something");
+    let first = |wanted: &dyn Fn(&LoadStep) -> bool| {
+        seen.iter()
+            .position(wanted)
+            .unwrap_or_else(|| panic!("a step was never reported: {seen:?}"))
+    };
+    let profile = first(&|step| *step == LoadStep::Profile);
+    let renderer = first(&|step| *step == LoadStep::Renderer);
+    let character = first(&|step| matches!(step, LoadStep::Subject { asset } if *asset == hero));
+    let part = first(&|step| matches!(step, LoadStep::Subject { asset } if *asset == head));
+    let textures = first(&|step| matches!(step, LoadStep::Textures { pending } if *pending > 0));
+    assert!(
+        profile < renderer && renderer < character && character < part && character < textures,
+        "the steps came out of order: {seen:?}"
+    );
+
+    // A load replaced while it is held: its step goes with it, and the newer subject's shows.
+    let mesh = first_of(&viewport, AssetKind::Mesh, "meshes/");
+    viewport.set_load_hook(None);
+    viewport.set_subject(Subject::Model(mesh.clone()));
+    viewport.update(STEP).unwrap();
+    let held = steps.next(WAIT).expect("the model's load reported no step");
+    assert_eq!(held, LoadStep::Subject { asset: mesh.clone() });
+    assert_eq!(viewport.waiting_on().as_ref(), Some(&held));
+    let hero_again = Subject::Character(Look::new(hero.clone()));
+    viewport.set_subject(hero_again.clone());
+    let newer = Some(LoadStep::Subject { asset: hero.clone() });
+    assert_eq!(viewport.waiting_on(), newer, "a replaced load's step shows");
+    viewport.update(STEP).unwrap();
+    assert_eq!(viewport.waiting_on(), newer, "a replaced load's step shows");
+    steps.disarm();
+    assert_eq!(viewport.wait_ready(WAIT), &ViewportState::Ready);
+    assert_eq!(viewport.subject(), Some(&hero_again));
+    assert_eq!(viewport.waiting_on(), None);
+}
+
+/// Waits until the hook `hook` is held by the viewport alone: the job or preparation that held a copy has ended.
+fn ended<T: ?Sized>(hook: &Arc<T>) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while Arc::strong_count(hook) > 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the held thread never ended"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Lets updates run for a while, as a host's frames would, so a late result would be applied.
+fn frames(viewport: &mut Viewport) {
+    for _ in 0..20 {
+        viewport.update(STEP).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// ENG-160 (Q-1855): the host cancels a running load. With subject A shown and B's load held on the loader thread,
+// `cancel_load` returns at once to A: Ready, `subject()` names A, nothing is waited on and A is still drawn. B's load,
+// released, never replaces A. A cancel with nothing loading changes nothing.
+#[test]
+fn eng_160_cancel_load_mid_load_returns_to_the_subject_ready_before() {
+    let folder = folder(base);
+    let mut viewport = viewport(folder.path());
+    let [(first, first_bounds), (second, _)] = two_meshes(&mut viewport);
+    let before = show(&mut viewport, Subject::Model(first.clone()));
+
+    let gate = Gate::on(&mut viewport);
+    viewport.set_subject(Subject::Model(second.clone()));
+    viewport.update(STEP).unwrap();
+    assert_eq!(gate.started().0, Subject::Model(second));
+    viewport.cancel_load();
+    assert_eq!(viewport.state(), &ViewportState::Ready);
+    assert_eq!(viewport.subject(), Some(&Subject::Model(first.clone())));
+    assert_eq!(viewport.waiting_on(), None);
+    assert_eq!(
+        draw(&mut viewport),
+        before,
+        "the subject ready before is not drawn after the cancel"
+    );
+
+    gate.release();
+    ended(viewport.load_hook.as_ref().unwrap());
+    frames(&mut viewport);
+    assert_eq!(viewport.state(), &ViewportState::Ready);
+    assert_eq!(viewport.subject(), Some(&Subject::Model(first.clone())));
+    assert_eq!(viewport.shown, Some(Subject::Model(first.clone())));
+    let bounds = viewport.bounds().unwrap();
+    assert_eq!(
+        (bounds.min, bounds.max),
+        (first_bounds.min, first_bounds.max),
+        "the cancelled load's result replaced the subject"
+    );
+
+    viewport.cancel_load();
+    assert_eq!(viewport.state(), &ViewportState::Ready);
+    assert_eq!(viewport.subject(), Some(&Subject::Model(first)));
+    assert_drawn(
+        &draw(&mut viewport),
+        "the subject after a cancel with nothing loading",
+    );
+}
+
+// ENG-160 (Q-1855): a cancel with no subject ready ends Empty with no subject: a load held on the loader thread, a
+// subject waiting for its load, and the first preparation of the package. After that last one there is no package:
+// a subject set fails saying the preparation was cancelled, and a package given again prepares and loads.
+#[test]
+fn eng_160_cancel_load_with_nothing_ready_ends_empty() {
+    let folder = folder(base);
+    let mut viewport = viewport(folder.path());
+    let mesh = first_of(&viewport, AssetKind::Mesh, "meshes/");
+    let gate = Gate::on(&mut viewport);
+    viewport.set_subject(Subject::Model(mesh.clone()));
+    viewport.update(STEP).unwrap();
+    assert_eq!(gate.started().0, Subject::Model(mesh.clone()));
+    viewport.cancel_load();
+    assert_eq!(viewport.state(), &ViewportState::Empty);
+    assert_eq!(viewport.subject(), None);
+    assert_eq!(viewport.waiting_on(), None);
+    gate.release();
+    ended(viewport.load_hook.as_ref().unwrap());
+    frames(&mut viewport);
+    assert_eq!(viewport.state(), &ViewportState::Empty);
+    assert!(viewport.object().is_none(), "the cancelled load was shown");
+
+    viewport.set_load_hook(None);
+    viewport.set_subject(Subject::Model(mesh.clone()));
+    viewport.cancel_load();
+    assert_eq!(viewport.state(), &ViewportState::Empty);
+    frames(&mut viewport);
+    assert!(
+        viewport.object().is_none(),
+        "the cancelled waiting subject was loaded"
+    );
+
+    let package = || open_folder(folder.path(), Limits::default()).unwrap();
+    let gpu = GpuDevice::headless().unwrap();
+    let (prepare_gate, hook) = PrepareGate::new();
+    let mut viewport = Viewport::with_prepare_hook(&gpu, config_for(package()), hook).unwrap();
+    prepare_gate.started();
+    viewport.cancel_load();
+    assert_eq!(viewport.state(), &ViewportState::Empty);
+    assert!(!viewport.is_preparing());
+    assert_eq!(viewport.waiting_on(), None);
+    prepare_gate.release();
+    ended(viewport.prepare_hook.as_ref().unwrap());
+    frames(&mut viewport);
+    assert_eq!(viewport.state(), &ViewportState::Empty);
+    assert!(
+        viewport.assets().is_none(),
+        "the cancelled preparation was applied"
+    );
+    viewport.set_subject(Subject::Model(mesh.clone()));
+    let error = viewport.update(STEP).unwrap_err();
+    assert!(
+        matches!(&error, ViewportError::Load(reason) if reason.contains("cancelled")),
+        "{error:?}"
+    );
+    assert_eq!(viewport.state(), &ViewportState::Failed(error));
+
+    viewport.set_prepare_hook(None);
+    let reopened = package();
+    let profile = RuntimeProfile::load(&reopened.resolver, &[]).unwrap();
+    viewport.replace_package(reopened.resolver, profile).unwrap();
+    viewport.wait_prepared(WAIT).unwrap();
+    assert_drawn(
+        &show(&mut viewport, Subject::Model(mesh)),
+        "a model after a cancelled first preparation",
+    );
+}
+
+// ENG-160 (Q-1855): a cancel while a changed package is prepared drops the preparation: the package and subject held
+// before stay, Ready and drawn, also when a newer subject waited for the package; the preparation, released, is never
+// applied.
+#[test]
+fn eng_160_cancel_load_during_a_package_change_keeps_the_old_package_and_subject() {
+    let folder = folder(base);
+    let mut viewport = viewport(folder.path());
+    let [(first, _), (second, _)] = two_meshes(&mut viewport);
+    let before = show(&mut viewport, Subject::Model(first.clone()));
+    let before_resolver = Arc::clone(viewport.resolver());
+
+    let reopened = open_folder(folder.path(), Limits::default()).unwrap();
+    let profile = RuntimeProfile::load(&reopened.resolver, &[]).unwrap();
+    let (gate, hook) = PrepareGate::new();
+    viewport.set_prepare_hook(Some(hook));
+    viewport
+        .replace_package(Arc::clone(&reopened.resolver), profile)
+        .unwrap();
+    gate.started();
+    viewport.set_subject(Subject::Model(second));
+    assert_eq!(viewport.waiting_on(), Some(LoadStep::Preparing));
+    viewport.cancel_load();
+    assert_eq!(viewport.state(), &ViewportState::Ready);
+    assert!(!viewport.is_preparing());
+    assert_eq!(viewport.subject(), Some(&Subject::Model(first.clone())));
+    assert!(Arc::ptr_eq(viewport.resolver(), &before_resolver));
+    assert_eq!(draw(&mut viewport), before);
+
+    gate.release();
+    ended(viewport.prepare_hook.as_ref().unwrap());
+    frames(&mut viewport);
+    assert_eq!(viewport.state(), &ViewportState::Ready);
+    assert!(
+        Arc::ptr_eq(viewport.resolver(), &before_resolver),
+        "the cancelled package change was applied"
+    );
+    assert!(Arc::ptr_eq(
+        &viewport.assets().unwrap().resolver,
+        &before_resolver
+    ));
+    assert_eq!(viewport.subject(), Some(&Subject::Model(first)));
+    assert_eq!(draw(&mut viewport), before);
 }

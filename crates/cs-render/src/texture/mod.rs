@@ -297,6 +297,10 @@ enum UploadJob {
     },
 }
 
+/// Told how many texture loads and uploads are still pending while [`TextureCache::finish_pending`] waits for them,
+/// and told 0 when it returns: a host shows what a load waits on (ENG-160). It runs on the waiting thread.
+pub type PendingObserver = Arc<dyn Fn(usize) + Send + Sync>;
+
 /// Asset-ID-keyed GPU texture cache with worker-thread decoding and budgeted uploads.
 pub struct TextureCache {
     gpu: GpuDevice,
@@ -330,6 +334,8 @@ pub struct TextureCache {
     /// Bytes written by [`Self::upload_frame`], with the cache's own budget rather than the frame's, since
     /// [`Self::take_unbudgeted_bytes`] (ENG-121).
     unbudgeted: usize,
+    /// Told the pending count while [`Self::finish_pending`] waits.
+    pending_observer: Option<PendingObserver>,
 }
 
 impl fmt::Debug for TextureCache {
@@ -400,6 +406,7 @@ impl TextureCache {
             recording: None,
             ledger: None,
             unbudgeted: 0,
+            pending_observer: None,
         })
     }
 
@@ -704,14 +711,41 @@ impl TextureCache {
         }
     }
 
+    /// Texture work still pending: load jobs on the workers or queued for them, and GPU upload jobs (mip chunks,
+    /// average-colour placeholders) queued for [`Self::upload_frame`]. 0 exactly when [`Self::has_pending_work`] is
+    /// false.
+    pub fn pending_count(&self) -> usize {
+        self.in_flight + self.pending_loads.len() + self.uploads.len()
+    }
+
+    /// Sets (or with `None` removes) the observer [`Self::finish_pending`] tells the pending count as it waits.
+    pub fn set_pending_observer(&mut self, observer: Option<PendingObserver>) {
+        self.pending_observer = observer;
+    }
+
     /// Runs upload frames until no load or upload is pending, blocking on worker results
     /// between frames instead of polling. Fails with [`TextureError::Timeout`] if work is still
     /// pending after `timeout`. Returns the bytes uploaded. Intended for loading screens,
     /// tools and tests; the frame loop calls [`Self::upload_frame`] once per frame instead.
+    /// An observer ([`Self::set_pending_observer`]) is told [`Self::pending_count`] before each
+    /// frame while work is pending, and 0 when this returns, whether it succeeded or failed.
     pub fn finish_pending(&mut self, timeout: Duration) -> Result<usize, TextureError> {
+        let finished = self.finish_pending_observed(timeout);
+        if let Some(observer) = &self.pending_observer {
+            observer(0);
+        }
+        finished
+    }
+
+    fn finish_pending_observed(&mut self, timeout: Duration) -> Result<usize, TextureError> {
         let deadline = Instant::now() + timeout;
         let mut uploaded = 0usize;
         loop {
+            if let Some(observer) = &self.pending_observer
+                && self.has_pending_work()
+            {
+                observer(self.pending_count());
+            }
             uploaded = uploaded.saturating_add(self.upload_frame()?);
             if !self.has_pending_work() {
                 return Ok(uploaded);

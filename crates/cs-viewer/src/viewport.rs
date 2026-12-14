@@ -31,10 +31,18 @@
 //! waits for the package. A preparation that fails (or panics) is a [`ViewportError`] value: a new viewport is
 //! [`ViewportState::Failed`]; a changed package that does not prepare keeps the package and subject shown before and
 //! the update that finds it returns the error. [`Viewport::wait_prepared`] waits for a preparation.
+//!
+//! While it loads, the viewport says what it waits on (ENG-160, Q-1855): [`Viewport::waiting_on`] is the
+//! [`LoadStep`] the preparation or the subject's load is at (preparing the package, the runtime profile, the
+//! renderer, a subject asset by its ID, or the textures with the count still pending), which the preparation and
+//! loader threads report as they go, so a host can show it (CONV-056). The host can cancel a running load with
+//! [`Viewport::cancel_load`]: the viewport drops it and returns to the last subject it had ready, or to empty,
+//! without waiting for its threads.
 
 mod compose;
 mod layout;
 mod prepare;
+mod progress;
 #[cfg(test)]
 #[cfg(feature = "gpu")]
 mod tests;
@@ -66,6 +74,10 @@ pub use cs_world::zone::Zones;
 use glam::Vec3;
 
 use prepare::{Outcome, Preparation, Prepared, Source};
+pub use progress::LoadStep;
+use progress::Progress;
+#[cfg(test)]
+pub(crate) use progress::StepHook;
 
 use crate::capture::effects::EffectScene;
 use crate::package::{OpenedPackage, PackageOrigin};
@@ -369,6 +381,8 @@ pub(crate) type LoadHook = Arc<dyn Fn(&Subject) + Send + Sync>;
 struct InFlight {
     generation: u64,
     pending: Pending,
+    /// The step the load is at, which the loader thread reports.
+    progress: Progress,
 }
 
 /// What the host set on the viewport's caches that fresh caches for a new subject keep: the texture qualities
@@ -415,6 +429,7 @@ struct Job {
     resolver: Arc<Resolver>,
     profile: RuntimeProfile,
     carried: Carried,
+    progress: Progress,
     #[cfg(test)]
     hook: Option<LoadHook>,
 }
@@ -470,12 +485,14 @@ impl Job {
             resolver,
             profile,
             carried,
+            progress,
             ..
         } = self;
         let loaded = Assets::new(gpu.clone(), resolver, profile, &settings)
             .map_err(load_error)
             .and_then(|mut assets| {
                 carried.apply(&mut assets);
+                progress.observe(&mut assets.textures);
                 let mut framed = camera.clone();
                 let scene = Loader {
                     gpu: &gpu,
@@ -486,9 +503,12 @@ impl Job {
                     zones_error: zones_error.as_deref(),
                     assets: &mut assets,
                     camera: &mut framed,
+                    progress: Some(&progress),
                 }
                 .load(&pending, Scene::None)
                 .map_err(|(error, _)| error)?;
+                // The caches go to the host's thread, where nothing reads this load's step.
+                Progress::unobserve(&mut assets.textures);
                 Ok(LoadedScene {
                     scene,
                     assets,
@@ -541,9 +561,18 @@ struct Preparing {
     results: mpsc::Receiver<Outcome>,
     /// The state a package change that keeps the package returns to, when no newer subject waits.
     before: ViewportState,
+    /// The step the preparation is at, which its thread reports.
+    progress: Progress,
 }
 
 /// Draws one subject of an opened package (ENG-160). See the module documentation for the host contract.
+///
+/// While it is [`ViewportState::Loading`], [`Self::waiting_on`] says what it waits on (ENG-160, Q-1855), as a
+/// [`LoadStep`]: the package being prepared ([`LoadStep::Preparing`]), its runtime profile ([`LoadStep::Profile`]),
+/// the renderer ([`LoadStep::Renderer`]), an asset of the subject by its ID ([`LoadStep::Subject`]) or the subject's
+/// textures with the count still pending ([`LoadStep::Textures`]), so a host can show it (CONV-056); and
+/// [`Self::cancel_load`] drops the running load and returns to the subject it had ready, or to empty, without
+/// waiting for the viewport's threads.
 pub struct Viewport {
     gpu: GpuDevice,
     /// The render options drawn with: the placeholder's until the package's renderer is prepared.
@@ -588,6 +617,8 @@ pub struct Viewport {
     load_hook: Option<LoadHook>,
     #[cfg(test)]
     prepare_hook: Option<prepare::PrepareHook>,
+    #[cfg(test)]
+    step_hook: Option<StepHook>,
 }
 
 impl std::fmt::Debug for Viewport {
@@ -621,6 +652,8 @@ impl Viewport {
             config,
             #[cfg(test)]
             None,
+            #[cfg(test)]
+            None,
         )
     }
 
@@ -631,13 +664,25 @@ impl Viewport {
         config: ViewportConfig,
         hook: prepare::PrepareHook,
     ) -> Result<Self, ViewportError> {
-        Self::create(gpu, config, Some(hook))
+        Self::create(gpu, config, Some(hook), None)
+    }
+
+    /// As [`Self::with_prepare_hook`], with a hook every preparation and load calls with each step it reports.
+    #[cfg(all(test, feature = "gpu"))]
+    pub(crate) fn with_hooks(
+        gpu: &GpuDevice,
+        config: ViewportConfig,
+        prepare_hook: prepare::PrepareHook,
+        step_hook: StepHook,
+    ) -> Result<Self, ViewportError> {
+        Self::create(gpu, config, Some(prepare_hook), Some(step_hook))
     }
 
     fn create(
         gpu: &GpuDevice,
         config: ViewportConfig,
         #[cfg(test)] prepare_hook: Option<prepare::PrepareHook>,
+        #[cfg(test)] step_hook: Option<StepHook>,
     ) -> Result<Self, ViewportError> {
         // The placeholder draws with the default profile's options until the package's renderer is prepared.
         let options = config.render_settings.render_options(ProfileSettings::default());
@@ -675,6 +720,8 @@ impl Viewport {
             load_hook: None,
             #[cfg(test)]
             prepare_hook,
+            #[cfg(test)]
+            step_hook,
         };
         viewport.prepare(
             Source::Opened {
@@ -706,6 +753,11 @@ impl Viewport {
             }),
             _ => None,
         };
+        let progress = Progress::new(
+            Some(LoadStep::Preparing),
+            #[cfg(test)]
+            self.step_hook.clone(),
+        );
         let preparation = Preparation {
             source,
             overrides: self.profile_overrides.clone(),
@@ -717,6 +769,7 @@ impl Viewport {
             carried: self.assets.as_ref().map(Carried::of),
             again,
             change: self.assets.is_some(),
+            progress: progress.clone(),
             #[cfg(test)]
             hook: self.prepare_hook.clone(),
         };
@@ -729,7 +782,11 @@ impl Viewport {
             Some(replaced) => replaced.before,
             None => self.state.clone(),
         };
-        self.preparing = Some(Preparing { results, before });
+        self.preparing = Some(Preparing {
+            results,
+            before,
+            progress,
+        });
         self.state = ViewportState::Loading;
         Ok(())
     }
@@ -949,6 +1006,61 @@ impl Viewport {
     /// Whether the subject is loading, ready or failed.
     pub fn state(&self) -> &ViewportState {
         &self.state
+    }
+
+    /// What the viewport waits on while it is [`ViewportState::Loading`] (ENG-160, Q-1855), for a host to show
+    /// ("still loading the preview: waiting on ..."); cheap enough to read every frame. `None` whenever the state is
+    /// not [`ViewportState::Loading`].
+    ///
+    /// While the package is prepared (creation, [`Self::replace_package`], [`Self::reload`]) it is the
+    /// preparation's step, also when a subject was set meanwhile, which waits for it: [`LoadStep::Preparing`],
+    /// [`LoadStep::Profile`], [`LoadStep::Renderer`], and on a package change the subject loaded again into the new
+    /// caches ([`LoadStep::Subject`], [`LoadStep::Textures`]). Then it is the subject's load: the first asset it
+    /// reads while it waits for the next [`Self::update`] to start, then each asset it reads ([`LoadStep::Subject`])
+    /// and the textures it waits for ([`LoadStep::Textures`]). A step of a load or preparation that was replaced or
+    /// cancelled never shows. It is also `None` for the moment a zone subject the zones table does not have waits to
+    /// start; that load fails at once.
+    pub fn waiting_on(&self) -> Option<LoadStep> {
+        if self.state != ViewportState::Loading {
+            return None;
+        }
+        if let Some(preparing) = &self.preparing {
+            return preparing.progress.step();
+        }
+        if let Some(pending) = &self.pending {
+            return subject_step(&pending.subject, self.zones.as_deref());
+        }
+        self.loading.as_ref().and_then(|loading| loading.progress.step())
+    }
+
+    /// Cancels the running load (ENG-160, Q-1855): a subject waiting for its load or loading on the loader thread,
+    /// and a package being prepared. It returns at once, never waiting for the viewport's threads: a load running
+    /// there is discarded (its result is dropped when it ends, as a replaced load's is), and a preparation is
+    /// detached (its result is dropped, and the package it read is never applied).
+    ///
+    /// The viewport returns to the last subject it had ready, which stays drawn: it is [`ViewportState::Ready`] and
+    /// [`Self::subject`] names it. With none ready it is [`ViewportState::Empty`] with no subject. A cancelled package
+    /// change ([`Self::replace_package`], [`Self::reload`]) keeps the package and subject held before. A cancelled
+    /// first preparation (of [`Self::new`]) leaves the viewport without a package: a subject set later fails with
+    /// [`ViewportError::Load`] saying so, until [`Self::replace_package`] prepares one. With nothing loading it
+    /// changes nothing.
+    pub fn cancel_load(&mut self) {
+        if self.preparing.is_none() && self.pending.is_none() && self.loading.is_none() {
+            return;
+        }
+        self.supersede();
+        self.pending = None;
+        if self.preparing.take().is_some() && self.assets.is_none() {
+            self.prepare_error = Some(ViewportError::Load(
+                "the viewport's package preparation was cancelled".to_owned(),
+            ));
+        }
+        self.subject.clone_from(&self.shown);
+        self.state = if self.shown.is_some() {
+            ViewportState::Ready
+        } else {
+            ViewportState::Empty
+        };
     }
 
     /// The resolution the subject is drawn at; layouts are laid out at it.
@@ -1203,6 +1315,11 @@ impl Viewport {
         let profile = assets.profile.clone();
         let carried = Carried::of(assets);
         let generation = self.supersede();
+        let progress = Progress::new(
+            subject_step(&pending.subject, self.zones.as_deref()),
+            #[cfg(test)]
+            self.step_hook.clone(),
+        );
         if self.loader.is_none() {
             match LoaderThread::spawn(Arc::clone(&self.latest)) {
                 Ok(loader) => self.loader = Some(loader),
@@ -1227,6 +1344,7 @@ impl Viewport {
             resolver,
             profile,
             carried,
+            progress: progress.clone(),
             #[cfg(test)]
             hook: self.load_hook.clone(),
         };
@@ -1235,7 +1353,11 @@ impl Viewport {
             .as_ref()
             .is_some_and(|loader| loader.jobs.send(job).is_ok());
         if sent {
-            self.loading = Some(InFlight { generation, pending });
+            self.loading = Some(InFlight {
+                generation,
+                pending,
+                progress,
+            });
             None
         } else {
             self.loader = None;
@@ -1525,6 +1647,8 @@ impl Viewport {
             zones_error: self.zones_error.as_deref(),
             assets: self.assets.as_mut()?,
             camera: &mut self.camera,
+            // The host's thread waits for this load: nothing reads its step meanwhile.
+            progress: None,
         })
     }
 }
@@ -1541,9 +1665,18 @@ struct Loader<'a> {
     zones_error: Option<&'a str>,
     assets: &'a mut Assets,
     camera: &'a mut Camera,
+    /// Where the load reports its steps, on the loader and preparation threads.
+    progress: Option<&'a Progress>,
 }
 
 impl Loader<'_> {
+    /// The load moved on to reading `asset`.
+    fn report(&self, asset: &AssetId) {
+        if let Some(progress) = self.progress {
+            progress.report(LoadStep::Subject { asset: asset.clone() });
+        }
+    }
+
     fn kind_of(&self, id: &AssetId) -> Result<AssetKind, ViewportError> {
         self.assets
             .resolver
@@ -1564,12 +1697,16 @@ impl Loader<'_> {
     fn load_new(&mut self, pending: &Pending) -> Result<Scene, ViewportError> {
         let scene = match &pending.subject {
             Subject::Model(id) => {
+                self.report(id);
                 let kind = self.kind_of(id)?;
                 let preview = Preview::load(self.assets, id, kind).map_err(load_error)?;
                 Scene::Object(Box::new(Object::from(preview)))
             }
             Subject::Character(look) => Scene::Object(Box::new(self.load_look(look)?)),
-            Subject::Effect(id) => Scene::Effect(Box::new(self.load_effect(id)?)),
+            Subject::Effect(id) => {
+                self.report(id);
+                Scene::Effect(Box::new(self.load_effect(id)?))
+            }
             Subject::LayoutWindow {
                 window,
                 set,
@@ -1616,11 +1753,13 @@ impl Loader<'_> {
             resolver: &self.assets.resolver,
             profile: &self.assets.profile.profile,
             size: self.resolution,
+            progress: self.progress,
         }
     }
 
     fn load_look(&mut self, look: &Look) -> Result<Object, ViewportError> {
         let id = &look.character;
+        self.report(id);
         let kind = self.kind_of(id)?;
         if kind != AssetKind::Character {
             return Err(ViewportError::Load(format!("{id} is a {kind}, not a character")));
@@ -1633,9 +1772,18 @@ impl Loader<'_> {
         else {
             return Err(ViewportError::Load(format!("{id} did not load as a character")));
         };
+        let progress = self.progress;
+        let report = |asset: &AssetId| {
+            if let Some(progress) = progress {
+                progress.report(LoadStep::Subject { asset: asset.clone() });
+            }
+        };
         self.assets
             .with_texture_group(Some(TextureGroup::Characters), |assets| {
                 for (slot, part) in &look.parts {
+                    if let Some(part) = part {
+                        report(part);
+                    }
                     character.apply(
                         assets,
                         CharacterAction::Part {
@@ -1644,6 +1792,8 @@ impl Loader<'_> {
                         },
                     )?;
                 }
+                // The plugs and the clip are the character's own.
+                report(id);
                 for (slot, enabled) in &look.plugs {
                     character.apply(
                         assets,
@@ -1698,8 +1848,11 @@ impl Loader<'_> {
                 .unwrap_or_else(|| "the package has no zones table".to_owned());
             return Err((ViewportError::Missing(reason), previous));
         };
-        if zones.get(id).is_none() {
+        let Some(asset) = zones.get(id).map(|row| zone_asset(&row)) else {
             return Err((ViewportError::Missing(format!("unknown zone ID {id}")), previous));
+        };
+        if let Some(asset) = &asset {
+            self.report(asset);
         }
         let (mut current, kept) = match previous {
             Scene::World(state) => (Some(state.world), None),
@@ -1760,6 +1913,27 @@ impl Loader<'_> {
         };
         Ok(Scene::World(Box::new(WorldState { world, fly })))
     }
+}
+
+/// The zone asset a zones table row names; `None` when its name is not an asset ID (the zone's load then fails).
+fn zone_asset(row: &cs_world::zone::ZoneRow<'_>) -> Option<AssetId> {
+    row.zone.parse().ok()
+}
+
+/// The step a subject's load starts at: the first asset it reads ([`LoadStep::Subject`]); `None` for a zone the
+/// zones table does not have, whose load fails at once.
+fn subject_step(subject: &Subject, zones: Option<&Zones>) -> Option<LoadStep> {
+    let asset = match subject {
+        Subject::Model(id) | Subject::Effect(id) => Some(id.clone()),
+        Subject::Character(look) => Some(look.character.clone()),
+        Subject::LayoutWindow { .. } | Subject::HudSet { .. } | Subject::FrontScreen { .. } => {
+            layout::registry_id().ok()
+        }
+        Subject::Zone { id, .. } => zones
+            .and_then(|zones| zones.get(*id))
+            .and_then(|row| zone_asset(&row)),
+    };
+    asset.map(|asset| LoadStep::Subject { asset })
 }
 
 /// The box a camera frames when the subject has no bounds of its own.

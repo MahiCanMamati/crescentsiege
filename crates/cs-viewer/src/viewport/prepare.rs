@@ -20,6 +20,7 @@ use cs_platform::window::PixelSize;
 use cs_render::{GpuDevice, RenderOptions, RenderSettings};
 use cs_world::zone::Zones;
 
+use super::progress::{LoadStep, Progress};
 use super::{
     Carried, LoadedScene, Loader, Pending, Scene, ViewportError, compose, load_error, panic_message,
     render_error,
@@ -83,6 +84,8 @@ pub(super) struct Preparation {
     /// A change of a package the viewport holds: a failure is [`ViewportError::Reload`] and a zones table that does
     /// not open fails it, as a reload always did. On creation the zones table's failure is only noted.
     pub change: bool,
+    /// Where the preparation reports its steps (Q-1855).
+    pub progress: Progress,
     #[cfg(test)]
     pub hook: Option<PrepareHook>,
 }
@@ -164,13 +167,20 @@ impl Preparation {
             carried,
             again,
             change,
+            progress,
             ..
         } = self;
+        let load_profile = |resolver: &Resolver| {
+            progress.report(LoadStep::Profile);
+            let profile = RuntimeProfile::load(resolver, &overrides).map_err(load_error);
+            progress.report(LoadStep::Preparing);
+            profile
+        };
         let (resolver, profile) = match source {
             Source::Opened { resolver, profile } => {
                 let profile = match profile {
                     Some(profile) => *profile,
-                    None => RuntimeProfile::load(&resolver, &overrides).map_err(load_error)?,
+                    None => load_profile(&resolver)?,
                 };
                 (resolver, profile)
             }
@@ -191,7 +201,7 @@ impl Preparation {
                 if !differs {
                     return Ok(None);
                 }
-                let profile = RuntimeProfile::load(&resolver, &overrides).map_err(load_error)?;
+                let profile = load_profile(&resolver)?;
                 (Arc::new(resolver), profile)
             }
         };
@@ -206,12 +216,15 @@ impl Preparation {
         let drawing = match options {
             Some(_) => None,
             None => {
+                progress.report(LoadStep::Renderer);
                 let options = settings.render_options(profile.render);
-                Some(Drawing {
+                let drawing = Drawing {
                     options,
                     renderer: SceneRenderer::new(&gpu, options).map_err(render_error)?,
                     compose: compose::Compose::new(&gpu, options, target_format),
-                })
+                };
+                progress.report(LoadStep::Preparing);
+                Some(drawing)
             }
         };
         let options = drawing
@@ -222,6 +235,7 @@ impl Preparation {
         if let Some(carried) = carried {
             carried.apply(&mut assets);
         }
+        progress.observe(&mut assets.textures);
         let (scene, camera, subject) = match again {
             None => (Scene::None, None, None),
             Some(again) => {
@@ -235,6 +249,7 @@ impl Preparation {
                     zones_error: zones_error.as_deref(),
                     assets: &mut assets,
                     camera: &mut camera,
+                    progress: Some(&progress),
                 }
                 .load(&again.pending, Scene::None);
                 match loaded {
@@ -243,6 +258,8 @@ impl Preparation {
                 }
             }
         };
+        // The caches go to the host's thread, where nothing reads this preparation's step.
+        Progress::unobserve(&mut assets.textures);
         Ok(Some(Prepared {
             resolver,
             loaded: LoadedScene {

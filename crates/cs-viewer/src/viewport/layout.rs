@@ -7,7 +7,7 @@ use std::sync::Arc;
 use cs_engine::assets::read_kind;
 use cs_formats::layout::Layout;
 use cs_formats::layout::registry::{self, WindowRegistry};
-use cs_pack_core::{AssetKind, Resolver};
+use cs_pack_core::{AssetId, AssetIdError, AssetKind, Resolver};
 use cs_platform::window::PixelSize;
 use cs_profile::Profile;
 use cs_profile::engine::hud::WindowRole;
@@ -18,6 +18,7 @@ use cs_ui::draw::UiDrawList;
 use cs_ui::placement::UiScale;
 use cs_ui::windows::WindowManager;
 
+use super::progress::{LoadStep, Progress};
 use super::{ViewportError, load_error};
 use crate::layouts;
 
@@ -29,6 +30,21 @@ pub(super) struct Context<'a> {
     pub resolver: &'a Arc<Resolver>,
     pub profile: &'a Profile,
     pub size: PixelSize,
+    /// Where the load reports the assets it reads and the textures it waits for (Q-1855).
+    pub progress: Option<&'a Progress>,
+}
+
+impl Context<'_> {
+    fn report(&self, asset: &AssetId) {
+        if let Some(progress) = self.progress {
+            progress.report(LoadStep::Subject { asset: asset.clone() });
+        }
+    }
+}
+
+/// The window registry's asset ID: the first asset a layout subject reads.
+pub(super) fn registry_id() -> Result<AssetId, AssetIdError> {
+    registry::ASSET_ID.parse()
 }
 
 /// The registry windows a layout subject draws.
@@ -95,9 +111,8 @@ impl LayoutScene {
         set: Option<u32>,
         ui_scale: Option<f64>,
     ) -> Result<Self, ViewportError> {
-        let registry_id = registry::ASSET_ID
-            .parse()
-            .map_err(|error: cs_pack_core::AssetIdError| ViewportError::Load(error.to_string()))?;
+        let registry_id = registry_id().map_err(|error| ViewportError::Load(error.to_string()))?;
+        context.report(&registry_id);
         if context.resolver.get(&registry_id).is_none() {
             return Err(ViewportError::Missing(format!(
                 "{} is not in the package",
@@ -153,6 +168,7 @@ impl LayoutScene {
                 if context.resolver.get(&parsed).is_none() {
                     return Err(ViewportError::Missing(format!("{id} is not in the package")));
                 }
+                context.report(&parsed);
                 let layout = layouts::load_layout(context.resolver, id)
                     .map_err(|error| ViewportError::Load(format!("{id}: {error}")))?;
                 layouts.insert(id.to_owned(), layout);
@@ -161,13 +177,16 @@ impl LayoutScene {
         let controls = layouts::layout_controls(context.resolver, context.profile).map_err(load_error)?;
         let ui = UiRenderer::new(context.gpu, context.options)
             .map_err(|error| ViewportError::Render(error.to_string()))?;
-        let textures = layouts::ui_texture_cache(
+        let mut textures = layouts::ui_texture_cache(
             context.gpu,
             context.options,
             context.settings,
             Arc::clone(context.resolver),
         )
         .map_err(load_error)?;
+        if let Some(progress) = context.progress {
+            progress.observe(&mut textures);
+        }
         let mut scene = Self {
             registry,
             windows,
@@ -182,6 +201,8 @@ impl LayoutScene {
             views: HashMap::new(),
         };
         scene.lay_out(context.size)?;
+        // A later lay-out (a new size) runs on the host's thread, where nothing reads this load's step.
+        Progress::unobserve(&mut scene.textures);
         Ok(scene)
     }
 

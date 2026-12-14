@@ -31,7 +31,7 @@ mod ui;
 pub mod viewport;
 
 pub use viewport::{
-    Look, Subject, Viewport, ViewportConfig, ViewportError, ViewportRect, ViewportState, ZoneView,
+    LoadStep, Look, Subject, Viewport, ViewportConfig, ViewportError, ViewportRect, ViewportState, ZoneView,
 };
 
 #[cfg(test)]
