@@ -3,7 +3,7 @@
 use std::{f32::consts::PI, time::Duration};
 
 use cs_engine::{
-    assets::{Assets, LOAD_TIMEOUT, ReleaseProfile, Result, read_kind},
+    assets::{Assets, LOAD_TIMEOUT, ReleaseProfile, Result, ScriptedWeaponVisuals, read_kind},
     scene::{Character, Object, Preview, SceneRenderer, View, camera::Camera, character::AnimationSource},
 };
 use cs_formats::{
@@ -132,14 +132,18 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Opens the looks and item tables; hands are dressed with `rules`' scripted `weapon_visuals` when it binds one
+    /// (FXR-086).
     pub(crate) fn load(
         profile: &Profile,
         items: cs_profile::engine::items::ItemProfile,
         source: &dyn ProfileSource,
+        rules: Option<&std::sync::Arc<std::sync::Mutex<cs_script::ScriptHost>>>,
     ) -> Result<Self> {
         Ok(Self {
             looks: LooksTable::open_from(profile.tables(), source)?,
-            items: ItemCatalog::open(items, source, ItemAudience::Client)?,
+            items: ItemCatalog::open(items, source, ItemAudience::Client)?
+                .with_weapon_visuals(ScriptedWeaponVisuals::bind(rules)),
         })
     }
 }
@@ -206,6 +210,7 @@ impl Renderer {
                     &assets.profile.profile,
                     (*assets.profile.items).clone(),
                     &ReleaseProfile(&assets.resolver),
+                    assets.profile.rules.as_ref(),
                 )?);
             }
             let Some(catalog) = catalog.or(self.catalog.as_ref()) else {

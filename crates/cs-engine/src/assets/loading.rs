@@ -24,6 +24,7 @@ pub use cs_render::texture::{TextureGroup, TextureGroups};
 use cs_script::profile::RuleLoader;
 use cs_script::{ScriptHost, Side};
 use cs_world::animation::SpeedLimits;
+use cs_world::items::{ItemAudience, ItemCatalog, ItemLoadError};
 
 use super::profile_overrides;
 
@@ -136,6 +137,21 @@ impl RuntimeProfile {
             items: Arc::new(items),
             rules: rules.map(|host| Arc::new(Mutex::new(host))),
         })
+    }
+
+    /// The client's item catalog (ITM-020 to ITM-030) read from `source`, dressing each worn hand item with this
+    /// profile's scripted `weapon_visuals` rule when it binds one, else with the built-in rule (FXR-086, ITM-080).
+    ///
+    /// # Errors
+    /// When the item tables do not open or do not fit the profile.
+    pub fn client_items(
+        &self,
+        source: &dyn ProfileSource,
+    ) -> std::result::Result<ItemCatalog, ItemLoadError> {
+        Ok(
+            ItemCatalog::open((*self.items).clone(), source, ItemAudience::Client)?
+                .with_weapon_visuals(super::ScriptedWeaponVisuals::bind(self.rules.as_ref())),
+        )
     }
 }
 

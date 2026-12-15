@@ -21,6 +21,7 @@ use super::*;
 use crate::package::open_folder;
 
 mod dressed;
+mod glow_fallback;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The host target: 64 pixels wide, so a row is exactly the copy alignment.
@@ -597,6 +598,8 @@ fn eng_160_an_effect_framed_from_far_still_draws_its_particles() {
             keys: vec![[255; 4]],
             emitter_shape: None,
             emitter_rate: 0.0,
+            thin_near: 0.0,
+            thin_far: 0.0,
         }),
     };
     let effect = write_effect(

@@ -822,6 +822,19 @@ impl PlaceholderWorld {
             })
     }
 
+    /// REF-030 `[session.start]` (Q-1880): a replay fixes both cloud UV sets' offsets at its t = 0 and restarts their
+    /// scroll accumulator (ENV-043); the game never sets them.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_cloud_offsets(&mut self, offsets: [[f64; 2]; 2]) {
+        self.scene.set_cloud_offsets(offsets);
+    }
+
+    /// ENV-043: both cloud UV sets' offsets as they stand.
+    #[cfg(all(test, feature = "dev", feature = "gpu"))]
+    pub(crate) fn cloud_offsets(&self) -> [[f64; 2]; 2] {
+        self.scene.cloud_offsets()
+    }
+
     pub(crate) fn zone(&self) -> u32 {
         self.scene.id()
     }

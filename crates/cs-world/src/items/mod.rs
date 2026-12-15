@@ -5,7 +5,7 @@ pub mod outfit;
 mod view;
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use cs_formats::table::{BindError, Elems, Nullable, RowRef, Str, Table, Value};
 use cs_formats::typed_table;
@@ -17,6 +17,9 @@ use cs_profile::{ProfileSource, SourceError, TableOpenError};
 
 pub use cs_profile::engine::items::{ItemAudience, ItemProfile};
 pub use view::{ItemFlags, ItemValue, ItemView};
+
+use crate::effects::glow::WeaponVisuals;
+use outfit::{WeaponVisualsRule, builtin_weapon_visuals};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ItemLoadError {
@@ -82,6 +85,8 @@ pub struct ItemCatalog {
     looks: Option<ItemLooksRows>,
     look_index: BTreeMap<(u32, u16), usize>,
     warned_unknown: Mutex<HashSet<u32>>,
+    /// The profile's scripted `weapon_visuals` (FXR-086); `None` uses the built-in rule.
+    weapon_visuals: Option<Arc<dyn WeaponVisualsRule>>,
 }
 
 impl ItemCatalog {
@@ -133,7 +138,31 @@ impl ItemCatalog {
             looks: looks.map(ItemLooksRows::bind).transpose()?,
             look_index,
             warned_unknown: Mutex::default(),
+            weapon_visuals: None,
         })
+    }
+
+    /// Runs `rule` in place of the built-in `weapon_visuals` (FXR-086) for every hand item this catalog dresses;
+    /// `None` restores the built-in rule. A client sets the profile's scripted rule here when it binds one.
+    pub fn set_weapon_visuals(&mut self, rule: Option<Arc<dyn WeaponVisualsRule>>) {
+        self.weapon_visuals = rule;
+    }
+
+    /// [Self::set_weapon_visuals], by value.
+    #[must_use]
+    pub fn with_weapon_visuals(mut self, rule: Option<Arc<dyn WeaponVisualsRule>>) -> Self {
+        self.set_weapon_visuals(rule);
+        self
+    }
+
+    /// The `weapon_visuals` rule's result for `item` (FXR-086, ITM-080): the scripted rule's when one is set and its
+    /// result can be used, else the built-in rule's (the item's own columns).
+    #[must_use]
+    pub fn weapon_visuals(&self, item: ItemView<'_>) -> WeaponVisuals {
+        self.weapon_visuals
+            .as_ref()
+            .and_then(|rule| rule.weapon_visuals(item))
+            .unwrap_or_else(|| builtin_weapon_visuals(item))
     }
 
     pub fn profile(&self) -> &ItemProfile {
@@ -339,6 +368,16 @@ impl EquipmentSlots {
     /// Iterates in slot number order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &EquipmentSlot> {
         self.0.values()
+    }
+
+    /// Whether `slot` is or covers the left hand (ITM-081, Q-1878): its role is `left_hand`, or its `covers` holds a
+    /// slot whose role is. An item worn there uses its `effect_plug_left` when that is not null.
+    pub fn holds_left_hand(&self, slot: &EquipmentSlot) -> bool {
+        slot.role == SlotRole::LeftHand
+            || slot.covers.iter().any(|covered| {
+                self.get(*covered)
+                    .is_some_and(|covered| covered.role == SlotRole::LeftHand)
+            })
     }
 }
 

@@ -702,13 +702,16 @@ tested = [
 [id."PKG-051"]
 file = "10-content-model.md"
 # Each asset is written at the lowest version that expresses it (kinds.rs asset_format: a table's from its header, a
-# plug's from plug::validate, 4 when skeletal and 3 otherwise, any other kind's current version), and the package
+# plug's from plug::validate, 4 when skeletal and 3 otherwise, an effect bundle's from its header, 2 with a part's
+# own thinning range and 1 otherwise, effect plugs and glows 1, any other kind's current version), and the package
 # records each kind's highest on all its assets (record_highest_versions). Tables are recorded per table, each at its
 # own version, and each kind's floor is its version at Q-1868 (mesh 3, part 3, plug 3), as PKG-051 states (Q-1869).
 implemented = [
     "crates/cs-formats/src/admitted.rs",
     "crates/cs-pack-core/src/resolver.rs",
     "crates/cs-formats/src/character/plug.rs::BASE_FORMAT_VERSION",
+    "crates/cs-formats/src/effect/mod.rs::BASE_FORMAT_VERSION",
+    "crates/cs-formats/src/effect/write.rs::format_version",
     "crates/cs-pack/src/kinds.rs::asset_format",
     "crates/cs-pack/src/kinds.rs::record_highest_versions",
 ]
@@ -717,6 +720,9 @@ tested = [
     "cs-formats/tests/chr_plug.rs::pkg_051_a_plug_is_written_at_the_lowest_version_that_expresses_it",
     "cs-pack::kinds::tests::pkg_051_each_kind_records_its_highest_asset_version",
     "cs-pack/tests/cli/meshes.rs::pkg_051_a_package_records_plug_4_only_with_a_skeletal_plug",
+    "cs-formats/tests/effect_format.rs::pkg_051_an_effect_is_written_at_the_lowest_version_that_expresses_it",
+    "cs-pack::kinds::tests::pkg_051_an_effect_asset_reports_its_written_version",
+    "cs-pack::build::effect::tests::pkg_051_a_package_records_effect_2_only_with_a_part_thinning_range",
 ]
 
 [id."PKG-060"]
@@ -1555,6 +1561,9 @@ tested = [
     "cs-engine::scene::world::tests::chr_035_a_skeletal_plug_plays_its_own_clips_on_the_wearer_joint",
     "cs-formats/tests/chr_plug.rs::pkg_051_a_plug_is_written_at_the_lowest_version_that_expresses_it",
     "cs-pack/tests/cli/meshes.rs::pkg_051_a_package_records_plug_4_only_with_a_skeletal_plug",
+    "cs-formats/tests/effect_format.rs::pkg_051_an_effect_is_written_at_the_lowest_version_that_expresses_it",
+    "cs-pack::kinds::tests::pkg_051_an_effect_asset_reports_its_written_version",
+    "cs-pack::build::effect::tests::pkg_051_a_package_records_effect_2_only_with_a_part_thinning_range",
 ]
 
 [id."CHR-040"]
@@ -2639,8 +2648,25 @@ reason = "A convention for the units and colour encoding of effect fields; it ad
 
 [id."FXF-010"]
 file = "19-effects.md"
-implemented = ["crates/cs-formats/src/effect/read.rs", "crates/cs-formats/src/effect/write.rs"]
-tested = ["cs-formats/tests/effect_format.rs::t_fxf_01_round_trips_all_kinds_and_wire_codes"]
+# Format versions 1 and 2 (Q-1879): version 2 adds the particle block's thin_near/thin_far after emitter_rate
+# (19 §2.4, 0 – 10,000 each; both non-zero needs thin_near < thin_far, Q-1881); the writer uses 2 only when a
+# particle part sets either (Effect::format_version).
+implemented = [
+    "crates/cs-formats/src/effect/read.rs",
+    "crates/cs-formats/src/effect/write.rs",
+    "crates/cs-formats/src/effect/mod.rs::format_version",
+    "crates/cs-formats/src/effect/validate.rs",
+    "crates/cs-pack/src/build/effect.rs",
+]
+tested = [
+    "cs-formats/tests/effect_format.rs::t_fxf_01_round_trips_all_kinds_and_wire_codes",
+    "cs-formats/tests/effect_format.rs::t_fxf_01_version_2_round_trips_a_particle_thinning_range",
+    "cs-formats/tests/effect_format.rs::t_fxf_01_reads_versions_1_and_2_only",
+    "cs-formats/tests/effect_format.rs::t_fxf_01_rejects_out_of_range_and_non_finite_thinning_ranges",
+    "cs-formats/tests/effect_format.rs::t_fxf_01_both_thinning_sides_set_must_be_ordered",
+    "cs-pack::build::effect::tests::t_fxf_04_particle_thinning_range_compiles_to_version_2",
+    "cs-pack::build::effect::tests::t_fxf_04_refuses_an_unordered_particle_thinning_range",
+]
 
 [id."FXF-011"]
 file = "19-effects.md"
@@ -3052,6 +3078,7 @@ tested = [
     "cs-world::items::tests::t_itm_02_invalid_rows_name_file_key_and_column",
     "cs-world::items::tests::t_itm_01_empty_profile_and_largest_variant_key",
     "cs-profile/tests/item_resolution.rs::handles_disabled_variants_and_variant_key_overflow",
+    "cs-world::items::tests::itm_081_a_variants_left_hand_effect_plug_is_taken_with_its_effect_plug",
 ]
 
 [id."ITM-021"]
@@ -3364,14 +3391,41 @@ reason = "A definition: dressing names assets; loading and drawing while they lo
 file = "1D-items-looks.md"
 implemented = [
     "crates/cs-world/src/effects/glow.rs",
-    "crates/cs-engine/src/assets/loading.rs::weapon_visuals",
+    "crates/cs-world/src/items/outfit.rs::WeaponVisualsRule",
+    "crates/cs-world/src/items/mod.rs::weapon_visuals",
+    "crates/cs-engine/src/assets/weapon_visuals.rs",
+    "crates/cs-engine/src/assets/loading.rs::client_items",
+    "crates/cs-engine/src/scene/entities.rs::client_items",
+    "crates/cs-engine/src/front_scene/slots.rs::client_items",
+    "crates/cs-client/src/front/screens/create.rs::client_items",
+    "crates/cs-client/src/items/preview.rs::ScriptedWeaponVisuals",
+    "crates/cs-viewer/src/dressing.rs::client_items",
+    "crates/cs-viewer/src/shots.rs::client_items",
 ]
-tested = ["cs-world::effects::glow::tests::t_fxr_09_weapon_visuals_and_trail_precedence"]
+tested = [
+    "cs-world::effects::glow::tests::t_fxr_09_weapon_visuals_and_trail_precedence",
+    "cs-world::looks::outfit_tests::itm_080_a_scripted_weapon_visuals_rule_dresses_both_hands",
+    "cs-engine::assets::weapon_visuals::tests::itm_080_the_scripted_weapon_visuals_rule_gives_the_items_visuals",
+    "cs-viewer::dressing::tests::itm_080_the_dresser_lists_the_scripted_weapon_visuals",
+]
 
 [id."ITM-081"]
 file = "1D-items-looks.md"
-implemented = ["crates/cs-world/src/items/outfit.rs::effect_plug"]
-tested = ["cs-world::looks::outfit_tests::t_itm_07_binds_combined_visuals_effect_plugs_sounds_and_kinds"]
+implemented = [
+    "crates/cs-world/src/items/outfit.rs::OutfitEffectPlug::worn",
+    "crates/cs-world/src/items/mod.rs::holds_left_hand",
+    "crates/cs-world/src/items/view.rs::get",
+    "crates/cs-profile/src/engine/items.rs::VisualColumns",
+    "crates/cs-viewer/src/dressing.rs::explain",
+]
+tested = [
+    "cs-world::looks::outfit_tests::t_itm_07_binds_combined_visuals_effect_plugs_sounds_and_kinds",
+    "cs-world::looks::outfit_tests::itm_081_a_left_hand_item_uses_its_left_hand_effect_plug",
+    "cs-world::items::tests::itm_081_a_variants_left_hand_effect_plug_is_taken_with_its_effect_plug",
+    "cs-world::items::tests::t_itm_02_all_item_columns_compile_from_toml_and_csv",
+    "cs-world::items::tests::t_itm_02_invalid_rows_name_file_key_and_column",
+    "cs-viewer::dressing::effect_tests::itm_081_the_dresser_lists_the_left_hand_effect_plug",
+]
 
 [id."ITM-082"]
 file = "1D-items-looks.md"
@@ -6021,8 +6075,10 @@ file = "20-engine-core.md"
 # texture cache's pending observer gives the textures still pending), and Viewport::cancel_load drops the running
 # load or preparation without waiting and returns to the subject shown, or to Empty. An effect subject is framed by
 # what one loop of it draws: Effects::loop_draws steps a twin of each instance (same runtime and serial) through the
-# loop at the fixed step and unions its draws' world boxes; EffectSubject keeps them with a 10 % margin for
-# Viewport::bounds and the framing, or the default box and a NothingDrawn reason (Viewport::effect_visibility).
+# loop at the fixed step and unions the world boxes of the draws that raster something (drawn_box: some alpha above
+# 0, a triangle of non-zero area, and for a one-sided quad a triangle facing the camera); EffectSubject keeps them
+# with a 10 % margin for Viewport::bounds and the framing, or the default box and a NothingDrawn reason
+# (Viewport::effect_visibility).
 implemented = [
     "crates/cs-viewer/src/viewport.rs::Viewport",
     "crates/cs-viewer/src/viewport.rs::Subject",
@@ -6058,6 +6114,12 @@ tested = [
     "cs-viewer::capture::effects::tests::eng_160_an_effect_that_draws_nothing_in_its_loop_says_why",
     "cs-viewer::capture::effects::tests::eng_160_an_effect_with_life_0_everywhere_is_sampled_over_the_fixed_window",
     "cs-viewer::capture::effects::tests::eng_160_effect_loop_length_and_its_step_cap",
+    "cs-viewer::capture::effects::tests::eng_160_effect_loop_bounds_leave_out_particles_shrunk_to_nothing",
+    "cs-viewer::capture::effects::tests::eng_160_effect_loop_bounds_leave_out_particles_of_no_size_until_they_grow_one",
+    "cs-viewer::capture::effects::tests::eng_160_effect_loop_bounds_leave_out_parts_drawn_with_no_area",
+    "cs-viewer::capture::effects::tests::eng_160_effect_loop_bounds_count_a_mirrored_billboard_only_where_it_is_not_culled",
+    "cs-viewer::capture::effects::tests::eng_160_effect_loop_bounds_leave_out_a_fade_below_one_alpha_step",
+    "cs-viewer::capture::effects::tests::eng_160_a_line_trail_or_mesh_part_with_no_extent_draws_nothing",
     "cs-viewer::viewport::tests::eng_160_a_layout_window_and_the_hud_set_reach_ready",
     "cs-viewer::viewport::tests::eng_160_a_front_end_screen_draws_its_windows",
     "cs-viewer::viewport::tests::eng_160_a_missing_id_and_a_broken_asset_fail_as_values",
@@ -7023,11 +7085,22 @@ tested = [
 
 [id."FXR-032"]
 file = "24-effects-runtime.md"
-implemented = ["crates/cs-world/src/effects/particle.rs::limit"]
+# near is the part's thin_near when non-zero, else the profile's; far likewise (ParticlePart::thinning_range_or,
+# Q-1881). Λ is not clamped: no emission while Λ < 0, and only Λ = 0 hides live particles. without_thinning ignores
+# a part's range too.
+implemented = [
+    "crates/cs-world/src/effects/particle.rs::limit",
+    "crates/cs-world/src/effects/particle.rs::emit",
+    "crates/cs-formats/src/effect/mod.rs::thinning_range_or",
+]
 tested = [
     "cs-world::effects::particle::tests::t_fxr_04_thinning_at_near_far_and_beyond",
     "cs-world::effects::particle::tests::t_fxr_04_zero_thinning_limit_hides_moving_particles",
     "cs-world::effects::particle::tests::t_fxr_04_without_thinning_keeps_the_full_limit_at_any_distance",
+    "cs-world::effects::particle::tests::t_fxr_04_a_part_with_its_own_range_thins_by_it",
+    "cs-world::effects::particle::tests::t_fxr_04_each_zero_side_takes_the_profile_value",
+    "cs-world::effects::particle::tests::t_fxr_04_a_negative_limit_draws_live_particles_and_emits_none",
+    "cs-world::effects::particle::tests::t_fxr_04_without_thinning_ignores_a_part_range",
 ]
 
 [id."FXR-033"]
@@ -7274,6 +7347,11 @@ implemented = [
     "crates/cs-world/src/effects/part.rs",
     "crates/cs-world/src/items/outfit.rs",
     "crates/cs-engine/src/scene/character.rs",
+    "crates/cs-engine/src/scene/character/glow.rs",
+    "crates/cs-engine/src/scene/world/effects.rs::load_glow",
+    "crates/cs-engine/src/scene/world/effects.rs::attach_glow",
+    "crates/cs-viewer/src/dressing.rs::glow_failure",
+    "crates/cs-viewer/src/export/effects.rs::glow",
 ]
 tested = [
     "cs-world::effects::glow::tests::t_fxr_09_glow_jitter_layers_tail_regions_and_hidden_updates",
@@ -7283,13 +7361,28 @@ tested = [
     "cs-world::effects::glow::tests::with_node_uses_model_space_bounds_and_keeps_the_normal_length",
     "cs-world::effects::tests::flat_ground_exposes_lifted_and_standing_heights",
     "cs-world::looks::outfit_tests::t_csc_015_clan_grade_dresses_the_body_plug_with_the_matching_rank_glow",
+    "cs-engine::scene::character::glow::tests::fxr_085_a_glow_that_cannot_load_is_warned_about_once_per_asset",
+    "cs-engine::scene::character::glow::tests::fxr_085_an_effect_mesh_that_cannot_load_fails_with_its_asset",
+    "cs-viewer::viewport::tests::glow_fallback::fxr_085_a_glow_whose_effect_mesh_cannot_load_drops_only_the_glow",
+    "cs-viewer::viewport::tests::glow_fallback::fxr_085_a_glow_whose_effect_cannot_load_drops_only_the_glow",
+    "cs-viewer::viewport::tests::glow_fallback::fxr_085_a_hand_without_a_glow_does_not_read_its_effect_mesh",
+    "cs-viewer::dressing::effect_tests::fxr_085_the_dresser_lists_a_glow_that_cannot_load_with_why",
 ]
-source = "auto"
 
 [id."FXR-086"]
 file = "24-effects-runtime.md"
-implemented = ["crates/cs-script/src/profile.rs"]
+implemented = [
+    "crates/cs-script/src/profile.rs",
+    "crates/cs-world/src/items/outfit.rs::builtin_weapon_visuals",
+    "crates/cs-world/src/items/mod.rs::weapon_visuals",
+    "crates/cs-engine/src/assets/weapon_visuals.rs",
+]
 tested = [
+    "cs-engine::assets::weapon_visuals::tests::fxr_086_a_failing_rule_falls_back_to_the_columns",
+    "cs-engine::assets::weapon_visuals::tests::fxr_086_without_a_scripted_rule_the_columns_are_the_visuals",
+    "cs-engine::assets::weapon_visuals::tests::fxr_086_zero_ids_and_no_colour_are_none",
+    "cs-engine::assets::weapon_visuals::tests::itm_080_the_scripted_weapon_visuals_rule_gives_the_items_visuals",
+    "cs-world::looks::outfit_tests::itm_080_a_scripted_weapon_visuals_rule_dresses_both_hands",
     "cs-profile/tests/rules.rs::isv_140_experience_and_loot_share_the_ordered_death_view",
     "cs-profile/tests/rules.rs::isv_140_move_checks_and_shop_currency",
     "cs-profile/tests/rules.rs::iwn_051_and_skc_016_tooltip_shapes",
@@ -7335,7 +7428,6 @@ tested = [
     "cs-script/tests/profile_rules.rs::weapon_visuals_default_returns_the_item_view_fields",
     "cs-script/tests/profile_rules.rs::weapon_visuals_invalid_script_result_falls_back_to_the_item_fields",
 ]
-source = "auto"
 
 [id."FXR-087"]
 file = "24-effects-runtime.md"
@@ -22383,8 +22475,22 @@ implemented = [
     "crates/cs-client/src/capture/session/mod.rs::Recorder", # Q-1847
     "crates/cs-client/src/capture/session/start.rs::CameraPose", # Q-1871: the session camera's view
     "crates/cs-client/src/world/camera.rs::set_replay_view", # Q-1871
+    "crates/cs-client/src/capture/session/start.rs::read_cloud_offset", # Q-1880: four finite numbers
+    "crates/cs-client/src/capture/session/start.rs::start_clouds", # Q-1880: the stated cloud_offset, else [0, 0, 0, 0] with a setup note
+    "crates/cs-client/src/capture/session/live.rs::start_clouds", # Q-1880: none for a run without a recording
+    "crates/cs-client/src/capture/session/live.rs::fix_start_clouds", # Q-1880: after the t = 0 tick's world update, before its frame
+    "crates/cs-client/src/capture/scene.rs::session_cloud_offsets", # Q-1880
+    "crates/cs-client/src/front/screens/world.rs::session_cloud_offsets", # Q-1880
+    "crates/cs-engine/src/scene/world.rs::set_cloud_offsets", # Q-1880: ENV-043's offsets, the accumulator restarted
+    "crates/cs-world/src/environment/mod.rs::set_cloud_offsets", # Q-1880
+    "crates/cs-world/src/environment/sky.rs::set_offsets", # Q-1880
 ]
 tested = [
+    "cs-client::capture::session::start::tests::q1880_cloud_offset_is_stated_or_zero_with_a_note", # Q-1880
+    "cs-client::capture::session::start::tests::q1880_cloud_offset_rejects_a_wrong_length_or_non_finite_values", # Q-1880
+    "cs-client::capture::session::live::tests::q1880_replay_start_clouds_are_zero_unless_stated", # Q-1880
+    "cs-client::capture::scene::tests::q1880_replay_cloud_offsets_at_t0_do_not_depend_on_the_setup_time", # Q-1880
+    "cs-world::environment::sky::tests::env_043_set_cloud_offsets_restarts_the_scroll_from_the_set_values", # Q-1880
     "cs-client::capture::session::model::tests::q1847_still_with_settle_takes_its_masks_and_reference_frame_at_its_t", # Q-1847
     "cs-client::capture::session::report::tests::q1847_still_with_settle_is_sampled_at_its_rows_t", # Q-1847
     "cs-client::capture::session::model::tests::q1847_still_takes_the_frame_on_screen_at_its_t_across_a_slow_draw_gap", # Q-1847

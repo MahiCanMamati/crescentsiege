@@ -123,6 +123,7 @@ const KINDS: &[Kind] = &[
         format: 1,
         validator: Validator::Script,
     },
+    // The newest version written; each bundle is recorded at its own ([`asset_format`], PKG-051).
     Kind {
         asset_kind: AssetKind::Effect,
         format: effect::FORMAT_VERSION as u32,
@@ -166,11 +167,13 @@ const _: () = assert!(timeline::FORMAT_VERSION == clips::FORMAT_VERSION);
 const _: () = assert!(zone::FORMAT_VERSION == walk::FORMAT_VERSION);
 
 /// The format version of an asset of kind `kind` built as `data`: the lowest version that expresses it (PKG-051). A
-/// table's is in its header; a plug's is its validator's (a skeletal plug is version 4, any other 3); every asset of
-/// any other kind is written at the kind's current version.
+/// table's is in its header; a plug's is its validator's (a skeletal plug is version 4, any other 3); an effect
+/// bundle's is in its CSB header (2 when a particle part has its own thinning range, else 1), and an effect plug or
+/// glow, which format 2 does not change, is 1; every asset of any other kind is written at the kind's current
+/// version.
 ///
 /// # Errors
-/// A table too short for its header, or a plug that does not validate.
+/// A table too short for its header, a plug that does not validate, or an effect bundle without a CSB header.
 pub(crate) fn asset_format(kind: &Kind, data: &[u8]) -> Result<u32> {
     Ok(match kind.asset_kind {
         AssetKind::Table => u32::from(u16::from_le_bytes(
@@ -179,6 +182,8 @@ pub(crate) fn asset_format(kind: &Kind, data: &[u8]) -> Result<u32> {
                 .try_into()?,
         )),
         AssetKind::Plug => plug::validate(data)?.format_version,
+        AssetKind::Effect if data.starts_with(b"CSB") => u32::from(effect::bundle_version(data)?),
+        AssetKind::Effect => u32::from(effect::BASE_FORMAT_VERSION),
         _ => kind.format,
     })
 }
@@ -325,6 +330,83 @@ mod tests {
         let mut plain = [(AssetKind::Plug, 3), (AssetKind::Plug, 3)];
         record_highest_versions(plain.iter_mut().map(|(kind, format)| (*kind, format)));
         assert_eq!(plain.map(|(_, format)| format), [3, 3]);
+    }
+
+    // PKG-051 (Q-1879): an effect bundle's version is its header's, 2 only with a part's own thinning range; an
+    // effect plug or glow is 1.
+    #[test]
+    fn pkg_051_an_effect_asset_reports_its_written_version() {
+        let kind = get(AssetKind::Effect).unwrap();
+        let particle = effect::ParticlePart {
+            max_particles: 1,
+            burst: 0,
+            emit_kind: effect::EmitKind::None,
+            flags: 0,
+            size_min: 0.0,
+            size_max: 0.0,
+            life_min: 0.0,
+            life_max: 0.0,
+            box_min: [0.0; 3],
+            box_max: [0.0; 3],
+            emit_interval: 0.0,
+            spread: 0.0,
+            gather_point: [0.0; 3],
+            emit_direction: [0.0; 3],
+            speed: 0.0,
+            particle_spin: 0.0,
+            gravity: 0.0,
+            texture_spin: 0.0,
+            grow: [0.0; 2],
+            keys: Vec::new(),
+            emitter_shape: None,
+            emitter_rate: 0.0,
+            thin_near: 0.0,
+            thin_far: 0.0,
+        };
+        let bundle = |particle| {
+            effect::write(&effect::Effect {
+                life: 0.0,
+                speed: 0.0,
+                shake_delay: 0.0,
+                forward: 1,
+                flags: 0,
+                parts: vec![effect::EffectPart {
+                    common: effect::PartCommon {
+                        state: 0,
+                        src_factor: mesh::BlendFactor::One,
+                        dst_factor: mesh::BlendFactor::One,
+                        start_time: 0.0,
+                        life: 0.0,
+                        fade_in: 0.0,
+                        fade_out: 0.0,
+                        hide_time: 0.0,
+                        show_time: 0.0,
+                        offset: [0.0; 3],
+                        velocity: [0.0; 3],
+                        acceleration: [0.0; 3],
+                        spin: [0.0; 3],
+                        frame_rate: 0.0,
+                        frame_flags: 0,
+                        frames: Vec::new(),
+                    },
+                    kind: effect::PartKind::Particle(particle),
+                }],
+            })
+            .unwrap()
+        };
+        assert_eq!(asset_format(&kind, &bundle(particle.clone())).unwrap(), 1);
+        let ranged = effect::ParticlePart {
+            thin_near: 1.0,
+            thin_far: 9.0,
+            ..particle
+        };
+        assert_eq!(asset_format(&kind, &bundle(ranged)).unwrap(), 2);
+        assert_eq!(asset_format(&kind, b"effect = 'fx/a.cseffect'\n").unwrap(), 1);
+        assert_eq!(
+            asset_format(&kind, b"[[entry]]\neffect = 'fx/a.cseffect'\njoint = 0\n").unwrap(),
+            1
+        );
+        assert!(asset_format(&kind, b"CSBT").is_err());
     }
 
     #[test] // PKG-091 dispatch smoke test for invalid M4 asset inputs.

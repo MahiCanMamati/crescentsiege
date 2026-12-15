@@ -1,4 +1,4 @@
-# Effect asset format 1
+# Effect asset format 2
 
 Effect assets, effect plugs, and glows share the manifest kind `effect` (FXF-001). Folder rules recognize
 `.cseffect`, `.csfxplug`, `.csglow`, and the `.effect.toml` authoring suffix. All four default to the
@@ -10,7 +10,7 @@ stored in that frame. Colour keys and trail colours are straight-alpha RGBA8 (FX
 
 ## Bundles
 
-A `.cseffect` is a CSB file with magic `CSBE` and version 1. The writer emits a 16-byte `HEAD` with the
+A `.cseffect` is a CSB file with magic `CSBE` and version 1 or 2. The writer emits a 16-byte `HEAD` with the
 bundle timings, forward sign, flags and part count, followed by `PART` with that many ordered, length-prefixed
 records. The part codes are 1 particle, 2 billboard, 3 mesh and 4 ground. Readers skip unknown section tags.
 Known sections appear in the order above and each part consumes exactly its declared record length.
@@ -20,6 +20,20 @@ keys. Bundles have at most 32 records of at most 65,536 bytes each. A part can h
 particle can have up to 256 colour keys. An empty frame asset ID represents a textureless frame. Mesh parts
 have zero frames and use their shape's textures. Reserved bytes and undefined flag bits are zero. A particle
 with `emit_kind = 0` may have `burst = 0` (spec#34 item 3).
+
+Version 2 adds two `f32` fields at the end of every particle block, after `emitter_rate`: `thin_near` and
+`thin_far`, the part's own thinning range in metres (0 – 10,000 each, finite). Each side is taken on its own: a
+non-zero `thin_near` replaces the profile's `effects.thin_near` and a 0 keeps it, and likewise `thin_far` and
+`effects.thin_far` (FXR-032). When both are non-zero, `thin_near` must be less than `thin_far`; an equal or
+reversed pair is a format error in the reader, the validator and the writer. With one side 0 the other is not
+ordered against the profile's value. A version 1 bundle has no such fields and reads as both 0. The other blocks are the same in both
+versions, and the reader refuses any other version.
+
+The writer uses the lowest version that holds the bundle (PKG-051): version 2 only when some particle part has a
+non-zero `thin_near` or `thin_far`, so a bundle without them keeps the version 1 bytes. `Effect::format_version`
+gives that version, `effect::BASE_FORMAT_VERSION` is 1 and `effect::FORMAT_VERSION` is 2. A package records each
+bundle at its header's version (`effect::bundle_version`) and, as for every kind, gives all its effect assets the
+highest; effect plugs and glows count as version 1.
 
 Bits 0 through 7 of the common render state represent blend, two-sided, lit, no depth test, no depth write,
 fog, clamp and sort first. Blend factors use the same names as MESH-020. Codes 1 through 10 are `zero`,
@@ -93,6 +107,9 @@ and `sort_group = "normal"`. The other choices for `address` and `sort_group` ar
 and `"first"`. A part can use `blend = "opaque"` or a pair of the blend factors listed above.
 
 Other numeric fields and vector components default to zero and flags default to false.
+`[part.particle]` also takes optional `thin_near` and `thin_far` (metres, 0 – 10,000), the part's own thinning
+range per side; a side left out or 0 keeps the profile's value, and leaving both out keeps the version 1 bytes.
+Setting both needs `thin_near` < `thin_far`, or the build refuses the source.
 `forward` defaults to `"+z"`. Supply `max_particles` for particles, `burst` for
 `"spread"` or `"gather"` emission, `board_count` for billboards and `shape` for mesh parts.
 

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cs_engine::assets::{PrerequisiteMissing, ReleaseProfile, RuntimeProfile, read_kind};
-use cs_engine::scene::character::AnimationSource;
+use cs_engine::scene::character::{AnimationSource, GlowFailure, glow_bundles, read_glow_mesh};
 use cs_formats::character::ClipTable;
 use cs_formats::character::descriptor::{self, Character};
 use cs_formats::character::plug::{self, ClipMapRow, JointRef};
@@ -19,8 +19,9 @@ use cs_pack_core::{AssetId, AssetKind, Resolver};
 use cs_profile::Profile;
 use cs_profile::engine::entities::{AnimationKind, ClipReference};
 use cs_profile::engine::looks::{DEFAULT_FACE_SLOT, DEFAULT_HAIR_SLOT};
-use cs_world::items::outfit::Outfit;
-use cs_world::items::{EquipmentSlot, ItemAudience, ItemCatalog, ItemLookRow, ItemView, SlotRole};
+use cs_world::effects::table::{EffectAsset, EffectTable, read_asset};
+use cs_world::items::outfit::{Outfit, OutfitEffectPlug, OutfitPlug};
+use cs_world::items::{EquipmentSlot, ItemCatalog, ItemLookRow, ItemView, SlotRole};
 use cs_world::looks::{
     Appearance, FACE_SLOT, HAIR_SLOT, LookSource, LooksRow, LooksTable, PLUG_SLOTS, parts_in_draw_order,
 };
@@ -73,7 +74,8 @@ impl DressingTables {
         let source = ReleaseProfile(resolver);
         let looks = LooksTable::open_from(profile.profile.tables(), &source)
             .map_err(|error| ViewportError::Load(format!("the looks table: {error}")))?;
-        let items = ItemCatalog::open((*profile.items).clone(), &source, ItemAudience::Client)
+        let items = profile
+            .client_items(&source)
             .map_err(|error| ViewportError::Load(format!("the item tables: {error}")))?;
         Ok(Self { looks, items })
     }
@@ -252,6 +254,9 @@ pub struct DressingResult {
     pub effects: Vec<ChosenEffect>,
     /// The weapon visuals of each hand that holds a known item (FXR-085 glow, FXR-086 trail colour).
     pub visuals: Vec<ChosenVisual>,
+    /// The hands of [`Self::visuals`] whose glow does not draw because an asset it needs cannot load, with why
+    /// (FXR-085, Q-1877).
+    pub unloadable_glows: Vec<UnloadableGlow>,
     /// The slots left empty, and the equipment entries that show nothing, with why.
     pub empty: Vec<EmptySlot>,
 }
@@ -410,6 +415,19 @@ pub enum EmptyReason {
     Replaced { item: u32, by: Origin },
     /// The appearance number empties the part slot (ITM-071, ITM-073).
     Appearance { number: u32 },
+}
+
+/// A hand's glow that does not draw because an asset it needs is missing, unreadable or empty (FXR-085, Q-1877): the
+/// plug draws without it, and the hand's trail colour and hit effect still apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnloadableGlow {
+    pub hand: Hand,
+    /// The glow effect ID, as [`ChosenVisual::glow_effect`] lists it.
+    pub glow_effect: u32,
+    /// The asset that cannot load: the plug's effect mesh, the glow descriptor or one of the glow's bundles.
+    pub asset: String,
+    /// Why it cannot load.
+    pub reason: String,
 }
 
 /// One worn item as the dresser sees it.
@@ -641,14 +659,12 @@ fn explain(
         });
     }
 
-    // Effect plugs: the looks row's, then each worn item's in slot order, as the dresser lists them.
+    // Effect plugs: the looks row's, then each worn item's in slot order, as the dresser lists them (the left-hand
+    // plug in a slot that is or covers the left hand, ITM-081).
     let mut origins = row.effect_plug.map(|_| Origin::Looks).into_iter().chain(
         worn.iter()
             .filter(|worn| {
-                worn.item
-                    .get("effect_plug")
-                    .and_then(|value| value.as_asset())
-                    .is_some()
+                OutfitEffectPlug::worn(worn.item, items.slots().holds_left_hand(worn.slot)).is_some()
             })
             .map(Worn::origin),
     );
@@ -684,6 +700,21 @@ fn explain(
             hit_effect: outfit_hand.visuals.hit_effect.map(u32::from),
         });
     }
+
+    // FXR-085 (Q-1877): the hand glows that cannot load, with why, found as the character's load finds them.
+    let unloadable_glows = visuals
+        .iter()
+        .filter_map(|visual| {
+            let plug = outfit.plugs.get(visual.hand.plug_slot())?;
+            let (glow_effect, failure) = glow_failure(resolver, profile, plug)?;
+            Some(UnloadableGlow {
+                hand: visual.hand,
+                glow_effect,
+                asset: failure.asset,
+                reason: failure.reason,
+            })
+        })
+        .collect();
 
     // Worn items that show no part or plug, and why.
     for worn in &worn {
@@ -738,9 +769,47 @@ fn explain(
         plugs,
         effects,
         visuals,
+        unloadable_glows,
         empty,
     })
 }
+
+/// The glow a hand plug draws (FXR-085: the plug's glow ID, on its effect mesh) and why it cannot load, when it cannot:
+/// the effect mesh, the glow descriptor its effect row names, or the glow's skin or tail bundle is missing, unreadable
+/// or empty (Q-1877). The same reads as the engine's character load and world effects, without the GPU. `None` for a
+/// plug that draws no glow, or whose own descriptor does not read.
+fn glow_failure(resolver: &Resolver, profile: &Profile, plug: &OutfitPlug) -> Option<(u32, GlowFailure)> {
+    let id: AssetId = plug.asset.parse().ok()?;
+    let descriptor = plug::parse(&read_kind(resolver, &id, AssetKind::Plug).ok()?).ok()?;
+    let glow_effect = plug.glow_effect(&descriptor)?;
+    let effect = descriptor.effect_mesh.as_deref()?;
+    let failed = |failure| Some((glow_effect.get(), failure));
+    if let Err(failure) = read_glow_mesh(effect, |effect| {
+        read_kind(resolver, &effect.parse()?, AssetKind::Mesh)
+    }) {
+        return failed(failure);
+    }
+    let source = ReleaseProfile(resolver);
+    let table = EffectTable::open_from(profile.tables(), &source).ok()?;
+    let Some(asset) = table.get(glow_effect.get()).and_then(|row| row.effect) else {
+        let row = format!("effect row {glow_effect}");
+        return failed(GlowFailure::new(row, "the effect table names no asset for it"));
+    };
+    let glow = match read_asset(&source, asset) {
+        Ok(EffectAsset::Glow(glow)) => glow,
+        Ok(EffectAsset::Bundle(_)) => return failed(GlowFailure::new(asset, "not a glow descriptor")),
+        Err(error) => return failed(GlowFailure::new(asset, error)),
+    };
+    glow_bundles(asset, &glow, |name| match read_asset(&source, name)? {
+        EffectAsset::Bundle(bundle) => Ok(bundle),
+        EffectAsset::Glow(_) => Err(format!("{name} is a glow descriptor, not an effect bundle").into()),
+    })
+    .err()
+    .and_then(failed)
+}
+
+#[cfg(test)]
+mod effect_tests;
 
 /// A clip slot of a body (ENG-165): a clip `cs-client` can ask the character for, by the name the host picks it by.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -855,6 +924,60 @@ clips = [2]
             .with(BINDINGS_FILE, BINDINGS)
             .with_deferred_references();
         Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()
+    }
+
+    /// [`crate::fixtures::dressed`] built by `build`, opened, and dressed with its T-ENG-18 dressing.
+    fn dress_package(build: fn(&std::path::Path) -> Result<(), Box<dyn std::error::Error>>) -> Dressed {
+        let folder = tempfile::tempdir().unwrap();
+        build(folder.path()).unwrap();
+        let opened = crate::package::open_folder(folder.path(), cs_pack_core::Limits::default()).unwrap();
+        let profile = RuntimeProfile::load(&opened.resolver, &[]).unwrap();
+        let tables = DressingTables::open(&opened.resolver, &profile).unwrap();
+        dress(
+            &opened.resolver,
+            &profile,
+            &tables,
+            &crate::fixtures::dressing(None),
+        )
+        .unwrap()
+    }
+
+    fn listed(dressed: &Dressed) -> (Option<u32>, Option<[u8; 4]>, Option<u32>) {
+        let [visual] = dressed.result.visuals.as_slice() else {
+            panic!("one hand holds an item: {:#?}", dressed.result.visuals);
+        };
+        assert_eq!(visual.hand, Hand::Right);
+        (visual.glow_effect, visual.trail_colour, visual.hit_effect)
+    }
+
+    // ITM-080, FXR-086, ENG-165: a package whose profile scripts `weapon_visuals` dresses the hand with the rule's
+    // result, and the dresser lists it: the glaive's variant has upgrade 5, so its glow is 45, its trail colour
+    // [1, 2, 3, 5] and its hit effect its number less 1000, where its columns give glow 2, the variant's trail colour
+    // and no hit effect. Without the rule the columns are listed, as before.
+    #[test]
+    fn itm_080_the_dresser_lists_the_scripted_weapon_visuals() {
+        use crate::fixtures::{GLOWING_GLAIVE, VARIANT_TRAIL, dressed, scripted};
+        let plain = dress_package(dressed);
+        assert_eq!(listed(&plain), (Some(2), Some(VARIANT_TRAIL), None));
+
+        let dressed = dress_package(scripted);
+        let rule = (Some(45), Some([1, 2, 3, 5]), Some(GLOWING_GLAIVE - 1000));
+        assert_eq!(
+            listed(&dressed),
+            rule,
+            "the dresser does not list the rule's visuals"
+        );
+        let hand = dressed.outfit.right.visuals;
+        assert_eq!(
+            (
+                hand.glow_effect.map(u32::from),
+                hand.trail_colour,
+                hand.hit_effect.map(u32::from)
+            ),
+            rule,
+            "the outfit's hand does not carry the rule's visuals"
+        );
+        assert_eq!(dressed.outfit.plugs["right"].visuals, hand);
     }
 
     fn names(slots: &[ClipSlot]) -> Vec<(&str, usize)> {

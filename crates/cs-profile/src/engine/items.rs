@@ -224,6 +224,7 @@ fn items_columns() -> Vec<ColumnDef> {
         reference("hit_effect", "effects"),
         asset("effect_plug", "effect"),
         boolean("effect_plug_gated", false),
+        asset("effect_plug_left", "effect"),
         reference("swing_sound", "sound"),
         reference("struck_sound", "sound"),
         integer("use_skill", U32).nullable(),
@@ -265,6 +266,7 @@ fn variant_columns() -> Vec<ColumnDef> {
         reference("hit_effect", "effects"),
         asset("effect_plug", "effect"),
         boolean("effect_plug_gated", false),
+        asset("effect_plug_left", "effect"),
         flags(),
     ]
 }
@@ -1319,6 +1321,8 @@ struct VisualColumns<'a> {
     trail: cs_formats::table::TypedColumn<'a, Nullable<Elems<u8>>>,
     hit: cs_formats::table::TypedColumn<'a, Nullable<u32>>,
     plug: cs_formats::table::TypedColumn<'a, Nullable<Str>>,
+    /// The left-hand effect plug (ITM-081, Q-1878).
+    plug_left: cs_formats::table::TypedColumn<'a, Nullable<Str>>,
 }
 
 impl<'a> VisualColumns<'a> {
@@ -1336,6 +1340,7 @@ impl<'a> VisualColumns<'a> {
             trail: checked_column(name, table, "trail_colour")?,
             hit: checked_column(name, table, "hit_effect")?,
             plug: checked_column(name, table, "effect_plug")?,
+            plug_left: checked_column(name, table, "effect_plug_left")?,
         })
     }
 
@@ -1368,13 +1373,10 @@ impl<'a> VisualColumns<'a> {
                 }
             }
         }
-        if self
-            .plug
-            .get(i)
-            .flatten()
-            .is_some_and(|id| !id.ends_with(".csfxplug"))
-        {
-            return Err(cell(name, id, "effect_plug", "expected a .csfxplug asset ID"));
+        for (column, plug) in [("effect_plug", &self.plug), ("effect_plug_left", &self.plug_left)] {
+            if plug.get(i).flatten().is_some_and(|id| !id.ends_with(".csfxplug")) {
+                return Err(cell(name, id, column, "expected a .csfxplug asset ID"));
+            }
         }
         if non_weapon {
             for (column, present) in [

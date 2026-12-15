@@ -636,6 +636,8 @@ fn t_fxr_03_creation_resets_each_particle_pool_before_start() {
         keys: Vec::new(),
         emitter_shape: None,
         emitter_rate: 0.0,
+        thin_near: 0.0,
+        thin_far: 0.0,
     };
     let mut first = ground_part();
     first.kind = PartKind::Particle(particle.clone());

@@ -117,6 +117,8 @@ pub(crate) fn add_assets(files: &mut BTreeMap<String, Vec<u8>>) -> Result<(), Er
             keys: vec![[255; 4]],
             emitter_shape: Some("meshes/shape_banner.glb".into()),
             emitter_rate: 0.0,
+            thin_near: 0.0,
+            thin_far: 0.0,
         }),
     };
     for (id, parts) in [

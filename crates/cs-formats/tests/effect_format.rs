@@ -59,6 +59,8 @@ fn bundle() -> Effect {
         keys: vec![[255, 64, 128, 23], [30, 20, 10, 4]],
         emitter_shape: Some(SHAPE.into()),
         emitter_rate: 10.0,
+        thin_near: 0.0,
+        thin_far: 0.0,
     };
     let billboard = BillboardPart {
         board_count: 4,
@@ -160,6 +162,169 @@ fn t_fxf_01_round_trips_all_kinds_and_wire_codes() {
     assert!(read(seed).unwrap().parts.is_empty());
 }
 
+fn with_range(thin_near: f32, thin_far: f32) -> Effect {
+    let mut asset = bundle();
+    let PartKind::Particle(particle) = &mut asset.parts[0].kind else {
+        panic!("expected the particle part first");
+    };
+    particle.thin_near = thin_near;
+    particle.thin_far = thin_far;
+    asset
+}
+
+// FXF-010 (Q-1879): format version 2 adds the particle block's `thin_near` and `thin_far` after `emitter_rate`, and
+// round-trips a part setting both or only one of them.
+#[test]
+fn t_fxf_01_version_2_round_trips_a_particle_thinning_range() {
+    let v1 = write(&bundle()).unwrap();
+    let v1_starts = record_starts(&v1);
+    for (thin_near, thin_far) in [(2.5, 40.0), (0.0, 7.5), (10000.0, 0.0)] {
+        let asset = with_range(thin_near, thin_far);
+        assert_eq!(asset.format_version(), 2);
+        let bytes = write(&asset).unwrap();
+        assert_eq!(Csb::parse(&bytes, b'E').unwrap().version(), 2);
+        assert_eq!(read(&bytes).unwrap(), asset);
+        assert_eq!(write(&read(&bytes).unwrap()).unwrap(), bytes);
+        // The particle record is v1's plus the two floats at its end; the other records are unchanged.
+        let starts = record_starts(&bytes);
+        let end = starts[1] - 4;
+        let v1_end = v1_starts[1] - 4;
+        assert_eq!(end - starts[0], v1_end - v1_starts[0] + 8);
+        assert_eq!(&bytes[starts[0]..end - 8], &v1[v1_starts[0]..v1_end]);
+        assert_eq!(&bytes[end - 8..end - 4], &thin_near.to_le_bytes());
+        assert_eq!(&bytes[end - 4..end], &thin_far.to_le_bytes());
+        let records_end = |bytes: &[u8], starts: [usize; 4]| {
+            starts[3] + u32::from_le_bytes(bytes[starts[3] - 4..starts[3]].try_into().unwrap()) as usize
+        };
+        assert_eq!(
+            &bytes[starts[1]..records_end(&bytes, starts)],
+            &v1[v1_starts[1]..records_end(&v1, v1_starts)]
+        );
+    }
+}
+
+// PKG-051 (Q-1879): a bundle whose particle parts leave both 0 is written at version 1, byte-identical to the writer
+// before format 2 (the corpus seed was written by it); setting a range moves it to version 2.
+#[test]
+fn pkg_051_an_effect_is_written_at_the_lowest_version_that_expresses_it() {
+    assert_eq!((effect::BASE_FORMAT_VERSION, effect::FORMAT_VERSION), (1, 2));
+    let seed = include_bytes!("../fuzz/corpus/effect_read/all-parts.cseffect");
+    assert_eq!(Csb::parse(seed, b'E').unwrap().version(), 1);
+    let mut asset = read(seed).unwrap();
+    assert_eq!(asset.format_version(), 1);
+    assert_eq!(write(&asset).unwrap(), seed);
+    assert_eq!(effect::bundle_version(&write(&bundle()).unwrap()).unwrap(), 1);
+    assert_eq!(bundle().format_version(), 1);
+    let particle = asset
+        .parts
+        .iter_mut()
+        .find_map(|part| match &mut part.kind {
+            PartKind::Particle(particle) => Some(particle),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(particle.thinning_range(), None);
+    particle.thin_far = 12.0;
+    assert_eq!(particle.thinning_range(), Some([0.0, 12.0]));
+    assert_eq!(asset.format_version(), 2);
+    assert_eq!(effect::bundle_version(&write(&asset).unwrap()).unwrap(), 2);
+    assert_eq!(with_range(3.0, 0.0).format_version(), 2);
+    // Only particle parts count.
+    asset
+        .parts
+        .retain(|part| !matches!(part.kind, PartKind::Particle(_)));
+    assert_eq!(asset.format_version(), 1);
+}
+
+// FXF-010: the reader takes versions 1 (ranges 0) and 2, and refuses any other; a version 2 particle record read as
+// version 1 has bytes left over.
+#[test]
+fn t_fxf_01_reads_versions_1_and_2_only() {
+    let v1 = write(&bundle()).unwrap();
+    let PartKind::Particle(particle) = &read(&v1).unwrap().parts[0].kind else {
+        panic!("expected the particle part first");
+    };
+    assert_eq!((particle.thin_near, particle.thin_far), (0.0, 0.0));
+    let v2 = write(&with_range(2.0, 6.0)).unwrap();
+    for version in [0_u16, 3, 4, u16::MAX] {
+        for bytes in [&v1, &v2] {
+            let mut patched = bytes.clone();
+            patched[4..6].copy_from_slice(&version.to_le_bytes());
+            assert!(
+                matches!(read(&patched), Err(effect::Error::Version(v)) if v == version),
+                "accepted version {version}"
+            );
+        }
+    }
+    let mut as_v1 = v2.clone();
+    as_v1[4..6].copy_from_slice(&1_u16.to_le_bytes());
+    assert!(read(&as_v1).is_err());
+}
+
+// FXF-010, 19 §2.4: each of `thin_near` and `thin_far` is finite and in 0 – 10,000, checked by the reader and the
+// writer.
+#[test]
+fn t_fxf_01_rejects_out_of_range_and_non_finite_thinning_ranges() {
+    for (thin_near, thin_far) in [(0.0, 10000.0), (10000.0, 0.0), (1.0, 10000.0)] {
+        assert!(write(&with_range(thin_near, thin_far)).is_ok());
+    }
+    for bad in [
+        -1.0,
+        -0.5,
+        10000.5,
+        20000.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
+        for asset in [with_range(bad, 1.0), with_range(1.0, bad)] {
+            let error = write(&asset).unwrap_err().to_string();
+            assert!(error.contains("thin_"), "{error}");
+        }
+    }
+    let bytes = write(&with_range(2.0, 6.0)).unwrap();
+    let end = record_starts(&bytes)[1] - 4;
+    reject_floats(&bytes, end - 8, &[(0..8, 0.0, 10000.0)]);
+}
+
+// FXF-010, 19 §2.4 (Q-1881): when both `thin_near` and `thin_far` are non-zero, near < far; equal or reversed is a
+// format error in the reader, the validator and the writer. With one side 0 the other may take any value.
+#[test]
+fn t_fxf_01_both_thinning_sides_set_must_be_ordered() {
+    for (thin_near, thin_far) in [(2.0, 6.0), (0.5, 0.75), (9999.5, 10000.0)] {
+        let asset = with_range(thin_near, thin_far);
+        let bytes = write(&asset).unwrap();
+        assert_eq!(read(&bytes).unwrap(), asset);
+        effect::validate(&bytes).unwrap();
+    }
+    for value in [0.5, 6.0, 10000.0] {
+        for asset in [with_range(value, 0.0), with_range(0.0, value)] {
+            let bytes = write(&asset).unwrap();
+            assert_eq!(read(&bytes).unwrap(), asset);
+            effect::validate(&bytes).unwrap();
+        }
+    }
+    let ordering = |error: String| {
+        assert!(
+            error.contains("part[0]") && error.contains("thin_near") && error.contains("less than thin_far"),
+            "{error}"
+        );
+    };
+    for (thin_near, thin_far) in [(5.0, 5.0), (6.0, 2.0), (10000.0, 10000.0), (10000.0, 0.5)] {
+        ordering(write(&with_range(thin_near, thin_far)).unwrap_err().to_string());
+    }
+    // The same ranges patched into a valid version 2 record.
+    let bytes = write(&with_range(2.0, 6.0)).unwrap();
+    let end = record_starts(&bytes)[1] - 4;
+    for (thin_near, thin_far) in [(6.0_f32, 6.0_f32), (7.0, 6.0), (2.0, 2.0), (2.0, 1.0)] {
+        let mut patched = bytes.clone();
+        patched[end - 8..end - 4].copy_from_slice(&thin_near.to_le_bytes());
+        patched[end - 4..end].copy_from_slice(&thin_far.to_le_bytes());
+        ordering(read(&patched).unwrap_err().to_string());
+        ordering(effect::validate(&patched).unwrap_err().to_string());
+    }
+}
+
 #[test]
 fn t_fxf_01_refuses_invalid_csb_sections_and_records() {
     let bytes = write(&bundle()).unwrap();
@@ -196,7 +361,7 @@ fn t_fxf_01_refuses_invalid_csb_sections_and_records() {
     let part = section_offset(&bytes, 1);
     for (offset, bad) in [
         (0, b"CSBT".to_vec()),
-        (4, 2_u16.to_le_bytes().to_vec()),
+        (4, 3_u16.to_le_bytes().to_vec()),
         (12 + csb::ENTRY_LEN + 4, (head as u32).to_le_bytes().to_vec()),
         (12 + csb::ENTRY_LEN + 8, u32::MAX.to_le_bytes().to_vec()),
         (head + 14, 3_u16.to_le_bytes().to_vec()),

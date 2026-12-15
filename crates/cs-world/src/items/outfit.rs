@@ -286,7 +286,59 @@ pub struct OutfitEffectPlug {
     pub gated: bool,
 }
 
-/// The hand item's weapon class and the built-in rule result, including its melee hit effect.
+impl OutfitEffectPlug {
+    /// A worn item's effect plug (ITM-081): its combined `effect_plug`, gated when its `effect_plug_gated` is true; in
+    /// a slot that is or covers the left hand (`left`, [`super::EquipmentSlots::holds_left_hand`]) its combined
+    /// `effect_plug_left` instead, when that is not null (Q-1878).
+    pub fn worn(item: ItemView<'_>, left: bool) -> Option<Self> {
+        let plug = |column| item.get(column).and_then(|value| value.as_asset());
+        let asset = left
+            .then(|| plug("effect_plug_left"))
+            .flatten()
+            .or_else(|| plug("effect_plug"))?;
+        Some(Self {
+            asset: asset.to_owned(),
+            gated: item.get("effect_plug_gated") == Some(ItemValue::Bool(true)),
+        })
+    }
+}
+
+/// A profile's scripted `weapon_visuals(item)` rule (FXR-086, ITM-080), which dressing runs on each worn hand item's
+/// combined view (ITM-027) in place of the built-in rule. cs-world has no script host: the client supplies one
+/// backed by its profile's sandbox through [ItemCatalog::set_weapon_visuals].
+///
+/// Dressing calls it once per hand item each time an outfit is built (on an equipment or appearance change, ITM-078),
+/// never per frame.
+pub trait WeaponVisualsRule: Send + Sync + std::fmt::Debug {
+    /// The rule's result for `item`, or `None` to use the built-in rule ([builtin_weapon_visuals]): when the profile
+    /// does not script the rule, or its result could not be used.
+    fn weapon_visuals(&self, item: ItemView<'_>) -> Option<WeaponVisuals>;
+}
+
+/// FXR-086's built-in `weapon_visuals` rule: the item view's combined `glow_effect`, `trail_colour` and `hit_effect`
+/// columns, 0 and null meaning none.
+#[must_use]
+pub fn builtin_weapon_visuals(item: ItemView<'_>) -> WeaponVisuals {
+    let number = |column| item.get(column)?.as_u32();
+    let trail_colour = item.get("trail_colour").and_then(|value| {
+        let ItemValue::List(values) = value else {
+            return None;
+        };
+        let [Value::UInt(r), Value::UInt(g), Value::UInt(b), Value::UInt(a)] = values.as_slice() else {
+            return None;
+        };
+        Some([
+            u8::try_from(*r).ok()?,
+            u8::try_from(*g).ok()?,
+            u8::try_from(*b).ok()?,
+            u8::try_from(*a).ok()?,
+        ])
+    });
+    WeaponVisuals::from_item_columns(number("glow_effect"), trail_colour, number("hit_effect"))
+}
+
+/// The hand item's weapon class and the `weapon_visuals` rule's result (FXR-086: the profile's scripted rule when
+/// the catalog has one, else the built-in rule), including its melee hit effect.
 /// These follow the equipped item even when it has no visible plug.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct OutfitHand {
@@ -458,7 +510,7 @@ impl LooksTable {
         for worn in &worn {
             let (slot, joint, visuals) = match worn.slot.role {
                 SlotRole::RightHand => {
-                    right = worn.hand();
+                    right = worn.hand(items);
                     (
                         "right",
                         worn.hand_joint(joints.right, joints.right_shield),
@@ -466,7 +518,7 @@ impl LooksTable {
                     )
                 }
                 SlotRole::LeftHand => {
-                    left = worn.hand();
+                    left = worn.hand(items);
                     (
                         "left",
                         worn.hand_joint(joints.left, joints.left_shield),
@@ -546,7 +598,9 @@ impl LooksTable {
                 gated: false,
             })
             .into_iter()
-            .chain(worn.iter().filter_map(|worn| worn.effect_plug()))
+            .chain(worn.iter().filter_map(|worn| {
+                OutfitEffectPlug::worn(worn.item, items.slots().holds_left_hand(worn.slot))
+            }))
             .collect();
         Some(Outfit {
             looks_id: looks.id,
@@ -598,38 +652,12 @@ impl<'a> WornItem<'a> {
         self.item.get(column)?.as_u32()
     }
 
-    fn hand(&self) -> OutfitHand {
-        let trail_colour = self.item.get("trail_colour").and_then(|value| {
-            let ItemValue::List(values) = value else {
-                return None;
-            };
-            let [Value::UInt(r), Value::UInt(g), Value::UInt(b), Value::UInt(a)] = values.as_slice() else {
-                return None;
-            };
-            Some([
-                u8::try_from(*r).ok()?,
-                u8::try_from(*g).ok()?,
-                u8::try_from(*b).ok()?,
-                u8::try_from(*a).ok()?,
-            ])
-        });
+    fn hand(&self, items: &ItemCatalog) -> OutfitHand {
         OutfitHand {
             kind: self.number("kind").and_then(|kind| u16::try_from(kind).ok()),
             weight: self.number("weight"),
-            visuals: WeaponVisuals::from_item_columns(
-                self.number("glow_effect"),
-                trail_colour,
-                self.number("hit_effect"),
-            ),
+            visuals: items.weapon_visuals(self.item),
         }
-    }
-
-    fn effect_plug(&self) -> Option<OutfitEffectPlug> {
-        let asset = self.item.get("effect_plug")?.as_asset()?;
-        Some(OutfitEffectPlug {
-            asset: asset.to_owned(),
-            gated: self.item.get("effect_plug_gated") == Some(ItemValue::Bool(true)),
-        })
     }
 }
 

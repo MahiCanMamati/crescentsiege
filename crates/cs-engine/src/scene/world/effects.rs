@@ -31,7 +31,7 @@ use cs_world::effects::{
     EffectCamera, EffectSettings, Primitive,
     attach::EffectPlugInstance,
     billboard::BillboardTuning,
-    glow::{GlowInstance, GlowMesh, WeaponVisuals},
+    glow::{GlowError, GlowInstance, GlowMesh, WeaponVisuals},
     hit::{EffectWorld, ProjectileSettings},
     instance::{EffectRuntime, Instance, InstanceLife, Placement},
     mesh_part::{MeshShape, MeshTuning},
@@ -41,7 +41,7 @@ use cs_world::effects::{
     request::{
         EffectHandle, EffectRequest, EffectSound, ProjectileHit, RequestState, RequestTuning, StartedEffect,
     },
-    table::{EffectAsset, EffectLibrary, EffectTableError},
+    table::{EffectAsset, EffectLibrary, EffectTableError, PreloadedEffects},
 };
 use cs_world::{
     items::outfit::OutfitEffectPlug,
@@ -52,6 +52,7 @@ use super::resources::Images;
 use crate::capture::model::Omit;
 use crate::{
     assets::{Assets, ReleaseProfile, Result, SharedRelease},
+    scene::character::{GlowFailure, glow_bundles, warn_glow_unloadable},
     scene::draw::{Object, Preview},
     tasks::TaskSender,
 };
@@ -325,6 +326,9 @@ struct WaitingStatus {
     seen: u64,
 }
 
+/// A glow and the bundles read for it ([`WorldEffects::load_glow`]), `None` for no glow, or why it cannot load.
+type LoadedGlow = std::result::Result<Option<(Arc<Glow>, Vec<(String, Arc<Effect>)>)>, GlowFailure>;
+
 /// The effect table and the assets it has parsed (FXR-100), read on first use and kept for the scene's life. The
 /// scene's release ([`Assets::resolver`]) is fixed while it lives: the client's developer folder reload drops the
 /// scenes and their [`Assets`] and builds new ones, which drops this cache with them.
@@ -350,10 +354,18 @@ impl LibraryCache {
                 source,
                 reads: Arc::clone(&self.reads),
             };
-            self.library = Some(EffectLibrary::load_owned(
-                assets.profile.profile.tables(),
-                source,
-            )?);
+            // The `preload` rows' assets are read now. One that fails fails the library, except a glow descriptor:
+            // FXR-085 (Q-1877) drops only that glow, which is logged once and has no visual.
+            let preloaded = PreloadedEffects::load(assets.profile.profile.tables(), &source)?;
+            let mut failed: Vec<(&str, &str)> = preloaded.failed().collect();
+            failed.sort_unstable();
+            for (asset, error) in failed {
+                if !asset.ends_with(GLOW_SUFFIX) {
+                    return Err(error.into());
+                }
+                GlowFailure::new(asset, error).warn();
+            }
+            self.library = Some(EffectLibrary::from_preloaded(&preloaded, source));
         }
         Ok(self.library.as_mut().ok_or("effect library is unavailable")?)
     }
@@ -932,11 +944,19 @@ impl WorldEffects {
                         .insert(mesh.asset.to_string(), assets.load_mesh(mesh.asset.parse()?)?);
                 }
                 if let Some(id) = visuals.glow_effect
-                    && let std::collections::btree_map::Entry::Vacant(entry) = self.glows.entry(id)
+                    && !self.glows.contains_key(&id)
                 {
-                    let library = self.library.get(assets)?;
-                    if let Some(glow) = visuals.load_glow(library)? {
-                        entry.insert(glow);
+                    // FXR-085 (Q-1877): a glow whose descriptor or bundles are missing, unreadable or empty is not
+                    // loaded (logged once per asset): its plug draws without it.
+                    match self.load_glow(assets, visuals, &bundles)? {
+                        Ok(Some((glow, read))) => {
+                            self.glows.insert(id, glow);
+                            bundles.extend(read);
+                        }
+                        Ok(None) => {}
+                        Err(failure) => {
+                            failure.warn();
+                        }
                     }
                 }
             }
@@ -1548,24 +1568,70 @@ impl WorldEffects {
         )?))
     }
 
+    /// The glow `visuals` names (FXR-085), with those of its skin and tail bundles that are not loaded yet, read; `None`
+    /// for visuals without a glow. The bundles already loaded, here or in `bundles`, are not read again.
+    fn load_glow(
+        &mut self,
+        assets: &Assets,
+        visuals: WeaponVisuals,
+        bundles: &BTreeMap<String, Arc<Effect>>,
+    ) -> Result<LoadedGlow> {
+        let Some(id) = visuals.glow_effect else {
+            return Ok(Ok(None));
+        };
+        let library = self.library.get(assets)?;
+        let asset = library
+            .table()
+            .get(id.get())
+            .and_then(|row| row.effect)
+            .map_or_else(|| format!("effect row {id}"), str::to_owned);
+        let glow = match visuals.load_glow(library) {
+            Ok(Some(glow)) => glow,
+            Ok(None) => return Ok(Ok(None)),
+            Err(error) => return Ok(Err(GlowFailure::new(asset, error))),
+        };
+        let read = glow_bundles(&asset, &glow, |name| {
+            match self.bundles.get(name).or_else(|| bundles.get(name)) {
+                Some(bundle) => Ok(Arc::clone(bundle)),
+                None => Ok(Arc::new(effect::read(&assets.read(name, AssetKind::Effect)?)?)),
+            }
+        });
+        Ok(read.map(|read| Some((glow, read))))
+    }
+
+    /// Starts the glow of a plug (FXR-085) and gives the trail colour it leaves (FXR-086). A glow that could not load
+    /// (Q-1877; logged where its load failed) starts nothing, and the trail colour is the item's.
     pub(in crate::scene) fn attach_glow(
         &mut self,
         visuals: WeaponVisuals,
         mesh: Option<&GlowMesh>,
     ) -> Result<(Option<GlowInstance>, Option<[u8; 4]>)> {
-        let glow = visuals
-            .glow_effect
-            .and_then(|id| self.glows.get(&id))
-            .ok_or("missing loaded weapon glow")?;
+        let Some(glow) = visuals.glow_effect.and_then(|id| self.glows.get(&id)) else {
+            return Ok((None, visuals.trail_colour(None, None)));
+        };
         let colour = visuals.trail_colour(Some(glow), None);
-        let instance = mesh
-            .map(|mesh| {
-                GlowInstance::new(&mut self.runtime, glow.clone(), mesh.clone(), |id| {
-                    self.bundles.get(id).cloned()
-                })
-            })
-            .transpose()?;
-        Ok((instance, colour))
+        let Some(mesh) = mesh else {
+            return Ok((None, colour));
+        };
+        let failed = &self.failed_assets;
+        let bundles = &self.bundles;
+        match GlowInstance::new(&mut self.runtime, glow.clone(), mesh.clone(), |id| {
+            bundles.get(id).cloned()
+        }) {
+            Ok(instance) => Ok((Some(instance), colour)),
+            // A bundle whose load failed (logged then), or a skin bundle without its skin part.
+            Err(GlowError::MissingBundle(asset)) => {
+                if !failed.contains(&asset) {
+                    warn_glow_unloadable(&asset, &"the glow's bundle is not loaded");
+                }
+                Ok((None, colour))
+            }
+            Err(GlowError::Descriptor(error)) => {
+                warn_glow_unloadable(&glow.effect, &error);
+                Ok((None, colour))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub(in crate::scene) fn begin_status_frame(&mut self) {

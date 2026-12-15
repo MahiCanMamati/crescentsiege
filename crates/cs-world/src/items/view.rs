@@ -255,7 +255,10 @@ impl<'a> ItemView<'a> {
                 base_column,
                 variant_column?,
             ),
-            "effect_plug_gated" if matches!(variant.get("effect_plug"), Some(Value::Asset(_))) => {
+            // ITM-020 (Q-1878): the gate and the left-hand plug are taken with the variant's `effect_plug`, null or not.
+            "effect_plug_gated" | "effect_plug_left"
+                if matches!(variant.get("effect_plug"), Some(Value::Asset(_))) =>
+            {
                 variant_value(variant, name)?
             }
             "flags" => match (base, variant_value(variant, name)?) {

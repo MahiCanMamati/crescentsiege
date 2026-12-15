@@ -217,6 +217,11 @@ fn t_itm_02_all_item_columns_compile_from_toml_and_csv() {
         ("hit_effect", "2", "2"),
         ("effect_plug", "'fx/test.csfxplug'", "fx/test.csfxplug"),
         ("effect_plug_gated", "true", "true"),
+        (
+            "effect_plug_left",
+            "'fx/test_left.csfxplug'",
+            "fx/test_left.csfxplug",
+        ),
         ("swing_sound", "10", "10"),
         ("struck_sound", "11", "11"),
         ("use_skill", "4294967295", "4294967295"),
@@ -258,6 +263,11 @@ fn t_itm_02_all_item_columns_compile_from_toml_and_csv() {
         ("hit_effect", "2", "2"),
         ("effect_plug", "'fx/variant.csfxplug'", "fx/variant.csfxplug"),
         ("effect_plug_gated", "true", "true"),
+        (
+            "effect_plug_left",
+            "'fx/variant_left.csfxplug'",
+            "fx/variant_left.csfxplug",
+        ),
         ("flags", "['no_sell','no_store']", "no_sell|no_store"),
     ];
     let slots = [
@@ -335,6 +345,10 @@ fn t_itm_02_all_item_columns_compile_from_toml_and_csv() {
     assert_eq!(item.get("name"), Some(ItemValue::Text("item.variant")));
     assert_eq!(item.get("glow_effect"), Some(ItemValue::UInt(1)));
     assert_eq!(item.get("effect_plug_gated"), Some(ItemValue::Bool(true)));
+    assert_eq!(
+        item.get("effect_plug_left"),
+        Some(ItemValue::Asset("fx/variant_left.csfxplug"))
+    );
     let server = ItemCatalog::open(profile, &assets, ItemAudience::Server).unwrap();
     assert!(server.item_look(42, 65535).is_none());
     assert_eq!(table_role(ITEMS), Some(ItemTableRole::Both));
@@ -366,6 +380,19 @@ fn t_itm_02_invalid_rows_name_file_key_and_column() {
             base(1000, "effect_plug = 'fx/wrong.cseffect'"),
             1000,
             "effect_plug",
+        ),
+        // ITM-081 (Q-1878): the left-hand effect plug is a `.csfxplug`, in both tables.
+        (
+            ITEMS,
+            base(1000, "effect_plug_left = 'fx/wrong.cseffect'"),
+            1000,
+            "effect_plug_left",
+        ),
+        (
+            ITEM_VARIANTS,
+            "[[row]]\nid = 1001\neffect_plug_left = 'fx/wrong.cseffect'".into(),
+            1001,
+            "effect_plug_left",
         ),
         (
             ITEM_VARIANTS,
@@ -960,6 +987,44 @@ glow_effect = 2
 
 // ITM-084: NPCs and monsters are dressed with their template's hand items in the slots whose roles are the
 // hands, so their hit effects come from those items as players' do.
+// ITM-020 and ITM-081 (Q-1878): a variant's `effect_plug_left` is taken with its `effect_plug`, as the gate is: a
+// variant that names an effect plug gives its own left-hand plug, null or not; one that names none keeps the base's.
+#[test]
+fn itm_081_a_variants_left_hand_effect_plug_is_taken_with_its_effect_plug() {
+    let mut assets = profile_source("variant_divisor = 10", &[]);
+    let profile = load_profile(&assets);
+    add_table(
+        &mut assets,
+        &profile,
+        ITEMS,
+        "[[row]]\nid = 10\nname = 'item.base'\nvariant_set = 1\neffect_plug = 'base.csfxplug'\n\
+         effect_plug_left = 'base_left.csfxplug'\n\
+         [[row]]\nid = 20\nname = 'item.right_only'\neffect_plug = 'right.csfxplug'",
+    );
+    add_table(
+        &mut assets,
+        &profile,
+        ITEM_VARIANTS,
+        "[[row]]\nid = 10\n\
+         [[row]]\nid = 11\neffect_plug = 'variant.csfxplug'\neffect_plug_left = 'variant_left.csfxplug'\n\
+         [[row]]\nid = 12\neffect_plug = 'variant.csfxplug'\n\
+         [[row]]\nid = 13\neffect_plug_left = 'ignored_left.csfxplug'\n\
+         [[row]]\nid = 14\nattack = 1",
+    );
+    let catalog = ItemCatalog::open(profile, &assets, ItemAudience::Client).unwrap();
+    let left = |id| catalog.resolve(id).unwrap().get("effect_plug_left");
+    assert_eq!(left(10), Some(ItemValue::Asset("base_left.csfxplug")));
+    assert_eq!(left(11), Some(ItemValue::Asset("variant_left.csfxplug")));
+    assert_eq!(
+        left(12),
+        Some(ItemValue::Null),
+        "the variant's plug is taken without a left-hand one"
+    );
+    assert_eq!(left(13), Some(ItemValue::Asset("base_left.csfxplug")));
+    assert_eq!(left(14), Some(ItemValue::Asset("base_left.csfxplug")));
+    assert_eq!(left(20), Some(ItemValue::Null));
+}
+
 #[test]
 fn itm_084_template_equipment_puts_hand_items_in_the_hand_role_slots() {
     use crate::entities::looks::template_equipment;

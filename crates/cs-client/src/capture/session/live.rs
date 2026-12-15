@@ -88,6 +88,9 @@ pub(super) struct Live<'a> {
     target: Target<'a>,
     hour: Option<f64>,
     environment_set: bool,
+    /// Q-1880: the cloud offsets still to set at the session's t = 0 ([`Live::fix_start_clouds`]); `None` once set, and
+    /// for a run without a recording.
+    start_clouds: Option<[[f64; 2]; 2]>,
     placed: BTreeMap<String, Placed>,
     /// REF-020A (Q-1764): the `dead` placements still alive, by the recorded time the replay kills each, in setup
     /// order.
@@ -202,6 +205,7 @@ impl<'a> Live<'a> {
         let clock = FrameLoop::new(FrameClock::new(Duration::from_millis(100), Some(step)), true);
         let start = recording.map(|recording| &recording.manifest.session.start);
         let hour = start_hour(start, &mut notes);
+        let start_clouds = start_clouds(start, &mut notes);
         Ok(Self {
             front,
             renderer,
@@ -213,6 +217,7 @@ impl<'a> Live<'a> {
             target,
             hour,
             environment_set: false,
+            start_clouds,
             placed: BTreeMap::new(),
             corpses: Vec::new(),
             first_session: start.is_some_and(|start| start.character.first_session == Some(true)),
@@ -885,6 +890,20 @@ impl<'a> Live<'a> {
         Ok(())
     }
 
+    /// REF-030 `[session.start]` (Q-1880): sets both cloud UV sets' offsets to the start's, and restarts their scroll
+    /// accumulator (ENV-043), once, after the world update of the first tick the replay is in the world with its
+    /// setup done and before that tick's frame is drawn: the frame at the session's t = 0 (or at a character-select
+    /// recording's arrival) shows the start's offsets whatever real time the setup took, and the clouds scroll on
+    /// from them.
+    fn fix_start_clouds(&mut self) {
+        if let Some(offsets) = self.start_clouds
+            && world_ready(&mut self.front)
+            && self.renderer.scene.session_cloud_offsets(offsets)
+        {
+            self.start_clouds = None;
+        }
+    }
+
     /// REF-020A (Q-1802): the clear weather a start without `weather` (or with type 0) gets at t = 0: the entered
     /// zone's base preset at intensity 0, on the server (the GM `weather` command) and the scene. A zone whose weather
     /// is locked keeps its lock, which is noted.
@@ -1257,6 +1276,9 @@ impl<'a> Live<'a> {
             self.observe_first_session();
             if arrived {
                 self.apply_environment(tick, &clock)?;
+            }
+            if !setup_on_arrival {
+                self.fix_start_clouds();
             }
             while self.front.poll_world().is_some() {}
             let mut windows = layout_windows(&self.front);
@@ -1863,6 +1885,14 @@ fn start_hour(start: Option<&Start>, notes: &mut Vec<String>) -> Option<f64> {
     Some(f64::from(seconds) / 3600.0)
 }
 
+/// REF-030 `[session.start]` (Q-1880): both cloud UV sets' offsets the replay sets at the session's t = 0, the stated
+/// `cloud_offset` or [0, 0, 0, 0], with a defaulted offset noted. A run without a recording (the smoke run) sets none.
+fn start_clouds(start: Option<&Start>, notes: &mut Vec<String>) -> Option<[[f64; 2]; 2]> {
+    let (offsets, note) = start?.start_clouds();
+    notes.extend(note);
+    Some(offsets)
+}
+
 /// REF-020A `[session.start]` `hotkeys`: the bar entry a start's hotkey gives, a skill or (Q-1803) an item, by its
 /// converted id's number; `None` for an id without one, which the setup notes.
 fn replay_key(hotkey: &Hotkey) -> Option<(u8, u8, ReplayKey)> {
@@ -2414,6 +2444,37 @@ mod tests {
         assert!(notes.is_empty(), "{notes:?}");
 
         assert_eq!(start_hour(None, &mut notes), None);
+        assert!(notes.is_empty(), "{notes:?}");
+        Ok(())
+    }
+
+    /// Q-1880 (REF-030 `[session.start]`): the replay's t = 0 cloud offsets are the stated `cloud_offset`, or
+    /// [0, 0, 0, 0] with a setup note; a run without a recording sets none.
+    #[test]
+    fn q1880_replay_start_clouds_are_zero_unless_stated() -> Result<()> {
+        const CHARACTER: &str =
+            "[character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 21\nposition = [0, 0, 0]\nheading = 0\n";
+        let mut notes = vec!["earlier note".to_owned()];
+        let unstated: Start = model::parse_toml(CHARACTER.as_bytes())?;
+        assert_eq!(start_clouds(Some(&unstated), &mut notes), Some([[0.0; 2]; 2]));
+        assert_eq!(
+            notes,
+            [
+                "earlier note",
+                "cloud_offset not given: the replay sets [0, 0, 0, 0] at t = 0 (Q-1880)"
+            ]
+        );
+
+        let mut notes = Vec::new();
+        let stated: Start =
+            model::parse_toml(format!("cloud_offset = [0.5, 2, 7.25, 0]\n{CHARACTER}").as_bytes())?;
+        assert_eq!(
+            start_clouds(Some(&stated), &mut notes),
+            Some([[0.5, 2.0], [7.25, 0.0]])
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+
+        assert_eq!(start_clouds(None, &mut notes), None);
         assert!(notes.is_empty(), "{notes:?}");
         Ok(())
     }

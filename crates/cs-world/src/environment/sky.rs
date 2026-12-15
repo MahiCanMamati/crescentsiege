@@ -211,6 +211,13 @@ impl Clouds {
         });
     }
 
+    /// ENV-043: both UV sets' offsets set to `offsets`, the scroll accumulator restarted at 0, so the next scroll
+    /// step counts from this frame boundary.
+    fn set_offsets(&mut self, offsets: [[f64; 2]; 2]) {
+        self.offsets = offsets;
+        self.elapsed = 0.0;
+    }
+
     fn update(&mut self, delta: f64, sky: &Sky) {
         self.elapsed += delta;
         if self.elapsed >= f64::from(sky.cloud_scroll_step) {
@@ -417,6 +424,16 @@ impl Visuals {
         self.clouds.layers(self.cloud_colours())
     }
 
+    /// ENV-043: both cloud UV sets' offsets, o₀ then o₁.
+    pub fn cloud_offsets(&self) -> [[f64; 2]; 2] {
+        self.clouds.offsets
+    }
+
+    /// ENV-043: sets both cloud UV sets' offsets and restarts the scroll accumulator.
+    pub fn set_cloud_offsets(&mut self, offsets: [[f64; 2]; 2]) {
+        self.clouds.set_offsets(offsets);
+    }
+
     pub fn star_count(&self) -> u16 {
         self.stars.count
     }
@@ -518,5 +535,53 @@ role = 'base'
                 .all(|light| (light.diffuse, light.ambient) == (colour, ambient))
         );
         assert_eq!(visuals.star_count(), 8);
+    }
+
+    // ENV-043 (Q-1880): setting both UV sets' offsets also restarts the scroll accumulator, so the next scroll step
+    // counts from the set offsets and from that frame boundary, whatever time had accumulated before.
+    #[test]
+    fn env_043_set_cloud_offsets_restarts_the_scroll_from_the_set_values() {
+        let asset = parse("test.csenv", SOURCE.as_bytes(), DEFAULT_DAY_LENGTH).unwrap();
+        let sky = &asset.sky;
+        let step = f64::from(sky.cloud_scroll_step);
+        assert!(step > 0.0);
+        let mut visuals = Visuals::new(asset.initial, sky, CloudChanges::ByLayer);
+        assert_eq!(visuals.cloud_offsets(), [[0.0; 2]; 2]);
+        // A long run first: the offsets scroll away from 0, and part of a step is left in the accumulator.
+        for _ in 0..40 {
+            visuals.update(step, sky);
+        }
+        let partial = 0.6 * step;
+        visuals.update(partial, sky);
+        assert_ne!(visuals.cloud_offsets(), [[0.0; 2]; 2]);
+
+        let set = [[0.25, 1.5], [3.75, 9.5]];
+        visuals.set_cloud_offsets(set);
+        assert_eq!(visuals.cloud_offsets(), set);
+        let layers = visuals.layers();
+        assert_eq!(
+            layers.map(|layer| layer.uv_offset),
+            set.map(|offset| offset.map(|v| v as f32))
+        );
+        // The accumulator restarted at 0: the partial step from before no longer counts.
+        visuals.update(partial, sky);
+        assert_eq!(visuals.cloud_offsets(), set);
+        // It reaches the step now: each offset gains its scroll × the accumulated time, from the set values, and a
+        // component above 10 has 10 subtracted.
+        visuals.update(partial, sky);
+        let elapsed = partial + partial;
+        let mut expected = set;
+        for (offset, scroll) in expected
+            .iter_mut()
+            .flatten()
+            .zip(sky.cloud_scroll.into_iter().flatten())
+        {
+            *offset += f64::from(scroll) * elapsed;
+            if *offset > 10.0 {
+                *offset -= 10.0;
+            }
+        }
+        assert_eq!(visuals.cloud_offsets(), expected);
+        assert_ne!(expected, set);
     }
 }

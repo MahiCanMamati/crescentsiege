@@ -3,10 +3,7 @@
 use std::time::Duration;
 
 use cs_formats::{character::plug::JointRef, table::Value};
-use cs_profile::engine::{
-    items::ItemAudience,
-    looks::{DEFAULT_HAIR_SLOT, HAIR_SLOT},
-};
+use cs_profile::engine::looks::{DEFAULT_HAIR_SLOT, HAIR_SLOT};
 use cs_world::{
     animation::StartOptions,
     items::{ItemCatalog, SlotRole, outfit::Outfit},
@@ -165,7 +162,7 @@ pub(super) fn load(
     }
     let source = ReleaseProfile(&assets.resolver);
     let looks = LooksTable::open_from(assets.profile.profile.tables(), &source)?;
-    let items = ItemCatalog::open((*assets.profile.items).clone(), &source, ItemAudience::Client)?;
+    let items = assets.profile.client_items(&source)?;
     assets.with_texture_quality(assets.texture_groups.characters, |assets| {
         let mut actors = Vec::new();
         let mut objects = Vec::new();

@@ -315,12 +315,16 @@ impl Effects {
     /// ends; a loop longer than [`MAX_LOOP_SAMPLES`] steps is sampled in that many wider steps. Each step's draws are
     /// unioned in world space: a mesh part's mesh bounds through its placed matrix (offset, scale and growth included),
     /// a particle or billboard quad as the box around the sphere it turns in (so it holds for any camera), a ground
-    /// fan's and a line trail's own vertices. A draw that shows nothing is left out: alpha 0, an empty frame the
-    /// profile skips (`empty_frame`, FXR-071), or a particle when particles are omitted. The twins see an unbounded
-    /// view, so no mesh part is culled. The instances shown are not touched.
+    /// fan's and a line trail's own vertices. Only what is drawn counts ([`drawn_box`]); a draw that shows nothing is
+    /// left out: every vertex at alpha 0 (a fade below 1/255 is already 0, FXR-005), no area to raster (a particle
+    /// shrunk to size 0, which the runtime keeps flying, FXR-035; a billboard or ground fan of size 0; a mesh part
+    /// placed flat on two axes; a line trail whose ends meet), a one-sided quad facing away from the camera (as the
+    /// renderer culls it), an empty frame the profile skips (`empty_frame`, FXR-071), or a particle when particles are
+    /// omitted. The twins see an unbounded view, so no mesh part is culled. The instances shown are not touched.
     ///
     /// With nothing drawn the reason is, in this order: no parts; no part starting within the loop; every draw that
-    /// would show skipped for its empty frame; otherwise nothing visible (transparent, hidden or nothing emitted).
+    /// would show skipped for its empty frame; otherwise nothing visible (transparent, hidden, of no area or nothing
+    /// emitted).
     pub(crate) fn loop_draws(&mut self, empty_frame: EmptyFrame, omit_particles: bool) -> Result<LoopDraws> {
         let camera = EffectCamera {
             aspect: None,
@@ -372,7 +376,7 @@ impl Effects {
                     if omit_particles && primitive.is_particle() {
                         continue;
                     }
-                    match drawn_box(primitive, empty_frame, &self.part_bounds) {
+                    match drawn_box(primitive, empty_frame, &self.part_bounds, camera.eye) {
                         Ok((min, max)) => {
                             bounds = Some(bounds.map_or(Aabb::new(min, max), |bounds| {
                                 Aabb::new(bounds.min.min(min), bounds.max.max(max))
@@ -440,19 +444,31 @@ fn frame_draws(
 enum Unseen {
     /// Its frame is empty and the profile skips it (FXR-071).
     EmptyFrame,
-    /// It is fully transparent, or has no geometry to place.
+    /// It rasters nothing whatever its frame (transparent, of no area or culled), or has no geometry to place.
     Other,
 }
 
-/// The world box a draw covers, or why it shows nothing (see [`Effects::loop_draws`]). A transparent draw is
-/// [`Unseen::Other`] whatever its frame.
+/// The world box a draw covers, or why it shows nothing (see [`Effects::loop_draws`]). A draw counts only when it
+/// rasters something seen from `eye` (the camera the twins draw for):
+/// - some vertex alpha above 0 (the renderer's least visible alpha is one step, 1/255; a fade below that is already
+///   0 in the vertex byte, FXR-005);
+/// - a triangle of non-zero area: a quad's two (FXR-008), a ground fan's eight around its centre, a mesh part's
+///   placed shape-part bounds that are not a point or a line (one zero axis leaves a flat shape that still draws), a
+///   line trail's two distinct ends;
+/// - for a one-sided particle or billboard quad (state bit 1 clear), a triangle facing `eye`, as the renderer culls
+///   back faces (counter-clockwise is the front, FXR-008). These quads turn with the camera (FXR-035, FXR-042), so
+///   the face they show does not change as it moves; a quad mirrored on one axis by a negative size shows its back.
+///   Ground fans and mesh parts keep their facing in the world and count from either side.
+///
+/// A draw that rasters nothing is [`Unseen::Other`] whatever its frame.
 fn drawn_box(
     primitive: &Primitive,
     empty_frame: EmptyFrame,
     part_bounds: &BTreeMap<String, Vec<Option<Bounds>>>,
+    eye: Vec3,
 ) -> std::result::Result<(Vec3, Vec3), Unseen> {
-    let shown = |transparent: bool, surface, is_particle| {
-        if transparent {
+    let shown = |rasters: bool, surface, is_particle| {
+        if !rasters {
             Err(Unseen::Other)
         } else if frame_draws(surface, is_particle, empty_frame) {
             Ok(())
@@ -466,16 +482,37 @@ fn drawn_box(
             surface,
             is_particle,
         } => {
-            shown(vertices.iter().all(|v| v.colour[3] == 0), surface, *is_particle)?;
-            let centre = vertices.iter().map(|v| v.position).sum::<Vec3>() / 4.0;
-            let radius = vertices
+            let corners = vertices.map(|v| v.position);
+            let [c0, c1, c2, c3] = corners;
+            let two_sided = surface.state & 2 != 0;
+            // The triangles the renderer draws, (c0, c2, c1) and (c0, c3, c2) (FXR-008).
+            let rasters = [[c0, c2, c1], [c0, c3, c2]].iter().any(|&[a, b, c]| {
+                let normal = (b - a).cross(c - a);
+                normal != Vec3::ZERO && (two_sided || (eye - a).dot(normal) > 0.0)
+            });
+            shown(
+                rasters && vertices.iter().any(|v| v.colour[3] != 0),
+                surface,
+                *is_particle,
+            )?;
+            let centre = corners.iter().sum::<Vec3>() / 4.0;
+            let radius = corners
                 .iter()
-                .map(|v| v.position.distance(centre))
+                .map(|corner| corner.distance(centre))
                 .fold(0.0, f32::max);
             (centre - Vec3::splat(radius), centre + Vec3::splat(radius))
         }
         Primitive::GroundFan { vertices, surface } => {
-            shown(vertices.iter().all(|v| v.colour[3] == 0), surface, false)?;
+            let [centre, ring @ ..] = vertices.map(|v| v.position);
+            let rasters = ring
+                .iter()
+                .zip(ring.iter().skip(1))
+                .any(|(a, b)| (*a - centre).cross(*b - centre) != Vec3::ZERO);
+            shown(
+                rasters && vertices.iter().any(|v| v.colour[3] != 0),
+                surface,
+                false,
+            )?;
             points_box(vertices.iter().map(|v| v.position)).ok_or(Unseen::Other)?
         }
         Primitive::MeshPart {
@@ -486,17 +523,20 @@ fn drawn_box(
             surface,
             ..
         } => {
-            shown(*alpha == 0, surface, false)?;
-            part_bounds
+            let bounds = part_bounds
                 .get(shape.as_ref())
-                .and_then(|parts| parts.get(*part).copied().flatten())
+                .and_then(|parts| parts.get(*part).copied().flatten());
+            let rasters = bounds.is_some_and(|bounds| placed_box_has_area(*world_from_mesh, bounds));
+            shown(rasters && *alpha != 0, surface, false)?;
+            bounds
                 .and_then(|bounds| transformed_box(*world_from_mesh, bounds))
                 .ok_or(Unseen::Other)?
         }
         // A weapon's glow, never a bundle's part.
         Primitive::GlowLayer { .. } => return Err(Unseen::Other),
         Primitive::LineTrail { vertices } => {
-            if vertices.iter().all(|v| v.colour[3] == 0) {
+            let [head, tail] = vertices;
+            if head.position == tail.position || vertices.iter().all(|v| v.colour[3] == 0) {
                 return Err(Unseen::Other);
             }
             points_box(vertices.iter().map(|v| v.position)).ok_or(Unseen::Other)?
@@ -507,6 +547,25 @@ fn drawn_box(
     } else {
         Err(Unseen::Other)
     }
+}
+
+/// Whether a mesh's `bounds` placed by `world_from_mesh` span an area: two of the placed box's edges are not
+/// parallel. A box placed as a point or a line holds only triangles of no area; empty bounds (min above max) hold
+/// none.
+fn placed_box_has_area(world_from_mesh: Mat4, bounds: Bounds) -> bool {
+    let extent = Vec3::from(bounds.max) - Vec3::from(bounds.min);
+    if !extent.cmpge(Vec3::ZERO).all() {
+        return false;
+    }
+    let linear = Mat3::from_mat4(world_from_mesh);
+    let [x, y, z] = [
+        linear.x_axis * extent.x,
+        linear.y_axis * extent.y,
+        linear.z_axis * extent.z,
+    ];
+    [x.cross(y), y.cross(z), z.cross(x)]
+        .iter()
+        .any(|normal| *normal != Vec3::ZERO)
 }
 
 fn points_box(points: impl Iterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
@@ -914,6 +973,45 @@ mod tests {
         }
     }
 
+    /// One burst of `burst` particles spread over 360° at 6 m/s with gravity 2, sizes `size` and lives `life`, no
+    /// colour keys (full alpha through each particle's life) and no growth; emitted on the part's first live step.
+    fn burst(burst: u16, size: [f32; 2], life: [f32; 2]) -> ParticlePart {
+        ParticlePart {
+            max_particles: burst,
+            burst,
+            emit_kind: EmitKind::Spread,
+            flags: 0,
+            size_min: size[0],
+            size_max: size[1],
+            life_min: life[0],
+            life_max: life[1],
+            box_min: [0.0; 3],
+            box_max: [0.0; 3],
+            emit_interval: 10.0,
+            spread: 360.0,
+            gather_point: [0.0; 3],
+            emit_direction: [0.0, 1.0, 0.0],
+            speed: 6.0,
+            particle_spin: 0.0,
+            gravity: 2.0,
+            texture_spin: 0.0,
+            grow: [0.0; 2],
+            keys: Vec::new(),
+            emitter_shape: None,
+            emitter_rate: 0.0,
+            thin_near: 0.0,
+            thin_far: 0.0,
+        }
+    }
+
+    /// `particle` as a part at `offset` that is live for 0.1 s.
+    fn particles(offset: [f32; 3], particle: ParticlePart) -> EffectPart {
+        EffectPart {
+            common: common(offset, 0.1),
+            kind: PartKind::Particle(particle),
+        }
+    }
+
     fn drawn(draws: LoopDraws) -> Aabb {
         match draws {
             LoopDraws::Drawn(bounds) => bounds,
@@ -1030,6 +1128,8 @@ mod tests {
                 keys: vec![[255; 4]],
                 emitter_shape: None,
                 emitter_rate: 0.0,
+                thin_near: 0.0,
+                thin_far: 0.0,
             }),
         };
         let mut effects = effects_of(bundle(0.0, vec![part]));
@@ -1045,6 +1145,329 @@ mod tests {
         assert_eq!(
             effects.loop_draws(EmptyFrame::Skip, true).unwrap(),
             LoopDraws::Nothing(NothingDrawn::NothingVisible)
+        );
+    }
+
+    /// The half-extents of `bounds` about `centre`, the larger side on each axis.
+    fn reach(bounds: Aabb, centre: Vec3) -> Vec3 {
+        (bounds.max - centre).max(centre - bounds.min)
+    }
+
+    // ENG-160 (e): a burst whose particles shrink to nothing while they fly on (grow -1 m/s, sizes 0.3 to 0.6, lives 0.6
+    // to 0.9 s at 6 m/s) is framed by where its particles still have a size. The runtime holds a shrunk particle's
+    // size at 0 (FXR-035 step 4), a quad of no area that draws nothing, so it does not count. A particle of size σ
+    // draws while its age t < σ ≤ 0.6 s: it is within 6 × 0.6 m of the emitter, plus its gravity drop
+    // (2 × 0.6 × (0.6 + dt) / 2 < 0.4 m, down only) and its quad's corner distance (≤ 0.6 × √½ < 0.43 m). Unshrunk,
+    // the particles would reach about 6 × 0.9 = 5.4 m.
+    #[test]
+    fn eng_160_effect_loop_bounds_leave_out_particles_shrunk_to_nothing() {
+        let emitter = Vec3::new(0.0, 1.0, 0.0);
+        let mut shrinking = burst(30, [0.3, 0.6], [0.6, 0.9]);
+        shrinking.grow = [-1.0, -1.0];
+        let effect = bundle(
+            0.0,
+            vec![
+                ground_part(common([0.0; 3], 0.5)),
+                particles(emitter.into(), shrinking),
+            ],
+        );
+        let bounds = drawn(effects_of(effect).loop_draws(EmptyFrame::Skip, false).unwrap());
+        let visible_reach = 6.0 * 0.6 + 0.4 + 0.43;
+        let shrunk_reach = reach(bounds, emitter);
+        assert!(
+            shrunk_reach.max_element() < visible_reach,
+            "{bounds:?} reaches {shrunk_reach} from the emitter, past the {visible_reach} m its particles draw in"
+        );
+        // The particles count while they still have a size: well past the 1 m ground fan.
+        assert!(shrunk_reach.max_element() > 2.0, "{bounds:?} holds no particle");
+
+        // The same burst without the shrinking reaches past that, so the bound above is not loose.
+        let unshrunk = bundle(
+            0.0,
+            vec![particles(emitter.into(), burst(30, [0.3, 0.6], [0.6, 0.9]))],
+        );
+        let unshrunk = drawn(effects_of(unshrunk).loop_draws(EmptyFrame::Skip, false).unwrap());
+        assert!(
+            reach(unshrunk, emitter).max_element() > 5.0,
+            "{unshrunk:?} is not the unshrunk burst's reach"
+        );
+    }
+
+    // ENG-160 (f): the runtime draws a particle at max(0, size) on each axis (FXR-035 step 4), never a mirrored quad,
+    // so a particle of size 0 or below draws nothing and does not count, even far from the rest and in a two-sided
+    // part; one that starts below 0 and grows counts once its size is above 0.
+    #[test]
+    fn eng_160_effect_loop_bounds_leave_out_particles_of_no_size_until_they_grow_one() {
+        let far = [40.0, 0.0, 0.0];
+        let draws = |parts| {
+            effects_of(bundle(0.0, parts))
+                .loop_draws(EmptyFrame::Skip, false)
+                .unwrap()
+        };
+        let near = || ground_part(common([0.0; 3], 0.5));
+        let bounds = drawn(draws(vec![
+            near(),
+            particles(far, burst(4, [0.0, 0.0], [0.5, 0.5])),
+        ]));
+        assert!(
+            reach(bounds, Vec3::ZERO).max_element() < 1.0,
+            "{bounds:?} holds the far particles of size 0"
+        );
+        // Below 0 from the start: two-sided (state bit 1), so a mirrored quad would show.
+        let negative = burst(4, [-1.0, -0.5], [0.5, 0.5]);
+        assert_eq!(particles(far, negative.clone()).common.state & 2, 2);
+        let bounds = drawn(draws(vec![near(), particles(far, negative.clone())]));
+        assert!(
+            reach(bounds, Vec3::ZERO).max_element() < 1.0,
+            "{bounds:?} holds the far particles of negative size"
+        );
+        assert_eq!(
+            draws(vec![particles(far, negative.clone())]),
+            LoopDraws::Nothing(NothingDrawn::NothingVisible)
+        );
+        // Growing out of it at 4 m/s: sizes above 0 from 0.25 s at most, when the particles are out at 6 m/s.
+        let growing = ParticlePart {
+            grow: [4.0, 4.0],
+            ..negative
+        };
+        let bounds = drawn(draws(vec![particles(far, growing)]));
+        assert!(
+            reach(bounds, Vec3::from(far)).max_element() > 1.5,
+            "{bounds:?} does not hold the grown particles"
+        );
+    }
+
+    /// A billboard part facing the camera from its place (camera pull 0), `width` by 1 m, growing by `grow` m/s.
+    fn facing_billboard(common: PartCommon, width: f32, grow: [f32; 2]) -> EffectPart {
+        EffectPart {
+            common,
+            kind: PartKind::Billboard(BillboardPart {
+                board_count: 1,
+                mode: BillboardMode::Facing,
+                flags: 0,
+                width,
+                height: 1.0,
+                camera_pull: 0.0,
+                grow,
+                grow_acceleration: [0.0; 2],
+                orientation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                turn_rate: 0.0,
+                turn_axis: [0.0, 1.0, 0.0],
+            }),
+        }
+    }
+
+    /// The synthetic mesh part with base scale `scale` per axis and no growth.
+    fn scaled_mesh_part(common: PartCommon, scale: [f32; 3]) -> EffectPart {
+        let mut part = mesh_part(common, 1.0, 0.0);
+        if let PartKind::Mesh(mesh) = &mut part.kind {
+            mesh.base_scale = scale;
+        }
+        part
+    }
+
+    // ENG-160 (g): parts that draw with no area are left out, wherever they are: a billboard of width 0, ground fans of
+    // size 0 on one or both axes, and mesh parts scaled to a point or a line (0 on all axes, or on two). A mesh part
+    // scaled 0 on one axis only still draws its shape flat, and counts.
+    #[test]
+    fn eng_160_effect_loop_bounds_leave_out_parts_drawn_with_no_area() {
+        let at = |offset| common(offset, 0.5);
+        let ground = |offset, size| EffectPart {
+            common: at(offset),
+            kind: PartKind::Ground(GroundPart {
+                size,
+                grow: [0.0; 2],
+                lift: 0.0,
+                flags: 0,
+            }),
+        };
+        let nothing = vec![
+            facing_billboard(at([40.0, 0.0, 0.0]), 0.0, [0.0; 2]),
+            ground([0.0, 0.0, 40.0], [0.0, 1.0]),
+            ground([0.0, 0.0, -40.0], [0.0, 0.0]),
+            scaled_mesh_part(at([-40.0, 0.0, 0.0]), [0.0; 3]),
+            scaled_mesh_part(at([0.0, 40.0, 0.0]), [0.0, 0.0, 1.0]),
+        ];
+        let draws = |parts| {
+            effects_of(bundle(0.0, parts))
+                .loop_draws(EmptyFrame::Skip, false)
+                .unwrap()
+        };
+        assert_eq!(
+            draws(nothing.clone()),
+            LoopDraws::Nothing(NothingDrawn::NothingVisible)
+        );
+        let mut parts = nothing;
+        parts.push(ground([0.0; 3], [1.0, 1.0]));
+        let bounds = drawn(draws(parts));
+        assert!(
+            reach(bounds, Vec3::ZERO).max_element() <= 0.5 + 1e-4,
+            "{bounds:?} holds a part drawn with no area"
+        );
+        // Flat on x only: the shape still draws, so it counts.
+        let flat = drawn(draws(vec![scaled_mesh_part(
+            at([-40.0, 0.0, 0.0]),
+            [0.0, 1.0, 1.0],
+        )]));
+        assert!(
+            (flat.center().x + 40.0).abs() < 1e-3 && flat.max.x - flat.min.x < 1e-3,
+            "{flat:?} is not the flat mesh part"
+        );
+        assert!(
+            (flat.max - flat.min).max_element() > 0.1,
+            "{flat:?} is not the flat mesh part"
+        );
+    }
+
+    // ENG-160 (h): a billboard whose width shrinks through 0 (FXR-040 does not clamp it) is mirrored after, and its
+    // quad shows its back to the camera. The renderer culls back faces of a one-sided part (state bit 1 clear), so
+    // the mirrored quad counts only in a two-sided part. Moving at 10 m/s, the one-sided billboard is framed where it
+    // has its front (width 1 - 4t > 0, before 0.25 s), the two-sided one to the end of its 1 s life.
+    #[test]
+    fn eng_160_effect_loop_bounds_count_a_mirrored_billboard_only_where_it_is_not_culled() {
+        let moving = |state| PartCommon {
+            state,
+            velocity: [10.0, 0.0, 0.0],
+            ..common([0.0; 3], 1.0)
+        };
+        let bounds = |state, grow| {
+            let part = facing_billboard(moving(state), 1.0, grow);
+            drawn(
+                effects_of(bundle(0.0, vec![part]))
+                    .loop_draws(EmptyFrame::Skip, false)
+                    .unwrap(),
+            )
+        };
+        let one_sided = 0b0001_0001;
+        let two_sided = 0b0001_0011;
+        // Unmirrored, a one-sided billboard faces the camera and counts throughout.
+        let front = bounds(one_sided, [0.0; 2]);
+        assert!(
+            front.max.x > 9.5,
+            "{front:?} lost the one-sided billboard's front"
+        );
+        let culled = bounds(one_sided, [-4.0, 0.0]);
+        assert!(
+            culled.max.x < 2.5 + 0.75 && culled.max.x > 2.0,
+            "{culled:?} is not the one-sided billboard before it turns its back"
+        );
+        let mirrored = bounds(two_sided, [-4.0, 0.0]);
+        assert!(
+            mirrored.max.x > 9.5,
+            "{mirrored:?} lost the two-sided mirrored billboard"
+        );
+    }
+
+    // ENG-160 (i): a fade-out counts while its vertex alpha is at least one step (1/255); a fade below that is alpha
+    // 0 (FXR-005), which the renderer shows as nothing. A ground fan 1 m across moves at 10 m/s and fades out over
+    // 1 s to its end at part clock 1.102 s: the draw at part clock 1.0667 s has fade 0.035 (alpha 8) with its centre
+    // 11 m out; the next, at 1.1 s, fade 0.002 (alpha 0) at 11.33 m.
+    #[test]
+    fn eng_160_effect_loop_bounds_leave_out_a_fade_below_one_alpha_step() {
+        assert_eq!(cs_world::effects::math::alpha_byte(0.002), 0);
+        let part = ground_part(PartCommon {
+            fade_out: 1.0,
+            velocity: [10.0, 0.0, 0.0],
+            ..common([0.0; 3], 0.102)
+        });
+        let bounds = drawn(
+            effects_of(bundle(0.0, vec![part]))
+                .loop_draws(EmptyFrame::Skip, false)
+                .unwrap(),
+        );
+        // The fan reaches 0.5 m past its centre.
+        let last_centre = bounds.max.x - 0.5;
+        assert!(
+            (10.9..11.1).contains(&last_centre),
+            "{bounds:?} ends at a centre of {last_centre}, not at the last step with alpha above 0"
+        );
+    }
+
+    // ENG-160: drawn_box on single draws: a line trail whose ends meet, a mesh part with empty or point bounds, a
+    // one-sided quad seen from behind and a quad of no area (which is not counted as an empty frame either).
+    #[test]
+    fn eng_160_a_line_trail_or_mesh_part_with_no_extent_draws_nothing() {
+        let eye = Vec3::new(0.0, 0.0, 8.0);
+        let none = BTreeMap::new();
+        let trail = |tail: Vec3| Primitive::LineTrail {
+            vertices: [Vec3::ZERO, tail].map(|position| cs_world::effects::TrailVertex {
+                position,
+                colour: [255; 4],
+            }),
+        };
+        assert_eq!(
+            drawn_box(&trail(Vec3::ZERO), EmptyFrame::Skip, &none, eye),
+            Err(Unseen::Other)
+        );
+        assert_eq!(
+            drawn_box(&trail(Vec3::X), EmptyFrame::Skip, &none, eye),
+            Ok((Vec3::ZERO, Vec3::X))
+        );
+
+        let surface = |state, texture: Option<&str>| cs_world::effects::EffectSurface {
+            texture: texture.map(Into::into),
+            state,
+            src_factor: BlendFactor::SrcAlpha,
+            dst_factor: BlendFactor::InvSrcAlpha,
+            sort_distance: 0.0,
+        };
+        let mesh = |bounds: [[f32; 3]; 2]| {
+            let parts = BTreeMap::from([(
+                "mesh".to_owned(),
+                vec![Some(Bounds {
+                    min: bounds[0],
+                    max: bounds[1],
+                })],
+            )]);
+            let draw = Primitive::MeshPart {
+                shape: "mesh".into(),
+                part: 0,
+                world_from_mesh: Mat4::IDENTITY,
+                uv_offset: glam::Vec2::ZERO,
+                lod: 0.0,
+                alpha: 255,
+                surface: surface(0, Some("textures/frame.ktx2")),
+            };
+            drawn_box(&draw, EmptyFrame::Skip, &parts, eye)
+        };
+        assert_eq!(mesh([[1.0; 3], [0.0; 3]]), Err(Unseen::Other));
+        assert_eq!(mesh([[1.0; 3], [1.0; 3]]), Err(Unseen::Other));
+        assert_eq!(
+            mesh([[0.0; 3], [1.0, 1.0, 0.0]]),
+            Ok((Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)))
+        );
+
+        let quad = |width: f32, state, texture| Primitive::Quad {
+            vertices: cs_world::effects::math::QUAD_CORNERS.map(|(corner, uv)| {
+                cs_world::effects::EffectVertex {
+                    position: (corner * glam::Vec2::new(width, 1.0)).extend(0.0),
+                    uv,
+                    colour: [255; 4],
+                }
+            }),
+            surface: surface(state, texture),
+            is_particle: false,
+        };
+        let texture = Some("textures/frame.ktx2");
+        assert!(drawn_box(&quad(1.0, 0, texture), EmptyFrame::Skip, &none, eye).is_ok());
+        assert_eq!(
+            drawn_box(&quad(-1.0, 0, texture), EmptyFrame::Skip, &none, eye),
+            Err(Unseen::Other)
+        );
+        assert!(drawn_box(&quad(-1.0, 2, texture), EmptyFrame::Skip, &none, eye).is_ok());
+        // Seen from behind, the unmirrored one-sided quad is culled and the mirrored one is not.
+        assert_eq!(
+            drawn_box(&quad(1.0, 0, texture), EmptyFrame::Skip, &none, -eye),
+            Err(Unseen::Other)
+        );
+        assert!(drawn_box(&quad(-1.0, 0, texture), EmptyFrame::Skip, &none, -eye).is_ok());
+        assert_eq!(
+            drawn_box(&quad(0.0, 2, None), EmptyFrame::Skip, &none, eye),
+            Err(Unseen::Other)
+        );
+        assert_eq!(
+            drawn_box(&quad(1.0, 2, None), EmptyFrame::Skip, &none, eye),
+            Err(Unseen::EmptyFrame)
         );
     }
 

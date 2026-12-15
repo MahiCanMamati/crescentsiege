@@ -400,6 +400,18 @@ impl Environment {
         self.visuals.moon_phase = self.clock.date().moon_phase(self.asset.sky.moon_phase_per_month);
     }
 
+    /// ENV-043: both cloud UV sets' offsets, o₀ then o₁.
+    pub fn cloud_offsets(&self) -> [[f64; 2]; 2] {
+        self.visuals.cloud_offsets()
+    }
+
+    /// ENV-043: sets both cloud UV sets' offsets at the most recent monotonic frame boundary and restarts the scroll
+    /// accumulator, so the scroll continues from them. A capture replay fixes them at its t = 0 (REF-030, Q-1880);
+    /// the game never sets them.
+    pub fn set_cloud_offsets(&mut self, offsets: [[f64; 2]; 2]) {
+        self.visuals.set_cloud_offsets(offsets);
+    }
+
     /// Sets the game time at the most recent monotonic frame boundary.
     pub fn set_time(&mut self, time: f64) -> Result<(), Error> {
         self.settings.clock.check_time(time)?;

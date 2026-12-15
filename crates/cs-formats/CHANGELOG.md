@@ -4,6 +4,18 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Effect format version 2 (FXF-010, Q-1879): the particle block gains `thin_near` and `thin_far` (f32 metres,
+  0 to 10,000 each, finite) after `emitter_rate`, a part's own thinning range (FXR-032), per side: a 0 side means
+  the profile's value for that side (Q-1881). When both are non-zero, `thin_near` < `thin_far`; `read`,
+  `validate` and `write` refuse an equal or reversed pair. `effect::FORMAT_VERSION` is now 2 and the new `effect::BASE_FORMAT_VERSION` is 1. `write` writes
+  `Effect::format_version`, the lowest version that holds the bundle (PKG-051): 2 only when a particle part sets
+  either field, so bundles without them keep their version 1 bytes. `read` takes versions 1 (both fields 0) and 2.
+  New `ParticlePart::thinning_range` (the part's pair as written when either is set, which picks version 2),
+  `ParticlePart::thinning_range_or` (the range a part thins by, each 0 side from the given profile range) and
+  `effect::bundle_version` (the version in a bundle's CSB header). The
+  admitted effect versions are 1 to 2. Breaking: `ParticlePart` has the new fields `thin_near` and `thin_far`, so
+  code that builds it with a struct literal must set them.
+
 - Plug versions per asset (PKG-051, Q-1868): new `plug::BASE_FORMAT_VERSION` (3) and `Plug::format_version`, the
   lowest version that expresses a plug: 4 for a skeletal plug, 3 for any other. `plug::validate` now reports it in
   `PlugInfo::format_version` instead of `FORMAT_VERSION`, which stays 4 (the newest).

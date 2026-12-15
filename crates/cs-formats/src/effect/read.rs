@@ -4,16 +4,18 @@ use crate::{
 };
 
 use super::{
-    BillboardMode, BillboardPart, Effect, EffectPart, EmitKind, Error, FORMAT_VERSION, FaceCamera,
-    GroundPart, HEAD, MAGIC, MAX_FRAMES, MAX_KEYS, MIN_RECORD_BYTES, MeshPart, PART, PartCommon, PartKind,
-    ParticlePart, validate,
+    BASE_FORMAT_VERSION, BillboardMode, BillboardPart, Effect, EffectPart, EmitKind, Error, FORMAT_VERSION,
+    FaceCamera, GroundPart, HEAD, MAGIC, MAX_FRAMES, MAX_KEYS, MIN_RECORD_BYTES, MeshPart, PART, PartCommon,
+    PartKind, ParticlePart, validate,
 };
 
-/// Reads a version 1 CSBE bundle. Use [super::validate_with_refs] when the asset set is available.
+/// Reads a version 1 or 2 CSBE bundle; a version 1 particle part has `thin_near` and `thin_far` 0. Use
+/// [super::validate_with_refs] when the asset set is available.
 pub fn read(bytes: &[u8]) -> Result<Effect, Error> {
     let csb = Csb::parse(bytes, MAGIC)?;
-    if csb.version() != FORMAT_VERSION {
-        return Err(Error::Version(csb.version()));
+    let version = csb.version();
+    if !(BASE_FORMAT_VERSION..=FORMAT_VERSION).contains(&version) {
+        return Err(Error::Version(version));
     }
     let mut head = csb.require(HEAD)?;
     let mut records = csb.require(PART)?;
@@ -40,13 +42,13 @@ pub fn read(bytes: &[u8]) -> Result<Effect, Error> {
     for index in 0..count {
         effect
             .parts
-            .push(read_part(&mut records).map_err(|source| Error::Part { index, source })?);
+            .push(read_part(&mut records, version).map_err(|source| Error::Part { index, source })?);
     }
     records.finish()?;
     Ok(effect)
 }
 
-fn read_part(records: &mut Reader<'_>) -> Result<EffectPart, csb::Error> {
+fn read_part(records: &mut Reader<'_>, version: u16) -> Result<EffectPart, csb::Error> {
     let length = records.u32()? as usize;
     validate::record_bytes(length)?;
     let mut r = Reader::new(PART, records.bytes(length)?);
@@ -56,7 +58,7 @@ fn read_part(records: &mut Reader<'_>) -> Result<EffectPart, csb::Error> {
     }
     let common = common(&mut r, kind == 3)?;
     let kind = match kind {
-        1 => PartKind::Particle(particle(&mut r)?),
+        1 => PartKind::Particle(particle(&mut r, version)?),
         2 => PartKind::Billboard(billboard(&mut r)?),
         3 => PartKind::Mesh(mesh(&mut r)?),
         _ => PartKind::Ground(ground(&mut r)?),
@@ -121,7 +123,7 @@ fn blend_factor(r: &mut Reader<'_>, field: &str) -> Result<BlendFactor, csb::Err
     }
 }
 
-fn particle(r: &mut Reader<'_>) -> Result<ParticlePart, csb::Error> {
+fn particle(r: &mut Reader<'_>, version: u16) -> Result<ParticlePart, csb::Error> {
     let max_particles = r.u16()?;
     let burst = r.u16()?;
     let emit_kind = match r.u8()? {
@@ -155,6 +157,8 @@ fn particle(r: &mut Reader<'_>) -> Result<ParticlePart, csb::Error> {
         keys: Vec::new(),
         emitter_shape: None,
         emitter_rate: 0.0,
+        thin_near: 0.0,
+        thin_far: 0.0,
     };
     let count = read_count(r, "key_count", MAX_KEYS, 4)?;
     let (keys, _) = r.bytes(count * 4)?.as_chunks::<4>();
@@ -165,6 +169,10 @@ fn particle(r: &mut Reader<'_>) -> Result<ParticlePart, csb::Error> {
         p.emitter_shape = Some(id.to_owned());
     }
     p.emitter_rate = r.f32()?;
+    if version >= 2 {
+        p.thin_near = r.f32()?;
+        p.thin_far = r.f32()?;
+    }
     Ok(p)
 }
 

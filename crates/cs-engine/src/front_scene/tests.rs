@@ -1546,6 +1546,8 @@ fn emitter_assets() -> (tempfile::TempDir, Assets, cs_render::RenderOptions) {
                 keys: Vec::new(),
                 emitter_shape: None,
                 emitter_rate: 0.0,
+                thin_near: 0.0,
+                thin_far: 0.0,
             }),
         };
         let bytes = effect::write(&Effect {

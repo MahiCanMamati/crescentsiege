@@ -38,9 +38,10 @@ pub const ADMITTED: &[Admitted] = &[
         character::descriptor::FORMAT_VERSION,
         character::descriptor::FORMAT_VERSION,
     ),
+    // Effect format 2 adds a particle part's own thinning range; a bundle without one stays version 1 (PKG-051).
     kind(
         "effect",
-        effect::FORMAT_VERSION as u32,
+        effect::BASE_FORMAT_VERSION as u32,
         effect::FORMAT_VERSION as u32,
     ),
     kind(

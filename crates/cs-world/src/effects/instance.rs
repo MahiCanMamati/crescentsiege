@@ -648,6 +648,8 @@ mod tests {
             keys: KEYS.to_vec(),
             emitter_shape: None,
             emitter_rate: 0.0,
+            thin_near: 0.0,
+            thin_far: 0.0,
         };
         let billboard = BillboardPart {
             board_count: 2,

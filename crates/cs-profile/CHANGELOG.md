@@ -4,6 +4,11 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- The engine columns of `items` and `item_variants` gain `effect_plug_left` (nullable asset, kind `effect`, a
+  `.csfxplug`; ITM-081, Q-1878): the effect plug an item uses instead of `effect_plug` while worn in a slot that is or
+  covers the left hand. The item table checks refuse a value that is not a `.csfxplug`, as for `effect_plug`. A
+  profile that restates the `items` or `item_variants` schema must add the column (TBL-011).
+
 - Load warnings are values (ENG-164). New: `LoadWarning` (`file`, `at`, `message`; it displays as the line a load
   prints), `Profile::warnings` and `collect_warnings(|| ...)`, which runs a closure with every profile load it makes on
   the calling thread handing its warnings back instead of printing them. `Profile::load` and

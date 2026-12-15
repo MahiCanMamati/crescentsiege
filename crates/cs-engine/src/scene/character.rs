@@ -47,6 +47,7 @@ use crate::capture::model::{ClipRef, Play};
 use crate::scene::benchmark::{BenchCharacter, CpuStage};
 use crate::scene::camera::Aabb;
 mod controls;
+mod glow;
 
 use crate::scene::debug_draw::{Lines, SOLID};
 use crate::scene::draw::{Object, Placement, Preview, SceneShadows, View};
@@ -56,6 +57,7 @@ use crate::scene::geometry::{
 };
 use controls::{LodOverride, PlaybackControls, Slots, in_frustum, visible};
 pub use controls::{LodRule, LoopMode};
+pub use glow::{GlowFailure, glow_bundles, glow_warned, read_glow_mesh, warn_glow_unloadable};
 
 #[derive(Debug, Clone, Copy)]
 pub enum PoseRequest {
@@ -736,18 +738,17 @@ impl AttachmentSlot {
         if let Some(trail) = &mut descriptor.trail {
             trail.colour = entry.visuals.trail_colour.unwrap_or(trail.colour);
         }
-        let glow_mesh = if let Some(effect) = &descriptor.effect_mesh {
-            let mesh = MeshAsset::from_slice(&assets.read(effect, AssetKind::Mesh)?)?;
-            if entry.glow_effect(&descriptor).is_some() {
-                Some(
-                    GlowMesh::from_mesh(effect.as_str(), mesh.meshes().first().ok_or("empty glow mesh")?)
-                        .with_node(mesh_node_matrix(&mesh, 0)?),
-                )
-            } else {
-                None
+        // FXR-085 (Q-1877): the effect mesh is read only for a glowing hand, and one that is missing, unreadable or
+        // empty leaves the plug without its glow (logged once per asset); the trail colour and hit effect still apply.
+        let glow_mesh = match &descriptor.effect_mesh {
+            Some(effect) if entry.glow_effect(&descriptor).is_some() => {
+                read_glow_mesh(effect, |effect| assets.read(effect, AssetKind::Mesh))
+                    .inspect_err(|failure| {
+                        failure.warn();
+                    })
+                    .ok()
             }
-        } else {
-            None
+            _ => None,
         };
         let mut cloak_colour = [0.0; 3];
         let mut cloak_emblem = None;
@@ -2094,6 +2095,23 @@ impl Character {
         self.parts
             .list()
             .map(|(slot, part)| (slot, part.map(|part| &part.id)))
+    }
+
+    /// The plug in `slot`, when one is attached: its trail colour (CHR-032, FXR-086; `None` for a plug without a
+    /// trail) and whether a weapon glow is attached to it (FXR-085).
+    pub fn plug_glow(&self, slot: &str) -> Option<(Option<[u8; 4]>, bool)> {
+        let plug = self
+            .plugs
+            .iter()
+            .find(|(name, _)| name.as_str() == slot)?
+            .1
+            .as_ref()?;
+        let trail = plug
+            .attachment
+            .descriptor()
+            .and_then(|descriptor| descriptor.trail.as_ref())
+            .map(|trail| trail.colour);
+        Some((trail, plug.glow.is_some()))
     }
 
     pub fn plug_slots(&self) -> impl Iterator<Item = (&str, Option<(&str, bool)>)> {

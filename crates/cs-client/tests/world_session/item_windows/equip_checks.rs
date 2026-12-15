@@ -61,6 +61,7 @@ column = [
     { name = "hit_effect", type = "ref", table = "effects", nullable = true },
     { name = "effect_plug", type = "asset", kinds = ["effect"], nullable = true },
     { name = "effect_plug_gated", type = "bool", default = false },
+    { name = "effect_plug_left", type = "asset", kinds = ["effect"], nullable = true },
     { name = "swing_sound", type = "ref", table = "sound", nullable = true },
     { name = "struck_sound", type = "ref", table = "sound", nullable = true },
     { name = "use_skill", type = "u32", nullable = true },

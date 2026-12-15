@@ -222,6 +222,7 @@ const SLOTS: &str = r#"id,key,role,part_slot,covers,shown,armour_sound
 10,cloak,back,,,,none
 12,costume,costume,upper,7;3;9,,none
 13,ring,other,,,false,none
+14,left_cover,costume,,4,,none
 "#;
 
 const MODELS: &str = r#"id,model,body,part,plug,hides
@@ -325,6 +326,22 @@ name = 'item.model_less'
 category = 'weapon'
 kind = 0
 hit_effect = 15
+[[row]]
+id = 130
+name = 'item.paired_plugs'
+effect_plug = 'pair_right.csfxplug'
+effect_plug_gated = true
+effect_plug_left = 'pair_left.csfxplug'
+[[row]]
+id = 140
+name = 'item.one_plug'
+effect_plug = 'single.csfxplug'
+[[row]]
+id = 150
+name = 'item.variant_plugs'
+variant_set = 3
+effect_plug = 'base_right.csfxplug'
+effect_plug_left = 'base_left.csfxplug'
 "#;
 
 const VARIANTS: &str = r#"
@@ -340,6 +357,10 @@ effect_plug_gated = true
 [[row]]
 id = 25
 upgrade = 5
+[[row]]
+id = 35
+effect_plug = 'variant_right.csfxplug'
+effect_plug_left = 'variant_left.csfxplug'
 "#;
 
 #[test]
@@ -661,6 +682,47 @@ fn t_itm_07_binds_combined_visuals_effect_plugs_sounds_and_kinds() {
     assert_eq!(empty.effect_plugs.len(), 1);
 }
 
+// ITM-081 (Q-1878): an item worn in the left hand, or in a slot whose `covers` holds the left hand, uses its combined
+// `effect_plug_left`; in the right hand, or a costume slot covering the right hand, its `effect_plug`. The gate stays
+// `effect_plug_gated`. A null `effect_plug_left` falls back to `effect_plug`, and a variant's left-hand plug is the
+// variant's (ITM-020).
+#[test]
+fn itm_081_a_left_hand_item_uses_its_left_hand_effect_plug() {
+    let fixture = Fixture::new();
+    let plugs = |worn: &[(u8, u32)]| {
+        fixture
+            .player(2, worn)
+            .effect_plugs
+            .into_iter()
+            .map(|plug| (plug.asset, plug.gated))
+            .collect::<Vec<_>>()
+    };
+    let plug = |asset: &str, gated| (asset.to_owned(), gated);
+    assert_eq!(plugs(&[(3, 130)]), [plug("pair_right.csfxplug", true)]);
+    assert_eq!(plugs(&[(4, 130)]), [plug("pair_left.csfxplug", true)]);
+    assert_eq!(
+        plugs(&[(14, 130)]),
+        [plug("pair_left.csfxplug", true)],
+        "a slot covering the left hand"
+    );
+    assert_eq!(
+        plugs(&[(12, 130)]),
+        [plug("pair_right.csfxplug", true)],
+        "a slot covering the right hand"
+    );
+    assert_eq!(
+        plugs(&[(3, 130), (4, 130)]),
+        [
+            plug("pair_right.csfxplug", true),
+            plug("pair_left.csfxplug", true)
+        ]
+    );
+    assert_eq!(plugs(&[(4, 140)]), [plug("single.csfxplug", false)]);
+    assert_eq!(plugs(&[(14, 140)]), [plug("single.csfxplug", false)]);
+    assert_eq!(plugs(&[(3, 155)]), [plug("variant_right.csfxplug", false)]);
+    assert_eq!(plugs(&[(4, 155)]), [plug("variant_left.csfxplug", false)]);
+}
+
 #[test]
 fn t_itm_08_costume_changes_looks_and_preserves_worn_items() {
     let fixture = Fixture::new();
@@ -964,4 +1026,113 @@ fn t_itm_087_emissive_conditions_use_the_combined_view() {
     );
     let error = load("count > 1").unwrap_err().to_string();
     assert!(error.contains("emissive[0].when"), "{error}");
+}
+
+/// A stand-in for a profile's scripted `weapon_visuals` (FXR-086), counting its calls.
+#[derive(Debug)]
+struct CountingRule {
+    rule: fn(crate::items::ItemView<'_>) -> Option<WeaponVisuals>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::items::outfit::WeaponVisualsRule for CountingRule {
+    fn weapon_visuals(&self, item: crate::items::ItemView<'_>) -> Option<WeaponVisuals> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (self.rule)(item)
+    }
+}
+
+impl Fixture {
+    /// The fixture's catalog running `rule` as its `weapon_visuals`.
+    fn with_rule(
+        mut self,
+        rule: fn(crate::items::ItemView<'_>) -> Option<WeaponVisuals>,
+    ) -> (Self, std::sync::Arc<CountingRule>) {
+        let rule = std::sync::Arc::new(CountingRule {
+            rule,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        self.items.set_weapon_visuals(Some(rule.clone()));
+        (self, rule)
+    }
+}
+
+// ITM-080, FXR-086: a scripted `weapon_visuals` replaces the built-in rule for every worn hand item: the hand's
+// visuals, its plug's visuals and the melee hit effect are the rule's result, computed here from the item's `kind`
+// and number rather than its `glow_effect`, `trail_colour` and `hit_effect` columns. A result of none (glow 0,
+// no colour, hit 0) gives none even where the columns have values; a rule that gives no result leaves the item to
+// the built-in rule. It runs once per hand item each time the outfit is built, so a new equipment list gets its own.
+#[test]
+fn itm_080_a_scripted_weapon_visuals_rule_dresses_both_hands() {
+    use std::{num::NonZeroU32, sync::atomic::Ordering};
+    // Right hand: item 95 (kind 81, variant 15); left hand: item 105 (kind 82, the upgrade glow).
+    let worn = [(3, 95), (4, 105)];
+    let columns_right = WeaponVisuals::from_item_columns(Some(11), Some([3, 5, 7, 9]), Some(13));
+    let columns_left = WeaponVisuals::from_item_columns(Some(12), Some([4, 3, 2, 1]), Some(15));
+    let builtin = Fixture::new().player(1, &worn);
+    assert_eq!(builtin.right.visuals, columns_right);
+    assert_eq!(builtin.left.visuals, columns_left);
+
+    let by_kind = |item: crate::items::ItemView<'_>| {
+        let kind = item.get("kind")?.as_u32()?;
+        Some(WeaponVisuals {
+            glow_effect: NonZeroU32::new(kind + 1000),
+            trail_colour: Some([1, 2, 3, u8::try_from(kind).ok()?]),
+            hit_effect: NonZeroU32::new(item.id()),
+        })
+    };
+    let (fixture, rule) = Fixture::new().with_rule(by_kind);
+    let scripted = fixture.player(1, &worn);
+    let expected_right = WeaponVisuals {
+        glow_effect: NonZeroU32::new(1081),
+        trail_colour: Some([1, 2, 3, 81]),
+        hit_effect: NonZeroU32::new(95),
+    };
+    let expected_left = WeaponVisuals {
+        glow_effect: NonZeroU32::new(1082),
+        trail_colour: Some([1, 2, 3, 82]),
+        hit_effect: NonZeroU32::new(105),
+    };
+    assert_eq!(scripted.right.visuals, expected_right);
+    assert_eq!(scripted.left.visuals, expected_left);
+    assert_eq!(scripted.plugs["right"].asset, "variant.csplug");
+    assert_eq!(scripted.plugs["right"].visuals, expected_right);
+    assert_eq!(scripted.plugs["left"].visuals, expected_left);
+    let mut plug = Plug::new("mesh.glb", JointRef::Index(0));
+    plug.effect_mesh = Some("effect.glb".into());
+    assert_eq!(scripted.plugs["right"].glow_effect(&plug), NonZeroU32::new(1081));
+    let request = melee_hit_request(
+        scripted.right.visuals,
+        scripted.left.visuals,
+        Vec3::Y,
+        &crate::effects::events::EventTable::default(),
+        None,
+        &mut crate::effects::random::Pcg32::new(1, 0),
+    )
+    .unwrap();
+    assert_eq!(request.effect_id, 95);
+    assert_eq!(rule.calls.load(Ordering::Relaxed), 2);
+    // Equipping another weapon dresses again and runs the rule on it.
+    let changed = fixture.player(1, &[(3, 120)]);
+    assert_eq!(changed.right.visuals.hit_effect, NonZeroU32::new(120));
+    assert_eq!(changed.right.visuals.glow_effect, NonZeroU32::new(1000));
+    assert_eq!(changed.left.visuals, WeaponVisuals::default());
+    assert_eq!(rule.calls.load(Ordering::Relaxed), 3);
+
+    let (fixture, _) =
+        Fixture::new().with_rule(|_| Some(WeaponVisuals::from_item_columns(Some(0), None, Some(0))));
+    let none = fixture.player(1, &worn);
+    for visuals in [
+        none.right.visuals,
+        none.left.visuals,
+        none.plugs["right"].visuals,
+        none.plugs["left"].visuals,
+    ] {
+        assert_eq!(visuals, WeaponVisuals::default());
+    }
+
+    let (fixture, _) = Fixture::new().with_rule(|_| None);
+    let unused = fixture.player(1, &worn);
+    assert_eq!(unused.right.visuals, columns_right);
+    assert_eq!(unused.left.visuals, columns_left);
 }

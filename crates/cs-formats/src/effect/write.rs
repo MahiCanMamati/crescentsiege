@@ -4,12 +4,14 @@ use crate::{
 };
 
 use super::{
-    BillboardMode, BillboardPart, Effect, EffectPart, EmitKind, Error, FORMAT_VERSION, FaceCamera,
-    GroundPart, HEAD, MAGIC, MeshPart, PART, PartKind, ParticlePart, validate,
+    BillboardMode, BillboardPart, Effect, EffectPart, EmitKind, Error, FaceCamera, GroundPart, HEAD, MAGIC,
+    MeshPart, PART, PartKind, ParticlePart, validate,
 };
 
-/// Writes a validated effect as a deterministic version 1 CSBE bundle.
+/// Writes a validated effect as a deterministic CSBE bundle at [`Effect::format_version`], the lowest version that
+/// expresses it (PKG-051): version 1 unless a particle part has its own thinning range.
 pub fn write(effect: &Effect) -> Result<Vec<u8>, Error> {
+    let version = effect.format_version();
     let count = effect.parts.len();
     validate::header(effect, count)?;
     let mut head = Writer::section();
@@ -21,15 +23,15 @@ pub fn write(effect: &Effect) -> Result<Vec<u8>, Error> {
         .u16(count as u16);
     let mut parts = Writer::section();
     for (index, part) in effect.parts.iter().enumerate() {
-        write_part(&mut parts, part).map_err(|source| Error::Part { index, source })?;
+        write_part(&mut parts, part, version).map_err(|source| Error::Part { index, source })?;
     }
-    Ok(Writer::new(MAGIC, FORMAT_VERSION)
+    Ok(Writer::new(MAGIC, version)
         .push(HEAD, head.finish())
         .push(PART, parts.finish())
         .finish())
 }
 
-fn write_part(parts: &mut SectionWriter, part: &EffectPart) -> Result<(), crate::csb::Error> {
+fn write_part(parts: &mut SectionWriter, part: &EffectPart, version: u16) -> Result<(), crate::csb::Error> {
     validate::part(part)?;
     let code = match part.kind {
         PartKind::Particle(_) => 1,
@@ -61,7 +63,7 @@ fn write_part(parts: &mut SectionWriter, part: &EffectPart) -> Result<(), crate:
         out.str(frame.as_deref().unwrap_or_default());
     }
     match &part.kind {
-        PartKind::Particle(p) => particle(&mut out, p),
+        PartKind::Particle(p) => particle(&mut out, p, version),
         PartKind::Billboard(b) => billboard(&mut out, b),
         PartKind::Mesh(m) => mesh(&mut out, m),
         PartKind::Ground(g) => ground(&mut out, g),
@@ -88,7 +90,7 @@ fn blend_code(factor: BlendFactor) -> u8 {
     }
 }
 
-fn particle(out: &mut SectionWriter, p: &ParticlePart) {
+fn particle(out: &mut SectionWriter, p: &ParticlePart, version: u16) {
     let emit = match p.emit_kind {
         EmitKind::None => 0,
         EmitKind::Spread => 1,
@@ -118,6 +120,9 @@ fn particle(out: &mut SectionWriter, p: &ParticlePart) {
         .bytes(p.keys.as_flattened())
         .str(p.emitter_shape.as_deref().unwrap_or_default())
         .f32(p.emitter_rate);
+    if version >= 2 {
+        out.f32(p.thin_near).f32(p.thin_far);
+    }
 }
 
 fn billboard(out: &mut SectionWriter, b: &BillboardPart) {

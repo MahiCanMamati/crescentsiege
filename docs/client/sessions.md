@@ -30,6 +30,8 @@ time_of_day = "12:00"
 Use game time in `HH:MM` and a weather timeline such as
 `weather = [{ t = 0, type = 1, amount = 20 }, { t = 12, type = 2, amount = 60 }]`.
 Time `t` is in replay seconds, the type is the package's weather preset, and amount is a percentage.
+Set `cloud_offset = [u1, v1, u2, v2]` to give both cloud UV sets' offsets at the session's t = 0. Without it
+the replay sets `[0, 0, 0, 0]` and notes the default, so the clouds never depend on how long the setup ran.
 Set `camera = "default"` or `camera = { yaw = 15, pitch = 25, distance = 7 }`. The angles
 are in degrees relative to the character's heading and distance is in metres.
 Set `hotkey_page` and `hotkeys = [{ page = 1, slot = 2, skill = 300 }]` using 1-based pages and slots
@@ -129,6 +131,7 @@ scored share), `covered` (the share with any coverage) and `open`.
 | Player placement `name`, `nation`, `race`, `class`, `level`, `equipment`, `gm`, `friend` | Each player is seeded before server startup and joins through a bot login. Friend entries are seeded in the replay character's friends list. `gm` accepts a Boolean or a privilege level from 0 through 3. |
 | `king`, placement `command_rank` | The report records the missing ruler or commander state as a setup note. |
 | `server_notes` | Prose describing the capture realm's rates. The replay uses the release's authored rates. |
+| `cloud_offset` | Four finite numbers. After the world update of the session's first tick in the world, and before that frame is drawn, the replay sets both cloud UV sets' offsets to them (or to zero) and restarts the scroll timer. The clouds scroll on from there. Smoke runs are unaffected. |
 | `mall` | The replay's server offers the premium store (`mall.enabled`), so NPC menus show their store choice whatever the release's own setting. Give `mall = false` for a recording made with the store off. Sessions on an external server and smoke runs are unaffected. |
 
 Each click or drag endpoint can name one control or one placement. Include the recorded

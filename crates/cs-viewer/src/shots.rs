@@ -17,10 +17,8 @@ use cs_engine::scene::{CLEAR, Object, Preview, zones_for_release};
 use cs_formats::character::ClipTable;
 use cs_pack_core::{AssetId, AssetKind, Resolver};
 use cs_platform::window::PixelSize;
-use cs_profile::engine::items::ItemAudience;
 use cs_profile::engine::looks::{DEFAULT_HAIR_SLOT, HAIR_SLOT};
 use cs_render::{GpuDevice, OffscreenTarget, RenderSettings};
-use cs_world::items::ItemCatalog;
 use cs_world::looks::{Appearance, LookSource, LooksTable};
 use serde::Deserialize;
 
@@ -465,7 +463,7 @@ fn load_model(assets: &mut Assets, model: &ModelInput) -> Result<Object> {
         .ok_or_else(|| format!("no looks row for race {race} and class {class}"))?;
     let source = ReleaseProfile(&assets.resolver);
     let looks = LooksTable::open_from(assets.profile.profile.tables(), &source)?;
-    let items = ItemCatalog::open((*assets.profile.items).clone(), &source, ItemAudience::Client)?;
+    let items = assets.profile.client_items(&source)?;
     let row = looks.get(look).ok_or_else(|| format!("no looks row {look}"))?;
     let id: AssetId = row.character.parse()?;
     let mut descriptor = Character::read_descriptor(assets, &id)?;

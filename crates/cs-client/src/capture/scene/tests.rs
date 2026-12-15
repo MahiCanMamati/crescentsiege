@@ -1025,6 +1025,8 @@ fn with_effects(root: &std::path::Path) {
             keys: Vec::new(),
             emitter_shape: None,
             emitter_rate: 0.0,
+            thin_near: 0.0,
+            thin_far: 0.0,
         }),
     };
     let bytes = effect::write(&Effect {
@@ -2165,4 +2167,69 @@ fn eng_063_gst_160_the_select_scene_is_released_in_the_world_and_loaded_again_be
             && layouts == session_content.2,
         "the session set is unaffected"
     );
+}
+
+/// The entered world's two cloud UV offsets (ENV-043).
+fn cloud_offsets(session: &Session) -> [[f64; 2]; 2] {
+    session.scene.zones.entered().unwrap().cloud_offsets()
+}
+
+/// The time each offset has scrolled for since `from`, as ENV-043 scrolls it: one accumulated time for all four
+/// components, each times its UV set's `cloud_scroll` (the synthetic package keeps ENV's default scroll rates).
+fn scrolled_for(offsets: [[f64; 2]; 2], from: [[f64; 2]; 2]) -> f64 {
+    const SCROLL: [f64; 4] = [0.005, 0.015, 0.015, 0.025];
+    let moved = offsets
+        .as_flattened()
+        .iter()
+        .zip(from.as_flattened())
+        .map(|(o, f)| o - f);
+    let times = moved
+        .zip(SCROLL)
+        .map(|(moved, scroll)| moved / scroll)
+        .collect::<Vec<_>>();
+    assert!(
+        times.iter().all(|time| (time - times[0]).abs() < 1e-6),
+        "the offsets did not scroll together from {from:?}: {offsets:?}"
+    );
+    times[0]
+}
+
+// REF-030 `[session.start]` (Q-1880): the replay sets both cloud UV offsets at its t = 0 after however many setup
+// frames ran first: the stated `cloud_offset`, or [0, 0, 0, 0] without one; the clouds then scroll from them by
+// ENV-043.
+#[test]
+fn q1880_replay_cloud_offsets_at_t0_do_not_depend_on_the_setup_time() {
+    let mut session = Session::in_world();
+    for (setup_frames, start) in [(40, [[0.25, 1.5], [3.75, 9.5]]), (7, [[0.0; 2]; 2])] {
+        // The setup's frames: the clouds scroll with the frame time while it runs.
+        let before = cloud_offsets(&session);
+        for _ in 0..setup_frames {
+            session.frame();
+        }
+        let set_up = cloud_offsets(&session);
+        assert!(
+            scrolled_for(set_up, before) > 0.0,
+            "the setup scrolled the clouds"
+        );
+
+        // The t = 0 tick: its world update, then the start's offsets, which its frame shows.
+        session.frame();
+        assert!(session.scene.session_cloud_offsets(start));
+        assert_eq!(
+            cloud_offsets(&session),
+            start,
+            "after {setup_frames} setup frames"
+        );
+
+        // The next ticks scroll from them, the accumulator having restarted at t = 0.
+        let frames = 4;
+        for _ in 0..frames {
+            session.frame();
+        }
+        let scrolled = scrolled_for(cloud_offsets(&session), start);
+        assert!(
+            scrolled > 0.0 && scrolled <= f64::from(frames) * 0.05 + 1e-6,
+            "scrolled for {scrolled} s in {frames} frames"
+        );
+    }
 }

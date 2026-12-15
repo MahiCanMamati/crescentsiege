@@ -387,8 +387,13 @@ impl FrontContent {
             && let Some(items) = &content.item_profile
         {
             content.item_preview_catalog = Some(Box::new(
-                crate::items::preview::Catalog::load(&content.profile, items.clone(), source)
-                    .map_err(data)?,
+                crate::items::preview::Catalog::load(
+                    &content.profile,
+                    items.clone(),
+                    source,
+                    content.rules.as_ref(),
+                )
+                .map_err(data)?,
             ));
         }
         content.load_fonts(source)?;

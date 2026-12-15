@@ -64,6 +64,8 @@ fn particle_asset() -> ParticlePart {
         keys: Vec::new(),
         emitter_shape: None,
         emitter_rate: 0.0,
+        thin_near: 0.0,
+        thin_far: 0.0,
     }
 }
 
@@ -613,6 +615,202 @@ fn t_fxr_04_without_thinning_keeps_the_full_limit_at_any_distance() {
     }
 }
 
+// FXR-032, Q-1879: a part's own `thin_near` / `thin_far` (effect format 2) replace the profile's range; a part with
+// both 0 keeps the profile's (10 m and 30 m here). One-sided parts: see the per-side test below.
+#[test]
+fn t_fxr_04_a_part_with_its_own_range_thins_by_it() {
+    let tuning = ParticleTuning::default();
+    let part = |thin_near, thin_far, flags| ParticlePart {
+        max_particles: 12,
+        flags,
+        thin_near,
+        thin_far,
+        ..particle_asset()
+    };
+    let own = part(2.0, 6.0, 0);
+    for (distance, full, reduced) in [
+        (1.0, 12, 6),
+        (2.0, 8, 4),
+        (3.0, 6, 3),
+        (4.0, 4, 2),
+        (6.0, 0, 0),
+        (8.0, -4, -2),
+        (20.0, -28, -14),
+    ] {
+        assert_eq!(
+            tuning.limit(&own, EffectDetail::Full, distance),
+            full,
+            "distance {distance}"
+        );
+        assert_eq!(
+            tuning.limit(&own, EffectDetail::Reduced, distance),
+            reduced,
+            "distance {distance}"
+        );
+    }
+    // `no_thinning` still wins over the part's range.
+    assert_eq!(tuning.limit(&part(2.0, 6.0, 1), EffectDetail::Full, 20.0), 12);
+    // Zeros: the profile's range.
+    let profile = part(0.0, 0.0, 0);
+    for (distance, full) in [(5.0, 12), (20.0, 4), (30.0, 0), (40.0, -4)] {
+        assert_eq!(
+            tuning.limit(&profile, EffectDetail::Full, distance),
+            full,
+            "distance {distance}"
+        );
+    }
+
+    // The same through an instance: drawn particles follow the part's range, not the profile's.
+    for (distance, expected) in [(1.0, 12), (4.0, 6), (6.0, 0), (8.0, 0)] {
+        let camera = EffectCamera {
+            eye: Vec3::Z * distance,
+            ..CAMERA
+        };
+        let frame = EffectFrame {
+            camera: &camera,
+            ..FRAME
+        };
+        let asset = ParticlePart {
+            burst: 2,
+            ..own.clone()
+        };
+        let mut instance = EffectRuntime::<()>::new(42)
+            .create_persistent(Arc::new(bundle(common(), asset)))
+            .unwrap();
+        instance.start();
+        for _ in 0..10 {
+            instance.update(DT, frame, 60.0);
+        }
+        assert_eq!(draw(&instance, frame).len(), expected, "distance {distance}");
+    }
+}
+
+// FXR-032 (Q-1881): each side is the part's own value when that is non-zero, else the profile's (10 m and 30 m).
+#[test]
+fn t_fxr_04_each_zero_side_takes_the_profile_value() {
+    let tuning = ParticleTuning::default();
+    let part = |thin_near, thin_far| ParticlePart {
+        max_particles: 12,
+        thin_near,
+        thin_far,
+        ..particle_asset()
+    };
+    let check = |asset: &ParticlePart, expected: &[(f32, i32)]| {
+        for &(distance, limit) in expected {
+            assert_eq!(
+                tuning.limit(asset, EffectDetail::Full, distance),
+                limit,
+                "{:?} at {distance} m",
+                [asset.thin_near, asset.thin_far]
+            );
+        }
+    };
+    // Only `thin_near` (20 m): far is the profile's 30 m.
+    check(
+        &part(20.0, 0.0),
+        &[(5.0, 12), (19.0, 12), (20.0, 4), (25.0, 2), (30.0, 0), (40.0, -4)],
+    );
+    // Only `thin_far` (40 m): near is the profile's 10 m.
+    check(
+        &part(0.0, 40.0),
+        &[(5.0, 12), (9.0, 12), (10.0, 9), (20.0, 6), (40.0, 0), (50.0, -3)],
+    );
+    // A side defaulted past the other (no format error, 19 §2.4 orders only both set): full up to near, then
+    // negative, so the part stops emitting and is never hidden by Λ = 0.
+    check(&part(50.0, 0.0), &[(49.0, 12), (50.0, -8), (60.0, -12)]);
+    check(&part(0.0, 5.0), &[(9.0, 12), (10.0, -12), (20.0, -36)]);
+}
+
+// FXR-032 (Q-1881): a negative Λ is not clamped. While Λ < 0 the part emits nothing new and its live particles keep
+// drawing until they die; Λ = 0 hides them. The profile's range (10 m, 30 m) gives Λ = −16 at 40 m and 0 at 29.5 m.
+#[test]
+fn t_fxr_04_a_negative_limit_draws_live_particles_and_emits_none() {
+    let asset = ParticlePart {
+        max_particles: 50,
+        burst: 2,
+        emit_interval: 4.0 * DT,
+        life_min: 1.0,
+        life_max: 1.0,
+        ..particle_asset()
+    };
+    let tuning = ParticleTuning::default();
+    assert_eq!(tuning.limit(&asset, EffectDetail::Full, 40.0), -16);
+    assert_eq!(tuning.limit(&asset, EffectDetail::Full, 29.5), 0);
+    let (far_camera, zero_camera) = (
+        EffectCamera {
+            eye: Vec3::Z * 40.0,
+            ..CAMERA
+        },
+        EffectCamera {
+            eye: Vec3::Z * 29.5,
+            ..CAMERA
+        },
+    );
+    let far = EffectFrame {
+        camera: &far_camera,
+        ..FRAME
+    };
+    let zero = EffectFrame {
+        camera: &zero_camera,
+        ..FRAME
+    };
+
+    // Close by, the first step emits a burst of 2.
+    let mut instance = EffectRuntime::<()>::new(42)
+        .create_persistent(Arc::new(bundle(common(), asset.clone())))
+        .unwrap();
+    instance.start();
+    instance.update(DT, FRAME, 60.0);
+    assert_eq!(draw(&instance, FRAME).len(), 2);
+    // At 40 m (Λ < 0) the two keep drawing through several emission intervals and no burst is added; at 29.5 m
+    // (Λ = 0) the same particles are hidden.
+    for step in 0..40 {
+        instance.update(DT, far, 60.0);
+        assert_eq!(draw(&instance, far).len(), 2, "step {step}");
+        assert!(draw(&instance, zero).is_empty(), "step {step}");
+    }
+    // They die at their life of 1 s and nothing replaces them.
+    for _ in 0..30 {
+        instance.update(DT, far, 60.0);
+    }
+    assert!(draw(&instance, far).is_empty());
+    assert!(draw(&instance, FRAME).is_empty());
+
+    // A part that starts at 40 m emits nothing at all.
+    let mut instance = EffectRuntime::<()>::new(42)
+        .create_persistent(Arc::new(bundle(common(), asset)))
+        .unwrap();
+    instance.start();
+    for _ in 0..20 {
+        instance.update(DT, far, 60.0);
+    }
+    assert!(draw(&instance, FRAME).is_empty());
+}
+
+// FXR-032: settings without thinning (a tool's preview) keep the full limit even for a part with its own range.
+#[test]
+fn t_fxr_04_without_thinning_ignores_a_part_range() {
+    let asset = ParticlePart {
+        max_particles: 12,
+        thin_near: 2.0,
+        thin_far: 6.0,
+        ..particle_asset()
+    };
+    let tuning = ParticleTuning::default().without_thinning();
+    for distance in [0.0, 4.0, 6.0, 10.0, 1000.0] {
+        assert_eq!(
+            tuning.limit(&asset, EffectDetail::Full, distance),
+            12,
+            "distance {distance}"
+        );
+        assert_eq!(
+            tuning.limit(&asset, EffectDetail::Reduced, distance),
+            6,
+            "distance {distance}"
+        );
+    }
+}
+
 #[test]
 fn t_fxr_04_profile_tuning_is_applied_to_the_runtime() {
     let source = MemorySource::new()
@@ -646,6 +844,7 @@ values = ['effects']",
     assert!(quads.is_empty());
 }
 
+// FXR-032 (Q-1881): while Λ is 0 the part emits nothing and draws none of its live particles, which still step.
 #[test]
 fn t_fxr_04_zero_thinning_limit_hides_moving_particles() {
     let asset = ParticlePart {

@@ -639,7 +639,15 @@ impl Exporter<'_> {
             self.skip("glow", &asset, "the skin part has no frames: nothing is drawn");
             return Ok(());
         }
-        let primitives = model_space_mesh(self.resolver, mesh_id)?;
+        // FXR-085 (Q-1877): an effect mesh that is missing, unreadable or empty drops only the glow.
+        let primitives = match model_space_mesh(self.resolver, mesh_id) {
+            Ok(primitives) => primitives,
+            Err(ExportError::Asset { asset, reason }) => {
+                self.skip("glow", &asset, reason);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         // FXR-085's n: the effect mesh's first vertex normal times its normal scale, in mesh space.
         let normal = primitives
             .iter()

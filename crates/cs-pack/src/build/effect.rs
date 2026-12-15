@@ -19,6 +19,7 @@ const TIME: RangeInclusive<f64> = 0.0..=3600.0;
 const SIZE: RangeInclusive<f64> = 0.0..=1000.0;
 const MOTION: RangeInclusive<f64> = -1000.0..=1000.0;
 const POSITION: RangeInclusive<f64> = -10000.0..=10000.0;
+const DISTANCE: RangeInclusive<f64> = 0.0..=10000.0;
 const MATRIX: RangeInclusive<f64> = -16.0..=16.0;
 const MAX_PARTS: usize = 32;
 const MAX_FRAMES: usize = 256;
@@ -308,6 +309,8 @@ fn particle(
             .unwrap_or_default(),
         emitter_shape,
         emitter_rate: t.number("emitter_rate", SIZE)?,
+        thin_near: t.number("thin_near", DISTANCE)?,
+        thin_far: t.number("thin_far", DISTANCE)?,
     })
 }
 
@@ -969,6 +972,9 @@ mod tests {
                 "keys.stops[1][0]",
             ),
             (r##"keys = { stops = [[1.5, "#00000000"]] }"##, "keys.stops[0][0]"),
+            ("thin_near = -1", "thin_near"),
+            ("thin_far = 10000.5", "thin_far"),
+            ("thin_far = nan", "thin_far"),
         ] {
             check(
                 &format!("{particle}{field}"),
@@ -1059,7 +1065,7 @@ mod tests {
         for asset in manifest.assets() {
             assert_eq!(asset.kind, AssetKind::Effect);
             assert_eq!(asset.role, Role::Client);
-            assert_eq!(asset.format, u32::from(effect::FORMAT_VERSION));
+            assert_eq!(asset.format, u32::from(effect::BASE_FORMAT_VERSION));
             check_blob(asset.hash);
             let data = store.read_asset(asset).unwrap();
             match asset.id.as_str() {
@@ -1081,6 +1087,103 @@ mod tests {
         assert!(
             collision.contains("both produce asset fx/embers.cseffect"),
             "{collision}"
+        );
+    }
+
+    // FXF-010, FXR-032 (Q-1879): `[part.particle]` takes optional `thin_near` / `thin_far`; a source that sets
+    // either compiles to effect format 2, one without them to format 1.
+    #[test]
+    fn t_fxf_04_particle_thinning_range_compiles_to_version_2() {
+        let particle = "[[part]]\nkind = 'particle'\n[part.particle]\nmax_particles = 1\n";
+        let plain = compiled(particle);
+        assert_eq!(effect::bundle_version(&plain).unwrap(), 1);
+        for (keys, range) in [
+            ("thin_near = 4\nthin_far = 40.5", [4.0, 40.5]),
+            ("thin_far = 12", [0.0, 12.0]),
+            ("thin_near = 10000", [10000.0, 0.0]),
+        ] {
+            let bytes = compiled(&format!("{particle}{keys}"));
+            assert_eq!(effect::bundle_version(&bytes).unwrap(), 2, "{keys}");
+            let bundle = effect::read(&bytes).unwrap();
+            let PartKind::Particle(part) = &bundle.parts[0].kind else {
+                panic!("expected a particle part");
+            };
+            assert_eq!([part.thin_near, part.thin_far], range, "{keys}");
+        }
+        // Explicit zeros are the profile's range: still version 1, the same bytes as leaving them out.
+        assert_eq!(compiled(&format!("{particle}thin_near = 0\nthin_far = 0")), plain);
+    }
+
+    // FXF-010, 19 §2.4 (Q-1881): a part setting both `thin_near` and `thin_far` needs near < far; the effect
+    // validator refuses an equal or reversed pair, reported at the part's line. One side 0 is not ordered.
+    #[test]
+    fn t_fxf_04_refuses_an_unordered_particle_thinning_range() {
+        let particle = "[[part]]\nkind = 'particle'\n[part.particle]\nmax_particles = 1\n";
+        for (keys, message) in [
+            (
+                "thin_near = 5\nthin_far = 5",
+                "thin_near 5 must be less than thin_far 5",
+            ),
+            (
+                "thin_near = 6\nthin_far = 5",
+                "thin_near 6 must be less than thin_far 5",
+            ),
+        ] {
+            let error = compile(Path::new(SOURCE), format!("{particle}{keys}").as_bytes())
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with(&format!("\"{SOURCE}\":1: part[0]")), "{error}");
+            assert!(
+                error.contains(&format!("part[0]: section PART: {message}")),
+                "{error}"
+            );
+        }
+        compiled(&format!("{particle}thin_near = 50"));
+        compiled(&format!("{particle}thin_near = 4\nthin_far = 5"));
+    }
+
+    // PKG-051 (Q-1879): a package records effect format 2 on all its effect assets only when a bundle has a part's
+    // own thinning range; otherwise 1.
+    #[test]
+    fn pkg_051_a_package_records_effect_2_only_with_a_part_thinning_range() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("package");
+        let fx = folder.join("fx");
+        fs::create_dir_all(&fx).unwrap();
+        fs::write(folder.join("package.toml"), "name = 'fx'\nversion = '1.0.0'\n").unwrap();
+        fs::write(fx.join("embers.effect.toml"), BILLBOARD).unwrap();
+        fs::write(fx.join("glow.csglow"), "effect = 'fx/embers.cseffect'").unwrap();
+        let particle = "[[part]]\nkind = 'particle'\n[part.particle]\nmax_particles = 1\n";
+        let formats = |out: &str| {
+            let out = temp.path().join(out);
+            let store = BlobStore::new(&out, Limits::default());
+            let hash =
+                super::super::package(&folder, &out, None, &store, &crate::progress::Progress::default())
+                    .unwrap();
+            PackageManifest::read(&store, hash)
+                .unwrap()
+                .assets()
+                .iter()
+                .map(|asset| (asset.id.as_str().to_owned(), asset.format))
+                .collect::<Vec<_>>()
+        };
+        fs::write(fx.join("sparks.effect.toml"), particle).unwrap();
+        assert_eq!(
+            formats("plain"),
+            [
+                ("fx/embers.cseffect".to_owned(), 1),
+                ("fx/glow.csglow".to_owned(), 1),
+                ("fx/sparks.cseffect".to_owned(), 1),
+            ]
+        );
+        fs::write(fx.join("sparks.effect.toml"), format!("{particle}thin_far = 25")).unwrap();
+        assert_eq!(
+            formats("ranged"),
+            [
+                ("fx/embers.cseffect".to_owned(), 2),
+                ("fx/glow.csglow".to_owned(), 2),
+                ("fx/sparks.cseffect".to_owned(), 2),
+            ]
         );
     }
 

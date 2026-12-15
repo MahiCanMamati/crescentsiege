@@ -11,7 +11,6 @@ use cs_world::animation::{
     Animation, CharacterKind, Controller, Playback, SpeedLimits, StartOptions, layers_from_profile,
 };
 use cs_world::items::outfit::Outfit;
-use cs_world::items::{ItemAudience, ItemCatalog};
 use cs_world::looks::{Appearance, LookSource, LooksTable};
 use glam::Mat4;
 
@@ -29,7 +28,7 @@ fn client_outfit(viewport: &Viewport, dressing: &Dressing) -> Outfit {
     let resolver = &assets.resolver;
     let source = ReleaseProfile(resolver);
     let looks = LooksTable::open_from(assets.profile.profile.tables(), &source).unwrap();
-    let items = ItemCatalog::open((*assets.profile.items).clone(), &source, ItemAudience::Client).unwrap();
+    let items = assets.profile.client_items(&source).unwrap();
     let id: AssetId = CHARACTER.parse().unwrap();
     let descriptor = descriptor::parse(&read_kind(resolver, &id, AssetKind::Character).unwrap()).unwrap();
     let skeleton_id: AssetId = descriptor.skeleton.parse().unwrap();

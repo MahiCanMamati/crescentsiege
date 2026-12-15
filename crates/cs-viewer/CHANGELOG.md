@@ -5,6 +5,37 @@ Public-interface changes of the `cs-viewer` library (ENG-163). The API is versio
 
 ## Unreleased
 
+- An effect subject's framing counts only what is drawn (ENG-160). A draw adds to the loop bounds only when it
+  rasters something: some vertex alpha above 0 (as before; a fade below 1/255 is already alpha 0, FXR-005) and a
+  triangle of non-zero area. Left out now: a particle shrunk to size 0 (the runtime holds a shrinking particle's size
+  at 0 while it flies on, FXR-035, so a burst of shrinking particles was framed by where their invisible centres
+  went), a billboard or ground fan of size 0 on either axis, a mesh part whose placed shape-part bounds are a point or
+  a line (scale 0 on two axes, or on one axis of a flat part; scale 0 on one axis of a solid part still draws it
+  flat and counts), and a line trail whose two ends meet. A one-sided particle or billboard quad (state bit 1 clear)
+  counts only when a triangle faces the camera, as the renderer culls back faces, so a billboard mirrored by a
+  negative size is left out unless its part is two-sided. No signature changes.
+
+- Effect previews and captures read effect format 2 (Q-1879): a particle part with its own `thin_near` /
+  `thin_far` thins by them when particle thinning is on, each side that is 0 taking the profile's value (Q-1881),
+  and keeps its full limit when it is off (`ParticleTuning::without_thinning`). A negative limit is not
+  clamped: the part emits nothing new and its live particles draw until they die; only a limit of 0 hides them. No signature changes.
+
+- The dresser runs the package profile's scripted `weapon_visuals` rule (FXR-086, ITM-080). `DressingTables::open`
+  now opens the item catalog with `RuntimeProfile::client_items`, so a profile that binds the rule dresses each worn
+  hand item with the rule's glow, trail colour and hit effect, and `ChosenVisual` lists those; before, the dresser
+  always used the item's own `glow_effect`, `trail_colour` and `hit_effect` columns. A profile without the rule is
+  dressed as before. A failing rule falls back to the columns (ARCH-052). No signature changes.
+
+- A hand glow that cannot load (FXR-085, Q-1877). When a glowing hand plug's effect mesh, the glow descriptor or one of
+  the glow's bundles is missing, unreadable or empty, a dressed character loads and draws with the plug and without
+  the glow, and the hand's trail colour still applies; the warning is logged once per asset. A hand without a glow no
+  longer reads its plug's effect mesh. The export skips such a glow and lists it with the reason. Breaking:
+  `DressingResult` has a new field `unloadable_glows` (`Vec<UnloadableGlow>`: each hand whose glow cannot load, with
+  the glow effect ID, the asset and why), so code that builds `DressingResult` with a struct literal must set it.
+
+- Left-hand effect plugs (ITM-081, Q-1878). The dressing result's effect plugs follow cs-world's outfit: an item worn
+  in a slot that is or covers the left hand lists its `effect_plug_left`, when it has one, with that item as origin.
+
 - An effect subject is framed by what it draws (ENG-160). Its load samples one loop of the effect on the loader
   thread (the bundle's life; else its parts' latest end; a part with life 0, live until stopped, adds a fixed 2 s
   window; at most 600 steps) and keeps the world box around everything drawn, grown by 10 %: mesh parts' placed

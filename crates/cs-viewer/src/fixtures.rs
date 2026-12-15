@@ -112,6 +112,35 @@ pub(crate) fn dressed(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// [`scripted`]'s `weapon_visuals` rule (FXR-086): a glow, trail colour and hit effect computed from the item's
+/// `upgrade` and number, not from its `glow_effect`, `trail_colour` and `hit_effect` columns; an item without an upgrade
+/// has none.
+pub(crate) const VISUALS_RULE: &str = "return { weapon_visuals = function(item)
+    local upgrade = item.upgrade or 0
+    if upgrade == 0 then
+        return { glow_effect = 0, hit_effect = 0 }
+    end
+    return { glow_effect = 40 + upgrade, trail_colour = { 1, 2, 3, upgrade }, hit_effect = item.id - 1000 }
+end }";
+
+/// [`dressed`] whose profile binds [`VISUALS_RULE`] as its scripted `weapon_visuals` (ARCH-055), shipped to both sides.
+pub(crate) fn scripted(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    dressed(path)?;
+    let manifest = path.join("profile/profile.toml");
+    let profile =
+        std::fs::read_to_string(&manifest)?.replace("profile_api = \"1.0\"", "profile_api = \"1.1\"");
+    assert!(
+        profile.contains("profile_api = \"1.1\""),
+        "the synthetic profile's API version changed"
+    );
+    std::fs::write(manifest, profile)?;
+    std::fs::create_dir_all(path.join("profile/rules"))?;
+    std::fs::write(path.join("profile/rules/visuals.luau"), VISUALS_RULE)?;
+    // A client-side rule ships to both sides (ARCH-054); the package's `[roles]` table ends its descriptor.
+    append(path, "package.toml", "both = [\"profile/rules/visuals.luau\"]")?;
+    Ok(())
+}
+
 /// The effect bundle of [`dressed`]'s glow and effect plug, whose parts blend as the state's blend bit says.
 pub(crate) const BOARDS: &str = "fx/boards.cseffect";
 

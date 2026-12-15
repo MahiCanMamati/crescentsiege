@@ -216,6 +216,20 @@ fn particle(p: &ParticlePart) -> Result<(), csb::Error> {
     floats(PART, 0.0..=360.0, &[("spread", &[p.spread])])?;
     floats(
         PART,
+        0.0..=10000.0,
+        &[("thin_near", &[p.thin_near]), ("thin_far", &[p.thin_far])],
+    )?;
+    if p.thin_near != 0.0 && p.thin_far != 0.0 && p.thin_near >= p.thin_far {
+        return Err(problem(
+            PART,
+            format!(
+                "thin_near {} must be less than thin_far {} when both are set",
+                p.thin_near, p.thin_far
+            ),
+        ));
+    }
+    floats(
+        PART,
         -10000.0..=10000.0,
         &[
             ("box_min", &p.box_min),

@@ -4,6 +4,12 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Effect sources (`fx/*.effect.toml`) take optional `thin_near` and `thin_far` under `[part.particle]` (0 to 10,000
+  metres, effect format 2, Q-1879), each side replacing the profile's when non-zero; a source setting both with
+  `thin_near` not below `thin_far` is refused (Q-1881). A package records each effect bundle at its header's version, 2 only when a
+  particle part sets either field, and all its effect assets at the highest (PKG-051); effect plugs and glows count
+  as 1. A package without such a part records effect 1, as before effect format 2.
+
 - A package records, per kind, the highest format version among its assets (PKG-051, Q-1868): each asset's own
   version is the lowest that expresses it (a plug's from its validator: 4 when skeletal, else 3; a table's from its
   header), and every asset of a kind gets the kind's highest. Tables keep each its own version, as before. A

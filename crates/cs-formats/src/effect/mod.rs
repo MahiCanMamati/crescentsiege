@@ -17,8 +17,12 @@ pub use read::read;
 pub use validate::{Asset, Error, ReferenceError, ReferenceScope, validate, validate_with_refs};
 pub use write::write;
 
-/// The manifest and CSB format version.
-pub const FORMAT_VERSION: u16 = 1;
+/// The newest manifest and CSB format version. Version 2 adds the particle block's `thin_near` and `thin_far`
+/// (FXF-010, specs/19 §2.4).
+pub const FORMAT_VERSION: u16 = 2;
+/// The version of every bundle whose particle parts leave `thin_near` and `thin_far` at 0: the lowest that expresses
+/// it (PKG-051). A bundle with a part's own thinning range is [`FORMAT_VERSION`]; see [`Effect::format_version`].
+pub const BASE_FORMAT_VERSION: u16 = 1;
 pub const BUNDLE_SUFFIX: &str = ".cseffect";
 pub const PLUG_SUFFIX: &str = ".csfxplug";
 pub const GLOW_SUFFIX: &str = ".csglow";
@@ -33,6 +37,15 @@ const MAX_KEYS: usize = 256;
 const MIN_RECORD_BYTES: usize = 8;
 const MAX_RECORD_BYTES: usize = 65_536;
 
+/// The format version a bundle's CSB header declares (FXF-010), the version it was written at, without reading its
+/// sections. A package records it per asset (PKG-051).
+///
+/// # Errors
+/// Bytes that are not a CSB file of kind `E`.
+pub fn bundle_version(bytes: &[u8]) -> Result<u16, Error> {
+    Ok(crate::csb::Csb::parse(bytes, MAGIC)?.version())
+}
+
 /// An ordered effect bundle (`.cseffect`, FXF-010).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Effect {
@@ -44,6 +57,24 @@ pub struct Effect {
     /// Bit 0 `scale_by_target`, bit 1 `shake`.
     pub flags: u8,
     pub parts: Vec<EffectPart>,
+}
+
+impl Effect {
+    /// The lowest format version that expresses the bundle (PKG-051): [`FORMAT_VERSION`] when some particle part
+    /// has its own thinning range ([`ParticlePart::thinning_range`]), [`BASE_FORMAT_VERSION`] otherwise. [`write`]
+    /// writes this version.
+    #[must_use]
+    pub fn format_version(&self) -> u16 {
+        let own_range = self.parts.iter().any(|part| match &part.kind {
+            PartKind::Particle(particle) => particle.thinning_range().is_some(),
+            _ => false,
+        });
+        if own_range {
+            FORMAT_VERSION
+        } else {
+            BASE_FORMAT_VERSION
+        }
+    }
 }
 
 /// One part record (FXF-010, specs/19 §2.2).
@@ -114,6 +145,28 @@ pub struct ParticlePart {
     pub keys: Vec<[u8; 4]>,
     pub emitter_shape: Option<String>,
     pub emitter_rate: f32,
+    /// This part's thinning range in metres (FXR-032, format version 2), per side: a 0 side means the profile's
+    /// `effects.thin_near` or `effects.thin_far`. When both are non-zero, `thin_near` < `thin_far` (19 §2.4).
+    pub thin_near: f32,
+    pub thin_far: f32,
+}
+
+impl ParticlePart {
+    /// The part's own `[thin_near, thin_far]` as written when either is non-zero, else `None`. A bundle with such a
+    /// part is written at format version 2 ([`Effect::format_version`]). Use [`Self::thinning_range_or`] for the
+    /// range the part thins by.
+    #[must_use]
+    pub fn thinning_range(&self) -> Option<[f32; 2]> {
+        (self.thin_near != 0.0 || self.thin_far != 0.0).then_some([self.thin_near, self.thin_far])
+    }
+
+    /// The `[near, far]` range the part thins by (FXR-032): each side is the part's own value when that is non-zero,
+    /// else the one from `profile` (`effects.thin_near`, `effects.thin_far`).
+    #[must_use]
+    pub fn thinning_range_or(&self, profile: [f32; 2]) -> [f32; 2] {
+        let side = |own: f32, profile: f32| if own != 0.0 { own } else { profile };
+        [side(self.thin_near, profile[0]), side(self.thin_far, profile[1])]
+    }
 }
 
 /// Particle emission mode (specs/19 §2.4).

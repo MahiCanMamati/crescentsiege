@@ -25,7 +25,6 @@ use cs_profile::{
     engine::{
         fonts,
         front::{self, CreationRow, CreationTables},
-        items::ItemAudience,
         looks,
     },
 };
@@ -1115,7 +1114,7 @@ impl PreviewCatalog {
         };
         Ok(Some(Self {
             looks,
-            items: ItemCatalog::open((*assets.profile.items).clone(), &source, ItemAudience::Client)?,
+            items: assets.profile.client_items(&source)?,
             bindings: ActionBindings::from_profile(profile)?,
         }))
     }

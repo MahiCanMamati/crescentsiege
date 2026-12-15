@@ -1306,12 +1306,14 @@ name = "death"
     assert!(output.status.success(), "{}", describe(&output));
     let summary: serde_json::Value =
         serde_json::from_slice(&fs::read(report.join("timed-setup/summary.json")).unwrap()).unwrap();
-    // Q-1768: the setup states no time_of_day, so the replay sets 12:00 and notes it; Q-1802: the fixed seed.
+    // Q-1768: the setup states no time_of_day, so the replay sets 12:00 and notes it; Q-1880: nor a cloud_offset;
+    // Q-1802: the fixed seed.
     assert_eq!(
         summary["setup_notes"],
         serde_json::json!([
             "embedded server world.simulation_seed = 1592596482 (Q-1802)",
-            "time_of_day not given: the replay sets 12:00 (Q-1768)"
+            "time_of_day not given: the replay sets 12:00 (Q-1768)",
+            "cloud_offset not given: the replay sets [0, 0, 0, 0] at t = 0 (Q-1880)"
         ]),
         "{summary}"
     );
@@ -2242,6 +2244,7 @@ max = 70
         serde_json::json!([
             "embedded server world.simulation_seed = 1592596482 (Q-1802)",
             "time_of_day not given: the replay sets 12:00 (Q-1768)",
+            "cloud_offset not given: the replay sets [0, 0, 0, 0] at t = 0 (Q-1880)",
             "durability.max 70 differs from the release maximum 50 for item 1001; the replay uses the release \
              maximum (Q-1734)"
         ]),

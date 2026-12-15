@@ -23,6 +23,10 @@ pub(super) struct Start {
     pub time_of_day: Option<u32>,
     #[serde(default, deserialize_with = "read_weather")]
     pub weather: Vec<WeatherChange>,
+    /// Q-1880 (REF-030): both cloud UV sets' offsets at the session's t = 0, `[u1, v1, u2, v2]` (ENV-043); see
+    /// [`Start::start_clouds`].
+    #[serde(default, deserialize_with = "read_cloud_offset")]
+    pub cloud_offset: Option<[[f64; 2]; 2]>,
     #[serde(default)]
     pub notices: Vec<String>,
     /// Q-1735 (REF-020A): the event strip's entry items, sent as WAR-112's entry `StripItems`.
@@ -659,6 +663,21 @@ fn read_time<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Option<u32
         .ok_or_else(|| D::Error::custom("time_of_day must be HH:MM (00:00–23:59)"))
 }
 
+/// Q-1880: `cloud_offset = [u1, v1, u2, v2]`, four finite numbers, as the two UV sets' offsets.
+fn read_cloud_offset<'de, D: Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<[[f64; 2]; 2]>, D::Error> {
+    let values = Vec::<f64>::deserialize(de);
+    match values.as_deref() {
+        Ok(&[u1, v1, u2, v2]) if [u1, v1, u2, v2].iter().all(|v| v.is_finite()) => {
+            Ok(Some([[u1, v1], [u2, v2]]))
+        }
+        _ => Err(D::Error::custom(
+            "cloud_offset must be [u1, v1, u2, v2]: four finite numbers (Q-1880)",
+        )),
+    }
+}
+
 fn read_weather<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Vec<WeatherChange>, D::Error> {
     let value = toml::Value::deserialize(de)?;
     if value.is_array() {
@@ -705,6 +724,19 @@ impl Start {
             None => (
                 DEFAULT_TIME_OF_DAY,
                 Some("time_of_day not given: the replay sets 12:00 (Q-1768)".into()),
+            ),
+        }
+    }
+
+    /// Q-1880 (REF-030 `[session.start]`): both cloud UV sets' offsets the replay sets at the session's t = 0, so the
+    /// clouds do not depend on how long the setup ran in real time: the stated `cloud_offset`, or [0, 0, 0, 0] with
+    /// the setup note that records the default.
+    pub fn start_clouds(&self) -> ([[f64; 2]; 2], Option<String>) {
+        match self.cloud_offset {
+            Some(offsets) => (offsets, None),
+            None => (
+                [[0.0; 2]; 2],
+                Some("cloud_offset not given: the replay sets [0, 0, 0, 0] at t = 0 (Q-1880)".into()),
             ),
         }
     }
@@ -1542,6 +1574,52 @@ tracker = { quests = [101], minimized = true }
             assert_eq!(start.start_time(), (seconds, None), "{stated}");
         }
         Ok(())
+    }
+
+    /// Q-1880 (REF-030 `[session.start]`): a stated `cloud_offset` is both UV sets' offsets at t = 0, with no note;
+    /// without it the replay sets [0, 0, 0, 0] and notes the default.
+    #[test]
+    fn q1880_cloud_offset_is_stated_or_zero_with_a_note() -> Result<()> {
+        let start = parse(MACHINE)?;
+        assert_eq!(start.cloud_offset, None);
+        assert_eq!(
+            start.start_clouds(),
+            (
+                [[0.0; 2]; 2],
+                Some("cloud_offset not given: the replay sets [0, 0, 0, 0] at t = 0 (Q-1880)".into())
+            )
+        );
+        let start = parse(&format!(
+            "cloud_offset = [0.25, 1, -3.5, 9.75]\ncloud_offset_notes = \"measured\"\n{MACHINE}"
+        ))?;
+        let offsets = [[0.25, 1.0], [-3.5, 9.75]];
+        assert_eq!(start.cloud_offset, Some(offsets));
+        assert_eq!(start.start_clouds(), (offsets, None));
+        Ok(())
+    }
+
+    /// Q-1880: `cloud_offset` takes exactly four finite numbers; anything else is refused, naming the key.
+    #[test]
+    fn q1880_cloud_offset_rejects_a_wrong_length_or_non_finite_values() {
+        for bad in [
+            "[0.25, 1, -3.5]",
+            "[0.25, 1, -3.5, 9.75, 0]",
+            "[]",
+            "[nan, 1, -3.5, 9.75]",
+            "[0.25, inf, -3.5, 9.75]",
+            "[0.25, 1, -inf, 9.75]",
+            "[0.25, 1, -3.5, \"9.75\"]",
+            "0.25",
+        ] {
+            let error = parse(&format!("cloud_offset = {bad}\n{MACHINE}"))
+                .err()
+                .unwrap_or_else(|| panic!("{bad} was accepted"))
+                .to_string();
+            assert!(
+                error.contains("cloud_offset must be [u1, v1, u2, v2]: four finite numbers (Q-1880)"),
+                "{bad}: {error}"
+            );
+        }
     }
 
     /// Q-1770 (REF-020A `[session.start]`): the optional `mall` key; without it the replay's server runs with

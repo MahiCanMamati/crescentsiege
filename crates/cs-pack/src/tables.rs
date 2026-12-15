@@ -436,11 +436,11 @@ mod tests {
             ),
             (
                 "item_variants",
-                "22f2fc7139cf8981e4091fa08d0eef22be0333f56d30ed014c7e8f132a9abc0a",
+                "149fc74f186132eb655057c91db5de81bc4367ae3f89eb378aa2dc8eedd63fd1",
             ),
             (
                 "items",
-                "78183790ded85a2ccb51d6bac3b8c287f112c1e02c5cae045941a05c6b9883b1",
+                "dae19bed13c4c80ffe57b27707a6a7b06ce0b4b343ec76ea6c61a5a888f93cf9",
             ),
             (
                 "levels",

@@ -18,8 +18,11 @@ use super::{EffectCamera, EffectDetail, EffectVertex, Primitive, PrimitiveSink};
 /// The FXR-121 settings used by a particle factory.
 #[derive(Debug, Clone, Copy)]
 pub struct ParticleTuning {
+    /// The profile's `effects.thin_near` / `thin_far`, for each side a part leaves 0 (FXR-032).
     thin_near: f32,
     thin_far: f32,
+    /// False for [`Self::without_thinning`]: every part keeps its full limit, even one with its own range.
+    thinning: bool,
     spread_roll_unit: f32,
     turn_degenerate: TurnDegenerate,
 }
@@ -29,6 +32,7 @@ impl Default for ParticleTuning {
         Self {
             thin_near: 10.0,
             thin_far: 30.0,
+            thinning: true,
             spread_roll_unit: PI / 180.0,
             turn_degenerate: TurnDegenerate::HalfTurn,
         }
@@ -42,6 +46,7 @@ impl ParticleTuning {
         let tuning = Self {
             thin_near: scalar(keys::THIN_NEAR, defaults.thin_near),
             thin_far: scalar(keys::THIN_FAR, defaults.thin_far),
+            thinning: true,
             spread_roll_unit: scalar("effects.spread_roll_unit", defaults.spread_roll_unit),
             turn_degenerate: match profile.str("effects.turn_degenerate") {
                 Some("negate") => TurnDegenerate::Negate,
@@ -60,12 +65,12 @@ impl ParticleTuning {
 
     /// These settings with distance thinning off: every particle part emits to its full `max_particles` at any
     /// camera distance, as with `no_thinning` (FXR-032). For a tool's preview, whose camera distance follows the
-    /// subject's size or the user's zoom; the detail setting still applies.
+    /// subject's size or the user's zoom; the detail setting still applies. A part's own thinning range
+    /// (`thin_near` / `thin_far`, effect format 2) is ignored too.
     #[must_use]
     pub fn without_thinning(self) -> Self {
         Self {
-            thin_near: f32::INFINITY,
-            thin_far: f32::INFINITY,
+            thinning: false,
             ..self
         }
     }
@@ -74,12 +79,15 @@ impl ParticleTuning {
         factory(self, |_| None)
     }
 
+    /// The particle limit Λ (FXR-032), not clamped: it may be 0 or negative. near is the part's own `thin_near` when
+    /// that is non-zero, else the profile's; far likewise.
     fn limit(self, asset: &ParticlePart, detail: EffectDetail, distance: f32) -> i32 {
         let capacity = i32::from(asset.max_particles);
-        let limit = if asset.flags & 1 != 0 || distance < self.thin_near {
+        let [near, far] = asset.thinning_range_or([self.thin_near, self.thin_far]);
+        let limit = if asset.flags & 1 != 0 || !self.thinning || distance < near {
             capacity
         } else {
-            (capacity as f32 * (self.thin_far - distance) / self.thin_far) as i32
+            (capacity as f32 * (far - distance) / far) as i32
         };
         match detail {
             EffectDetail::Full => limit,
@@ -290,7 +298,9 @@ impl Particles {
         let Some(emitter) = emitter.filter(|_| state.shown && self.asset.emit_kind != EmitKind::None) else {
             return;
         };
-        if self.alive.len() as i32 > self.limit(context) {
+        // FXR-033: a burst only while at most Λ are alive, so a negative Λ (FXR-032, Q-1881) emits nothing.
+        let limit = self.limit(context);
+        if self.alive.len() as i32 > limit {
             return;
         }
         for _ in 0..self.asset.burst {
@@ -374,6 +384,7 @@ impl PartBehavior for Particles {
     }
 
     fn draw(&self, _state: PartState, context: PartContext<'_>, sink: &mut dyn PrimitiveSink) {
+        // FXR-032 (Q-1881): only Λ = 0 hides the live particles; a negative Λ draws them until they die.
         if self.limit(context) == 0 {
             return;
         }

@@ -281,6 +281,16 @@ impl Scene {
         Ok(false)
     }
 
+    /// REF-030 `[session.start]` (Q-1880): sets the entered zone's two cloud UV offsets and restarts their scroll
+    /// accumulator (ENV-043); `false`, changing nothing, before a zone is entered.
+    #[cfg(feature = "dev")]
+    pub(super) fn session_cloud_offsets(&mut self, offsets: [[f64; 2]; 2]) -> bool {
+        self.zones
+            .entered_mut()
+            .map(|world| world.session_cloud_offsets(offsets))
+            .is_some()
+    }
+
     #[cfg(feature = "dev")]
     pub fn release_folder_scene(&mut self, front: &mut FrontRuntime) {
         if let Some(world) = self.zones.entered_mut() {

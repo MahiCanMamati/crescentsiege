@@ -1391,6 +1391,18 @@ impl WorldScene {
         Ok(())
     }
 
+    /// ENV-043: both cloud UV sets' offsets as they stand.
+    pub fn cloud_offsets(&self) -> [[f64; 2]; 2] {
+        self.environment.runtime.cloud_offsets()
+    }
+
+    /// ENV-043: sets both cloud UV sets' offsets at the most recent frame boundary and restarts the scroll
+    /// accumulator; the scroll continues from them at the next update. For a capture replay's t = 0 (REF-030,
+    /// Q-1880).
+    pub fn set_cloud_offsets(&mut self, offsets: [[f64; 2]; 2]) {
+        self.environment.runtime.set_cloud_offsets(offsets);
+    }
+
     /// Edit the live controls, then apply clock and weather updates in frame order.
     pub fn edit_controls(
         &mut self,

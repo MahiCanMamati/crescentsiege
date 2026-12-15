@@ -34,7 +34,7 @@ use cs_world::{
         strike::{AttackKind, Outcome},
     },
     items::{
-        ItemAudience, ItemCatalog,
+        ItemCatalog,
         outfit::{BackOverride, ClanGradePlug, Outfit, WornWear},
     },
     looks::{FormLook, LookSource, LooksTable},
@@ -135,7 +135,7 @@ impl Dressing {
         let tables = profile.profile.tables();
         Ok(Self {
             looks: LooksTable::open_from(tables, &source)?,
-            items: ItemCatalog::open((*profile.items).clone(), &source, ItemAudience::Client)?,
+            items: profile.client_items(&source)?,
             forms: tables.open_from(&source, "forms").ok(),
             templates: tables.open_from(&source, NPC_TEMPLATES).ok(),
         })
