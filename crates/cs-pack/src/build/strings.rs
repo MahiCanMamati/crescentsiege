@@ -6,6 +6,7 @@ use cs_pack_core::{AssetId, AssetKind, shown};
 use super::Input;
 use crate::{
     files::Result,
+    progress::Progress,
     validate::strings::{warn_templates, warn_undeclared},
 };
 
@@ -30,17 +31,22 @@ fn source_parts(source: &AssetId) -> Result<(&str, &str)> {
         .ok_or_else(|| "expected a string source at strings/<lang>/<namespace>.toml".into())
 }
 
-pub(super) fn compile(input: &Input, bytes: &[u8], max_asset_size: u64) -> Result<Vec<u8>> {
+pub(super) fn compile(
+    input: &Input,
+    bytes: &[u8],
+    max_asset_size: u64,
+    progress: &Progress,
+) -> Result<Vec<u8>> {
     let (language, namespace) = source_parts(&input.source)?;
     let table = strings::parse_source(language, namespace, bytes)?;
     let entries = table
         .entries
         .iter()
         .map(|(id, text)| (id.as_str(), text.as_str()));
-    warn_templates(shown(&input.path), entries);
+    warn_templates(shown(&input.path), entries, progress);
     for (id, names) in &table.args {
         if let Some(text) = table.get(id.as_str()) {
-            warn_undeclared(&input.source, language, id.as_str(), text, names);
+            warn_undeclared(&input.source, language, id.as_str(), text, names, progress);
         }
     }
     let max_bytes = usize::try_from(max_asset_size).unwrap_or(usize::MAX);

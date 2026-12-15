@@ -43,7 +43,7 @@ use crate::{
     kinds::{self, Kind, Validator},
     layout::PackageSpec,
     meshes, parallel,
-    progress::{Phase, Progress},
+    progress::{Phase, Progress, ProgressSink},
     tables, textures,
     validate::{font, required_strings, server_data, zone_server as server_validation},
 };
@@ -52,6 +52,8 @@ mod characters;
 #[cfg(feature = "dev")]
 pub(crate) mod dev_file;
 mod effect;
+#[cfg(test)]
+mod sink_tests;
 mod strings;
 mod terrain;
 mod walk_grid;
@@ -234,13 +236,44 @@ pub(crate) fn package_with(
 }
 
 /// Compile and validate a development folder with the package builder and keep its assets in memory.
+///
+/// Warnings found on the way are printed to standard error; [`load_folder_with`] sends them to a sink instead.
 pub fn load_folder(
     folder: &Path,
     external_profile: Option<&Path>,
     limits: &Limits,
     supported: &SupportedFormats,
 ) -> Result<Resolver> {
-    load(folder, external_profile, limits, supported, &package_settings)
+    load_folder_with(folder, external_profile, limits, supported, None)
+}
+
+/// [`load_folder`], reporting to `sink` (ENG-164): a tool that embeds the loader has no standard error its user sees,
+/// and a host may hold the standard error lock while it loads.
+///
+/// With `Some(sink)`, every warning the load finds (a missing string, a string template or placeholder problem, a
+/// spawn area that leaves its terrain, and the like) goes to [`ProgressSink::diagnostic`], and the load writes nothing
+/// to standard error. The sink also receives [`ProgressSink::start`] once, then the phases, the asset total and the
+/// assets done as the folder compiles, as for [`build_package`](crate::build_package). With `None`, warnings are
+/// printed to standard error, as [`load_folder`] prints them.
+pub fn load_folder_with(
+    folder: &Path,
+    external_profile: Option<&Path>,
+    limits: &Limits,
+    supported: &SupportedFormats,
+    sink: Option<Arc<dyn ProgressSink>>,
+) -> Result<Resolver> {
+    let progress = match sink {
+        Some(sink) => Progress::reporting(Some(sink)),
+        None => Progress::default(),
+    };
+    load(
+        folder,
+        external_profile,
+        limits,
+        supported,
+        &package_settings,
+        &progress,
+    )
 }
 
 /// How a build encodes each texture source: given its asset ID and its package settings, the settings it is encoded
@@ -253,19 +286,21 @@ fn package_settings(_: &AssetId, settings: textures::Settings) -> textures::Sett
     settings
 }
 
-/// [`load_folder`], with each texture source encoded with `texture_settings`.
+/// [`load_folder`], with each texture source encoded with `texture_settings`, reporting to `progress`.
 fn load(
     folder: &Path,
     external_profile: Option<&Path>,
     limits: &Limits,
     supported: &SupportedFormats,
     texture_settings: TextureSettings<'_>,
+    progress: &Progress,
 ) -> Result<Resolver> {
+    progress.start();
     let compiled = compile_with(
         folder,
         external_profile,
         limits,
-        &Progress::default(),
+        progress,
         texture_settings,
         Options::default(),
     )?;
@@ -938,10 +973,11 @@ impl Compiler<'_> {
                 input,
                 &files::read(&input.path, limits.max_asset_size)?,
                 limits.max_asset_size,
+                progress,
             )
             .at(&input.path)?,
             Validator::Standalone { build, .. } => {
-                build(id, files::read(&input.path, limits.max_asset_size)?).at(&input.path)?
+                build(id, files::read(&input.path, limits.max_asset_size)?, progress).at(&input.path)?
             }
             Validator::Script => {
                 let data = match self.preloaded.get(id) {
@@ -1312,9 +1348,11 @@ fn check_local_refs(
         edge_margin: cs_profile::engine::terrain::TerrainSettings::from_profile(profile).edge_margin,
         asset: &asset,
     }
-    .check_files(server_data.zones, |id| {
-        Ok(bytes.get(id).map(|data| data.as_slice().into()))
-    })?;
+    .check_files(
+        server_data.zones,
+        |id| Ok(bytes.get(id).map(|data| data.as_slice().into())),
+        progress,
+    )?;
     server_data.check(
         profile,
         |name| local_tables.get(name),

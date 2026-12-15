@@ -57,6 +57,12 @@ pub struct Pose {
 }
 
 impl Pose {
+    /// The rest pose of `skeleton`: every joint at its rest transform (ENT-056), as an [`super::Animation`] holds it
+    /// while its main controller has no clip ([`super::Controller::NO_CLIP`], an empty clip table).
+    pub fn rest(skeleton: &Skeleton) -> Self {
+        Self::new(skeleton)
+    }
+
     pub(super) fn new(skeleton: &Skeleton) -> Self {
         let mut pose = Self {
             local: skeleton.rest_pose(),

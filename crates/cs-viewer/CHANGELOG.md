@@ -35,3 +35,47 @@ Public-interface changes of the `cs-viewer` library (ENG-163). The API is versio
   `ViewportConfig` with a struct literal must set it), `cs_viewer::viewport::Zones` (re-exported),
   `Viewport::wait_prepared(timeout)` and `Viewport::is_preparing`. `Viewport::wait_ready` and
   `Viewport::load_pending` wait for a package being prepared first.
+- A dressed character subject (ENG-165). Breaking: `Subject` has a new variant `Subject::Dressed(Dressing)`, so an
+  exhaustive `match` on `Subject` needs an arm for it. `Dressing` names a looks row, a face, a hair, the equipment
+  (`(slot, item number)` pairs, a variant included) and an optional clip slot; the character is dressed as the game
+  dresses it, with its parts, plugs, cloaks, weapon trails, effect plugs and weapon glows. New clip controls on
+  `Viewport`, cheap enough to call every frame: `clip_slots`, `select_clip(Option<&str>)` (`None` shows the rest
+  pose), `set_playing`, `seek(seconds)` (poses at once), `set_speed` (clamped to 0.1 to 4), `set_looping` and
+  `clip_status` (`ClipStatus`: the slot, the clip's length and time, playing, speed and looping); a paused clip does
+  not advance in `update`. `Viewport::dressing` returns the `DressingResult`: each part, plug, effect plug and hand
+  visual with its slot, asset and the item it came from, and each slot left empty with the reason (an unknown item
+  number included). New: `cs_viewer::dress` (the dressing without a viewport), `cs_viewer::Dressing` and the
+  `cs_viewer::dressing` module (`DressingTables`, `Dressed`, `DressingResult` and its parts, `ClipSlot`,
+  `clip_slots`). `Viewport::waiting_on` names a dressed character's character asset, then each part and plug, while
+  it loads.
+- glTF export of a dressed character (ENG-166). New: `cs_viewer::export_glb(resolver, profile, tables, &request)`
+  returns the `.glb` bytes of an `ExportRequest` (a `Dressing` and the clip slots to export) or an `ExportError`
+  value (dressing failure, unknown clip slot, unreadable asset, cancelled); `cs_viewer::spawn_export` and
+  `Viewport::export` run it on a thread and return an `ExportJob` (`poll`, `wait`, `cancel`, `is_finished`);
+  `ExportPackage` is the package a job reads. The file holds the armature with its inverse bind matrices, the skinned
+  parts, the plugs and cloaks on their joints, metallic-roughness materials with embedded PNG base colours (every
+  texture payload decoded: native, BC1 to BC7, ETC1S and UASTC), the glows as emissive meshes, effect parts as
+  `fx:<effect>:<part>` nodes (an effect mesh with its shape, root motion and UV scroll) and one animation per clip
+  slot. It uses the `KHR_materials_emissive_strength`, `KHR_texture_transform` and `KHR_animation_pointer`
+  extensions where needed and is byte-identical for the same inputs. `png` and `bcdec_rs` are now dependencies of
+  the library. Per the spec's readings (Q-1860): an alpha test `greater` than r is `MASK` with the cut-off
+  (r + 0.5) ÷ 255, so an 8-bit alpha passes in the file exactly when it passes in the engine, and any other alpha
+  test (`greater_equal` included) is `OPAQUE` with `cs_alpha_test` in `extras`; a channel whose first key is after
+  the clip's start holds its rest value until 1 ms before that key; textures are written in sRGB, a texture the
+  package marks linear converted (`cs_colour_space` still records the package's value); a glow or effect mesh
+  flipbook of up to 32 frames is one mesh per frame on `…:frame:<k>` nodes, shown in turn by `STEP` scale keys at
+  the effect part's frame rate (a glow layer adding its frame offset), and a longer one shows its first frame.
+  Per the follow-up readings (Q-1861): an alpha test `greater_equal` r is `MASK` with the cut-off (r − 0.5) ÷ 255
+  (plain `OPAQUE` for r = 0, which every alpha passes); part, plug and cloak materials that flip inline frames (at
+  their `texture_fps`, looping) or draw a texture sequence (at its frame rate, `loop`, `once` holding the last frame
+  or `ping-pong`) follow the same 32-frame rule, a texture sequence's frames, rate and loop mode also in the
+  material's `extras` (`cs_texture_sequence`): a plug's or cloak's frames are children of its node shown by `STEP`
+  scale keys, and a skinned part's are skinned root nodes `part:<slot>:<asset ID>:<primitive>:frame:<k>` shown by
+  `STEP` keys on their `KHR_node_visibility` (through `KHR_animation_pointer`), since glTF ignores a skinned mesh
+  node's transform;
+  every glow and effect mesh material is `BLEND` with `cs_blend` in `extras`: `"add"` when the effect part blends
+  with destination factor one, `"alpha"` for other factors (both with `cs_blend_factors`) and `"none"` when the
+  engine draws it unblended. Other materials carry `cs_blend` (`"add"` or `"alpha"`, and the factors) only when they
+  blend. The skin may have one joint beyond the skeleton's, `cs:static`: a child of the character's root node with
+  the identity inverse bind matrix, added only when some part has a vertex with no weight on a joint of the
+  skeleton, which it carries so that the vertex stays in the character's model space, as in the engine.

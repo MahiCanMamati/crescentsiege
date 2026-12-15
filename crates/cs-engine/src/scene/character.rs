@@ -58,8 +58,15 @@ pub use controls::{LodRule, LoopMode};
 
 #[derive(Debug, Clone, Copy)]
 pub enum PoseRequest {
+    /// Every joint at its bind matrix, a skeleton's bind scale included (CHR-002).
     Bind,
-    Frame { clip: usize, frame: f32 },
+    /// The rest pose (ENT-056): every joint at its rest transform, as a character with no clip (an empty clip
+    /// table, `Controller::NO_CLIP`) is posed.
+    Rest,
+    Frame {
+        clip: usize,
+        frame: f32,
+    },
     CapturePlayback,
 }
 
@@ -1557,11 +1564,16 @@ impl Character {
         placement.scale *= Vec3::from(self.descriptor.scale);
         let source = self.animation.borrow_owner();
         let bind;
+        let rest;
         let mut posed;
         let (joints, clip) = match request {
             Some(PoseRequest::Bind) => {
                 bind = bind_matrices(&source.skeleton)?;
                 (bind.as_slice(), None)
+            }
+            Some(PoseRequest::Rest) => {
+                rest = Pose::rest(&source.skeleton);
+                (rest.joint_matrices(), None)
             }
             Some(PoseRequest::Frame { clip, frame }) => {
                 posed = source.runtime()?;
@@ -2335,6 +2347,7 @@ impl Character {
         }
         match request {
             Some(PoseRequest::Bind) => item.bind(source),
+            Some(PoseRequest::Rest) => item.draw(source, &Pose::rest(&source.skeleton), None, None, None),
             Some(PoseRequest::Frame { clip, frame }) => {
                 let mut animation = source.runtime()?;
                 animation.start_main(

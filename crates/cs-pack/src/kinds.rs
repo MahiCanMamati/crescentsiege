@@ -12,6 +12,7 @@ use cs_pack_core::{AssetId, AssetKind, SupportedFormats, shown};
 
 use crate::{
     files::{Context, Result},
+    progress::Progress,
     validate,
 };
 
@@ -31,8 +32,9 @@ pub(crate) enum Validator {
     Audio,
     Profile,
     Script,
+    /// A file checked on its own; its warnings go to the [`Progress`].
     Standalone {
-        build: fn(&AssetId, Vec<u8>) -> Result<Vec<u8>>,
+        build: fn(&AssetId, Vec<u8>, &Progress) -> Result<Vec<u8>>,
     },
     Raw,
 }
@@ -268,7 +270,7 @@ mod tests {
             let Validator::Standalone { build, .. } = get(kind).unwrap().validator else {
                 panic!("missing M4 validator for {kind}");
             };
-            assert!(build(&id.parse().unwrap(), vec![0xff]).is_err());
+            assert!(build(&id.parse().unwrap(), vec![0xff], &Progress::default()).is_err());
         }
     }
 

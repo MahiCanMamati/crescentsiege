@@ -1176,16 +1176,15 @@ pub(super) fn reference_frames<'a>(frames: &'a [Frame], checkpoint: &Checkpoint)
             return Ok(std::slice::from_ref(frame));
         }
     } else {
-        // A repeat omitted by the recorder leaves the previous image on screen.
+        // A repeat omitted by the recorder leaves the previous image on screen, so the frame shown at `t` is the
+        // last one grabbed at or before it, however long ago a slow-drawing client grabbed it (REF-030, REF-031);
+        // the first frame stands in only for a `t` before any.
         let index = frames.partition_point(|frame| frame.t <= end + 1e-6);
-        let before = index.checked_sub(1).and_then(|index| frames.get(index));
-        let after = frames.get(index);
-        let best = match (before, after) {
-            (Some(a), Some(b)) if (a.t - end).abs() <= (b.t - end).abs() => Some(a),
-            (_, Some(b)) => Some(b),
-            (before, None) => before,
-        };
-        if let Some(frame) = best {
+        let shown = index
+            .checked_sub(1)
+            .and_then(|index| frames.get(index))
+            .or_else(|| frames.first());
+        if let Some(frame) = shown {
             return Ok(std::slice::from_ref(frame));
         }
     }
@@ -1497,6 +1496,42 @@ mod tests {
 
     /// REF-030 (Q-1847): a still is sampled at its row's `t`, the captured frame; its `settle` records how long
     /// the state had been at rest before that frame and adds no delay, to its timed masks or its reference frame.
+    // REF-030, REF-031 (Q-1847): a still compares the image on screen at its row's `t`. A client drawing slower than
+    // the grab leaves a gap the recorder does not fill, and the frame grabbed before the gap is still on screen at
+    // `t`, even when the next one, grabbed after the state changed, is nearer in time.
+    #[test]
+    fn q1847_still_takes_the_frame_on_screen_at_its_t_across_a_slow_draw_gap() {
+        let frames: Vec<_> = [125.0, 126.0, 129.0]
+            .map(|t| Frame {
+                file: format!("frames/frame-{t:05}.png"),
+                t,
+            })
+            .into();
+        let mut checkpoint = Checkpoint {
+            name: "slow".into(),
+            t: 128.0,
+            kind: Kind::Still,
+            settle: 2.7,
+            draw_rate: 1.11,
+            cause: None,
+            image: None,
+        };
+        assert_eq!(
+            reference_frames(&frames, &checkpoint).unwrap()[0].file,
+            "frames/frame-00126.png"
+        );
+        checkpoint.t = 129.0;
+        assert_eq!(
+            reference_frames(&frames, &checkpoint).unwrap()[0].file,
+            "frames/frame-00129.png"
+        );
+        checkpoint.t = 100.0;
+        assert_eq!(
+            reference_frames(&frames, &checkpoint).unwrap()[0].file,
+            "frames/frame-00125.png"
+        );
+    }
+
     #[test]
     fn q1847_still_with_settle_takes_its_masks_and_reference_frame_at_its_t() {
         let manifest: Manifest = parse_toml(SHAPE.as_bytes()).unwrap();

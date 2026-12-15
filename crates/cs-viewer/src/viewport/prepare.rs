@@ -22,9 +22,10 @@ use cs_world::zone::Zones;
 
 use super::progress::{LoadStep, Progress};
 use super::{
-    Carried, LoadedScene, Loader, Pending, Scene, ViewportError, compose, load_error, panic_message,
+    Carried, LoadedScene, Loader, Pending, Scene, Tables, ViewportError, compose, load_error, panic_message,
     render_error,
 };
+use crate::dressing::DressingTables;
 
 /// The name of the thread a viewport's package is prepared on.
 pub(super) const PREPARE_THREAD: &str = "cs-viewport-prepare";
@@ -99,6 +100,8 @@ pub(super) struct Prepared {
     pub subject: Option<Result<(), ViewportError>>,
     pub zones: Option<Arc<Zones>>,
     pub zones_error: Option<String>,
+    /// The looks and item tables for dressed subjects (ENG-165), or why they did not open.
+    pub dressing: Tables,
     /// The renderer and final pass, when this preparation made them.
     pub drawing: Option<Drawing>,
 }
@@ -213,6 +216,7 @@ impl Preparation {
                 Err(error) => (None, Some(error.to_string())),
             },
         };
+        let dressing = dressing_tables(&resolver, &profile);
         let drawing = match options {
             Some(_) => None,
             None => {
@@ -247,6 +251,7 @@ impl Preparation {
                     resolution: again.resolution,
                     zones: zones.as_deref(),
                     zones_error: zones_error.as_deref(),
+                    dressing: dressing.as_deref().map_err(String::as_str),
                     assets: &mut assets,
                     camera: &mut camera,
                     progress: Some(&progress),
@@ -270,7 +275,25 @@ impl Preparation {
             subject,
             zones,
             zones_error,
+            dressing,
             drawing,
         }))
     }
+}
+
+/// The package's looks and item tables for dressed subjects (ENG-165): opened here, once per package, so that a
+/// dressed subject's load and its first step ([`super::Viewport::waiting_on`]) need no table read on the host's
+/// thread. A package without a looks table, or whose tables do not open, keeps the reason; only a dressed subject
+/// fails with it.
+fn dressing_tables(resolver: &Resolver, profile: &RuntimeProfile) -> Tables {
+    let looks = crate::dressing::LOOKS_TABLE;
+    let present = looks
+        .parse::<AssetId>()
+        .is_ok_and(|id| resolver.get(&id).is_some());
+    if !present {
+        return Err(format!("the package has no looks table ({looks})"));
+    }
+    DressingTables::open(resolver, profile)
+        .map(Arc::new)
+        .map_err(|error| error.to_string())
 }

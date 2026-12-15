@@ -39,12 +39,14 @@ impl Phase {
     }
 }
 
-/// Receives the progress and the warnings of [`build_package`](crate::build_package) and
-/// [`compose_release`](crate::compose_release).
+/// Receives the progress and the warnings of [`build_package`](crate::build_package),
+/// [`compose_release`](crate::compose_release) and [`load_folder_with`](crate::load_folder_with).
 ///
 /// Every method has an empty default, so an implementation overrides only what it shows. Calls come from the thread
 /// that runs the work, in order; warnings from parallel work are reported in input order. The library itself prints
-/// nothing: without a sink, warnings are dropped.
+/// nothing: without a sink, [`build_package`](crate::build_package) and [`compose_release`](crate::compose_release)
+/// drop their warnings, while [`load_folder`](crate::load_folder) and `load_folder_with` without one print theirs to
+/// standard error.
 pub trait ProgressSink: Send + Sync {
     /// The options were accepted and the work begins. Called once, before any other method.
     fn start(&self) {}

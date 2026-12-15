@@ -5780,6 +5780,8 @@ implemented = [
     "crates/cs-pack/src/api.rs::compose_release",
     "crates/cs-pack/src/progress.rs::ProgressSink",
     "crates/cs-pack/src/cli.rs::run",
+    "crates/cs-pack/src/build.rs::load_folder_with",
+    "crates/cs-viewer/src/package.rs::open_folder_with",
 ]
 tested = [
     "cs-pack::api::tests::eng_164_options_default_to_the_command_line_defaults",
@@ -5788,12 +5790,140 @@ tested = [
     "cs-pack/tests/library.rs::eng_164_library_builds_a_package_and_composes_a_release",
     "cs-pack/tests/library.rs::eng_164_invalid_input_returns_an_error_value",
     "cs-pack/tests/library.rs::eng_164_cli_and_library_write_identical_output",
+    "cs-pack::build::sink_tests::eng_164_load_folder_with_a_sink_reports_warnings_there_and_none_to_stderr",
+    "cs-pack::build::sink_tests::eng_164_load_folder_with_no_sink_prints_warnings_to_stderr",
+    "cs-viewer::package::tests::eng_164_open_folder_with_reports_the_build_warnings_to_the_sink",
 ]
 
 [id."ENG-150"]
 file = "20-engine-core.md"
 status = "n/a"
 reason = "A milestone scope list (which sections land in M0 to M6); the behaviour is in the rows it names."
+
+[id."ENG-165"]
+file = "20-engine-core.md"
+# Subject::Dressed shows a character dressed from a looks row, face, hair and an equipment list. dressing.rs's dress
+# (also the export's entry point) opens the looks row and dresses through the same cs-world outfit path cs-client
+# uses (the capture's dressing calls it too), then loads the outfit; its DressingResult lists each part, plug,
+# effect plug and hand visual with its asset ID and origin, and each empty slot with its reason (unknown item or
+# slot, hidden, covered, no model, ...). The viewport's clip controls (viewport/character.rs) pick a clip by slot
+# (clip_slots: the profile's player bindings for that looks row, then the general ones, then the clip names), play,
+# pause, seek (posed at once), speed clamped to 0.1 to 4, looping, and read the clip's length and time (ClipStatus);
+# no clip draws PoseRequest::Rest, the pose of a character with an empty clip table. Cloaks simulate in update, and
+# an outfit with equipped effects runs its glows, trails and effect plugs in an EffectScene after the pose.
+implemented = [
+    "crates/cs-viewer/src/dressing.rs::Dressing",
+    "crates/cs-viewer/src/dressing.rs::DressingTables",
+    "crates/cs-viewer/src/dressing.rs::dress",
+    "crates/cs-viewer/src/dressing.rs::DressingResult",
+    "crates/cs-viewer/src/dressing.rs::clip_slots",
+    "crates/cs-viewer/src/viewport.rs::Subject",
+    "crates/cs-viewer/src/viewport/character.rs::ObjectScene",
+    "crates/cs-viewer/src/viewport/character.rs::ClipStatus",
+    "crates/cs-viewer/src/viewport/character.rs::select_clip",
+    "crates/cs-viewer/src/viewport/character.rs::seek",
+    "crates/cs-viewer/src/viewport/character.rs::dressing",
+    "crates/cs-engine/src/scene/character.rs::PoseRequest",
+    "crates/cs-world/src/animation/pose.rs::rest",
+]
+tested = [
+    "cs-viewer::dressing::tests::eng_165_clip_slots_are_the_player_bindings_then_the_clip_names",
+    "cs-viewer::viewport::tests::dressed::eng_165_a_dressed_character_wears_what_the_client_dresses",
+    "cs-viewer::viewport::tests::dressed::eng_165_seeking_a_clip_poses_as_the_client_does_at_that_time",
+    "cs-viewer::viewport::tests::dressed::eng_165_the_host_plays_pauses_speeds_loops_and_clears_a_clip",
+    "cs-viewer::viewport::tests::dressed::eng_165_a_dressed_load_reports_its_character_then_its_pieces",
+    "cs-viewer::viewport::tests::dressed::eng_165_a_dressed_character_runs_and_draws_its_glow_and_effect_plug",
+    "cs-viewer::viewport::tests::dressed::eng_165_no_clip_poses_the_rest_pose_of_a_character_without_clips",
+]
+
+[id."ENG-166"]
+file = "20-engine-core.md"
+# export_glb dresses an ExportRequest with dressing.rs's dress and writes one .glb (export/glb.rs, serde_json, no glTF
+# crate): an armature of the skeleton's joints at rest with the stored inverse bind matrices (a joint that scales in
+# its parent's space is a <joint>:scale node and the joint node), each part at its most detailed LOD skinned to it,
+# plugs and cloaks (rest grid) as rigid meshes on their joint nodes with the plug transform, materials as
+# metallic-roughness (roughness 1, metallic 0) with the base colour as a PNG of level 0 as the engine prepares it
+# for the GPU (export/texture.rs: prepare_top, ETC1S to BC1 or BC3 and UASTC to BC7, then a BC decoder), in sRGB (a
+# texture the package marks linear converted, Q-1860), alpha opaque, blend, or mask for an alpha test greater than r
+# with the cut-off (r + 0.5) / 255 (material.rs mask_cutoff, Q-1860) or greater_equal r with (r - 0.5) / 255, plain
+# opaque for r = 0 (mask_cutoff_greater_equal, Q-1861), two-sided where the material is and
+# "cs_blend" = "add" (destination factor one) or "alpha" (other factors) with "cs_blend_factors" when it blends;
+# every glow and effect material BLEND with "cs_blend" always, "none" when the effect part does not blend (Q-1860);
+# a vertex with no weight on a skeleton joint bound to an extra last joint cs:static under the root (identity inverse
+# bind matrix, only when some vertex needs it); glow layers as emissive blended meshes (KHR_materials_emissive_strength)
+# on the weapon plug, a flipbook of up to 32 frames as one mesh per frame shown in turn by STEP scale keys (effects.rs
+# Flipbook, Q-1860; effect mesh frame textures the same way; part, plug and cloak materials' inline frames at their
+# fps, looping, and texture sequences at their rate and loop mode, Q-1861: material.rs flipbook_of and
+# frame_materials, a plug's or cloak's frames children of its node with STEP scale keys (scene.rs rigid_mesh), a
+# skinned part's frames skinned root nodes shown by STEP KHR_node_visibility keys through KHR_animation_pointer, since
+# glTF ignores a skinned mesh node's transform); ITM-087 emissive items; effect plug,
+# glow tail and plug effect parts as fx:<effect>:<part> nodes with their parameters in extras, an effect mesh part's
+# node holding its shape (export/effect_mesh.rs: base scale, root transform, each shape part at its pivot, emissive
+# and blended); one animation per clip slot sampled at the clip's keys (linear, rotations as quaternions; a channel
+# whose first key is after the clip's start holds its rest value until 1 ms before it, Q-1860), with the
+# glow pushes, the emissive pulses, the effect meshes' root motion at their shape frames and their UV scrolls
+# (KHR_texture_transform offsets) over the clip's length, the material ones through KHR_animation_pointer. Metres, Y up, +Z forward as the engine (MESH-003),
+# so no axis change; the root node carries the character's scale. Sorted JSON keys and no clocks make the file
+# byte-identical for the same inputs. spawn_export and Viewport::export run it on a thread (ExportJob: poll, wait,
+# cancel). The tests check the file with a structural checker of the validator's rules (export/tests/checker.rs).
+# Gap: the Khronos glTF validator is not run on the export (unverified); export/tests.rs's ignored
+# eng_166_write_the_fixture_export writes the file for it.
+# Gap: flipbooks of more than 32 frames (glow, effect mesh, part and plug frames and texture sequences) show their
+# first frame, the frames listed in extras; a texture sequence used by a glow or effect mesh, or as one frame of an
+# inline flipbook, shows its first frame; a reader without KHR_node_visibility draws every frame of a skinned part's
+# flipbook at once; an effect
+# mesh part's motion, spin, growth and camera facing, glow jitter and tail regions, cloak emblems and blend textures,
+# weapon trails and wear overlays are in extras or not exported. The part offset as an effect mesh root's
+# translation is untested: the synthetic shape keys its root translation, which replaces it (FXR-051).
+implemented = [
+    "crates/cs-viewer/src/export.rs::export_glb",
+    "crates/cs-viewer/src/export.rs::ExportRequest",
+    "crates/cs-viewer/src/export.rs::ExportError",
+    "crates/cs-viewer/src/export.rs::spawn_export",
+    "crates/cs-viewer/src/export.rs::ExportJob",
+    "crates/cs-viewer/src/export/glb.rs::Glb",
+    "crates/cs-viewer/src/export/scene.rs::Exporter",
+    "crates/cs-viewer/src/export/scene.rs::armature",
+    "crates/cs-viewer/src/export/scene.rs::clip_keys",
+    "crates/cs-viewer/src/export/material.rs::material",
+    "crates/cs-viewer/src/export/texture.rs::png",
+    "crates/cs-viewer/src/export/texture.rs::decode",
+    "crates/cs-viewer/src/export/effect_mesh.rs::effect_mesh",
+    "crates/cs-viewer/src/export/effect_mesh.rs::shape_frame",
+    "crates/cs-viewer/src/export/effects.rs::glow",
+    "crates/cs-viewer/src/export/effects.rs::Pulse",
+    "crates/cs-viewer/src/export/effects.rs::Flipbook",
+    "crates/cs-viewer/src/export/material.rs::mask_cutoff",
+    "crates/cs-viewer/src/export/material.rs::mask_cutoff_greater_equal",
+    "crates/cs-viewer/src/export/material.rs::flipbook_of",
+    "crates/cs-viewer/src/export/material.rs::frame_materials",
+    "crates/cs-viewer/src/export/scene.rs::rigid_mesh",
+    "crates/cs-viewer/src/export/texture.rs::srgb_from_linear",
+    "crates/cs-viewer/src/viewport/character.rs::export",
+]
+tested = [
+    "cs-viewer::export::tests::eng_166_an_export_holds_the_armature_parts_plugs_glow_effects_and_clips",
+    "cs-viewer::export::tests::eng_166_an_exported_clip_poses_as_the_client_does_at_a_time",
+    "cs-viewer::export::tests::eng_166_an_export_is_byte_identical_when_written_twice",
+    "cs-viewer::export::tests::eng_166_an_unknown_clip_slot_is_an_error_value",
+    "cs-viewer::export::tests::eng_166_a_cancelled_export_ends_cleanly",
+    "cs-viewer::export::tests::eng_166_glow_layers_and_emissive_items_animate_in_every_clip",
+    "cs-viewer::export::tests::eng_166_the_glow_push_and_emissive_pulse_keys_follow_their_curves",
+    "cs-viewer::export::tests::eng_166_every_texture_payload_is_a_png_of_its_texels",
+    "cs-viewer::export::tests::eng_166_an_effect_mesh_part_is_its_shape_with_its_root_motion_and_uv_scroll",
+    "cs-viewer::export::tests::eng_166_an_alpha_test_greater_is_a_mask_cut_off_half_a_step_above_its_reference",
+    "cs-viewer::export::tests::eng_166_a_channel_keyed_after_the_clip_start_holds_its_rest_value_until_1_ms_before_its_first_key",
+    "cs-viewer::export::tests::eng_166_a_linear_texture_is_written_in_srgb",
+    "cs-viewer::export::tests::eng_166_a_glow_flipbook_is_a_mesh_per_frame_shown_in_turn_by_step_scale_keys",
+    "cs-viewer::export::tests::eng_166_a_glow_flipbook_over_32_frames_shows_its_first_frame",
+    "cs-viewer::export::tests::eng_166_an_effect_mesh_flipbook_is_a_mesh_per_frame_shown_in_turn",
+    "cs-viewer::export::tests::eng_166_an_additive_glow_and_effect_mesh_carry_cs_blend_add",
+    "cs-viewer::export::tests::eng_166_every_glow_and_effect_material_carries_cs_blend",
+    "cs-viewer::export::tests::eng_166_a_material_flipbook_shows_the_frame_the_engine_draws_in_every_loop_mode",
+    "cs-viewer::export::tests::eng_166_a_part_or_plug_flipbook_over_32_frames_shows_its_first_frame",
+    "cs-viewer::export::tests::eng_166_part_plug_and_cloak_flipbooks_are_a_mesh_per_frame_shown_in_turn",
+    "cs-viewer::viewport::tests::dressed::eng_166_a_viewport_exports_the_package_it_shows",
+]
 
 [id."ENG-160"]
 file = "20-engine-core.md"
@@ -22160,6 +22290,7 @@ implemented = [
 tested = [
     "cs-client::capture::session::model::tests::q1847_still_with_settle_takes_its_masks_and_reference_frame_at_its_t", # Q-1847
     "cs-client::capture::session::report::tests::q1847_still_with_settle_is_sampled_at_its_rows_t", # Q-1847
+    "cs-client::capture::session::model::tests::q1847_still_takes_the_frame_on_screen_at_its_t_across_a_slow_draw_gap", # Q-1847
     "cs-client::capture::session::live::tests::q1847_run_ends_at_a_stills_t_and_after_a_motion_sequence", # Q-1847
     "cs-client::capture::session::tests::q1847_recording_keeps_a_stills_frame_at_its_t", # Q-1847
     "cs-client::capture::session::model::tests::t_ref_02_recorded_manifest_shape_parses",

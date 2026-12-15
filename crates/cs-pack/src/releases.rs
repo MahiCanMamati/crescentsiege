@@ -522,9 +522,11 @@ fn validate_tables(
                 .map(|asset| (asset.entry().kind, asset.entry().role))
         },
     }
-    .check_files(&server_zones, |id| {
-        resolver.read(id).map(|bytes| Some(bytes.into())).context(id)
-    })?;
+    .check_files(
+        &server_zones,
+        |id| resolver.read(id).map(|bytes| Some(bytes.into())).context(id),
+        progress,
+    )?;
     server_data::Assets {
         zones: &server_zones,
         events,

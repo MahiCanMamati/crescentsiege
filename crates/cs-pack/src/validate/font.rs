@@ -6,9 +6,9 @@ use cs_formats::font;
 use cs_pack_core::{AssetId, package::Licence};
 use globset::{GlobBuilder, GlobMatcher};
 
-use crate::files::Result;
+use crate::{files::Result, progress::Progress};
 
-pub(crate) fn validate(id: &AssetId, bytes: Vec<u8>) -> Result<Vec<u8>> {
+pub(crate) fn validate(id: &AssetId, bytes: Vec<u8>, _progress: &Progress) -> Result<Vec<u8>> {
     let info = font::validate(&bytes)?;
     match id.as_str().rsplit_once('.').map(|(_, extension)| extension) {
         Some("ttc" | "otc") if !info.collection => Err(format!("{id}: expected a font collection").into()),

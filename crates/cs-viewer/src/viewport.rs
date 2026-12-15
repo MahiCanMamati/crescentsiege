@@ -39,6 +39,7 @@
 //! [`Viewport::cancel_load`]: the viewport drops it and returns to the last subject it had ready, or to empty,
 //! without waiting for its threads.
 
+mod character;
 mod compose;
 mod layout;
 mod prepare;
@@ -80,7 +81,11 @@ use progress::Progress;
 pub(crate) use progress::StepHook;
 
 use crate::capture::effects::EffectScene;
+use crate::dressing::DressingTables;
+pub use crate::dressing::{ClipSlot, Dressing, DressingResult};
 use crate::package::{OpenedPackage, PackageOrigin};
+pub use character::ClipStatus;
+use character::ObjectScene;
 
 /// One thing a viewport shows (ENG-160).
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +105,11 @@ pub enum Subject {
     Model(AssetId),
     /// A character assembled from a look, posed by a clip; [`Viewport::set_heading`] turns it.
     Character(Look),
+    /// A character dressed from a looks row, an appearance and an equipment list as `cs-client` dresses a player
+    /// (ENG-165, [`crate::dressing::dress`]), showing the dressing's clip slot or its rest pose.
+    /// [`Viewport::set_heading`] turns it, the clip controls ([`Viewport::select_clip`], [`Viewport::clip_status`])
+    /// play it, and [`Viewport::dressing`] says what it wears and why.
+    Dressed(Dressing),
     /// A zone of the package's zones table, by its row ID.
     Zone { id: u32, view: ZoneView },
     /// An effect asset, started again each time it ends.
@@ -348,7 +358,7 @@ struct WorldState {
 
 enum Scene {
     None,
-    Object(Box<Object>),
+    Object(Box<ObjectScene>),
     World(Box<WorldState>),
     Layout(Box<layout::LayoutScene>),
     Effect(Box<EffectScene>),
@@ -368,6 +378,9 @@ impl Scene {
 
 /// A failed load, with the scene shown before it when the load left it intact.
 type LoadFailure = (ViewportError, Scene);
+
+/// Why a viewport has no dressing tables before its package is prepared.
+const UNPREPARED_TABLES: &str = "the viewport's package is not prepared";
 
 /// The name of a viewport's loader thread.
 const LOADER_THREAD: &str = "cs-viewport-load";
@@ -426,6 +439,7 @@ struct Job {
     camera: Camera,
     zones: Option<Arc<Zones>>,
     zones_error: Option<String>,
+    dressing: Tables,
     resolver: Arc<Resolver>,
     profile: RuntimeProfile,
     carried: Carried,
@@ -433,6 +447,10 @@ struct Job {
     #[cfg(test)]
     hook: Option<LoadHook>,
 }
+
+/// The package's looks and item tables for dressed subjects (ENG-165), opened on the preparation thread, or why
+/// they did not open.
+type Tables = Result<Arc<DressingTables>, String>;
 
 /// A loaded subject: its scene, the caches it was loaded into, and the camera the load framed, if it moved it.
 struct LoadedScene {
@@ -482,6 +500,7 @@ impl Job {
             camera,
             zones,
             zones_error,
+            dressing,
             resolver,
             profile,
             carried,
@@ -501,6 +520,7 @@ impl Job {
                     resolution,
                     zones: zones.as_deref(),
                     zones_error: zones_error.as_deref(),
+                    dressing: dressing.as_deref().map_err(String::as_str),
                     assets: &mut assets,
                     camera: &mut framed,
                     progress: Some(&progress),
@@ -594,6 +614,8 @@ pub struct Viewport {
     prepare_error: Option<ViewportError>,
     zones: Option<Arc<Zones>>,
     zones_error: Option<String>,
+    /// The package's looks and item tables for dressed subjects, once prepared.
+    dressing: Tables,
     camera: Camera,
     debug: DebugViews,
     grid: i32,
@@ -703,6 +725,7 @@ impl Viewport {
             prepare_error: None,
             zones: None,
             zones_error: None,
+            dressing: Err(UNPREPARED_TABLES.to_owned()),
             camera: Camera::default(),
             debug: DebugViews::default(),
             grid: 20,
@@ -868,6 +891,7 @@ impl Viewport {
             subject,
             zones,
             zones_error,
+            dressing,
             drawing,
         } = prepared;
         // The subject loaded again is still wanted unless the host set another or cleared it meanwhile.
@@ -893,6 +917,7 @@ impl Viewport {
         let old_assets = self.assets.replace(assets);
         self.zones = zones;
         self.zones_error = zones_error;
+        self.dressing = dressing;
         if let Some(drawing) = drawing {
             self.options = drawing.options;
             self.renderer = Some(drawing.renderer);
@@ -1028,7 +1053,11 @@ impl Viewport {
             return preparing.progress.step();
         }
         if let Some(pending) = &self.pending {
-            return subject_step(&pending.subject, self.zones.as_deref());
+            return subject_step(
+                &pending.subject,
+                self.zones.as_deref(),
+                self.dressing.as_deref().ok(),
+            );
         }
         self.loading.as_ref().and_then(|loading| loading.progress.step())
     }
@@ -1104,15 +1133,15 @@ impl Viewport {
 
     /// Turns a model or character subject to `radians` about +Y; other subjects ignore it.
     pub fn set_heading(&mut self, radians: f32) {
-        if let Scene::Object(object) = &mut self.scene {
-            object.placement.heading = radians;
+        if let Scene::Object(scene) = &mut self.scene {
+            scene.object.placement.heading = radians;
         }
     }
 
     /// The bounds of a model or character subject, as authored at the origin.
     pub fn bounds(&self) -> Option<Aabb> {
         match &self.scene {
-            Scene::Object(object) => Some(object.preview.bounds()),
+            Scene::Object(scene) => Some(scene.object.preview.bounds()),
             _ => None,
         }
     }
@@ -1121,8 +1150,8 @@ impl Viewport {
     pub fn frame_subject(&mut self) -> Result<(), ViewportError> {
         match &self.scene {
             Scene::World(state) => state.world.reset_camera(&mut self.camera).map_err(load_error),
-            Scene::Object(object) => {
-                self.camera.frame_bounds(object.preview.bounds());
+            Scene::Object(scene) => {
+                self.camera.frame_bounds(scene.object.preview.bounds());
                 Ok(())
             }
             _ => {
@@ -1180,7 +1209,7 @@ impl Viewport {
     /// The model or character shown, if the subject is one.
     pub fn object(&self) -> Option<&Object> {
         match &self.scene {
-            Scene::Object(object) => Some(object),
+            Scene::Object(scene) => Some(&scene.object),
             _ => None,
         }
     }
@@ -1189,7 +1218,7 @@ impl Viewport {
     pub fn parts(&mut self) -> Option<ViewportParts<'_>> {
         let assets = self.assets.as_mut()?;
         let (object, world) = match &mut self.scene {
-            Scene::Object(object) => (Some(object.as_mut()), None),
+            Scene::Object(scene) => (Some(&mut scene.object), None),
             Scene::World(state) => (None, Some(&mut state.world)),
             _ => (None, None),
         };
@@ -1316,7 +1345,11 @@ impl Viewport {
         let carried = Carried::of(assets);
         let generation = self.supersede();
         let progress = Progress::new(
-            subject_step(&pending.subject, self.zones.as_deref()),
+            subject_step(
+                &pending.subject,
+                self.zones.as_deref(),
+                self.dressing.as_deref().ok(),
+            ),
             #[cfg(test)]
             self.step_hook.clone(),
         );
@@ -1341,6 +1374,7 @@ impl Viewport {
             camera: self.camera.clone(),
             zones: self.zones.clone(),
             zones_error: self.zones_error.clone(),
+            dressing: self.dressing.clone(),
             resolver,
             profile,
             carried,
@@ -1472,15 +1506,7 @@ impl Viewport {
         }
         match &mut self.scene {
             Scene::None | Scene::Layout(_) => Ok(()),
-            Scene::Object(object) => tick_scene(
-                assets,
-                &mut self.camera,
-                None,
-                std::slice::from_mut(object.as_mut()),
-                (size, self.debug),
-                dt,
-            )
-            .map_err(load_error),
+            Scene::Object(scene) => scene.tick(assets, &mut self.camera, (size, self.debug), dt),
             Scene::World(state) => {
                 if let Some(fly) = &mut state.fly {
                     fly.frame = (fly.frame + 1) % fly.frames;
@@ -1537,18 +1563,18 @@ impl Viewport {
                     .map(|scene| (Some(scene), None))
                     .map_err(render_error)
             }
-            Scene::Object(object) => {
+            Scene::Object(scene) => {
                 let view = View::preview(&self.camera, size, elapsed, self.debug);
-                draw_preview(
-                    renderer,
-                    size,
-                    assets,
-                    std::slice::from_mut(object.as_mut()),
-                    &view,
-                    self.grid,
-                )
-                .map(|scene| (Some(scene), None))
-                .map_err(render_error)
+                scene
+                    .prepare(
+                        renderer,
+                        size,
+                        assets,
+                        self.options,
+                        (&self.camera, &view),
+                        self.grid,
+                    )
+                    .map(|scene| (Some(scene), None))
             }
             Scene::World(state) => draw_world(&mut state.world, size, assets, &mut self.camera)
                 .map(|scene| (Some(scene), None))
@@ -1645,6 +1671,7 @@ impl Viewport {
             resolution: self.resolution,
             zones: self.zones.as_deref(),
             zones_error: self.zones_error.as_deref(),
+            dressing: self.dressing.as_deref().map_err(String::as_str),
             assets: self.assets.as_mut()?,
             camera: &mut self.camera,
             // The host's thread waits for this load: nothing reads its step meanwhile.
@@ -1663,6 +1690,8 @@ struct Loader<'a> {
     resolution: PixelSize,
     zones: Option<&'a Zones>,
     zones_error: Option<&'a str>,
+    /// The package's looks and item tables, or why they did not open.
+    dressing: Result<&'a DressingTables, &'a str>,
     assets: &'a mut Assets,
     camera: &'a mut Camera,
     /// Where the load reports its steps, on the loader and preparation threads.
@@ -1700,9 +1729,16 @@ impl Loader<'_> {
                 self.report(id);
                 let kind = self.kind_of(id)?;
                 let preview = Preview::load(self.assets, id, kind).map_err(load_error)?;
-                Scene::Object(Box::new(Object::from(preview)))
+                Scene::Object(Box::new(ObjectScene::new(
+                    Object::from(preview),
+                    &self.assets.profile.profile,
+                )))
             }
-            Subject::Character(look) => Scene::Object(Box::new(self.load_look(look)?)),
+            Subject::Character(look) => Scene::Object(Box::new(ObjectScene::new(
+                self.load_look(look)?,
+                &self.assets.profile.profile,
+            ))),
+            Subject::Dressed(dressing) => Scene::Object(Box::new(self.load_dressed(dressing)?)),
             Subject::Effect(id) => {
                 self.report(id);
                 Scene::Effect(Box::new(self.load_effect(id)?))
@@ -1737,7 +1773,7 @@ impl Loader<'_> {
         };
         if pending.frame_camera {
             match &scene {
-                Scene::Object(object) => self.camera.frame_bounds(object.preview.bounds()),
+                Scene::Object(scene) => self.camera.frame_bounds(scene.object.preview.bounds()),
                 Scene::Effect(_) => self.camera.frame_bounds(default_bounds()),
                 _ => {}
             }
@@ -1920,12 +1956,20 @@ fn zone_asset(row: &cs_world::zone::ZoneRow<'_>) -> Option<AssetId> {
     row.zone.parse().ok()
 }
 
-/// The step a subject's load starts at: the first asset it reads ([`LoadStep::Subject`]); `None` for a zone the
-/// zones table does not have, whose load fails at once.
-fn subject_step(subject: &Subject, zones: Option<&Zones>) -> Option<LoadStep> {
+/// The step a subject's load starts at: the first asset it reads ([`LoadStep::Subject`]), for a dressed character the
+/// character its looks row names; `None` for a zone the zones table does not have, or a looks row the looks table
+/// does not have, whose load fails at once.
+fn subject_step(
+    subject: &Subject,
+    zones: Option<&Zones>,
+    dressing: Option<&DressingTables>,
+) -> Option<LoadStep> {
     let asset = match subject {
         Subject::Model(id) | Subject::Effect(id) => Some(id.clone()),
         Subject::Character(look) => Some(look.character.clone()),
+        Subject::Dressed(dressed) => dressing
+            .and_then(|tables| tables.looks().get(dressed.looks))
+            .and_then(|row| row.character.parse().ok()),
         Subject::LayoutWindow { .. } | Subject::HudSet { .. } | Subject::FrontScreen { .. } => {
             layout::registry_id().ok()
         }
@@ -1946,11 +1990,13 @@ fn effect_capture(id: &AssetId) -> Result<Capture, ViewportError> {
     let mut object = toml::Table::new();
     object.insert("asset".to_owned(), toml::Value::String(id.to_string()));
     object.insert("trigger".to_owned(), toml::Value::Float(0.0));
+    capture_of(vec![toml::Value::Table(object)])
+}
+
+/// A capture of `objects`: none for a scene that only draws a character's attached effects (ENG-165).
+fn capture_of(objects: Vec<toml::Value>) -> Result<Capture, ViewportError> {
     let mut scene = toml::Table::new();
-    scene.insert(
-        "objects".to_owned(),
-        toml::Value::Array(vec![toml::Value::Table(object)]),
-    );
+    scene.insert("objects".to_owned(), toml::Value::Array(objects));
     let mut root = toml::Table::new();
     root.insert("scene".to_owned(), toml::Value::Table(scene));
     toml::Value::Table(root)

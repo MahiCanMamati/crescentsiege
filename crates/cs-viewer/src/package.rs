@@ -11,6 +11,9 @@ use cs_pack_core::{
     ReleaseIdentity, ReleaseManifest, Resolver, SupportedFormats, verify_release,
 };
 
+/// What a folder package's load reports to, for [`open_folder_with`], and the build phases it names.
+pub use cs_pack::{Phase, ProgressSink};
+
 /// An opened package: its resolved view and where it came from.
 #[derive(Debug, Clone)]
 pub struct OpenedPackage {
@@ -227,14 +230,33 @@ pub fn open_unsigned(store_dir: &Path, channel: Channel, limits: Limits) -> Resu
 }
 
 /// Build the initial snapshot of a developer folder.
+///
+/// Warnings the folder's build finds are printed to standard error; [`open_folder_with`] sends them to a sink instead.
 pub fn open_folder(path: &Path, limits: Limits) -> Result<OpenedPackage, OpenError> {
+    open_folder_with(path, limits, None)
+}
+
+/// [`open_folder`], reporting the folder's build to `sink` (ENG-164): a tool window has no standard error its user
+/// sees, and its host may hold the standard error lock while the folder loads.
+///
+/// With `Some(sink)`, every warning the build finds (missing strings, for one) goes to [`ProgressSink::diagnostic`]
+/// and nothing to standard error; the sink also receives the build's start, phases and asset counts, as
+/// [`cs_pack::load_folder_with`] reports them. With `None`, warnings are printed to standard error, as
+/// [`open_folder`] prints them. A later [`Viewport::reload`](crate::Viewport::reload) of the folder does not use the
+/// sink.
+pub fn open_folder_with(
+    path: &Path,
+    limits: Limits,
+    sink: Option<Arc<dyn ProgressSink>>,
+) -> Result<OpenedPackage, OpenError> {
     tracing::warn!(folder = %path.display(), "opening folder package in developer mode (--content)");
-    let resolver = cs_pack::load_folder(path, None, &limits, &supported_formats()).map_err(|source| {
-        OpenError::Folder {
-            path: path.to_path_buf(),
-            source,
-        }
-    })?;
+    let resolver =
+        cs_pack::load_folder_with(path, None, &limits, &supported_formats(), sink).map_err(|source| {
+            OpenError::Folder {
+                path: path.to_path_buf(),
+                source,
+            }
+        })?;
     Ok(OpenedPackage {
         origin: PackageOrigin::Folder(path.to_path_buf()),
         resolver: Arc::new(resolver),
@@ -380,6 +402,43 @@ mod tests {
         };
 
         (dir, realm_file)
+    }
+
+    /// Records each warning it receives.
+    #[derive(Default)]
+    struct Warnings(std::sync::Mutex<Vec<String>>);
+
+    impl ProgressSink for Warnings {
+        fn diagnostic(&self, message: &str) {
+            self.0.lock().unwrap().push(message.to_owned());
+        }
+    }
+
+    // ENG-164: opening a folder package hands the caller's sink to the build, which reports its warnings there.
+    #[test]
+    fn eng_164_open_folder_with_reports_the_build_warnings_to_the_sink() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("package.toml"),
+            "name = 'demo'\nversion = '1.0.0'\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.path().join("strings/en")).unwrap();
+        fs::write(
+            dir.path().join("strings/en/settings.toml"),
+            "settings.unsaved = 'Apply the changes?'\n",
+        )
+        .unwrap();
+        let warnings = Arc::new(Warnings::default());
+        let opened = open_folder_with(dir.path(), Limits::default(), Some(warnings.clone())).unwrap();
+        assert!(matches!(&opened.origin, PackageOrigin::Folder(path) if path == dir.path()));
+        let warnings = warnings.0.lock().unwrap();
+        assert!(
+            warnings.iter().any(|warning| warning.starts_with(
+                "warning: strings/en/settings.toml: missing string settings.display_recovered (SET-064)"
+            )),
+            "{warnings:#?}"
+        );
     }
 
     #[test]

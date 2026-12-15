@@ -53,7 +53,7 @@ pub use api::{
     API_VERSION, BuildOptions, BuildReport, PackError, ReleaseOptions, ReleaseReport, build_package,
     compose_release,
 };
-pub use build::load_folder;
+pub use build::{load_folder, load_folder_with};
 pub use cli::run_cli;
 /// The package format crate whose types the options and reports use.
 pub use cs_pack_core;

@@ -2,9 +2,9 @@
 
 use cs_pack_core::AssetId;
 
-use crate::files::Result;
+use crate::{files::Result, progress::Progress};
 
-pub(crate) fn validate(_id: &AssetId, bytes: Vec<u8>) -> Result<Vec<u8>> {
+pub(crate) fn validate(_id: &AssetId, bytes: Vec<u8>, _progress: &Progress) -> Result<Vec<u8>> {
     cs_formats::layout::validate(&bytes)?;
     Ok(bytes)
 }

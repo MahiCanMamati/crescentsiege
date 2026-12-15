@@ -1367,6 +1367,7 @@ name = "cs-viewer"
 version = "0.1.8"
 dependencies = [
  "base64",
+ "bcdec_rs",
  "cs-audio",
  "cs-engine",
  "cs-formats",

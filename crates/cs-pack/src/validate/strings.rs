@@ -1,31 +1,34 @@
 //! Strings asset validator (STR-005, STR-005A, PKG-091).
 
-use std::{
-    collections::BTreeMap,
-    fmt::Display,
-    io::{self, Write},
-};
+use std::{collections::BTreeMap, fmt::Display};
 
 use cs_formats::strings::{self, CompiledTable};
 use cs_pack_core::AssetId;
 
-use crate::files::{Context, Result};
+use crate::{
+    files::{Context, Result},
+    progress::Progress,
+};
 
-pub(crate) fn validate(id: &AssetId, bytes: Vec<u8>) -> Result<Vec<u8>> {
+pub(crate) fn validate(id: &AssetId, bytes: Vec<u8>, progress: &Progress) -> Result<Vec<u8>> {
     let table = strings::read(bytes.as_slice(), id.as_str())?;
-    warn_templates(id, table.entries());
+    warn_templates(id, table.entries(), progress);
     for (key, text) in table.entries() {
         if let Some(names) = table.args(key) {
-            warn_undeclared(id, table.language(), key, text, &names);
+            warn_undeclared(id, table.language(), key, text, &names, progress);
         }
     }
     Ok(bytes)
 }
 
-pub(crate) fn warn_templates<'a>(file: impl Display, entries: impl Iterator<Item = (&'a str, &'a str)>) {
+pub(crate) fn warn_templates<'a>(
+    file: impl Display,
+    entries: impl Iterator<Item = (&'a str, &'a str)>,
+    progress: &Progress,
+) {
     for (id, text) in entries {
         if let Err(error) = strings::format::validate(text) {
-            let _ = writeln!(io::stderr().lock(), "warning: {file}: string {id}: {error}");
+            progress.diagnostic(format_args!("warning: {file}: string {id}: {error}"));
         }
     }
 }
@@ -38,6 +41,7 @@ pub(crate) fn warn_undeclared(
     id: &str,
     text: &str,
     names: &[impl AsRef<str>],
+    progress: &Progress,
 ) {
     let mut named = Vec::new();
     for placeholder in strings::format::placeholders(text) {
@@ -45,10 +49,9 @@ pub(crate) fn warn_undeclared(
             continue;
         }
         named.push(placeholder);
-        let _ = writeln!(
-            io::stderr().lock(),
+        progress.diagnostic(format_args!(
             "warning: {file}: string {id} ({language}): placeholder {{{placeholder}}} is not among its declared args"
-        );
+        ));
     }
 }
 

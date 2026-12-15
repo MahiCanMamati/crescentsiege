@@ -27,10 +27,12 @@ cs-ui = { path = "../cs-ui" }
 cs-render = { path = "../cs-render", version = "0.1.0" }
 cs-world = { path = "../cs-world", version = "0.1.0" }
 cs-platform.workspace = true
+bcdec_rs = "0.2.1"
 csv.workspace = true
 egui = { version = "0.37.0", default-features = false }
 egui-wgpu = { version = "0.37.0", default-features = false }
 glam = "0.34.3"
+png = "0.18.1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -42,7 +44,6 @@ zstd.workspace = true
 [dev-dependencies]
 cs-testdata = { path = "../cs-testdata", version = "0.1.0" }
 base64.workspace = true
-png = "0.18.1"
 semver.workspace = true
 tempfile.workspace = true
 time.workspace = true

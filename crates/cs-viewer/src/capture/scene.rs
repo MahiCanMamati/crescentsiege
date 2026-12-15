@@ -20,11 +20,12 @@ use cs_render::timing::FrameTimer;
 use cs_render::{ColourPipeline, GpuDevice, OffscreenTarget, RgbaImage};
 use glam::Vec3;
 
+use crate::dressing::DressingTables;
 use crate::headless::HeadlessRenderer;
 use cs_formats::character::descriptor;
 use cs_profile::Profile;
 use cs_world::{
-    items::{ItemAudience, ItemCatalog, outfit::Outfit},
+    items::outfit::Outfit,
     looks::{Appearance, LookSource, LooksTable},
 };
 
@@ -96,18 +97,12 @@ pub(super) fn looks(object: &model::Object, resolver: &Resolver, profile: &Profi
     }
 }
 
-pub(super) struct Dressing {
-    looks: LooksTable,
-    items: ItemCatalog,
-}
+/// The capture's dressing: the viewer's shared dresser ([`crate::dressing`]) with a capture object's inputs.
+pub(super) struct Dressing(DressingTables);
 
 impl Dressing {
     pub fn load(resolver: &Resolver, profile: &RuntimeProfile) -> Result<Self> {
-        let source = ReleaseProfile(resolver);
-        Ok(Self {
-            looks: LooksTable::open_from(profile.profile.tables(), &source)?,
-            items: ItemCatalog::open((*profile.items).clone(), &source, ItemAudience::Client)?,
-        })
+        Ok(Self(DressingTables::open(resolver, profile)?))
     }
 
     pub fn outfit(
@@ -117,16 +112,16 @@ impl Dressing {
         animation: &AnimationSource,
     ) -> Result<Outfit> {
         let row = self
-            .looks
+            .0
+            .looks()
             .for_character(&object.asset)
             .ok_or_else(|| PrerequisiteMissing(format!("looks row for {}", object.asset)))?;
         let appearance = Appearance {
             face: object.face.map(u32::from),
             hair: object.hair.map(u32::from),
         };
-        self.looks
-            .dress(
-                &self.items,
+        self.0
+            .outfit(
                 LookSource::Player {
                     race_class_look: Some(row.id),
                     appearance,
@@ -134,7 +129,7 @@ impl Dressing {
                 },
                 &object.worn_items(),
                 descriptor,
-                animation.skeleton(),
+                animation,
             )
             .ok_or_else(|| format!("could not dress {}", object.asset).into())
     }

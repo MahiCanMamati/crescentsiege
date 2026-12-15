@@ -121,6 +121,7 @@ pub fn load_preview(
                 .push(source.clone());
             settings.preview()
         },
+        &Progress::default(),
     )?;
     Ok((
         resolver,
@@ -279,11 +280,17 @@ fn compile_input(
                 data
             }
         }
-        Validator::Standalone { .. } if strings::is_source(input) => {
-            strings::compile(input, &read(limits.max_asset_size)?, limits.max_asset_size).at(&input.path)?
-        }
+        Validator::Standalone { .. } if strings::is_source(input) => strings::compile(
+            input,
+            &read(limits.max_asset_size)?,
+            limits.max_asset_size,
+            &Progress::default(),
+        )
+        .at(&input.path)?,
         // A font's licence (PKG-084) is the whole package's to check; the file's own checks are done here.
-        Validator::Standalone { build } => build(id, read(limits.max_asset_size)?).at(&input.path)?,
+        Validator::Standalone { build } => {
+            build(id, read(limits.max_asset_size)?, &Progress::default()).at(&input.path)?
+        }
         Validator::Script => {
             let data = read(limits.max_asset_size)?;
             std::str::from_utf8(&data).at(&input.path)?;

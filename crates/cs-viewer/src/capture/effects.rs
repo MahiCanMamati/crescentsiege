@@ -337,6 +337,14 @@ impl EffectScene {
     }
 
     pub(super) fn step_attachments(&mut self, objects: &mut [Object]) -> Result<()> {
+        let step = self.effects.step as f32;
+        self.advance_attachments(objects, step)
+    }
+
+    /// Advances the characters' attached effect plugs and weapon glows by `seconds`, each at the pose its character
+    /// shows now: the capture's fixed step, or the frame time of a host that ticks its own frames (the viewport's
+    /// dressed character, ENG-165).
+    pub(crate) fn advance_attachments(&mut self, objects: &mut [Object], seconds: f32) -> Result<()> {
         let Some(effects) = &mut self.attached else {
             return Ok(());
         };
@@ -349,7 +357,7 @@ impl EffectScene {
         for object in objects {
             if let Preview::Character(character) = &mut object.preview {
                 character.sample_capture_effect_pose(object.pose, object.placement)?;
-                character.advance_effects(self.effects.step as f32, frame);
+                character.advance_effects(seconds, frame);
             }
         }
         Ok(())

@@ -20,6 +20,8 @@ use super::prepare::{PREPARE_THREAD, PrepareHook};
 use super::*;
 use crate::package::open_folder;
 
+mod dressed;
+
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The host target: 64 pixels wide, so a row is exactly the copy alignment.
 const TARGET: PixelSize = PixelSize {

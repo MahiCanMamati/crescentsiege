@@ -1,11 +1,6 @@
 //! Package-context checks for server zones and event sets (ZON-022, ZON-101, SVD-011, SVD-022, NQS-020).
 
-use std::{
-    borrow::Cow,
-    collections::BTreeMap,
-    io::{self, Write},
-    sync::Arc,
-};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use cs_formats::{
     events,
@@ -16,7 +11,10 @@ use cs_formats::{
 };
 use cs_pack_core::{AssetId, AssetKind, Role};
 
-use crate::files::{Context, Result};
+use crate::{
+    files::{Context, Result},
+    progress::Progress,
+};
 
 pub(crate) fn read(id: &AssetId, role: Role, bytes: &[u8]) -> Result<ZoneServer> {
     if role != Role::Server {
@@ -64,6 +62,7 @@ impl References<'_> {
         &self,
         files: &BTreeMap<AssetId, Arc<ZoneServer>>,
         mut read: impl FnMut(&AssetId) -> Result<Option<Cow<'a, [u8]>>>,
+        progress: &Progress,
     ) -> Result<()> {
         for (id, server) in files {
             self.check_targets(id, server)?;
@@ -117,7 +116,7 @@ impl References<'_> {
             };
             if let Some(bounds) = terrain_bounds {
                 for (i, spawn) in server.spawns.iter().enumerate() {
-                    bounds.check_spawn(&server_id, i, spawn)?;
+                    bounds.check_spawn(&server_id, i, spawn, progress)?;
                 }
             }
         }
@@ -244,7 +243,7 @@ struct TerrainBounds {
 }
 
 impl TerrainBounds {
-    fn check_spawn(self, server: &AssetId, i: usize, spawn: &Spawn) -> Result<()> {
+    fn check_spawn(self, server: &AssetId, i: usize, spawn: &Spawn, progress: &Progress) -> Result<()> {
         let inside = |[x, z]: [f32; 2]| {
             (self.x.0..=self.x.1).contains(&f64::from(x)) && (self.z.0..=self.z.1).contains(&f64::from(z))
         };
@@ -266,10 +265,9 @@ impl TerrainBounds {
             if !self.overlaps(area) {
                 return Err(format!("{server}: spawn[{i}].area: area is outside terrain (TER-033)").into());
             }
-            let _ = writeln!(
-                io::stderr().lock(),
+            progress.diagnostic(format_args!(
                 "warning: {server}: spawn[{i}].area: area extends outside terrain (TER-033)"
-            );
+            ));
         }
         Ok(())
     }
