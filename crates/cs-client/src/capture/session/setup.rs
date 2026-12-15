@@ -97,6 +97,36 @@ pub(super) struct Letter {
 #[serde(deny_unknown_fields)]
 pub(super) struct Party {
     pub size: u8,
+    /// Q-1890 (REF-020A): the member leading the party, a placement `id` of a party member, or `"character"` (the
+    /// default).
+    pub leader: Option<String>,
+}
+
+impl Party {
+    /// Q-1890: the placement ID of the party member that leads the party, `None` when the character leads.
+    pub fn leader(&self) -> Option<&str> {
+        self.leader.as_deref().filter(|id| !is_own(id))
+    }
+
+    /// Q-1890: `leader` is `"character"` or the ID of a player placement in the world with `party = true`.
+    pub fn validate(&self, placements: &[Placement]) -> Result<()> {
+        let Some(leader) = self.leader() else {
+            return Ok(());
+        };
+        let placement = placements
+            .iter()
+            .find(|placement| placement.id == leader)
+            .ok_or_else(|| {
+                format!("party.leader {leader:?} is neither \"character\" nor a placement id (Q-1890)")
+            })?;
+        if !placement.party || placement.kind != PlacementKind::Player || placement.online == Some(false) {
+            return Err(format!(
+                "party.leader {leader:?} must be a player placement in the world with party = true (Q-1890)"
+            )
+            .into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -1096,6 +1126,39 @@ entity = "guard"
                 .unwrap()
                 .to_string();
             assert!(message.contains(error), "{error:?} missing in {message}");
+        }
+    }
+
+    /// Q-1890 (REF-020A): `party.leader` is `"character"`, the default, or the id of a player placement in the world
+    /// with `party = true`; an unknown id, or a placement outside the party, is a setup error.
+    #[test]
+    fn q1890_party_leader_is_the_character_or_a_placed_party_member() {
+        const PARTY: &str = "party = { size = 2 }";
+        let leader =
+            |leader: &str| SCENARIO.replace(PARTY, &format!("party = {{ size = 2, leader = {leader:?} }}"));
+        assert!(SCENARIO.contains(PARTY));
+        let start = parse(SCENARIO).unwrap();
+        let party = start.party.unwrap();
+        assert_eq!((party.leader.as_deref(), party.leader()), (None, None));
+        let start = parse(&leader("character")).unwrap();
+        assert_eq!(start.party.unwrap().leader(), None);
+        let start = parse(&leader("friend")).unwrap();
+        assert_eq!(start.party.unwrap().leader(), Some("friend"));
+        let error = parse(&leader("stranger")).err().unwrap().to_string();
+        assert_eq!(
+            error,
+            "party.leader \"stranger\" is neither \"character\" nor a placement id (Q-1890)"
+        );
+        let outside = leader("friend").replace("party = true\nfriend = true", "friend = true");
+        assert_ne!(outside, leader("friend"));
+        for (start, id) in [(outside, "friend"), (leader("guard"), "guard")] {
+            let error = parse(&start).err().unwrap().to_string();
+            assert_eq!(
+                error,
+                format!(
+                    "party.leader {id:?} must be a player placement in the world with party = true (Q-1890)"
+                ),
+            );
         }
     }
 

@@ -1407,6 +1407,89 @@ reason = "Check that the setup's party forms before the capture"
     }
 }
 
+/// Q-1890 (REF-020A, NQP-065, NQP-066): a start whose `party.leader` names a placed member forms the party with that
+/// member leading: it invites the character, whose client accepts as its invitation box's Yes button does, and then
+/// the other member, who accepts. The client's party copy, built from the server's messages, lists the leader first
+/// with the leader mark, then the character, then the later joiner, and the report says so. A start without a
+/// `leader` keeps the character leading: its party forms as before, with no note.
+#[tokio::test]
+async fn q1890_start_party_led_by_a_placed_member_lists_the_leader_first() {
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(&content, |files| fixture_files(files, false), &BTreeMap::new());
+    let root = fixture.path().join("reference");
+    let member = |id: &str, name: &str| {
+        format!(
+            "[[session.start.placements]]\nid = \"{id}\"\nkind = \"player\"\nname = \"{name}\"\nlevel = 1\n\
+             equipment = []\nparty = true\nwithin = 10.0\n"
+        )
+    };
+    for (id, party) in [
+        ("led", "size = 3\nleader = \"mate\"\n"),
+        ("default", "size = 3\n"),
+    ] {
+        let folder = root.join(format!("hud/{id}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("capture.toml"),
+            "kind = 'screenshot'\nviewport = { width = 1024, height = 768 }\n[tolerance]\nchannel = 255\n\
+             within = 1\nmean = 255\nreason = 'The party is checked through the setup notes'\n",
+        )
+        .unwrap();
+        fs::write(
+            folder.join("start.toml"),
+            format!(
+                "[session.start]\ncompare = \"ui\"\n[session.start.character]\nname = \"{PLAYER}\"\nrace = 1\n\
+                 class = 1\nlevel = 1\nzone = 1\nposition = [12, 0, 12]\nheading = 0\n[session.start.party]\n\
+                 {party}{}{}",
+                member("mate", "Mate"),
+                member("other", "Other")
+            ),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("steps.toml"),
+            "[[step]]\nt = 0.1\naction = \"mark\"\nname = \"image\"\n",
+        )
+        .unwrap();
+        image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+            .save(folder.join("image.png"))
+            .unwrap();
+    }
+    let report = fixture.path().join("report");
+    let output = capture_cli(
+        "--run-captures",
+        &root,
+        &content.join("channels/live.release"),
+        &report,
+        &[],
+    )
+    .await;
+    assert!(output.status.success(), "{}", describe(&output));
+    for (id, note) in [
+        (
+            "led",
+            Some(format!(
+                "party.leader \"mate\" leads the start's party; the client lists [\"Mate\" (leader), \"{PLAYER}\", \
+                 \"Other\"] (Q-1890)"
+            )),
+        ),
+        ("default", None),
+    ] {
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(report.join(format!("{id}/summary.json"))).unwrap()).unwrap();
+        assert_eq!(summary["checkpoints"][0]["status"], "passed", "{summary}");
+        let party: Vec<_> = summary["setup_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|note| note.starts_with("party"))
+            .collect();
+        assert_eq!(party, note.as_slice(), "{id}: {summary}");
+    }
+}
+
 /// REF-020A, REF-033: a placed player's `party_invite` and `trade_request` are its client's requests; the replay waits
 /// until the character's client has the invitation box's `PartyInvited` and the trade request box's `TradeAsked`,
 /// and the capture is compared.
@@ -2168,6 +2251,106 @@ async fn q1735_start_strip_items_reach_the_client_at_entry() {
     );
 }
 
+/// Q-1898 (REF-030): a session start's `notices_at` (machine form, a float next to `notices` in `[session.start]`)
+/// sends its `notices` that many seconds after entry on the replay's clock instead of at entry: with
+/// `notices_at = 26.0` the notice window is closed at entry and just before 26 s, and open after it. Without
+/// `notices_at` (0, the default) the notices are sent at entry, as before.
+#[tokio::test]
+async fn q1898_notices_at_sends_the_start_notices_after_entry() {
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(&content, |files| fixture_files(files, false), &BTreeMap::new());
+    let root = fixture.path().join("reference");
+    let sessions = [
+        (
+            "delayed",
+            "notices_at = 26.0\n",
+            &[("entry", 1.0), ("before", 25.5), ("after", 26.5)][..],
+        ),
+        ("at-entry", "", &[("entry", 1.0)][..]),
+    ];
+    for (id, delay, marks) in sessions {
+        let folder = root.join("session").join(id);
+        fs::create_dir_all(folder.join("frames")).unwrap();
+        fs::write(
+            folder.join("capture.toml"),
+            format!(
+                r#"
+id = "{id}"
+kind = "session"
+[session]
+rate = 20
+steps = "steps.toml"
+video = "frames/frame-%05d.png"
+[session.start]
+character = {{ race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }}
+notices = ['Welcome', '#Event', 'Today']
+{delay}
+[tolerance]
+channel = 255
+within = 1
+mean = 255
+reason = "The notice window is checked through the report windows"
+"#
+            ),
+        )
+        .unwrap();
+        let mut steps = String::new();
+        let mut checkpoints = String::from("name,t,frame,kind,settle,draw_rate\n");
+        let mut frames = String::from("file,t\n");
+        for (index, (name, t)) in marks.iter().enumerate() {
+            let file = format!("frames/frame-{index:05}.png");
+            steps.push_str(&format!(
+                "[[step]]\nt = {t:?}\naction = 'mark'\nname = '{name}'\n"
+            ));
+            checkpoints.push_str(&format!("{name},{t:?},{file},still,0,20\n"));
+            frames.push_str(&format!("{file},{t:?}\n"));
+            image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+                .save(folder.join(&file))
+                .unwrap();
+        }
+        fs::write(folder.join("steps.toml"), steps).unwrap();
+        fs::write(folder.join("checkpoints.csv"), checkpoints).unwrap();
+        fs::write(folder.join("frames.csv"), frames).unwrap();
+        fs::write(folder.join("traffic.csv"), "t,direction,message,fields,bundled\n").unwrap();
+    }
+    let report = fixture.path().join("report");
+    let output = capture_cli(
+        "--run-captures",
+        &root,
+        &content.join("channels/live.release"),
+        &report,
+        &[],
+    )
+    .await;
+    assert!(output.status.success(), "{}", describe(&output));
+    let opened = |id: &str| -> Vec<(String, bool)> {
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(report.join(id).join("summary.json")).unwrap()).unwrap();
+        summary["checkpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|checkpoint| {
+                let windows = checkpoint["frames"][0]["windows"].as_array().unwrap();
+                (
+                    checkpoint["name"].as_str().unwrap().to_owned(),
+                    windows.iter().any(|window| window["name"] == "notice"),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        opened("delayed"),
+        [
+            ("entry".to_owned(), false),
+            ("before".to_owned(), false),
+            ("after".to_owned(), true)
+        ]
+    );
+    assert_eq!(opened("at-entry"), [("entry".to_owned(), true)]);
+}
+
 /// Q-1734 (REF-020A): a setup's `durability` event whose `max` differs from the equipped item's release maximum
 /// opens: the GM durability command sets the value against the release maximum, and the report notes the difference.
 #[tokio::test]
@@ -2759,4 +2942,345 @@ async fn ref_033_entity_click_selects_an_npc_drawn_through_its_zone_object() {
 async fn ref_033_entity_click_presses_the_zone_object_of_an_npc_out_of_view() {
     let (output, summary) = object_npc_replay([20.0, 0.0, 8.0]).await;
     assert_object_npc_selected(&output, &summary);
+}
+
+/// The bag cell [`sealed_item_files`] adds for bag slot 11, in the inventory window's own coordinates.
+const SEALED_CELL: [i32; 4] = [70, 10, 90, 30];
+
+/// The seeded inventory of [`seeded_inventory_files`] with a 16-place bag and a cell for bag slot 11, the character
+/// seal off (`char_seal.enabled = false`, as a release may leave it) with the equippable item 3001 its sealed item, the inventory toggled by `I` and right clicks running
+/// the seal row before a hotkey, unequip and equip row (IWN-024), and a `char_seal_info` window at the top left with
+/// its close button, one information string and one place cell (IXC-050, `ixc.seal.info_interval` 3).
+fn sealed_item_files(files: &mut BTreeMap<String, Vec<u8>>) {
+    fixture_files(files, false);
+    seeded_inventory_files(files);
+    let manifest = files.get_mut("profile/profile.toml").unwrap();
+    *manifest = std::str::from_utf8(manifest)
+        .unwrap()
+        .replace(
+            "\"logout\"",
+            "\"logout\", \"item_extras\", \"item_extras_ui\", \"item_extras_world\", \"characters\"",
+        )
+        .into_bytes();
+    for (path, text) in [
+        (
+            "profile/item_extras.toml",
+            "[char_seal]\nenabled = false\nseal_items = [3000]\nsealed_items = [3001]\nresult = 3001\n",
+        ),
+        ("profile/world/item_extras.toml", "[char_seal]\nmin_level = 1\n"),
+        ("profile/characters.toml", "slots = 3\n"),
+        (
+            "profile/ui/item_extras.toml",
+            "[ixc.seal]\ninfo_interval = 3\n[ixc.seal.info]\nstrings = [{ control = 'str_1', text = 'ixc.fixture.level' }]\n\
+             [ixc.cells.char_seal_info]\nplaces = [{ control = '0', pos = { area = 4, index = 0 } }]\n",
+        ),
+    ] {
+        files.insert(path.into(), text.as_bytes().to_vec());
+    }
+    let areas = files.get_mut("tables/inventory_areas.toml").unwrap();
+    *areas = std::str::from_utf8(areas)
+        .unwrap()
+        .replace("size = 8", "size = 16")
+        .into_bytes();
+    files
+        .get_mut("tables/items.toml")
+        .unwrap()
+        .extend(b"\n[[row]]\nid = 3000\nname = 'item.blank_seal'\n[[row]]\nid = 3001\nname = 'item.bound_seal'\nslots = [1]\n");
+    let items = files.get_mut("profile/ui/items.toml").unwrap();
+    items.extend(
+        b"[iwn.inventory]\nright_click = [{ when = 'holds_character', action = 'seal_info' }, \
+          { when = 'area = 7 & use_skill >= 300', action = 'hotkey' }, { when = 'worn', action = 'unequip' }, \
+          { when = 'slots != []', action = 'equip' }]\n",
+    );
+    let bindings = files.get_mut("profile/controls/bindings.toml").unwrap();
+    *bindings = std::str::from_utf8(bindings)
+        .unwrap()
+        .replace("hud.info_view", "window:inventory")
+        .into_bytes();
+    let file = files.get_mut("ui/hud/inventory.cslayout").unwrap();
+    let mut inventory = layout::read(file).unwrap();
+    let mut cell = inventory
+        .root
+        .children
+        .iter()
+        .find(|node| node.id == "bag5")
+        .unwrap()
+        .clone();
+    cell.id = "bag11".into();
+    cell.rect = SEALED_CELL;
+    inventory.root.children.push(cell);
+    *file = layout::write(&inventory).unwrap().into_bytes();
+
+    const INFO: &str = "ui/hud/char_seal_info.cslayout";
+    let raw = files.get_mut(layout::registry::ASSET_ID).unwrap();
+    let mut registry = toml::from_slice::<toml::Table>(raw).unwrap();
+    registry.insert(
+        "char_seal_info".into(),
+        toml::from_str::<toml::Value>(&format!(
+            "layout = {INFO:?}\nplace = {{ anchor = {{ edge = 'top-left', offset = [0, 0] }} }}"
+        ))
+        .unwrap(),
+    );
+    *raw = toml::to_string(&registry).unwrap().into_bytes();
+    let text = "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = 'window'\nrect = [0, 0, 200, 120]\n\
+                [[root.children]]\nid = 'btn_close'\nrect = [170, 5, 190, 25]\nkind = 'button'\n\
+                [[root.children]]\nid = 'str_1'\nrect = [10, 40, 100, 60]\nkind = 'text'\n\
+                font = { role = 'ui', size = 12 }\n\
+                [[root.children]]\nid = '0'\nrect = [10, 70, 30, 90]\nkind = 'area'\narea_kind = 1\n";
+    files.insert(
+        INFO.into(),
+        layout::write(&layout::read(text.as_bytes()).unwrap())
+            .unwrap()
+            .into_bytes(),
+    );
+}
+
+/// IXC-050, IWN-024, Q-1899 (REF-020A `[[sealed]]`): a replay start holds the sealed item 3001 in bag slot 11, and
+/// its `[[sealed]]` entry seals a copy of the start character into it before entry. The release leaves the seal off;
+/// the start's `[server]` `"char_seal.enabled" = true` turns it on for the replay's server (Q-1905), which the
+/// client still accepts as its release's. The steps open the inventory with `I`, move the pointer onto the item's
+/// cell and right click it there (no control named); at the mark, two seconds later, `char_seal_info` shows the
+/// copy's information (the server answered the client's `SealInfoRequest` with `SealInfo`).
+#[tokio::test]
+async fn ixc_050_replay_right_click_on_the_start_sealed_item_shows_its_information() {
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(&content, sealed_item_files, &BTreeMap::new());
+    let root = fixture.path().join("reference");
+    let folder = root.join("hud/sealed-info");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("capture.toml"),
+        "kind = 'screenshot'\nviewport = { width = 1024, height = 768 }\n[tolerance]\nchannel = 255\nwithin = 1\n\
+         mean = 255\nreason = 'The right click is checked through the windows the frame shows'\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("start.toml"),
+        "[session.start]\ncompare = 'ui'\ninventory = [{ slot = 11, item = 3001, count = 1 }]\n\
+         [session.start.character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\nposition = [12, 0, 12]\n\
+         heading = 0\nequipment = [{ slot = 0, item = 1001 }]\n[[session.start.sealed]]\nslot = 11\n\
+         [session.start.server]\n\"char_seal.enabled\" = true\nserver_notes = 'the fixture lookup was answered'\n",
+    )
+    .unwrap();
+    // The inventory (160 x 140) is centred 200 px right of the 1024 x 768 viewport's centre.
+    let origin = [(1024 - 160) / 2 + 200, (768 - 140) / 2];
+    let [x, y] = [
+        origin[0] + (SEALED_CELL[0] + SEALED_CELL[2]) / 2,
+        origin[1] + (SEALED_CELL[1] + SEALED_CELL[3]) / 2,
+    ];
+    fs::write(
+        folder.join("steps.toml"),
+        format!(
+            "[[step]]\nt = 0.2\naction = 'key'\nname = 'i'\n\
+             [[step]]\nt = 0.6\naction = 'move'\nx = {x}\ny = {y}\n\
+             [[step]]\nt = 1.0\naction = 'rclick'\nx = {x}\ny = {y}\n\
+             [[step]]\nt = 3.0\naction = 'mark'\nname = 'image'\n"
+        ),
+    )
+    .unwrap();
+    image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+        .save(folder.join("image.png"))
+        .unwrap();
+    let report = fixture.path().join("report");
+    let output = capture_cli(
+        "--run-captures",
+        &root,
+        &content.join("channels/live.release"),
+        &report,
+        &[],
+    )
+    .await;
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary = fs::read(report.join("sealed-info/summary.json")).unwrap_or_else(|_| {
+        panic!(
+            "{}\n{}",
+            String::from_utf8_lossy(&fs::read(report.join("report.json")).unwrap_or_default()),
+            describe(&output)
+        )
+    });
+    let summary: serde_json::Value = serde_json::from_slice(&summary).unwrap();
+    assert_eq!(summary["checkpoints"][0]["status"], "passed", "{summary}");
+    assert!(
+        summary["setup_notes"].as_array().unwrap().iter().any(|note| note
+            .as_str()
+            .unwrap()
+            .starts_with("session.start.sealed slot 11: item 3001 holds a copy")),
+        "{summary}"
+    );
+    assert!(
+        summary["setup_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note == "session.start.server \"char_seal.enabled\" = true (was false) (Q-1905)"),
+        "{summary}"
+    );
+    let windows = summary["checkpoints"][0]["frames"][0]["windows"]
+        .as_array()
+        .unwrap();
+    let rect = |name: &str| {
+        windows
+            .iter()
+            .find(|window| window["name"] == name)
+            .map(|window| window["rect"].clone())
+    };
+    let inventory: [i32; 4] = serde_json::from_value(rect("inventory").expect("inventory shown")).unwrap();
+    assert_eq!(inventory[..2], origin, "{summary}");
+    let info: [i32; 4] = serde_json::from_value(
+        rect("char_seal_info").unwrap_or_else(|| panic!("char_seal_info not shown\n{}", describe(&output))),
+    )
+    .unwrap();
+    assert_eq!(info[..2], [0, 0], "{summary}");
+}
+
+/// Replays two sessions in one run, each right-pressing the `sage` placement: an npc placement of template 7, which
+/// has a look, cannot be attacked and opens menu 1, shown in an `npc_menu` window, when it is talked to (INP-065). It
+/// stands about 2.7 m ahead of the character and to its side, within talking range and clear of the windows. `server-menu`'s `rclick` gives `menu = "server"` (Q-1903); `selected-menu`'s gives none, so the
+/// replay plays its selecting click first (Q-1766). Returns the run's output and the two summaries, in that order.
+async fn server_menu_replay() -> (Output, [serde_json::Value; 2]) {
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(
+        &content,
+        |files| {
+            fixture_files(files, false);
+            for (path, text) in [
+                (
+                    "tables/npc_templates.toml",
+                    "[[row]]\nid = 7\nkind = 'npc'\nname = 'npc.sage'\nlook = 1\nattackable = false\n",
+                ),
+                (
+                    "tables/npc_combat.toml",
+                    "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\nmenu = 1\n",
+                ),
+                (
+                    "tables/npc_menus.toml",
+                    "[[row]]\nid = 1\nchoices = [{ control = 'btn_close', action = 'close' }]\n",
+                ),
+                (
+                    "zones/synthetic.cszsrv",
+                    "format = 1\nstart = { position = [12.0, 0.0, 12.0], heading = 0.0 }\n",
+                ),
+            ] {
+                files.insert(path.into(), text.as_bytes().to_vec());
+            }
+            npc_menu_window(files);
+        },
+        &BTreeMap::new(),
+    );
+    let root = fixture.path().join("reference");
+    for (id, menu) in [("server-menu", "\nmenu = 'server'"), ("selected-menu", "")] {
+        let folder = root.join("hud").join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("capture.toml"),
+            "kind = 'screenshot'\nviewport = { width = 1024, height = 768 }\n[tolerance]\nchannel = 255\n\
+             within = 1\nmean = 255\nreason = 'The menu is checked through the windows the replay shows'\n",
+        )
+        .unwrap();
+        fs::write(
+            folder.join("start.toml"),
+            r#"
+[session.start]
+compare = "ui"
+[session.start.character]
+race = 1
+class = 1
+level = 1
+zone = 1
+position = [12, 0, 12]
+heading = 0
+[[session.start.placements]]
+id = "sage"
+kind = "npc"
+template = 7
+ground = [11, 14.5]
+heading = 90
+"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("steps.toml"),
+            format!(
+                "[[step]]\nt = 1.0\naction = 'rclick'\nx = 0\ny = 0\nentity = 'sage'{menu}\n\
+                 [[step]]\nt = 1.8\naction = 'mark'\nname = 'image'\n"
+            ),
+        )
+        .unwrap();
+        image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+            .save(folder.join("image.png"))
+            .unwrap();
+    }
+    let report = fixture.path().join("report");
+    let output = capture_cli(
+        "--run-captures",
+        &root,
+        &content.join("channels/live.release"),
+        &report,
+        &[],
+    )
+    .await;
+    let summary = |id: &str| {
+        fs::read(report.join(id).join("summary.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    };
+    (output, [summary("server-menu"), summary("selected-menu")])
+}
+
+/// The names of the windows the run showed at a replay's still.
+fn still_windows(summary: &serde_json::Value) -> Vec<String> {
+    assert_eq!(
+        summary.pointer("/checkpoints/0/status"),
+        Some(&serde_json::json!("passed")),
+        "{summary}"
+    );
+    summary
+        .pointer("/checkpoints/0/frames/0/windows")
+        .and_then(serde_json::Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(|window| window["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// REF-030, REF-033 (Q-1903, Q-1766): an `rclick` step with `menu = "server"` on an npc placement stands for a menu
+/// opened by command. The replay adds no selecting click; the right press on the NPC, which is not the
+/// character's target, interacts with nothing (51i §3.5); the replay's server sends the NPC's menu as talking to it
+/// does. At the still the menu is shown, the character has no target and the target bar is hidden. The same step
+/// without `menu` gets Q-1766's selecting click: the NPC is the character's target, its target bar is shown, and the
+/// right press talks to it, so its menu is shown too.
+#[tokio::test]
+async fn q1903_server_menu_step_opens_the_npc_menu_without_a_selection() {
+    let (output, [server, selected]) = server_menu_replay().await;
+    assert!(
+        output.status.success(),
+        "{}\n{server}\n{selected}",
+        describe(&output)
+    );
+    let windows = still_windows(&server);
+    assert!(windows.iter().any(|name| name == "npc_menu"), "{server}");
+    assert!(!windows.iter().any(|name| name == "target_bar"), "{server}");
+    let notes: Vec<_> = server["setup_notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|note| note.contains("Q-1903"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{server}");
+    assert!(
+        notes[0].contains("placement \"sage\"")
+            && notes[0].ends_with("the character's target after the click: none"),
+        "{server}"
+    );
+    let windows = still_windows(&selected);
+    assert!(windows.iter().any(|name| name == "npc_menu"), "{selected}");
+    assert!(windows.iter().any(|name| name == "target_bar"), "{selected}");
+    assert!(
+        !selected["setup_notes"].to_string().contains("Q-1903"),
+        "{selected}"
+    );
 }

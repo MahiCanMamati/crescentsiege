@@ -29,6 +29,10 @@ pub(super) struct Start {
     pub cloud_offset: Option<[[f64; 2]; 2]>,
     #[serde(default)]
     pub notices: Vec<String>,
+    /// Q-1898 (REF-030): seconds after entry at which `notices` are sent instead of at entry; see
+    /// [`Start::notices_at`].
+    #[serde(rename = "notices_at")]
+    notices_delay: Option<f64>,
     /// Q-1735 (REF-020A): the event strip's entry items, sent as WAR-112's entry `StripItems`.
     #[serde(default)]
     pub strip: Vec<StripEntry>,
@@ -63,6 +67,10 @@ pub(super) struct Start {
     #[serde(default)]
     pub server_events: Vec<setup::TimedEvent>,
     pub party: Option<setup::Party>,
+    /// Q-1897, Q-1899 (REF-020A): bag slots holding a `char_seal.sealed_items` item, each sealed before entry with a
+    /// copy of the start character under another name.
+    #[serde(default)]
+    pub sealed: Vec<Sealed>,
     /// Q-1733 (REF-020A): a profile war ID, open before the character enters.
     pub war: Option<u16>,
     pub npcs: Option<toml::Value>,
@@ -73,7 +81,73 @@ pub(super) struct Start {
     /// Q-1824 (REF-020A): the character's mailbox capacity as the recorded client showed it (10 without premium, 20
     /// with), 1 – 200.
     pub mail_capacity: Option<u16>,
+    /// Q-1905 (REF-020A): server profile values the replay's server runs with in place of the release's.
+    pub server: Option<ServerProfile>,
 }
+
+/// Q-1905 (REF-020A): a start's `[server]` table: quoted dotted keys of the server profile with the values the
+/// replay's server runs with, and `server_notes`, the note saying what in the capture shows them.
+#[derive(Deserialize)]
+#[serde(try_from = "toml::Table")]
+pub(super) struct ServerProfile {
+    /// The profile values by key, in key order.
+    pub values: BTreeMap<String, toml::Value>,
+    notes: Option<toml::Value>,
+}
+
+/// Q-1905: the key of a start's `[server]` table that holds its note rather than a profile value.
+const SERVER_NOTES: &str = "server_notes";
+
+impl TryFrom<toml::Table> for ServerProfile {
+    type Error = String;
+
+    fn try_from(mut table: toml::Table) -> std::result::Result<Self, Self::Error> {
+        let notes = table.remove(SERVER_NOTES);
+        Ok(Self {
+            values: table.into_iter().collect(),
+            notes,
+        })
+    }
+}
+
+impl ServerProfile {
+    /// Q-1905: each key is a server profile entry its value fits, and a table that sets any carries a note. That
+    /// the release's server profile sets each key is checked when the replay seeds it.
+    fn validate(&self, schema: &cs_profile::ProfileSchema) -> Result<()> {
+        match &self.notes {
+            Some(toml::Value::String(note)) if !note.trim().is_empty() => {}
+            Some(_) => {
+                return Err("session.start.server.server_notes must be a non-empty string (Q-1905)".into());
+            }
+            None if !self.values.is_empty() => {
+                return Err(
+                    "session.start.server needs server_notes, saying what in the capture shows its values (Q-1905)"
+                        .into(),
+                );
+            }
+            None => {}
+        }
+        for (key, value) in &self.values {
+            let entry = schema.entry(key).ok_or_else(|| {
+                format!("session.start.server {key:?} is not a server profile key (Q-1905)")
+            })?;
+            entry
+                .ty
+                .from_toml(value)
+                .map_err(|problem| format!("session.start.server {key:?}: {problem} (Q-1905)"))?;
+            if key == MALL_ENABLED {
+                return Err(format!(
+                    "session.start.server {key:?}: the start's `mall` sets it for the replay (Q-1770, Q-1905)"
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Q-1770: the profile key the start's `mall` sets on the replay's server.
+pub(super) const MALL_ENABLED: &str = "mall.enabled";
 
 #[derive(Deserialize)]
 #[serde(try_from = "toml::Value")]
@@ -115,6 +189,14 @@ impl Account {
     }
 }
 
+/// Q-1897, Q-1899 (REF-020A): one `[[sealed]]` entry: the bag slot whose `char_seal.sealed_items` item the replay
+/// seals a copy of the start character into before entry.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Sealed {
+    pub slot: u16,
+}
+
 /// Q-1818 (REF-020A): the start's `mail_alarm`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -126,6 +208,12 @@ pub(super) enum MailAlarm {
 }
 
 impl Start {
+    /// Q-1898 (REF-030): the seconds after entry at which the replay's server sends `notices`, 0 (at entry) unless
+    /// the start gives `notices_at`.
+    pub fn notices_at(&self) -> f64 {
+        self.notices_delay.unwrap_or(0.0)
+    }
+
     /// Q-1818 (REF-020A): whether the replay closes the entry alarm before the first step: the start has an unread
     /// letter, which raises it (CSC-131), and does not give `mail_alarm = "open"`.
     pub fn closes_mail_alarm(&self) -> bool {
@@ -789,6 +877,9 @@ impl Start {
         {
             return Err("party.size must be in 1..=8".into());
         }
+        if let Some(party) = &self.party {
+            party.validate(&self.placements)?;
+        }
         for letter in &self.letters {
             if letter.from.trim().is_empty()
                 || letter.title.trim().is_empty()
@@ -808,6 +899,16 @@ impl Start {
         }
         if self.notices.iter().any(|line| line.len() > 256) {
             return Err("session.start.notices lines may contain at most 256 UTF-8 bytes".into());
+        }
+        if let Some(delay) = self.notices_delay {
+            if !delay.is_finite() || delay < 0.0 {
+                return Err(
+                    "session.start.notices_at must be a finite number of seconds, 0 or more (Q-1898)".into(),
+                );
+            }
+            if self.notices.is_empty() {
+                return Err("session.start.notices_at is given only with notices (Q-1898)".into());
+            }
         }
         // WAR-112's `strip_file` limits: 20 title and text pairs of at most 64 and 2,048 UTF-8 bytes.
         if self.strip.len() > 20
@@ -960,6 +1061,42 @@ impl Start {
                 item.item.validate(&format!("{field}.item"), false)?;
             }
         }
+        // Q-1897, Q-1899: each sealed slot is a distinct bag slot the start fills with one item; that the item is a
+        // `char_seal.sealed_items` item, and that the account has a free character slot for the copy, are checked
+        // against the release when the replay seeds it.
+        let mut sealed = BTreeSet::new();
+        for entry in &self.sealed {
+            if !sealed.insert(entry.slot) {
+                return Err(format!(
+                    "session.start.sealed lists bag slot {} twice (Q-1897)",
+                    entry.slot
+                )
+                .into());
+            }
+            match self
+                .inventory
+                .iter()
+                .chain(&c.inventory)
+                .find(|item| item.slot == entry.slot)
+            {
+                None => {
+                    return Err(format!(
+                        "session.start.sealed slot {} is not a bag slot the start fills; it needs a \
+                         char_seal.sealed_items item in the start's inventory (Q-1897)",
+                        entry.slot
+                    )
+                    .into());
+                }
+                Some(item) if item.count != 1 => {
+                    return Err(format!(
+                        "session.start.sealed slot {} holds {} items; a sealed item is a single item (Q-1897)",
+                        entry.slot, item.count
+                    )
+                    .into());
+                }
+                Some(_) => {}
+            }
+        }
         if [self.money, c.money]
             .into_iter()
             .flatten()
@@ -978,6 +1115,11 @@ impl Start {
         }
         for entry in self.equipment.iter().chain(&c.equipment) {
             entry.validate()?;
+        }
+        if let Some(server) = &self.server {
+            server.validate(
+                &cs_profile::engine::profile_schema().map_err(|error| format!("profile schema: {error}"))?,
+            )?;
         }
         Ok(())
     }
@@ -1086,6 +1228,199 @@ equipment = [{ slot = "right_hand", item = 1002 }]
                 .contains("session.start.notices lines may contain at most 256 UTF-8 bytes")
         );
         assert!(parse(&format!("notices = [17]\n{MACHINE}")).is_err());
+    }
+
+    /// Q-1898 (REF-030): `notices_at` is the seconds after entry at which the notices are sent, 0 (at entry) when left
+    /// out; it is a finite number of seconds, 0 or more, and is given only with `notices`.
+    #[test]
+    fn q1898_notices_at_is_seconds_after_entry_given_with_notices() {
+        let with = |delay: &str| format!("notices = ['Welcome']\nnotices_at = {delay}\n{MACHINE}");
+        assert_eq!(
+            parse(&format!("notices = ['Welcome']\n{MACHINE}"))
+                .unwrap()
+                .notices_at(),
+            0.0
+        );
+        assert_eq!(parse(MACHINE).unwrap().notices_at(), 0.0);
+        // The published setups give a float; an integer reads the same.
+        assert_eq!(parse(&with("26.0")).unwrap().notices_at(), 26.0);
+        assert_eq!(parse(&with("26")).unwrap().notices_at(), 26.0);
+        assert_eq!(parse(&with("0.5")).unwrap().notices_at(), 0.5);
+        assert_eq!(parse(&with("0.0")).unwrap().notices_at(), 0.0);
+        for delay in ["-1", "-0.25", "inf", "nan"] {
+            assert_eq!(
+                parse(&with(delay)).err().map(|error| error.to_string()),
+                Some(
+                    "session.start.notices_at must be a finite number of seconds, 0 or more (Q-1898)".into()
+                ),
+                "{delay}"
+            );
+        }
+        assert!(parse(&with("'soon'")).is_err());
+        assert_eq!(
+            parse(&format!("notices_at = 26.0\n{MACHINE}"))
+                .err()
+                .map(|error| error.to_string()),
+            Some("session.start.notices_at is given only with notices (Q-1898)".into())
+        );
+    }
+
+    /// [`MACHINE`] as a setup's `start.toml` writes it, under `[session.start]`, with `root` added to the start's
+    /// own keys and `tables` after the character's table.
+    fn session_form(root: &str, tables: &str) -> std::result::Result<Start, String> {
+        let text = format!(
+            "[session.start]\n{root}{}{tables}",
+            MACHINE.replace("[character]", "[session.start.character]")
+        );
+        let value = super::super::model::parse_toml(text.as_bytes()).map_err(|error| error.to_string())?;
+        let start = super::super::model::start_value(value)?;
+        start.validate(20.0).map_err(|error| error.to_string())?;
+        Ok(start)
+    }
+
+    /// Q-1897, Q-1899 (REF-020A): the published form, `[[session.start.sealed]]` with `slot = 11` after the
+    /// character's table, names the bag slot of the start's sealed item; a start without it seals nothing.
+    #[test]
+    fn q1899_sealed_reads_the_published_session_start_form() {
+        let start = session_form(
+            "inventory = [{ slot = 11, item = 3001, count = 1 }]\n",
+            "[[session.start.sealed]]\nslot = 11\nslot_notes = 'the ring the frame inspects'\n",
+        )
+        .unwrap();
+        let slots: Vec<_> = start.sealed.iter().map(|sealed| sealed.slot).collect();
+        assert_eq!(slots, [11]);
+        assert!(session_form("", "").unwrap().sealed.is_empty());
+        assert!(parse(MACHINE).unwrap().sealed.is_empty());
+    }
+
+    /// Q-1897 (REF-020A): a sealed slot is a bag slot the start fills with one item, listed once; an entry has only
+    /// `slot`.
+    #[test]
+    fn q1899_rejects_a_sealed_slot_listed_twice_empty_or_holding_a_stack() {
+        let ring =
+            "inventory = [{ slot = 11, item = 3001, count = 1 }, { slot = 12, item = 3001, count = 2 }]\n";
+        for (sealed, expected) in [
+            (
+                "[[session.start.sealed]]\nslot = 11\n[[session.start.sealed]]\nslot = 11\n",
+                "session.start.sealed lists bag slot 11 twice (Q-1897)",
+            ),
+            (
+                "[[session.start.sealed]]\nslot = 7\n",
+                "session.start.sealed slot 7 is not a bag slot the start fills; it needs a char_seal.sealed_items \
+                 item in the start's inventory (Q-1897)",
+            ),
+            (
+                "[[session.start.sealed]]\nslot = 12\n",
+                "session.start.sealed slot 12 holds 2 items; a sealed item is a single item (Q-1897)",
+            ),
+        ] {
+            assert_eq!(
+                session_form(ring, sealed).err().as_deref(),
+                Some(expected),
+                "{sealed}"
+            );
+        }
+        // The character's own `inventory` fills bag slots too.
+        assert!(session_form("", "[[session.start.sealed]]\nslot = 5\n").is_err());
+        let own = MACHINE.replace("count = 2 }]", "count = 1 }]");
+        assert!(parse(&format!("{own}[[sealed]]\nslot = 5\n")).is_ok());
+        let error = session_form(ring, "[[session.start.sealed]]\nslot = 11\nname = 'Copy'\n")
+            .err()
+            .unwrap();
+        assert!(error.contains("unknown field `name`"), "{error}");
+        assert!(session_form(ring, "[[session.start.sealed]]\n").is_err());
+    }
+
+    /// Q-1905 (REF-020A): the published form, `[session.start.server]` with quoted dotted server profile keys and
+    /// `server_notes`, reads each key's value; `server_notes` is the table's note, not a profile value. A start
+    /// without the table changes no profile value.
+    #[test]
+    fn q1905_server_reads_profile_values_with_their_note() {
+        let start = session_form(
+            "",
+            "[session.start.server]\n\"char_seal.enabled\" = true\n\"char_seal.min_level\" = 30\n\
+             server_notes = 'the fixture realm answered the lookup'\n",
+        )
+        .unwrap();
+        let values: Vec<_> = start.server.unwrap().values.into_iter().collect();
+        assert_eq!(
+            values,
+            [
+                ("char_seal.enabled".to_owned(), toml::Value::Boolean(true)),
+                ("char_seal.min_level".to_owned(), toml::Value::Integer(30)),
+            ]
+        );
+        // A setup's start at the root reads the same table.
+        let start = parse(&format!(
+            "{MACHINE}[server]\n\"char_seal.enabled\" = false\nserver_notes = 'a fixture note'\n"
+        ))
+        .unwrap();
+        assert_eq!(start.server.unwrap().values.len(), 1);
+        assert!(session_form("", "").unwrap().server.is_none());
+        assert!(parse(MACHINE).unwrap().server.is_none());
+    }
+
+    /// Q-1905 (REF-020A): a `[server]` table that sets a value needs `server_notes` (a key's own `<key>_notes` is not
+    /// that note), and each other key is a server profile key its value fits; `mall.enabled` is the start's `mall`.
+    #[test]
+    fn q1905_server_refuses_values_without_a_note_unknown_keys_and_wrong_types() {
+        for (table, expected) in [
+            (
+                "\"char_seal.enabled\" = true\n",
+                "session.start.server needs server_notes, saying what in the capture shows its values (Q-1905)",
+            ),
+            (
+                "\"char_seal.enabled\" = true\n\"char_seal.enabled_notes\" = 'a fixture note'\n",
+                "session.start.server needs server_notes, saying what in the capture shows its values (Q-1905)",
+            ),
+            (
+                "\"char_seal.enabled\" = true\nserver_notes = ' '\n",
+                "session.start.server.server_notes must be a non-empty string (Q-1905)",
+            ),
+            (
+                "\"char_seal.enabled\" = true\nserver_notes = 3\n",
+                "session.start.server.server_notes must be a non-empty string (Q-1905)",
+            ),
+            (
+                "\"char_seal.opened\" = true\nserver_notes = 'a fixture note'\n",
+                "session.start.server \"char_seal.opened\" is not a server profile key (Q-1905)",
+            ),
+            (
+                "notes = 'a fixture note'\nserver_notes = 'a fixture note'\n",
+                "session.start.server \"notes\" is not a server profile key (Q-1905)",
+            ),
+            (
+                "\"mall.enabled\" = true\nserver_notes = 'a fixture note'\n",
+                "session.start.server \"mall.enabled\": the start's `mall` sets it for the replay (Q-1770, Q-1905)",
+            ),
+        ] {
+            assert_eq!(
+                session_form("", &format!("[session.start.server]\n{table}"))
+                    .err()
+                    .as_deref(),
+                Some(expected),
+                "{table}"
+            );
+        }
+        for (key, value) in [
+            ("char_seal.enabled", "1"),
+            ("char_seal.enabled", "'yes'"),
+            ("char_seal.min_level", "true"),
+            ("char_seal.seal_items", "3000"),
+        ] {
+            let error = session_form(
+                "",
+                &format!("[session.start.server]\n{key:?} = {value}\nserver_notes = 'a fixture note'\n"),
+            )
+            .err()
+            .unwrap();
+            assert!(
+                error.starts_with(&format!("session.start.server {key:?}: wrong type: expected ")),
+                "{error}"
+            );
+        }
+        // An empty table sets nothing and needs no note.
+        assert!(session_form("", "[session.start.server]\n").is_ok());
     }
 
     #[test]

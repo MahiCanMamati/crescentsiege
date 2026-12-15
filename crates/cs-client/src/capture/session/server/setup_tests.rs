@@ -1797,6 +1797,456 @@ fn ref_020a_party_of_eight_forms_at_the_server_invite_interval() {
     }
 }
 
+/// Q-1890 (REF-020A, NQS-061, NQS-062): with `party.leader` naming a placed member, that member's client invites the
+/// character first and then the other members in the setup's placement order (not their IDs' order), and they accept
+/// its invitations. The character's client gets the leader's invitation; accepting it, it gets the party with the
+/// leader first and itself next, then each later joiner; no `PartyLeader` reaches it, so no lead changes hands.
+#[test]
+fn q1890_a_placed_leader_invites_the_character_and_then_the_other_members() {
+    let temp = tempfile::tempdir().unwrap();
+    let members: String = [("mate", "Mate"), ("zed", "Zed"), ("amy", "Amy")]
+        .into_iter()
+        .map(|(id, name)| {
+            format!(
+                "[[session.start.placements]]\nid = '{id}'\nkind = 'player'\nname = '{name}'\nlevel = 1\n\
+                 equipment = []\nparty = true\nwithin = 10.0\n"
+            )
+        })
+        .collect();
+    let start = placement_start(
+        &format!("[session.start.party]\nsize = 4\nleader = 'mate'\n{members}"),
+        "",
+    );
+    let local = replay(temp.path(), &start).unwrap();
+    let mut own = Own::enter(&local);
+    let invitees: Vec<_> = local
+        .led_party_invitees()
+        .into_iter()
+        .map(|bot| bot.name.as_str())
+        .collect();
+    assert_eq!(invitees, ["Zed", "Amy"]);
+    let mate = local.players.get("mate").unwrap();
+    let (own_id, _) = local.replay.unwrap();
+    let name = |id: u64| {
+        if id == own_id.0 {
+            local.character_name.clone()
+        } else {
+            local
+                .players
+                .values()
+                .find(|bot| bot.character.0 == id)
+                .map_or_else(|| format!("#{id}"), |bot| bot.name.clone())
+        }
+    };
+    // The party messages the character's client gets, in order.
+    let mut party = Vec::new();
+    let mut seen = |message: &ServerMessage| match message {
+        ServerMessage::PartyInfo(info) => party.push(format!("info, {} leads", name(info.leader))),
+        ServerMessage::PartyMember(joined) => party.push(format!(
+            "{}{}",
+            joined.member.name,
+            if joined.member.leader { " (leader)" } else { "" }
+        )),
+        ServerMessage::PartyLeader(leader) => party.push(format!("{} takes the lead", name(leader.member))),
+        _ => {}
+    };
+    let mut pacing = local.party_invite_pacing();
+    pacing.wait();
+    assert_eq!(local.leader_invite(&local.character_name).unwrap().name, "Mate");
+    let from = own.receives(&local, "the leader's PartyInvited", |message| {
+        seen(message);
+        match message {
+            ServerMessage::PartyInvited(invited) => Some(invited.from),
+            _ => None,
+        }
+    });
+    assert_eq!(from, mate.character.0);
+    own.send(cs_proto::ClientMessage::PartyAnswer(cs_proto::PartyAnswer {
+        from,
+        accept: true,
+        blocked: false,
+    }));
+    own.receives(&local, "the character's own PartyMember", |message| {
+        seen(message);
+        matches!(message, ServerMessage::PartyMember(joined) if joined.member.id == own_id.0).then_some(())
+    });
+    for bot in local.led_party_invitees() {
+        pacing.wait();
+        local.leader_invite(&bot.name).unwrap();
+        own.receives(&local, "the joiner's PartyMember", |message| {
+            seen(message);
+            matches!(message, ServerMessage::PartyMember(joined) if joined.member.id == bot.character.0)
+                .then_some(())
+        });
+    }
+    // A second's worth of later messages: still no lead hand-over.
+    local.runtime.block_on(async {
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while let Ok(message) = own.bot.recv().await {
+                seen(&message);
+            }
+        })
+        .await;
+    });
+    assert_eq!(
+        party,
+        [
+            "info, Mate leads".to_owned(),
+            "Mate (leader)".to_owned(),
+            local.character_name.clone(),
+            "Zed".to_owned(),
+            "Amy".to_owned(),
+        ]
+    );
+    assert!(mate.refusals().is_empty());
+    local.shutdown().unwrap();
+}
+
+/// Q-1836 (REF-020A, NQP-060): placed players start from their race and class creation base stats, as the character
+/// does, so on rules that derive the maximums from stats ([`BASE_STATS_FILES`]: hp_max 10 × stamina, at least 1, and
+/// mp_max 5 × focus) a level-1 placement with no class gets the character's class base and full HP and MP. The
+/// `PartyMember` records the character's client gets for a party led by a placed member carry those maximums: with
+/// an empty stat list they were hp 1/1 and mp 0/0, and NQP-060 leaves a row's MP bar empty for a member with mp_max 0.
+#[test]
+fn q1836_placed_party_members_get_the_creation_base_hp_and_mp() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = format!(
+        "[session.start]\ncompare = 'ui'\n[session.start.character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\n\
+         position = [5, 0, 5]\nheading = 0\n[session.start.party]\nsize = 4\nleader = 'member-1'\n{}",
+        party_members(3)
+    );
+    let local = replay_files(temp.path(), &start, (None, "per_level"), BASE_STATS_FILES).unwrap();
+    let mut own = Own::enter(&local);
+    let (own_id, _) = local.replay.unwrap();
+    // Each PartyMember the character's client gets: (name, hp, hp_max, mp, mp_max).
+    let mut members = Vec::new();
+    let mut seen = |message: &ServerMessage| {
+        if let ServerMessage::PartyMember(joined) = message {
+            let m = &joined.member;
+            members.push((m.name.clone(), m.hp, m.hp_max, m.mp, m.mp_max));
+        }
+    };
+    let mut pacing = local.party_invite_pacing();
+    pacing.wait();
+    local.leader_invite(&local.character_name).unwrap();
+    let from = own.receives(&local, "the leader's PartyInvited", |message| match message {
+        ServerMessage::PartyInvited(invited) => Some(invited.from),
+        _ => None,
+    });
+    own.send(cs_proto::ClientMessage::PartyAnswer(cs_proto::PartyAnswer {
+        from,
+        accept: true,
+        blocked: false,
+    }));
+    own.receives(&local, "the character's own PartyMember", |message| {
+        seen(message);
+        matches!(message, ServerMessage::PartyMember(joined) if joined.member.id == own_id.0).then_some(())
+    });
+    for bot in local.led_party_invitees() {
+        pacing.wait();
+        local.leader_invite(&bot.name).unwrap();
+        own.receives(&local, "the joiner's PartyMember", |message| {
+            seen(message);
+            matches!(message, ServerMessage::PartyMember(joined) if joined.member.id == bot.character.0)
+                .then_some(())
+        });
+    }
+    // Class 1's creation base is strength, stamina and focus 10: hp_max 100 and mp_max 50, both full.
+    let full = |name: &str| (name.to_owned(), 100, 100, 50, 50);
+    assert_eq!(
+        members,
+        [
+            full("Replay Player 1"),
+            full(&local.character_name),
+            full("Replay Player 2"),
+            full("Replay Player 3"),
+        ]
+    );
+    local.shutdown().unwrap();
+}
+
+/// Q-1894 (REF-020A, NQS-061): with the character leading (no `party.leader`), the replay invites the members in the
+/// setup's placement order too, not their IDs' order, and each accepts in turn, so the client lists the character
+/// first and then the members in placement order.
+#[test]
+fn q1894_the_character_invites_the_members_in_placement_order() {
+    let temp = tempfile::tempdir().unwrap();
+    // Placement order Zed, Amy, Mate; ID order amy, mate, zed.
+    let members: String = [("zed", "Zed"), ("amy", "Amy"), ("mate", "Mate")]
+        .into_iter()
+        .map(|(id, name)| {
+            format!(
+                "[[session.start.placements]]\nid = '{id}'\nkind = 'player'\nname = '{name}'\nlevel = 1\n\
+                 equipment = []\nparty = true\nwithin = 10.0\n"
+            )
+        })
+        .collect();
+    let start = placement_start(&format!("[session.start.party]\nsize = 4\n{members}"), "");
+    let local = replay(temp.path(), &start).unwrap();
+    let mut own = Own::enter(&local);
+    assert!(local.party_leader.is_none());
+    assert!(local.led_party_invitees().is_empty());
+    let invitees = local.party_invitees();
+    let names: Vec<_> = invitees.iter().map(|bot| bot.name.as_str()).collect();
+    assert_eq!(names, ["Zed", "Amy", "Mate"]);
+    let (own_id, _) = local.replay.unwrap();
+    // The members the character's client sees join, in order.
+    let mut joined = Vec::new();
+    let mut pacing = local.party_invite_pacing();
+    for bot in invitees {
+        pacing.wait();
+        own.send(cs_proto::ClientMessage::PartyInvite(cs_proto::PartyInvite {
+            name: bot.name.clone(),
+        }));
+        let result = own.receives(
+            &local,
+            "the invited member's PartyMember",
+            |message| match message {
+                ServerMessage::PartyMember(member) if member.member.id != own_id.0 => {
+                    joined.push(member.member.name.clone());
+                    (member.member.id == bot.character.0).then_some(Ok(()))
+                }
+                ServerMessage::PartyRefused(refused) => Some(Err(refused.code)),
+                _ => None,
+            },
+        );
+        assert_eq!(result, Ok(()), "{}", bot.name);
+    }
+    assert_eq!(joined, ["Zed", "Amy", "Mate"]);
+    local.shutdown().unwrap();
+}
+
+/// Q-1897's synthetic content: a character seal whose sealed item is 3001, a weapon (1001) worn in equipment slot 0,
+/// and [`BASE_STATS_FILES`]'s stats.
+const SEAL_FILES: [(&str, &str); 3] = [
+    (
+        "profile/item_extras.toml",
+        "[char_seal]\nenabled = true\nseal_items = [3000]\nsealed_items = [3001]\nresult = 3001\n",
+    ),
+    ("profile/world/item_extras.toml", "[char_seal]\nmin_level = 1\n"),
+    (
+        "tables/items.toml",
+        "[[row]]\nid = 1001\nname = 'item.synthetic_blade'\ncategory = 'weapon'\nmodel = 1\nslots = [0]\n\
+         [[row]]\nid = 3000\nname = 'item.blank_seal'\n[[row]]\nid = 3001\nname = 'item.bound_seal'\n",
+    ),
+];
+
+/// A level-12 start named `Keeper` with recorded stats, a worn weapon, the sealed item 3001 in bag slot 3 and a
+/// weapon in bag slot 4, with `sealed` added, on an account of `slots` character slots.
+fn sealed_replay(root: &Path, slots: u8, sealed: &str) -> Result<Embedded> {
+    sealed_replay_with(root, slots, sealed, true)
+}
+
+/// As [`sealed_replay`], on a release whose `char_seal.enabled` is `enabled`.
+fn sealed_replay_with(root: &Path, slots: u8, sealed: &str, enabled: bool) -> Result<Embedded> {
+    let start = format!(
+        "[session.start]\ncompare = 'ui'\n\
+         inventory = [{{ slot = 3, item = 3001, count = 1 }}, {{ slot = 4, item = 1001, count = 1 }}]\n\
+         [session.start.character]\nname = 'Keeper'\nrace = 1\nclass = 2\nlevel = 12\nzone = 1\n\
+         position = [5, 0, 5]\nheading = 0\nstats = {{ strength = 40, stamina = 12, focus = 7 }}\n\
+         free_stat_points = 4\nequipment = [{{ slot = 0, item = 1001 }}]\n{sealed}"
+    );
+    let characters = format!("slots = {slots}\n");
+    let seal = SEAL_FILES[0]
+        .1
+        .replace("enabled = true", &format!("enabled = {enabled}"));
+    let mut files = BASE_STATS_FILES.to_vec();
+    files.push((SEAL_FILES[0].0, seal.as_str()));
+    files.extend(&SEAL_FILES[1..]);
+    files.push(("profile/characters.toml", characters.as_str()));
+    replay_files(root, &start, (None, "per_level"), &files)
+}
+
+/// The serial of the item in bag slot 3 of the replay character of `local`.
+fn bag_slot_3_serial(local: &Embedded) -> u64 {
+    let (id, _) = local.replay.unwrap();
+    let character = local
+        .runtime
+        .block_on(local.server.storage().load_character(id).unwrap())
+        .unwrap()
+        .unwrap();
+    character
+        .state
+        .inventory
+        .iter()
+        .find(|held| held.place.area == 1 && held.place.index == 3)
+        .map(|held| held.item.serial)
+        .unwrap()
+}
+
+/// Q-1905 (REF-020A `[server]`): on a release whose character seal is off, the replay's server answers the start's
+/// sealed item's `SealInfoRequest` with `ItemResult Unavailable`. The start's `[server]` `"char_seal.enabled" = true`
+/// runs the server with the seal on, so it answers with the sealed copy's `SealInfo`, and a setup note gives the
+/// value with the release's. A key the release's server profile does not set is refused before the server starts.
+#[test]
+fn q1905_server_profile_value_turns_the_seal_on_for_the_replay() {
+    let temp = tempfile::tempdir().unwrap();
+    const ON: &str = "[session.start.server]\n\"char_seal.enabled\" = true\n\
+                      server_notes = 'the fixture lookup was answered'\n";
+    for (name, server, on) in [("release", "", false), ("start", ON, true)] {
+        let local = sealed_replay_with(
+            &temp.path().join(name),
+            2,
+            &format!("[[session.start.sealed]]\nslot = 3\n{server}"),
+            false,
+        )
+        .unwrap();
+        let serial = bag_slot_3_serial(&local);
+        let mut own = Own::enter(&local);
+        own.send(cs_proto::ClientMessage::SealInfoRequest(
+            cs_proto::SealInfoRequest { seq: 7, serial },
+        ));
+        let answer = own.receives(&local, "the sealed item's answer", |message| match message {
+            ServerMessage::SealInfo(info) => Some(Ok((info.serial, info.character.name.clone()))),
+            ServerMessage::ItemResult(result) if result.seq == 7 => Some(Err(result.code)),
+            _ => None,
+        });
+        let note = "session.start.server \"char_seal.enabled\" = true (was false) (Q-1905)";
+        if on {
+            assert_eq!(answer, Ok((serial, "Keeper2".to_owned())), "{name}");
+            assert!(local.notes.iter().any(|line| line == note), "{:?}", local.notes);
+            assert!(local.release_hash.is_some());
+        } else {
+            assert_eq!(answer, Err(cs_proto::ItemCode::Unavailable), "{name}");
+            assert!(
+                !local
+                    .notes
+                    .iter()
+                    .any(|line| line.contains("session.start.server"))
+            );
+            assert_eq!(local.release_hash, None);
+        }
+        local.shutdown().unwrap();
+    }
+    // `char_seal.cost` is a server profile key the fixture release leaves at its default.
+    let Err(error) = sealed_replay_with(
+        &temp.path().join("unset"),
+        2,
+        "[session.start.server]\n\"char_seal.cost\" = 5\nserver_notes = 'a fixture note'\n",
+        false,
+    ) else {
+        panic!("a key the release does not set was not refused");
+    };
+    assert_eq!(
+        error.to_string(),
+        "session.start.server \"char_seal.cost\": the release's server profile does not set it (Q-1905)"
+    );
+}
+
+/// Q-1897, Q-1899 (REF-020A `[[sealed]]`): the start's sealed bag item answers the seal lookup with a copy of the
+/// start character: the server's `SealInfo` for the item's serial shows the start character's race, class, level,
+/// stats and worn items under another name. The start character still logs in and enters the world, and the copy is
+/// off its account (the character list holds the start character alone).
+#[test]
+fn q1899_sealed_item_answers_seal_info_with_a_copy_of_the_start_character() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = sealed_replay(temp.path(), 2, "[[session.start.sealed]]\nslot = 3\n").unwrap();
+    let (id, _) = local.replay.unwrap();
+    let storage = local.server.storage();
+    let character = local
+        .runtime
+        .block_on(storage.load_character(id).unwrap())
+        .unwrap()
+        .unwrap();
+    let serial = character
+        .state
+        .inventory
+        .iter()
+        .find(|held| held.place.area == 1 && held.place.index == 3)
+        .map(|held| held.item.serial)
+        .unwrap();
+    let worn: Vec<_> = character
+        .state
+        .inventory
+        .iter()
+        .filter(|held| held.place.area == 0)
+        .map(|held| (held.place.area, held.place.index, held.item.item, held.item.count))
+        .collect();
+    assert_eq!(worn, [(0, 0, 1001, 1)]);
+    let stats = stored_stats(&local);
+    assert_eq!(stats, [(1, 40), (2, 12), (3, 7), (30, 4)]);
+    let listed = local
+        .runtime
+        .block_on(
+            storage
+                .list_characters(character.account_id.unwrap(), character.world)
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(listed.iter().map(|summary| summary.id).collect::<Vec<_>>(), [id]);
+
+    let mut own = Own::enter(&local);
+    own.send(cs_proto::ClientMessage::SealInfoRequest(
+        cs_proto::SealInfoRequest { seq: 7, serial },
+    ));
+    let info = own.receives(&local, "the sealed item's SealInfo", |message| match message {
+        ServerMessage::SealInfo(info) => Some(Ok(info.clone())),
+        ServerMessage::ItemResult(result) if result.seq == 7 => Some(Err(result.code)),
+        _ => None,
+    });
+    let info = info.unwrap();
+    assert_eq!(info.serial, serial);
+    let copy = &info.character;
+    assert_ne!(copy.id, id.0);
+    assert_ne!(copy.name, character.name);
+    assert_eq!(copy.name, "Keeper2");
+    assert_eq!(
+        (copy.nation, copy.race, copy.class, copy.level, copy.zone),
+        (
+            character.nation,
+            character.race,
+            character.class,
+            character.state.level,
+            character.state.zone
+        )
+    );
+    assert_eq!((copy.race, copy.class, copy.level), (1, 2, 12));
+    let mut sealed_stats: Vec<_> = info.stats.iter().map(|stat| (stat.id, stat.value)).collect();
+    sealed_stats.sort_unstable();
+    assert_eq!(sealed_stats, stats);
+    assert_eq!(info.free_stat_points, 4);
+    let places: Vec<_> = info
+        .places
+        .iter()
+        .map(|place| (place.pos.area, place.pos.index, place.item, place.count))
+        .collect();
+    assert_eq!(places, worn);
+    assert!(
+        local.notes.iter().any(|note| note.contains(
+            "session.start.sealed slot 3: item 3001 holds a copy of the character named \"Keeper2\""
+        )),
+        "{:?}",
+        local.notes
+    );
+    local.shutdown().unwrap();
+}
+
+/// Q-1897, Q-1899 (REF-020A): a sealed slot whose item is not a `char_seal.sealed_items` item, or an account with no
+/// free character slot for the copy, is a setup error.
+#[test]
+fn q1899_sealed_slot_needs_a_sealed_item_and_a_free_character_slot() {
+    let temp = tempfile::tempdir().unwrap();
+    for (slots, sealed, expected) in [
+        (
+            2,
+            "[[session.start.sealed]]\nslot = 4\n",
+            "session.start.sealed slot 4 holds item 1001, which is not a char_seal.sealed_items item (Q-1897)",
+        ),
+        (
+            1,
+            "[[session.start.sealed]]\nslot = 3\n",
+            "session.start.sealed slot 3: the character's account has no free character slot for its sealed copy \
+             (characters.slots = 1) (Q-1899)",
+        ),
+    ] {
+        let root = temp.path().join(format!("{slots}-{}", sealed.len()));
+        let Err(error) = sealed_replay(&root, slots, sealed) else {
+            panic!("{sealed} on {slots} slots was not refused");
+        };
+        assert_eq!(error.to_string(), expected);
+    }
+}
+
 /// A placed player one metre from the character, named `name`.
 fn near(id: &str, name: &str) -> String {
     format!("[[session.start.placements]]\nid = '{id}'\nkind = 'player'\nname = '{name}'\nground = [6, 5]\n")

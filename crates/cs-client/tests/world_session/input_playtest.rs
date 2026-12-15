@@ -1068,3 +1068,78 @@ fn t_inp_08_chase_keeps_an_existing_click_destination() {
         Some(destination)
     );
 }
+
+// REF-033, INP-111: a replayed right `drag` step of 1000 px over 5 s turns the third-person view evenly, by the mouse
+// gain × each tick's step, to 1000 × gain at 5 s, in `cursor` and `raw` drag motion alike. Under the client's cursor
+// hold the replay puts the cursor at the held position plus each tick's step, as a real pointer warped back to the
+// press position moves, so the client reads only that tick's step and never the distance from the press.
+#[cfg(feature = "dev")]
+#[test]
+fn ref_033_replayed_right_drag_turns_the_view_evenly_under_the_cursor_hold() {
+    const GAIN: f32 = 0.0010472;
+    let press = CursorPosition { x: 12.0, y: 300.0 };
+    for (rate, motion) in [(10.0, "cursor"), (30.0, "cursor"), (10.0, "raw")] {
+        let source = fixture::source(false, false)
+            .unwrap()
+            .with(CONTROLS_FILE, "[camera]\nstart_view = 'behind'");
+        let (mut front, mut clock, _) =
+            movement_session_at_step(WorldScript::new(OWN), &source, &format!("{}", 1.0 / rate), |_| {});
+        front
+            .settings_store()
+            .commit("input.drag_motion", toml::Value::String(motion.into()))
+            .unwrap();
+        assert!(front.input.settings.hold_cursor_on_drag);
+        let start = front.world_controls().unwrap().mover.heading;
+        let mut turned = Vec::new();
+        let mut holds = Vec::new();
+        cs_client::capture::play_step(
+            "t = 0\naction = 'drag'\nbutton = 'right'\nx1 = 12\ny1 = 300\nx2 = 1012\ny2 = 300\nduration = 5.0",
+            rate,
+            |events| {
+                for event in events {
+                    front.queue_input(event);
+                }
+                clock.run(&mut front);
+                let _ = front.step_world(
+                    &FlatWorld,
+                    cs_platform::window::PixelSize {
+                        width: 1024,
+                        height: 768,
+                    },
+                );
+                let heading = front.world_controls().unwrap().mover.heading;
+                let delta = (start - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                turned.push(delta);
+                holds.push(front.input.cursor_hold());
+                front.input.cursor_hold()
+            },
+        )
+        .unwrap();
+        // The press, 5 s of movement ticks and the release.
+        let moves = (5.0 * rate) as usize;
+        assert_eq!(turned.len(), moves + 2, "{rate} {motion}");
+        let step = 1000.0 / moves as f32;
+        for (tick, &psi) in turned.iter().enumerate() {
+            let expected = GAIN * step * tick.min(moves) as f32;
+            assert!(
+                (psi - expected).abs() < 1e-4,
+                "{motion} at rate {rate}: tick {tick} ({:.2} s) turned {psi}, not {expected}; {turned:?}",
+                tick as f64 / rate
+            );
+        }
+        // g × 1000 = 1.0472 rad at 5 s.
+        assert!(
+            (turned[moves] - GAIN * 1000.0).abs() < 1e-4,
+            "{motion} at rate {rate}"
+        );
+        // The client held the cursor at the press position from the first moving tick until the release.
+        assert_eq!(holds[0], None);
+        assert!(
+            holds[1..=moves].iter().all(|&hold| hold == Some(press)),
+            "{holds:?}"
+        );
+        assert_eq!(holds[moves + 1], None);
+        assert_eq!(front.input.frame.mouse.cursor, Some(press));
+    }
+}

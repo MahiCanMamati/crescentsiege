@@ -185,6 +185,14 @@ quantities are subtracted from the service's displayed bag. The inventory copy
 changes through server messages. The engine #9 adapter also reads the synthetic
 parallel columns used by the headless fixture.
 
+A service with text shows `edit_name` and `str_label` once an item is staged, or
+when its `text_when` rows say so. When staging shows `edit_name`, the entry takes
+the text focus without a click, so a sealing password can be typed at once. The
+focus is given only when the entry goes from hidden to shown, so a player who
+moves the focus elsewhere keeps that choice. While the window is open, a click
+elsewhere in it, `str_label` included, leaves the focus where it is (IWN-086,
+Q-1893).
+
 Playback uses elapsed time from the receipt frame. Authored frame controls run in
 index order for one `iwn.service_frame` each, followed by `iwn.cover_steps` intervals
 of `iwn.cover_step`. At the first cover interval both covers lose a tenth of their

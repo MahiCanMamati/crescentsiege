@@ -39,6 +39,15 @@ impl Fixture {
     }
 
     fn with_seal_rows(rows: &str, seal: Option<&str>) -> Self {
+        Self::load(rows, seal, None)
+    }
+
+    /// A fixture whose profile also carries the `item_services` table `services` (IWN-086).
+    fn with_services(rows: &str, services: &str) -> Self {
+        Self::load(rows, None, Some(services))
+    }
+
+    fn load(rows: &str, seal: Option<&str>, services: Option<&str>) -> Self {
         let definitions = engine_tables().unwrap();
         let mut items = TableBuilder::new(definitions.get("items").unwrap());
         items.push_row(
@@ -80,8 +89,29 @@ impl Fixture {
         } else {
             source
         };
+        let services = services.map(|services| {
+            cs_formats::table::compile_with_schema(
+                definitions.get("item_services").unwrap(),
+                "tables/item_services.toml",
+                services.as_bytes(),
+                &NoResolver,
+                &cs_formats::table::SourceOptions::default(),
+            )
+            .unwrap()
+            .bytes
+        });
+        let source = if let Some(services) = &services {
+            source
+                .with(
+                    MANIFEST_ID,
+                    "name='tooltip-test'\nversion='1.0.0'\nprofile_api='1.26'",
+                )
+                .with(cs_profile::compiled_table_id("item_services"), services.clone())
+        } else {
+            source
+        };
         let profile = ItemProfile::load(&source, &profile_schema().unwrap(), &definitions).unwrap();
-        let tables = BTreeMap::from([
+        let mut tables = BTreeMap::from([
             (
                 "items".into(),
                 profile.profile().tables().open("items", items.bytes()).unwrap(),
@@ -95,6 +125,16 @@ impl Fixture {
                     .unwrap(),
             ),
         ]);
+        if let Some(services) = &services {
+            tables.insert(
+                "item_services".into(),
+                profile
+                    .profile()
+                    .tables()
+                    .open("item_services", services)
+                    .unwrap(),
+            );
+        }
         let mut catalog = Catalog::new("en").unwrap();
         for (language, bonus) in [
             ("en", "Bonus {value:int:grouped}"),
@@ -253,7 +293,9 @@ rect=[50,0,90,40]
         ("en", CursorPosition { x: 20., y: 20. }, WORN, true, "Bonus"),
         ("fr-ca", CursorPosition { x: 70., y: 20. }, BAG, false, "Prime"),
     ] {
-        let hovered = view.hover_on_page(&windows, &ui, id, point, &[], 0).unwrap();
+        let hovered = view
+            .hover_on_page(&windows, &ui, (id, &[]), point, &[], 0)
+            .unwrap();
         let mut composer = Composer {
             strings: Strings {
                 text: Text {
@@ -1177,6 +1219,19 @@ fn present_lines(
     (x, y): (f64, f64),
     rules: Option<&Mutex<ScriptHost>>,
 ) -> Vec<(String, u32)> {
+    present_with_empty_cells(tooltip, (windows, ui), fixture, inventory, (x, y), rules, None)
+}
+
+/// [present_lines] with the item windows' empty cells of the window under the cursor (IWN-001).
+fn present_with_empty_cells(
+    tooltip: &mut Tooltip,
+    (windows, ui): (&Windows, &mut WindowManager),
+    fixture: &Fixture,
+    inventory: &Inventory,
+    (x, y): (f64, f64),
+    rules: Option<&Mutex<ScriptHost>>,
+    empty_cells: Option<(WindowId, Vec<NodeId>)>,
+) -> Vec<(String, u32)> {
     let profile = fixture.profile.profile();
     let status = Status::default();
     let player = status.values(&fixture.character, &fixture.tables, profile, 0, 0, 0);
@@ -1209,6 +1264,7 @@ fn present_lines(
             seals: &HashMap::new(),
             inventory,
             rules,
+            empty_cells,
         },
     );
     let Some(window) = ui.window(info).filter(|window| window.visible()) else {
@@ -1736,4 +1792,273 @@ lines = [
     // One failed call per rule row for this hover, not one per row and frame.
     assert_eq!(failing.consecutive_failures("tooltip_extra"), 3);
     assert!(!failing.is_disabled("tooltip_extra"));
+}
+
+/// A one-unit service whose role 0 takes any item (IWN-086, IWN-087).
+const SEAL_SERVICE: &str = r#"
+[[row]]
+id = 1
+key = "fixture_seal"
+inputs = [{ role = 0, key = "target", slots = 1, required = 1, accept = "true" }]
+outcomes = [{ id = 1, key = "done", animation = "none" }]
+"#;
+
+/// The client data the item windows read, over `fixture`.
+fn item_data<'a>(
+    fixture: &'a Fixture,
+    player: &'a crate::items::core::Player,
+    options: &'a Options<'a>,
+) -> crate::items::core::Data<'a> {
+    crate::items::core::Data {
+        profile: fixture.profile.profile(),
+        item_profile: Some(&fixture.profile),
+        tables: &fixture.tables,
+        catalog: &fixture.catalog,
+        language: "en",
+        player,
+        rows: &fixture.rows,
+        options,
+    }
+}
+
+/// The item windows' frame input with the cursor at `(x, y)` and the given right button state.
+fn ui_frame((x, y): (f64, f64), right: cs_ui::input::MouseButtonState) -> cs_ui::UiFrame {
+    cs_ui::UiFrame {
+        input: cs_ui::input::UiInput {
+            cursor: Some(CursorPosition { x, y }),
+            right,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+// IWN-050, IWN-001, IWN-087: with the cursor still on a service copy cell holding one unit, a right click stages
+// the unit, which empties the cell; from that frame on no item tooltip shows, though the bag copy still holds it.
+#[test]
+fn iwn_050_a_copy_cell_emptied_by_right_click_staging_shows_no_tooltip() {
+    use crate::items::{core::Core, service::Service};
+    use cs_ui::input::MouseButtonState;
+    let fixture = Fixture::with_services(
+        r#"
+[iwn]
+area_kinds = [{kind='service_copy', role='copy', window='item_service'}]
+[iwn.services.fixture_seal]
+cells = [{role=0, controls=['area_upgrade']}]
+[tooltip]
+lines = [{text='{ctx} {name}'}]
+"#,
+        SEAL_SERVICE,
+    );
+    let registry = registry_for(&["item_service", "item_info"]);
+    let mut ui = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
+    ui.insert_layout(
+        "ui/item_service".into(),
+        layout::read(
+            b"format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,100,100]\n\
+              [[root.children]]\nid='a_slot_0'\nkind='area'\narea_kind='service_copy'\nrect=[0,0,40,40]\n\
+              [[root.children]]\nid='area_upgrade'\nkind='area'\narea_kind='service_input'\nrect=[50,0,90,40]\n",
+        )
+        .unwrap(),
+    );
+    ui.insert_layout("ui/item_info".into(), item_info_layout());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |name| fixture.tables.get(name)),
+        1,
+        &registry,
+    );
+    let player = crate::items::core::Player {
+        hp: 1,
+        ..Default::default()
+    };
+    let options = Options::from_profile(fixture.profile.profile());
+    let data = item_data(&fixture, &player, &options);
+    let inventory_message = ServerMessage::Inventory {
+        money: 0,
+        weight: 0,
+        capacity: 0,
+        areas: vec![crate::session::messages::AreaSize {
+            area: BAG.area,
+            size: 4,
+        }],
+        slots: vec![entry(BAG, 19)],
+    };
+    let mut tooltip = Tooltip::new(fixture.profile.profile());
+    tooltip.observe(&inventory_message);
+    let mut core = Core::default();
+    core.observe(&mut ui, &data, &inventory_message, None);
+    let mut service = Service::default();
+    service.observe(
+        &mut core,
+        &mut ui,
+        &windows,
+        &data,
+        &ServerMessage::ServiceOpen { npc: 41, service: 1 },
+        0.0,
+    );
+    let window = service.window().expect("the service window opens");
+    let copy_cell = windows.control(&ui, "item_service", "a_slot_0").unwrap();
+    let inventory = Inventory::default();
+    let mut random = cs_world::effects::random::Pcg32::new(7, 1);
+    let still = (20., 20.);
+    let press = MouseButtonState {
+        press: true,
+        held: true,
+        ..MouseButtonState::default()
+    };
+    let release = MouseButtonState {
+        release: true,
+        ..MouseButtonState::default()
+    };
+    let shown = Some("service Test armour");
+    for (step, right, expected) in [
+        ("hovering the copy cell", MouseButtonState::default(), shown),
+        ("the right press", press, shown),
+        ("the right release stages the unit", release, None),
+        ("the cursor stays still", MouseButtonState::default(), None),
+        ("and still", MouseButtonState::default(), None),
+        ("and still", MouseButtonState::default(), None),
+    ] {
+        // One client frame as the world runtime runs it: the service window's input, then the tooltip.
+        let frame = ui_frame(still, right);
+        service.refresh(&core, &mut ui, &windows, &data);
+        service.input(
+            &mut core,
+            &mut ui,
+            &windows,
+            &data,
+            &frame,
+            (0.0, &mut Mono, &mut random),
+        );
+        tooltip.track_drag(core.hand.is_some(), frame.input.cursor);
+        let empty = service.empty_cells(&core, &ui, &windows, &data);
+        let lines = present_with_empty_cells(
+            &mut tooltip,
+            (&windows, &mut ui),
+            &fixture,
+            &inventory,
+            still,
+            None,
+            Some((window, empty.clone())),
+        );
+        assert_eq!(
+            lines.first().map(|(text, _)| text.as_str()),
+            expected,
+            "{step}: {lines:?}"
+        );
+        assert_eq!(
+            empty.contains(&copy_cell),
+            expected.is_none(),
+            "{step}: the copy cell is empty"
+        );
+    }
+    assert!(core.hand.is_none(), "a right click picks nothing");
+    assert_eq!(
+        tooltip.carried.get(BAG).map(|item| item.count),
+        Some(1),
+        "staging changes only the window, never the copy"
+    );
+}
+
+// IWN-050, IWN-001: a trade bag cell whose only unit is offered shows no item, though the bag copy still holds it;
+// with the cursor still on it, no item tooltip shows once the offer arrives, and it shows again when the offer goes.
+#[test]
+fn iwn_050_a_trade_bag_cell_emptied_by_an_offer_shows_no_tooltip() {
+    use crate::{
+        items::{core::Core, trade::Trade},
+        session::messages::{TradeEntry, TradeSide},
+    };
+    let fixture = Fixture::new(
+        r#"
+[iwn]
+area_kinds = [{kind='bag_copy', role='inv', area=1, window='trade'}]
+[tooltip]
+lines = [{text='{ctx} {name}'}]
+"#,
+    );
+    let registry = registry_for(&["trade", "item_info"]);
+    let mut ui = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
+    ui.insert_layout(
+        "ui/trade".into(),
+        layout::read(
+            b"format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,100,100]\n\
+              [[root.children]]\nid='cell_0'\nkind='area'\narea_kind='bag_copy'\nrect=[0,0,40,40]\n",
+        )
+        .unwrap(),
+    );
+    ui.insert_layout("ui/item_info".into(), item_info_layout());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |name| fixture.tables.get(name)),
+        1,
+        &registry,
+    );
+    let window = windows.id("trade").unwrap();
+    ui.show(window, true);
+    let player = crate::items::core::Player::default();
+    let options = Options::from_profile(fixture.profile.profile());
+    let data = item_data(&fixture, &player, &options);
+    let mut tooltip = Tooltip::new(fixture.profile.profile());
+    let mut core = Core::default();
+    let offers = |items: Vec<TradeEntry>| ServerMessage::TradeOffers {
+        side: TradeSide::Own,
+        items,
+        money: 0,
+    };
+    let offered = TradeEntry {
+        index: 0,
+        inst: entry(BAG, 19).inst,
+    };
+    let inventory = Inventory::default();
+    let bound = &windows.bindings("trade").unwrap().cells[0].control;
+    let cell = windows.node(&ui, "trade", bound).unwrap();
+    let shown = Some("trade Test armour");
+    for (step, message, expected) in [
+        (
+            "the bag item",
+            ServerMessage::Inventory {
+                money: 0,
+                weight: 0,
+                capacity: 0,
+                areas: vec![crate::session::messages::AreaSize {
+                    area: BAG.area,
+                    size: 4,
+                }],
+                slots: vec![entry(BAG, 19)],
+            },
+            shown,
+        ),
+        ("its only unit offered", offers(vec![offered]), None),
+        ("the offer withdrawn", offers(Vec::new()), shown),
+    ] {
+        tooltip.observe(&message);
+        core.observe(&mut ui, &data, &message, None);
+        let empty = core.empty_nodes(&Trade::cells(&ui, &windows, &data, &core));
+        let lines = present_with_empty_cells(
+            &mut tooltip,
+            (&windows, &mut ui),
+            &fixture,
+            &inventory,
+            (20., 20.),
+            None,
+            Some((window, empty.clone())),
+        );
+        assert_eq!(
+            lines.first().map(|(text, _)| text.as_str()),
+            expected,
+            "{step}: {lines:?}"
+        );
+        assert_eq!(
+            empty,
+            if expected.is_none() {
+                vec![cell]
+            } else {
+                Vec::new()
+            },
+            "{step}"
+        );
+    }
 }

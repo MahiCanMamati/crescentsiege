@@ -590,6 +590,40 @@ impl FrontRuntime {
         }
     }
 
+    /// REF-020A (Q-1890): whether the client shows a party invitation it can still answer (NQP-065's box).
+    #[cfg(feature = "dev")]
+    pub(crate) fn replay_party_invited(&self) -> bool {
+        self.nqp.party.invite.is_some()
+    }
+
+    /// REF-020A (Q-1890): the replay's character accepts the party invitation the client shows, as the box's Yes
+    /// button does (NQP-065); `false` when it shows none.
+    #[cfg(feature = "dev")]
+    pub(crate) fn replay_accept_party_invite(&mut self) -> bool {
+        self.replay_party_invited()
+            && self.dispatch(crate::front::ScreenAction::BoxAnswer {
+                role: INVITE.into(),
+                answer: BoxAnswer::Yes,
+                text: None,
+            })
+    }
+
+    /// REF-020A (Q-1890): the party copy in display order: each member's name, and whether it has the leader mark.
+    #[cfg(feature = "dev")]
+    pub(crate) fn replay_party_rows(&self) -> Vec<(String, bool)> {
+        self.nqp
+            .party
+            .members
+            .iter()
+            .map(|row| {
+                (
+                    row.member.name.clone(),
+                    self.nqp.party.leader == Some(row.member.id),
+                )
+            })
+            .collect()
+    }
+
     pub(crate) fn party_invite_name(&mut self, name: String) {
         self.party_send_invite(name, None, true, true);
     }

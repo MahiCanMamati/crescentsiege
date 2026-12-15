@@ -8,6 +8,7 @@ use cs_profile::engine::{
     items_ui::{CellRole, layouts::matches_inventory_area},
 };
 use cs_ui::{
+    NodeId,
     input::CursorPosition,
     windows::{WindowId, WindowManager},
 };
@@ -375,7 +376,7 @@ impl<'a> View<'a> {
         &self,
         windows: &Windows,
         ui: &WindowManager,
-        id: WindowId,
+        (id, empty): (WindowId, &[NodeId]),
         point: CursorPosition,
         money_items: &[u32],
         shop_page: u8,
@@ -383,15 +384,21 @@ impl<'a> View<'a> {
         let window = ui.window(id)?;
         let name = window.name();
         let bindings = windows.bindings(name)?;
-        let cell = bindings.cells.iter().rev().find(|cell| {
-            windows.node(ui, name, &cell.control).is_some_and(|node| {
-                window.tree.is_visible(node)
-                    && window
-                        .tree
-                        .node(node)
-                        .is_some_and(|node| node.icon_hit_test(point))
-            })
+        let hit = bindings.cells.iter().rev().find_map(|cell| {
+            let node = windows.node(ui, name, &cell.control)?;
+            (window.tree.is_visible(node)
+                && window
+                    .tree
+                    .node(node)
+                    .is_some_and(|node| node.icon_hit_test(point)))
+            .then_some((cell, node))
         });
+        // IWN-001: an empty cell has no tooltip, also while the bag copy still holds the item it showed (a unit
+        // staged in a service window, an item offered in trade).
+        if hit.is_some_and(|(_, node)| empty.contains(&node)) {
+            return None;
+        }
+        let cell = hit.map(|(cell, _)| cell);
         if cell.is_none() && name == "loot" && self.sources.money_loot > 0 {
             let node = windows.control(ui, name, "text_money")?;
             if window.tree.is_visible(node) && window.tree.node(node)?.hit_test(point) {

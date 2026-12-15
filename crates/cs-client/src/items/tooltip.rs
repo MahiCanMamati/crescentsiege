@@ -24,6 +24,7 @@ use cs_profile::{
 };
 use cs_script::{ScriptHost, Value as RuleValue, View as RuleView};
 use cs_ui::{
+    NodeId,
     input::CursorPosition,
     text::TextMetrics,
     windows::{WindowId, WindowManager},
@@ -482,6 +483,9 @@ pub(crate) struct HoverFrame<'a> {
     pub inventory: &'a super::inventory::Inventory,
     /// The client rule host whose `tooltip_extra` fills `rule = true` rows (IWN-051).
     pub rules: Option<&'a Mutex<ScriptHost>>,
+    /// The item window under the cursor and its bag, storage and copy cells that show no item as that window
+    /// draws them (IWN-001: an empty cell has no tooltip), when the item windows know its cells.
+    pub empty_cells: Option<(WindowId, Vec<NodeId>)>,
 }
 
 #[derive(Debug)]
@@ -585,6 +589,7 @@ impl Tooltip {
             seals,
             inventory,
             rules,
+            empty_cells,
         } = hover;
         use cs_formats::layout::WindowStyle;
         let Some(point) = cursor.filter(|_| ui.dragged_window().is_none() && self.drop_point.is_none())
@@ -638,10 +643,13 @@ impl Tooltip {
                 hovered.fields.expires_minutes = (entry.lifetime != 0).then_some(entry.lifetime / 60);
                 hovered
             });
-            let Some(mut hover) = merchant
-                .or(view)
-                .or_else(|| source.hover_on_page(windows, ui, owner, point, &self.money_items, shop_page))
-            else {
+            let Some(mut hover) = merchant.or(view).or_else(|| {
+                let empty = empty_cells
+                    .as_ref()
+                    .filter(|(window, _)| *window == owner)
+                    .map_or(&[][..], |(_, nodes)| nodes.as_slice());
+                source.hover_on_page(windows, ui, (owner, empty), point, &self.money_items, shop_page)
+            }) else {
                 return Self::hide(windows, ui);
             };
             if hover.item.view.is_none() && !self.money_items.contains(&hover.item.number) {

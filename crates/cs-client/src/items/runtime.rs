@@ -662,6 +662,40 @@ impl FrontRuntime {
         true
     }
 
+    /// IWN-001, IWN-050: the item window under `point` and its cells that show no item as that window draws them,
+    /// read every frame so a cell emptied under a still cursor loses its tooltip at once.
+    pub(crate) fn empty_item_cells(
+        &self,
+        point: cs_ui::input::CursorPosition,
+    ) -> Option<(cs_ui::windows::WindowId, Vec<cs_ui::NodeId>)> {
+        let ui = &self.ui.windows;
+        let window = crate::items::core::window_at(ui, point, |_| true)?;
+        let hud = self.hud.as_ref()?;
+        let windows = &hud.item_windows;
+        let core = &hud.items.core;
+        let options = Options::from_profile(&self.content.profile);
+        let data = data(
+            &self.content,
+            &self.options.language,
+            &hud.items.player,
+            &hud.items.rows,
+            &options,
+        );
+        let name = ui.window(window)?.name();
+        let empty = match name {
+            inventory::NAME => core.empty_nodes(&hud.items.inventory.cells(ui, windows, &data, core)),
+            trade::NAME => core.empty_nodes(&trade::Trade::cells(ui, windows, &data, core)),
+            "shop" | "storage" => {
+                core.empty_nodes(&hud.items.npc_windows.npc_cells(core, ui, windows, &data, name))
+            }
+            _ if hud.items.service.window() == Some(window) => {
+                hud.items.service.empty_cells(core, ui, windows, &data)
+            }
+            _ => return None,
+        };
+        Some((window, empty))
+    }
+
     pub(crate) fn inventory_toggle(&mut self, toggle: bool) {
         if self.trade_blocks_window(inventory::NAME) || self.merchant_refuses_window(inventory::NAME) {
             return;

@@ -109,6 +109,7 @@ pub struct UiWindow {
     capturing: bool,
     passive: bool,
     priority_entry: bool,
+    keep_entry_focus: bool,
     hidden_by_hide_all: bool,
     restore_eligible: bool,
     slide: Option<Sliding>,
@@ -496,6 +497,7 @@ impl WindowManager {
             capturing: false,
             passive: false,
             priority_entry: false,
+            keep_entry_focus: false,
             hidden_by_hide_all: false,
             restore_eligible: true,
             slide: None,
@@ -1500,6 +1502,14 @@ impl WindowManager {
         }
     }
 
+    /// Lets a left press on the window's background leave its entry's text focus where it is (UIS-034 gives focus
+    /// on a click inside an entry; IWN-086 keeps it on a click elsewhere in an item service window).
+    pub fn set_keep_entry_focus(&mut self, id: WindowId, keep: bool) {
+        if let Some(window) = self.window_mut(id) {
+            window.keep_entry_focus = keep;
+        }
+    }
+
     pub fn priority_entry_window(&self) -> Option<WindowId> {
         self.visible().find_map(|(id, window)| {
             (window.priority_entry && window.accepts_input() && window.tree.focused_entry().is_some())
@@ -1730,7 +1740,9 @@ impl WindowManager {
                 return true;
             }
             if window.claims_pointer(point) {
-                window.tree.focus_entry(None);
+                if !window.keep_entry_focus {
+                    window.tree.focus_entry(None);
+                }
                 self.click(id);
                 return true;
             }
@@ -1886,6 +1898,46 @@ mod tests {
         .unwrap();
         let encoded = layout::write(&layout).unwrap();
         windows.insert_layout(asset.into(), layout::read(encoded.as_bytes()).unwrap());
+    }
+
+    // UIS-034, IWN-086 (Q-1893): a left press on a window's background takes its entry's text focus away, unless
+    // the window keeps it.
+    #[test]
+    fn iwn_086_background_press_keeps_entry_focus_only_where_asked() {
+        let registry = registry::read(b"[panel]\nlayout = 'ui/panel.cslayout'\nplace = 'file'").unwrap();
+        let mut windows = WindowManager::new(registry, [400, 200], UiScale::default()).unwrap();
+        let layout = layout::read(
+            b"format = 1\ndesign_size = [400, 200]\n[root]\nkind = 'window'\nrect = [0, 0, 100, 60]\n\
+              [[root.children]]\nkind = 'entry'\nid = 'edit'\nrect = [10, 10, 90, 25]\nfont = { role = 'ui', size = 10 }\n\
+              [[root.children]]\nkind = 'text'\nid = 'label'\nrect = [10, 35, 90, 50]\nfont = { role = 'ui', size = 10 }",
+        )
+        .unwrap();
+        let encoded = layout::write(&layout).unwrap();
+        windows.insert_layout(
+            "ui/panel.cslayout".into(),
+            layout::read(encoded.as_bytes()).unwrap(),
+        );
+        let id = windows.create("panel", 0).unwrap();
+        assert!(windows.show(id, true));
+        let press = UiInput {
+            cursor: Some(CursorPosition { x: 50.0, y: 42.0 }),
+            left: MouseButtonState {
+                press: true,
+                held: true,
+                ..MouseButtonState::default()
+            },
+            ..UiInput::default()
+        };
+        for keep in [false, true] {
+            windows.set_keep_entry_focus(id, keep);
+            let tree = &mut windows.window_mut(id).unwrap().tree;
+            let entry = tree.find(["edit"]).unwrap();
+            tree.focus_entry(Some(entry));
+            let previous = windows.cursor_windows.clone();
+            assert!(windows.mouse(&press, &previous, &mut (), &mut Vec::new()));
+            let focused = windows.window(id).unwrap().tree.focused_entry();
+            assert_eq!(focused, keep.then_some(entry), "keep = {keep}");
+        }
     }
 
     #[test]

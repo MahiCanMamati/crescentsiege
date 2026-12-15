@@ -55,10 +55,12 @@ use super::{
         render::{Renderer, ReportPasses},
         scene::Scene,
     },
-    Recorder, Target, arrive, input,
+    Recorder, Target, arrive,
+    bots::PlayerBot,
+    input,
     model::{self, Action, ArrivalKind, Direction, Recording},
     report::{LogWindow, Report, Run, Window},
-    server::{Embedded, EventContext, Placed},
+    server::{Embedded, EventContext, InvitePacing, Placed},
     setup::{self, Event, PlacementKind, TimedEvent},
     start::{Camera, Equipment, Hotkey, Slot, Start, StartScreen, WeatherChange, Zone, clockwise_radians},
     traffic::{self, Connection, Link, Port},
@@ -95,6 +97,9 @@ pub(super) struct Live<'a> {
     /// REF-020A (Q-1764): the `dead` placements still alive, by the recorded time the replay kills each, in setup
     /// order.
     corpses: Vec<(f64, String)>,
+    /// Q-1898 (REF-030): the recorded time at which the replay sends the start's `notices`, while they wait for a
+    /// `notices_at` after entry; `None` once sent, and for a start that sends them at entry or has none.
+    notices_due: Option<f64>,
     /// Q-1726: a first session keeps what the release opens on entry.
     first_session: bool,
     /// Q-1728: the status warning boxes (IWN-033, such as the National Point box) a first session showed.
@@ -171,7 +176,11 @@ impl<'a> Live<'a> {
                 .into(),
             loading_wait: Duration::ZERO,
             content_release: source.release_number(),
-            release_hash: source.release_hash(),
+            // Q-1905 (REF-020A): a start's `[server]` values run the replay's server on a copy of the release.
+            release_hash: match target {
+                Target::Embedded(server) => server.release_hash.unwrap_or_else(|| source.release_hash()),
+                Target::External(_) => source.release_hash(),
+            },
             realm,
             login_host: server.host.clone(),
             login_port: server.port,
@@ -220,6 +229,7 @@ impl<'a> Live<'a> {
             start_clouds,
             placed: BTreeMap::new(),
             corpses: Vec::new(),
+            notices_due: None,
             first_session: start.is_some_and(|start| start.character.first_session == Some(true)),
             first_session_boxes: BTreeSet::new(),
         })
@@ -524,18 +534,12 @@ impl<'a> Live<'a> {
         if let Target::Embedded(server) = self.target
             && !start.notices.is_empty()
         {
-            // The replay send hook is available once the character is resident.
-            server.send_entry_notices(&start.notices)?;
-            self.link
-                .borrow_mut()
-                .wait_for_world("session.start.notices", |message| {
-                    Ok(matches!(message, ServerMessage::NoticeLines { lines } if lines == &start.notices))
-                })?;
-            // Apply the notice before any checkpoint on this arrival frame.
-            let time = self.front.front_time();
-            self.renderer
-                .scene
-                .step_front(&mut self.front, FrameStep::Network, time);
+            // Q-1898: with `notices_at`, the notices wait on the replay's clock ([`Live::drive`]); the entry check
+            // does not wait for them.
+            self.notices_due = notices_time(t, start.notices_at());
+            if self.notices_due.is_none() {
+                self.send_notices(server, &start.notices)?;
+            }
         }
         if let Target::Embedded(server) = self.target
             && !start.strip.is_empty()
@@ -677,31 +681,77 @@ impl<'a> Live<'a> {
                 }
                 for (id, bot) in &server.players {
                     self.placed.insert(id.clone(), Placed::player(bot));
-                    if bot.party {
-                        pacing.wait();
-                        let request = crate::session::m10::ClientMessage::PartyInvite {
-                            name: bot.name.clone(),
-                        };
-                        Port(self.link.clone()).send_m10(request)?;
-                        self.link.borrow_mut().wait_for_world(
-                            "the placed player to join the party",
-                            |message| match message {
-                                ServerMessage::PartyMember { member } => Ok(member.id == bot.character.0),
-                                ServerMessage::PartyRefused { code, .. } => {
-                                    Err(format!("replay party invitation refused: {code:?}").into())
-                                }
-                                _ => Ok(false),
-                            },
-                        )?;
-                    }
                 }
+                // NQP-066: the client lists the leader first and each member who joins after it last.
+                let wanted: Vec<(String, bool)> = match server.party_leader.as_deref() {
+                    None => {
+                        // Q-1894: the character invites in the setup's placement order, as a placed leader does.
+                        for bot in server.party_invitees() {
+                            pacing.wait();
+                            let request = crate::session::m10::ClientMessage::PartyInvite {
+                                name: bot.name.clone(),
+                            };
+                            Port(self.link.clone()).send_m10(request)?;
+                            self.link.borrow_mut().wait_for_world(
+                                "the placed player to join the party",
+                                |message| match message {
+                                    ServerMessage::PartyMember { member } => Ok(member.id == bot.character.0),
+                                    ServerMessage::PartyRefused { code, .. } => {
+                                        Err(format!("replay party invitation refused: {code:?}").into())
+                                    }
+                                    _ => Ok(false),
+                                },
+                            )?;
+                        }
+                        std::iter::once((server.character_name.clone(), true))
+                            .chain(
+                                server
+                                    .party_invitees()
+                                    .into_iter()
+                                    .map(|bot| (bot.name.clone(), false)),
+                            )
+                            .collect()
+                    }
+                    Some(leader) => {
+                        self.form_led_party(server, &mut pacing)?;
+                        let leader = &server
+                            .players
+                            .get(leader)
+                            .ok_or("the start party's leader is not in the world")?
+                            .name;
+                        [(leader.clone(), true), (server.character_name.clone(), false)]
+                            .into_iter()
+                            .chain(
+                                server
+                                    .led_party_invitees()
+                                    .into_iter()
+                                    .map(|bot| (bot.name.clone(), false)),
+                            )
+                            .collect()
+                    }
+                };
                 if party > 0 {
-                    // The character leads the party, so the client has it once it lists every member and itself.
-                    // The client takes the queued party messages on network steps, which play no frame.
+                    // The client has the party once it lists every member and itself. It takes the queued party
+                    // messages on network steps, which play no frame.
                     let formed = self.receive_until(|front| front.hud_party().0 > party);
                     self.front.hold_replay_recruit(false);
                     if !formed {
                         return Err("session timed out waiting for the start's party in the client".into());
+                    }
+                    // Q-1890: the report says what the client lists when a placed member leads, and any
+                    // difference from the start's party.
+                    let rows = self.front.replay_party_rows();
+                    if rows != wanted {
+                        self.notes.push(format!(
+                            "party: wanted the rows {}, the client lists {} (Q-1890)",
+                            party_rows(&wanted),
+                            party_rows(&rows)
+                        ));
+                    } else if let Some(leader) = &server.party_leader {
+                        self.notes.push(format!(
+                            "party.leader {leader:?} leads the start's party; the client lists {} (Q-1890)",
+                            party_rows(&rows)
+                        ));
                     }
                 }
                 // REF-020A (Q-1764): a `dead` placement is killed as late as it can be, so the client's own corpse
@@ -771,6 +821,53 @@ impl<'a> Live<'a> {
             &mut self.front.ui.windows,
             &start.window_order,
         ));
+        Ok(())
+    }
+
+    /// Q-1890 (REF-020A): forms the start's party with a placed member leading, as its players would: the leader
+    /// invites the character, whose client answers the invitation box Yes as its Yes button does (NQP-065), and then
+    /// each other member in the setup's order, who accepts. The client builds its party copy from the server's
+    /// messages: the leader first, then the members in the order they join, and no lead changes hands.
+    fn form_led_party(&mut self, server: &Embedded, pacing: &mut InvitePacing) -> Result<()> {
+        let refusals = |leader: &PlayerBot| {
+            let refusals = leader.refusals();
+            if refusals.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", refusals.join("; "))
+            }
+        };
+        pacing.wait();
+        let leader = server.leader_invite(&server.character_name)?;
+        // NQP-065: in a zone of `nqp.party.accept_zones` the client answers yes itself and the party forms at once.
+        if !self.receive_until(|front| front.replay_party_invited() || front.hud_party().0 > 0) {
+            return Err(format!(
+                "the character's client got no party invitation from the start party's leader{}",
+                refusals(leader)
+            )
+            .into());
+        }
+        if self.front.hud_party().0 == 0 && !self.front.replay_accept_party_invite() {
+            return Err("the character's client could not accept the start party leader's invitation".into());
+        }
+        if !self.receive_until(|front| front.hud_party().0 >= 2) {
+            return Err(format!(
+                "session timed out waiting for the character to join the start party's leader{}",
+                refusals(leader)
+            )
+            .into());
+        }
+        for bot in server.led_party_invitees() {
+            pacing.wait();
+            server.leader_invite(&bot.name)?;
+            // The character, a member now, gets each joiner's `PartyMember` (NQS-062).
+            self.link
+                .borrow_mut()
+                .wait_for_world("the placed player to join the party", |message| {
+                    Ok(matches!(message, ServerMessage::PartyMember { member } if member.id == bot.character.0))
+                })
+                .map_err(|error| format!("{error}{}", refusals(leader)))?;
+        }
         Ok(())
     }
 
@@ -1215,6 +1312,22 @@ impl<'a> Live<'a> {
         Ok(())
     }
 
+    /// REF-030: sends the start's `notices` as `NoticeLines` through the replay send hook, available once the character
+    /// is resident, and waits for them, so the notice is applied before any checkpoint on this frame.
+    fn send_notices(&mut self, server: &Embedded, notices: &[String]) -> Result<()> {
+        server.send_entry_notices(notices)?;
+        self.link
+            .borrow_mut()
+            .wait_for_world("session.start.notices", |message| {
+                Ok(matches!(message, ServerMessage::NoticeLines { lines } if lines == notices))
+            })?;
+        let time = self.front.front_time();
+        self.renderer
+            .scene
+            .step_front(&mut self.front, FrameStep::Network, time);
+        Ok(())
+    }
+
     pub fn drive(
         &mut self,
         recording: &Recording,
@@ -1307,6 +1420,21 @@ impl<'a> Live<'a> {
                     self.kill_corpse(server, &id)
                         .map_err(|error| format!("the corpse kill at t={t}: {error}"))?;
                 }
+                // Q-1898 (REF-030): the start's notices `notices_at` after entry, on the same clock. A zone change
+                // still loading holds the timeline at this tick, as for a timed server event.
+                if let Some(t) = due_notices(&mut self.notices_due, &clock, tick) {
+                    let initial = self.arrival(false);
+                    let arrival = hold_while_entering(&SystemClock::new(), WORLD_HOLD, initial, || {
+                        self.step()?;
+                        Ok(self.arrival(false))
+                    })?;
+                    if arrival != Arrival::Ready {
+                        return Err(format!("session.start.notices at t={t} needs an active world").into());
+                    }
+                    let notices = &recording.manifest.session.start.notices;
+                    self.send_notices(server, notices)
+                        .map_err(|error| format!("session.start.notices at t={t}: {error}"))?;
+                }
             }
             // Network responses are applied at F4, before gesture targets are resolved at F5.
             let due = due_inputs(&mut steps, &mut selecting, &clock, tick, |index, step| {
@@ -1324,6 +1452,14 @@ impl<'a> Live<'a> {
                 }
                 Ok(())
             })?;
+            // REF-030 (Q-1903): the menus of the due `rclick` steps with `menu = "server"`, sent once their clicks play.
+            let menus: Vec<_> = due
+                .iter()
+                .filter_map(|due| match *due {
+                    Due::Step(index, step) => step.action.server_menu().map(|entity| (index, entity)),
+                    Due::Select(_) => None,
+                })
+                .collect();
             let mut reported = Vec::new();
             // REF-033: a press acts on the frame the client displays. The replay draws only the frames it compares or
             // records, and a character's pick detail is set where it is drawn, so on a tick whose input presses a
@@ -1336,6 +1472,9 @@ impl<'a> Live<'a> {
                 |session| session.play_input(due, &mut gestures, &mut reported, tick),
             )?;
             self.notes.append(&mut reported);
+            for (index, entity) in menus {
+                self.server_menu(index, entity)?;
+            }
             self.link.borrow().check_connection()?;
             let arrived = setup_on_arrival && world_ready(&mut self.front);
             if arrived {
@@ -1413,6 +1552,7 @@ impl<'a> Live<'a> {
                 && steps.peek().is_none()
                 && server_events.peek().is_none()
                 && self.corpses.is_empty()
+                && self.notices_due.is_none()
                 && gestures.is_empty()
                 && !report
                     .as_ref()
@@ -1499,7 +1639,7 @@ impl<'a> Live<'a> {
                         ));
                     }
                 }
-                for event in gestures.take(tick) {
+                for event in gestures.take(tick, front.input.cursor_hold()) {
                     front.queue_input(event);
                 }
                 Ok(())
@@ -1509,6 +1649,68 @@ impl<'a> Live<'a> {
         self.clock.run(&mut host);
         host.result
     }
+
+    /// REF-030 (Q-1903): the `rclick` step `index` with `menu = "server"` has played its click on the npc placement
+    /// `entity`, which selected nothing (51i §3.5: a right press interacts only with the current target). The replay
+    /// asks the server to interact with the NPC, as talking to it does, so the server sends what talking sends and
+    /// keeps the menu open on its side, and waits for the NPC's menu. It notes the step with the character's target
+    /// after the click. An NPC that already was the target was talked to by the right press itself, as a plain
+    /// `rclick` is: the replay then asks for nothing and notes that.
+    fn server_menu(&mut self, index: usize, entity: &str) -> Result<()> {
+        let label = format!(
+            "steps.toml step {} (rclick, menu = \"server\", Q-1903)",
+            index + 1
+        );
+        let npc = self
+            .placed
+            .get(entity)
+            .map(|placed| placed.id)
+            .ok_or_else(|| format!("{label}: placement {entity:?} is not in the world"))?;
+        let target = self.front.world_target();
+        let named = match target {
+            None => "none".to_owned(),
+            Some(Selection::Entity(id)) => self
+                .placed
+                .iter()
+                .find(|(_, placed)| placed.id == id)
+                .map_or_else(
+                    || format!("entity {id}"),
+                    |(name, _)| format!("placement {name:?}"),
+                ),
+            Some(Selection::Object(id)) => format!("object {id}"),
+        };
+        if !selecting_plays(target, Some(npc)) {
+            self.notes.push(format!(
+                "{label}: placement {entity:?} was the character's target, so the right press talked to it; the \
+                 replay asked for no menu"
+            ));
+            return Ok(());
+        }
+        self.front
+            .send_world(ClientMessage::Interact { target: npc })
+            .map_err(|error| format!("{label}: {error}"))?;
+        let mut menu = None;
+        self.link.borrow_mut().wait_for_world(
+            &format!("{label}: placement {entity:?}'s menu"),
+            |message| {
+                if let ServerMessage::NpcMenu {
+                    npc: id, menu: row, ..
+                } = message
+                    && *id == npc
+                {
+                    menu = Some(*row);
+                }
+                Ok(menu.is_some())
+            },
+        )?;
+        self.notes.push(format!(
+            "{label}: no selecting click; the server sent placement {entity:?}'s menu {}; the character's target \
+             after the click: {named}",
+            menu.unwrap_or_default()
+        ));
+        Ok(())
+    }
+
     /// REF-033 (Q-1746): the run drew its own first world or zone frame at `tick`. Settles the awaited `arrive` step of
     /// that kind, if any, on the replay's clock and in the report, and notes both arrival times.
     fn settle(
@@ -1663,6 +1865,21 @@ fn apply_settings(store: &mut SettingsStore, settings: &BTreeMap<String, Value>)
     Ok(notes)
 }
 
+/// A party copy's rows for a setup note: each name quoted, the leader's marked.
+fn party_rows(rows: &[(String, bool)]) -> String {
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|(name, leader)| {
+            if *leader {
+                format!("{name:?} (leader)")
+            } else {
+                format!("{name:?}")
+            }
+        })
+        .collect();
+    format!("[{}]", rows.join(", "))
+}
+
 /// For a step whose control's window is closed, the rule by which the client last refused to open that window, if
 /// it did (REF-033).
 fn window_refusal(front: &FrontRuntime, reason: &str) -> String {
@@ -1812,6 +2029,18 @@ fn due_corpses(corpses: &mut Vec<(f64, String)>, clock: &arrive::Clock, tick: u6
     due
 }
 
+/// Q-1898 (REF-030): the recorded time at which the start's notices are sent for an entry at recorded time `entry`:
+/// `notices_at` seconds later, or `None` for a `notices_at` of 0, which sends them at entry.
+fn notices_time(entry: f64, notices_at: f64) -> Option<f64> {
+    (notices_at > 0.0).then_some(entry + notices_at)
+}
+
+/// Q-1898 (REF-030): takes the notices' recorded time from `due` when it is due at `tick`, on the clock of the steps
+/// and server events, so they are sent once.
+fn due_notices(due: &mut Option<f64>, clock: &arrive::Clock, tick: u64) -> Option<f64> {
+    due.take_if(|t| clock.tick(*t).is_some_and(|due| due <= tick))
+}
+
 /// REF-030 (Q-1766): how long before an `rclick` on an NPC its selecting click plays, in recorded seconds.
 const SELECT_LEAD: f64 = 0.3;
 
@@ -1832,7 +2061,7 @@ struct Selecting {
 }
 
 /// REF-030 (Q-1766): the selecting clicks for `steps`, in step order: one for each `rclick` that names an `npc`
-/// placement of `placements` and no `control`, [`SELECT_LEAD`] before it. Where that falls before the previous
+/// placement of `placements`, no `control` and no `menu` (Q-1903), [`SELECT_LEAD`] before it. Where that falls before the previous
 /// step's recorded time (an `arrive` step's included, so never before a recorded arrival or the setup made at it) or
 /// before the session's zero, the click plays at that time instead: it never moves ahead of a step the script plays
 /// before the `rclick`, and never after the `rclick`. It may then share the tick of the previous step or the `rclick`;
@@ -1846,12 +2075,14 @@ fn selecting_clicks(steps: &[model::Step], placements: &[setup::Placement]) -> V
     let mut previous = 0.0_f64;
     let mut clicks = Vec::new();
     for (index, step) in steps.iter().enumerate() {
+        // Q-1903: an `rclick` with `menu = "server"` stands for a menu opened by command, and gets none.
         if let Action::Rclick {
             x,
             y,
             control: None,
             entity: Some(entity),
             hold,
+            menu: None,
         } = &step.action
             && npc(entity)
         {
@@ -2323,6 +2554,49 @@ mod tests {
         );
     }
 
+    /// Q-1898 (REF-030): with `notices_at = 26`, nothing is sent at entry; the notices are due once, at the first tick
+    /// at or after entry + 26 s on the replay's clock (after an `arrive` step, counted from the run's own arrival), and
+    /// never again.
+    #[test]
+    fn q1898_notices_at_sends_the_notices_once_at_entry_plus_its_seconds() {
+        let steps = script("[[step]]\nt = 30.0\naction = 'mark'\nname = 'image'\n");
+        let clock = arrive::Clock::new(&steps, 20.0, arrive::ARRIVE_WAIT);
+        let mut due = notices_time(0.0, 26.0);
+        assert_eq!(due, Some(26.0));
+        for tick in [0, 1, 480, 519] {
+            assert_eq!(due_notices(&mut due, &clock, tick), None, "tick {tick}");
+        }
+        assert_eq!(due_notices(&mut due, &clock, 520), Some(26.0));
+        assert_eq!(due, None);
+        for tick in [520, 521, 600] {
+            assert_eq!(due_notices(&mut due, &clock, tick), None, "tick {tick}");
+        }
+
+        // An entry on a recorded `arrive` at 5 s that the run makes at tick 12: due 26 s (520 ticks) later.
+        let steps = script(
+            "[[step]]\nt = 5.0\naction = 'arrive'\nwhat = 'world'\n\
+             [[step]]\nt = 40.0\naction = 'mark'\nname = 'image'\n",
+        );
+        let mut clock = arrive::Clock::new(&steps, 20.0, arrive::ARRIVE_WAIT);
+        let mut due = notices_time(5.0, 26.0);
+        assert_eq!(due_notices(&mut due, &clock, 10_000), None);
+        clock.arrive(ArrivalKind::World, 12).unwrap();
+        assert_eq!(due_notices(&mut due, &clock, 531), None);
+        assert_eq!(due_notices(&mut due, &clock, 532), Some(31.0));
+        assert_eq!(due_notices(&mut due, &clock, 533), None);
+    }
+
+    /// Q-1898 (REF-030): the default `notices_at` of 0 keeps the send at entry: nothing waits on the clock.
+    #[test]
+    fn q1898_notices_at_zero_sends_at_entry() {
+        assert_eq!(notices_time(0.0, 0.0), None);
+        assert_eq!(notices_time(5.0, 0.0), None);
+        let steps = script("[[step]]\nt = 1.0\naction = 'mark'\nname = 'image'\n");
+        let clock = arrive::Clock::new(&steps, 20.0, arrive::ARRIVE_WAIT);
+        let mut due = notices_time(0.0, 0.0);
+        assert_eq!(due_notices(&mut due, &clock, 0), None);
+    }
+
     fn placements() -> Vec<setup::Placement> {
         [
             ("guard", PlacementKind::Npc),
@@ -2404,12 +2678,27 @@ mod tests {
                 _ => None,
             })
         };
-        let left = press(gestures.take(click_tick)).ok_or("no selecting press")?;
-        let right = press(gestures.take(rclick_tick)).ok_or("no rclick press")?;
+        let left = press(gestures.take(click_tick, None)).ok_or("no selecting press")?;
+        let right = press(gestures.take(rclick_tick, None)).ok_or("no rclick press")?;
         assert_eq!(left.0, cs_platform::input::MouseButton::Left);
         assert_eq!(right.0, cs_platform::input::MouseButton::Right);
         assert_eq!(left.1, right.1);
         Ok(())
+    }
+
+    /// REF-030 (Q-1903, Q-1766): an `rclick` with `menu = "server"` on an npc placement gets no selecting click; the
+    /// same `rclick` without `menu` still gets one, 0.3 s earlier.
+    #[test]
+    fn q1903_server_menu_rclick_gets_no_selecting_click() {
+        let steps = script(
+            "[[step]]\nt = 2.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'guard'\nmenu = 'server'\n\
+             [[step]]\nt = 4.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'guard'\n",
+        );
+        assert_eq!(steps[0].action.server_menu(), Some("guard"));
+        let clicks = selecting_clicks(&steps, &placements());
+        assert_eq!(clicks.len(), 1, "{clicks:?}");
+        assert_eq!((clicks[0].step, clicks[0].entity.as_str()), (1, "guard"));
+        assert!((clicks[0].t - 3.7).abs() < 1e-9, "{}", clicks[0].t);
     }
 
     /// REF-030 (Q-1766): the selecting click is skipped while the NPC is already the character's target, and plays
@@ -2725,7 +3014,7 @@ mod tests {
                     for due in &due {
                         gestures.schedule(due.action(), controls(), resolve, tick, rate)?;
                     }
-                    for event in gestures.take(tick) {
+                    for event in gestures.take(tick, None) {
                         let press = matches!(
                             event,
                             InputEvent::MouseButton {

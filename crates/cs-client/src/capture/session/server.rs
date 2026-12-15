@@ -1,6 +1,14 @@
 //! Disposable loopback server for a packaged reference run.
 
-use std::{cell::RefCell, collections::BTreeMap, ffi::OsStr, fs, path::Path, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cs_engine::assets::{PrerequisiteMissing, ReleaseProfile, Result};
@@ -32,7 +40,7 @@ use super::{
     bots::{Goods, Login, PlayerBot, SeededBot},
     model::Recording,
     setup::{self, ClanRole, Cloak, Event, MoveKind, Placement, PlacementKind, TimedEvent},
-    start::{Equipment, Id, Inventory, Nation, Slot, Start, UNSPENT, Zone},
+    start::{Equipment, Id, Inventory, Nation, ServerProfile, Slot, Start, UNSPENT, Zone},
 };
 
 pub(super) struct Embedded {
@@ -49,6 +57,10 @@ pub(super) struct Embedded {
     gm: GmLevel,
     terrain: Option<cs_world::terrain::Terrain>,
     pub players: BTreeMap<String, PlayerBot>,
+    /// REF-020A: the placed party members' IDs, in the setup's placement order, seeded members last.
+    party_members: Vec<String>,
+    /// Q-1890 (REF-020A): the placed member that leads the start's party; `None` when the character leads.
+    pub party_leader: Option<String>,
     /// Q-1731: the war each `war_open` without `war` opens, by its `server_events` index.
     war_opens: BTreeMap<usize, u16>,
     /// Q-1733: the start's `war`, open before the character entered.
@@ -56,6 +68,9 @@ pub(super) struct Embedded {
     /// REF-020A: the npc and monster placements that are alive, by ID and template, in the setup's order: the NPCs a
     /// `quest_menu` opens at.
     npcs: Vec<(String, u32)>,
+    /// Q-1905 (REF-020A): the PKG-042 digest of the release the server runs, where the start's `[server]` values made
+    /// it a copy of the client's; `None` when the server runs the client's release.
+    pub release_hash: Option<[u8; 32]>,
 }
 
 impl Embedded {
@@ -177,7 +192,29 @@ impl Embedded {
                 .on_thread_stop(|| SMOKE_DISPATCH.with(|slot| drop(slot.take())));
         }
         let runtime = runtime.build()?;
-        let content = content::load_content(&config.content)?;
+        let mut content = content::load_content(&config.content)?;
+        // Q-1905 (REF-020A): the start's `[server]` values replace the release's in the profile the server loads,
+        // through a copy of the release that holds them; the seeding below reads that profile too.
+        let mut release_hash = None;
+        let mut profile_notes = Vec::new();
+        if let Some(server) = start
+            .and_then(|start| start.server.as_ref())
+            .filter(|server| !server.values.is_empty())
+        {
+            let copy = server_profile(
+                &content,
+                server,
+                release,
+                &files.path().join("release"),
+                &config.content.limits,
+            )?;
+            config.content.path = copy.release;
+            let loaded = content::load_content(&config.content)?;
+            check_server_profile(&content.profile, &loaded.profile, &copy.values)?;
+            content = loaded;
+            release_hash = Some(*copy.hash.as_bytes());
+            profile_notes = copy.notes;
+        }
         if let Some(start) = start {
             // Q-1793: a strip style the release does not name is refused before the replay logs in.
             entry_strip_items(&content.profile, &start.strip)?;
@@ -201,6 +238,7 @@ impl Embedded {
         let hash = password::hash(&secret, &config.login.password_hash)?;
         let mut notes: Vec<String> = seed_note
             .into_iter()
+            .chain(profile_notes)
             .chain(start.and_then(premium_note))
             .collect();
         for account in accounts {
@@ -262,12 +300,43 @@ impl Embedded {
                     clock.now_unix_secs(),
                 )?;
             }
+            // Q-1897, Q-1899: last, so the copies' names avoid every name seeded before them.
+            seed_sealed(
+                &storage,
+                &content,
+                start,
+                &character,
+                clock.now_unix_secs(),
+                &mut notes,
+            )?;
             (Some((character.id, zone)), terrain, seeded, gm)
         } else {
             (None, None, Vec::new(), GmLevel::Player)
         };
         drop(storage);
         drop(content);
+        // Q-1890 (REF-020A): the party's leader invites the other members, so they accept its invitations; the
+        // character leads unless the start's `party.leader` names a placed member.
+        let party_members: Vec<String> = seeded
+            .iter()
+            .filter(|seed| seed.party)
+            .map(|seed| seed.placement.clone())
+            .collect();
+        let party_leader = start
+            .and_then(|start| start.party.as_ref()?.leader())
+            .map(str::to_owned);
+        let inviter = match &party_leader {
+            Some(id) => Some(
+                seeded
+                    .iter()
+                    .find(|seed| seed.party && seed.placement == *id)
+                    .map(|seed| seed.character)
+                    .ok_or_else(|| {
+                        format!("party.leader {id:?} is not a placed party member in the world (Q-1890)")
+                    })?,
+            ),
+            None => replay.map(|(character, _)| character),
+        };
         replay_limits(&mut config.limits, accounts.len().saturating_add(seeded.len()));
         let server = runtime.block_on(Server::start(config))?;
         // Q-1770 (REF-020A): the replay's server offers the premium store unless the start gives `mall = false`,
@@ -325,7 +394,7 @@ impl Embedded {
                 realm,
                 tls: cs_bot::BotTls::pinned(&[&pin_base64])?,
                 secret: &secret,
-                inviter: replay.ok_or("missing replay character")?.0,
+                inviter: inviter.ok_or("missing replay character")?,
             };
             let logged_in: Result<_> = runtime.block_on(async {
                 let mut players = BTreeMap::new();
@@ -362,6 +431,8 @@ impl Embedded {
             gm,
             terrain,
             players,
+            party_members,
+            party_leader,
             war_opens,
             war,
             npcs: start
@@ -373,6 +444,7 @@ impl Embedded {
             account_name,
             character_name,
             notes,
+            release_hash,
             endpoint: Endpoint {
                 host: addr.ip().to_string(),
                 port: addr.port(),
@@ -1119,6 +1191,41 @@ impl Embedded {
             .collect()
     }
 
+    /// REF-020A (Q-1890, Q-1894): the placed members the start party's leader invites, in the setup's placement
+    /// order, seeded members last: every member when the character leads, the others after the character when a
+    /// placed member does.
+    pub fn party_invitees(&self) -> Vec<&PlayerBot> {
+        self.party_members
+            .iter()
+            .filter(|id| self.party_leader.as_ref() != Some(*id))
+            .filter_map(|id| self.players.get(id))
+            .collect()
+    }
+
+    /// Q-1890 (REF-020A): the placed members the start party's leader invites after the character, in the setup's
+    /// placement order, seeded members last; empty when the character leads.
+    pub fn led_party_invitees(&self) -> Vec<&PlayerBot> {
+        if self.party_leader.is_none() {
+            return Vec::new();
+        }
+        self.party_invitees()
+    }
+
+    /// Q-1890 (REF-020A): the placed member leading the start's party invites the character called `name` (the
+    /// replay's character or another placed member) with its client's `PartyInvite` (NQS-061); returns the leader,
+    /// to which the server sends its refusals.
+    pub fn leader_invite(&self, name: &str) -> Result<&PlayerBot> {
+        let leader = self
+            .party_leader
+            .as_deref()
+            .ok_or("the character leads the start's party")?;
+        let bot = self.bot(leader)?;
+        bot.send(cs_proto::ClientMessage::PartyInvite(cs_proto::PartyInvite {
+            name: name.to_owned(),
+        }))?;
+        Ok(bot)
+    }
+
     /// NQS-061: the server takes one party invitation per `party.invite_interval` from an inviter and ignores the
     /// rest without an answer, so the replay's own invitations (forming the start's party) keep that interval.
     pub fn party_invite_pacing(&self) -> InvitePacing {
@@ -1817,6 +1924,213 @@ fn seed(
     Ok(cs_storage::Character { state, ..created })
 }
 
+/// Q-1897, Q-1899 (REF-020A `[[sealed]]`): gives each listed bag slot's `char_seal.sealed_items` item a seal record
+/// before entry, so the server's seal lookup answers with it. For each slot the replay creates a copy of the
+/// start character on its account, in the lowest free character slot and under another name (a sealed character
+/// keeps its name reserved): the same nation, race, class, appearance, level, stats and worn items (new serials), at
+/// the start's zone and position. It then seals the copy into the item through the store's seal write, the commit the
+/// server's seal path makes ([`Storage::commit_item_seal`]): the holder's unchanged holdings, an item log `seal`
+/// entry and the seal change, which moves the copy off the account into the item. The copy's name is the start's
+/// name with a number from 2 added (shortened to fit), or `Sealed` and the number, the first the release's name rules
+/// accept that no character holds.
+fn seed_sealed(
+    storage: &SqliteStorage,
+    content: &ContentBundle,
+    start: &Start,
+    player: &cs_storage::Character,
+    now: i64,
+    notes: &mut Vec<String>,
+) -> Result<()> {
+    use cs_storage::{
+        ItemHoldings, ItemLogEntry, ItemLogKind, ItemParty, ItemTransfer,
+        seals::{Action, Change},
+    };
+
+    if start.sealed.is_empty() {
+        return Ok(());
+    }
+    let c = &start.character;
+    let account = player.account_id.ok_or("replay character has no account")?;
+    let world = player.world;
+    let profile = &content.profile;
+    let sealed_items: std::collections::BTreeSet<u32> = profile
+        .list("char_seal.sealed_items")
+        .into_iter()
+        .flatten()
+        .filter_map(|value| match value {
+            cs_profile::ProfileValue::Int(id) => u32::try_from(*id).ok(),
+            _ => None,
+        })
+        .collect();
+    let (bag, _) = area(
+        content.tables.get(INVENTORY_AREAS).map(AsRef::as_ref),
+        "bag",
+        (1, 32),
+    )
+    .ok_or("release has no bag inventory area")?;
+    let slots = cs_profile::engine::front::character_slots(profile);
+    let rule = content.name_rule();
+    let filter = content.name_filter();
+    // As the server's character creation bounds a name (CHA-003): the rule's bytes, 32 and the store's limit.
+    let max_bytes = rule.max_bytes.min(32).min(storage.limits().max_name_bytes);
+    for entry in &start.sealed {
+        let holder = storage
+            .load_character(player.id)?
+            .ok_or("replay character is missing from the store")?;
+        let held = holder
+            .state
+            .inventory
+            .iter()
+            .find(|held| held.place.area == bag && held.place.index == entry.slot)
+            .ok_or_else(|| {
+                format!(
+                    "session.start.sealed slot {} holds no item in the bag (Q-1897)",
+                    entry.slot
+                )
+            })?
+            .item
+            .clone();
+        if !sealed_items.contains(&held.item) {
+            return Err(format!(
+                "session.start.sealed slot {} holds item {}, which is not a char_seal.sealed_items item (Q-1897)",
+                entry.slot, held.item
+            )
+            .into());
+        }
+        let taken: Vec<u8> = storage
+            .list_characters(account, world)?
+            .iter()
+            .map(|summary| summary.slot)
+            .collect();
+        let slot = (0..slots).find(|slot| !taken.contains(slot)).ok_or_else(|| {
+            format!(
+                "session.start.sealed slot {}: the character's account has no free character slot for its sealed \
+                 copy (characters.slots = {slots}) (Q-1899)",
+                entry.slot
+            )
+        })?;
+        let worn = seed_items(
+            storage,
+            content,
+            world,
+            start.equipment.iter().chain(&c.equipment),
+            std::iter::empty(),
+        )?;
+        let mut copy = None;
+        'names: for number in 2..100_u32 {
+            for name in [
+                sealed_name(&player.name, number, max_bytes),
+                format!("Sealed{number}"),
+            ] {
+                let Ok(name) = rule.check(&name) else { continue };
+                if name.len() > max_bytes || filter.is_blocked(strings::player::NameUse::Character, &name) {
+                    continue;
+                }
+                match storage.create_character(&NewCharacter {
+                    account_id: account,
+                    world,
+                    slot,
+                    name,
+                    nation: player.nation,
+                    race: player.race,
+                    class: player.class,
+                    appearance: player.appearance.clone(),
+                    state: CharacterState {
+                        zone: player.state.zone,
+                        inventory: worn.clone().into(),
+                        ..Default::default()
+                    },
+                }) {
+                    Ok(created) => {
+                        copy = Some(created);
+                        break 'names;
+                    }
+                    Err(error) if error.is_character_name_unavailable() => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        let copy = copy.ok_or_else(|| {
+            format!(
+                "session.start.sealed slot {}: no name for the sealed copy fits the release's name rules (Q-1899)",
+                entry.slot
+            )
+        })?;
+        let mut state = copy.state.clone();
+        state.position = player.state.position;
+        state.heading = player.state.heading;
+        state.level = player.state.level;
+        state.hp = player.state.hp;
+        state.mp = player.state.mp;
+        seed_stats(content, c, player.state.zone, &mut state)?;
+        storage.save_character_state(copy.id, &state)?;
+        let transfer = ItemTransfer {
+            characters: vec![(
+                holder.id,
+                ItemHoldings {
+                    slots: holder.state.inventory.to_vec(),
+                    money: holder.state.money,
+                    revision: holder.state.item_revision,
+                },
+            )],
+            storage: None,
+            log: vec![ItemLogEntry {
+                time: now,
+                kind: ItemLogKind::Seal,
+                item: Some(held.clone()),
+                related_serial: None,
+                from: Some(ItemParty::Character {
+                    id: copy.id,
+                    name: copy.name.clone(),
+                }),
+                to: Some(ItemParty::Character {
+                    id: holder.id,
+                    name: holder.name.clone(),
+                }),
+                zone: holder.state.zone,
+                money: 0,
+            }],
+            quests: Default::default(),
+        };
+        storage
+            .commit_item_seal(
+                &transfer,
+                &Change {
+                    account,
+                    world,
+                    character: copy.id,
+                    serial: held.serial,
+                    action: Action::Seal {
+                        name: copy.name.clone(),
+                        enrolment: None,
+                        departure: None,
+                    },
+                },
+            )
+            .map_err(|error| {
+                format!(
+                    "session.start.sealed slot {}: the seal write failed: {error}",
+                    entry.slot
+                )
+            })?;
+        notes.push(format!(
+            "session.start.sealed slot {}: item {} holds a copy of the character named {:?} (Q-1899)",
+            entry.slot, held.item, copy.name
+        ));
+    }
+    Ok(())
+}
+
+/// Q-1899: the start character's `name` with `number` added, shortened by whole characters to fit `max_bytes`.
+fn sealed_name(name: &str, number: u32, max_bytes: usize) -> String {
+    let suffix = number.to_string();
+    let mut base = name.to_owned();
+    while !base.is_empty() && base.len() + suffix.len() > max_bytes {
+        base.pop();
+    }
+    base + &suffix
+}
+
 /// Q-1002: seeds the recorded stat values and free points over the created character's, before entry. Q-1836
 /// (REF-020A): a start without `stats` starts from what creation gives instead: the race and class creation base
 /// stats, with the stat points its level earned left unspent as `free_stat_points` (the start's own
@@ -2223,18 +2537,24 @@ fn seed_players(
                 })
             })
             .collect();
+        let race = placement.race.unwrap_or(player.race);
+        let class = placement.class.unwrap_or(player.class);
         let character = storage.create_character(&NewCharacter {
             account_id: created.id,
             world: player.world,
             slot: 0,
             name: name.clone(),
             nation,
-            race: placement.race.unwrap_or(player.race),
-            class: placement.class.unwrap_or(player.class),
+            race,
+            class,
             appearance: vec![0, 0],
             state: CharacterState {
                 zone: player.state.zone,
                 inventory: inventory.into(),
+                // Q-1836 (REF-020A): a placed player starts from what creation gives, as the character does: its
+                // race and class creation base stats, so the maximum HP and MP derived from them are not 0 and
+                // its party row shows its bars (NQP-060 keeps a row's bars for a member with mp_max 0).
+                stats: creation_base(content, race, class),
                 ..Default::default()
             },
         })?;
@@ -3008,6 +3328,215 @@ fn release_items(content: &ContentBundle) -> Result<ItemProfile> {
         &engine_tables()?,
     )?;
     Ok(items)
+}
+
+/// Q-1905 (REF-020A): the copy of a release that [`server_profile`] writes for the replay's server.
+struct ProfileCopy {
+    /// The copy's release file.
+    release: PathBuf,
+    /// Its PKG-042 digest.
+    hash: cs_pack_core::BlobHash,
+    /// The start's values as the profile reads them, by key.
+    values: BTreeMap<String, cs_profile::ProfileValue>,
+    /// A setup note per key.
+    notes: Vec<String>,
+}
+
+/// Q-1905 (REF-020A): the start's `[server]` values for the replay's server. Each key must be one the release's
+/// server profile (`content`, the release as the server loads it) sets in one of its files. The replay writes under
+/// `dir` a copy of `release` whose profile files hold the start's values in place of the release's, and whose other
+/// blobs link to the release's store.
+fn server_profile(
+    content: &ContentBundle,
+    server: &ServerProfile,
+    release: &Path,
+    dir: &Path,
+    limits: &cs_pack_core::Limits,
+) -> Result<ProfileCopy> {
+    let schema = profile_schema()?;
+    let mut files: BTreeMap<String, Vec<(&str, &toml::Value)>> = BTreeMap::new();
+    let mut values = BTreeMap::new();
+    let mut notes = Vec::new();
+    for (key, value) in &server.values {
+        let entry = schema
+            .entry(key)
+            .ok_or_else(|| format!("session.start.server {key:?} is not a server profile key (Q-1905)"))?;
+        let given = entry
+            .ty
+            .from_toml(value)
+            .map_err(|problem| format!("session.start.server {key:?}: {problem} (Q-1905)"))?;
+        let (Some(cs_profile::Origin::File(file)), Some(was)) =
+            (content.profile.origin(key), content.profile.get(key))
+        else {
+            return Err(format!(
+                "session.start.server {key:?}: the release's server profile does not set it (Q-1905)"
+            )
+            .into());
+        };
+        notes.push(format!(
+            "session.start.server {key:?} = {given} (was {was}) (Q-1905)"
+        ));
+        files.entry(file.clone()).or_default().push((key, value));
+        values.insert(key.clone(), given);
+    }
+
+    let release = release.canonicalize()?;
+    let manifest = cs_pack_core::ReleaseManifest::decode_zstd(&fs::read(&release)?, limits)?;
+    let directory = release
+        .parent()
+        .ok_or("release manifest has no parent directory")?;
+    let source_root = if directory.ends_with("channels") {
+        directory
+            .parent()
+            .ok_or("release manifest has no store directory")?
+    } else {
+        directory
+    };
+    let source = cs_pack_core::BlobStore::new(source_root, *limits);
+    let store = cs_pack_core::BlobStore::new(dir, *limits);
+    let mut packages = Vec::new();
+    for package in manifest.packages() {
+        let mut package = package.clone();
+        let parsed = cs_pack_core::PackageManifest::read(&source, package.manifest_hash)?;
+        let mut json: Option<serde_json::Value> = None;
+        for (index, asset) in parsed.assets().iter().enumerate() {
+            let Some(edits) = files.remove(asset.id.as_str()) else {
+                continue;
+            };
+            let mut doc: toml::Table = toml::from_slice(&source.read_asset(asset)?)?;
+            for (key, value) in edits {
+                if !set_profile_value(&mut doc, key, value.clone()) {
+                    return Err(format!(
+                        "session.start.server {key:?}: {} does not hold it (Q-1905)",
+                        asset.id.as_str()
+                    )
+                    .into());
+                }
+            }
+            let blob = store.write(toml::to_string(&doc)?.as_bytes(), false)?;
+            let rewritten = cs_pack_core::AssetEntry {
+                hash: blob.hash,
+                size: blob.size,
+                stored_size: blob.stored_size,
+                ..asset.clone()
+            };
+            let json = match &mut json {
+                Some(json) => json,
+                None => json.insert(serde_json::from_slice(&parsed.encode_json(limits)?)?),
+            };
+            *json
+                .get_mut("assets")
+                .and_then(|assets| assets.get_mut(index))
+                .ok_or("package manifest has no asset list")? = serde_json::to_value(rewritten)?;
+        }
+        if let Some(json) = json {
+            let bytes = cs_pack_core::PackageManifest::decode_json(&serde_json::to_vec(&json)?, limits)?
+                .encode_json(limits)?;
+            package.manifest_hash = store.write(&bytes, false)?.hash;
+        }
+        packages.push(package);
+    }
+    if let Some(file) = files.keys().next() {
+        return Err(format!("session.start.server: the release has no {file} (Q-1905)").into());
+    }
+    let identity = manifest.identity();
+    let path = dir.join("channels").join(format!("{}.release", identity.channel));
+    let bytes = cs_pack_core::ReleaseManifest::new(
+        identity,
+        manifest.created(),
+        packages,
+        manifest.client().clone(),
+    )?
+    .encode_zstd(limits)?;
+    link_blobs(&source_root.join("blobs"), &dir.join("blobs"))?;
+    fs::create_dir_all(dir.join("channels"))?;
+    fs::write(&path, &bytes)?;
+    Ok(ProfileCopy {
+        release: path,
+        hash: cs_pack_core::BlobHash::digest(&bytes),
+        values,
+        notes,
+    })
+}
+
+/// Q-1905: sets `key` in a profile value file to `value` where the file holds it: at the longest tail of the key's
+/// segments that names a value in `doc` (a file holds its group's keys whole or without the group's segments).
+fn set_profile_value(doc: &mut toml::Table, key: &str, value: toml::Value) -> bool {
+    let segments: Vec<&str> = key.split('.').collect();
+    let mut tail = segments.as_slice();
+    while let Some((last, path)) = tail.split_last() {
+        let mut table = Some(&mut *doc);
+        for segment in path {
+            table = table.and_then(|table| table.get_mut(*segment)?.as_table_mut());
+        }
+        if let Some(slot) = table.and_then(|table| table.get_mut(*last)) {
+            *slot = value;
+            return true;
+        }
+        tail = tail.split_first().map_or(&[], |(_, rest)| rest);
+    }
+    false
+}
+
+/// Q-1905: the server profile loaded from the copy of the release differs from the release's in the start's values
+/// alone, each as given.
+fn check_server_profile(
+    before: &cs_profile::Profile,
+    after: &cs_profile::Profile,
+    values: &BTreeMap<String, cs_profile::ProfileValue>,
+) -> Result<()> {
+    for (key, value) in after.values() {
+        let expected = values.get(key).or_else(|| before.get(key));
+        if expected != Some(value) {
+            return Err(format!(
+                "session.start.server: the replay's profile gives {key:?} = {value}, not {} (Q-1905)",
+                expected.map_or_else(|| "unset".to_owned(), ToString::to_string)
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Q-1905: links each blob of the release's store `from` into the copy's store `to`, beside the blobs the copy wrote:
+/// a prefix folder the copy has none of is linked whole.
+fn link_blobs(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for prefix in fs::read_dir(from)? {
+        let prefix = prefix?;
+        let target = to.join(prefix.file_name());
+        if target.is_dir() {
+            for blob in fs::read_dir(prefix.path())? {
+                let blob = blob?;
+                let link = target.join(blob.file_name());
+                if !link.exists() {
+                    link_path(&blob.path(), &link, false)?;
+                }
+            }
+        } else {
+            link_path(&prefix.path(), &target, true)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn link_path(from: &Path, to: &Path, _folder: bool) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(from, to)
+}
+
+#[cfg(not(unix))]
+fn link_path(from: &Path, to: &Path, folder: bool) -> std::io::Result<()> {
+    if folder {
+        fs::create_dir(to)?;
+        for blob in fs::read_dir(from)? {
+            let blob = blob?;
+            link_path(&blob.path(), &to.join(blob.file_name()), false)?;
+        }
+        Ok(())
+    } else {
+        fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(drop))
+    }
 }
 
 #[cfg(test)]

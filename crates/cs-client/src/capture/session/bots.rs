@@ -152,6 +152,8 @@ pub(super) struct Login<'a> {
     pub realm: &'a str,
     pub tls: BotTls,
     pub secret: &'a str,
+    /// The start party's leader, whose invitations the placed party members accept: the replay's character, or the
+    /// placed member `party.leader` names (Q-1890).
     pub inviter: CharId,
 }
 

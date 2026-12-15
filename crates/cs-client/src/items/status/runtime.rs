@@ -66,6 +66,9 @@ impl FrontRuntime {
                     .unwrap_or_default()
                     .contains(&i64::from(rule).into())
             });
+        let empty_cells = frame
+            .and_then(|frame| frame.input.cursor)
+            .and_then(|point| self.empty_item_cells(point));
         let (Some(player), Some(hud)) = (&self.player, &mut self.hud) else {
             return;
         };
@@ -163,6 +166,7 @@ impl FrontRuntime {
                     seals: hud.items.merchants.seal_records(),
                     inventory: &hud.items.inventory,
                     rules: self.content.rules.as_deref(),
+                    empty_cells,
                 },
             );
         } else {

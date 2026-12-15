@@ -21,7 +21,7 @@ mod timeline;
 pub use runner::{run, validate_manifest};
 #[cfg(feature = "dev")]
 #[doc(hidden)]
-pub use session::input::step_input;
+pub use session::input::{play_step, step_input};
 #[cfg(feature = "dev")]
 pub(crate) use session::smoke::observe_item_icon;
 #[cfg(feature = "dev")]

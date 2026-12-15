@@ -85,6 +85,8 @@ struct Session {
     help: Option<WindowId>,
     help_page: Option<Help>,
     clear_text: bool,
+    /// Whether the last refresh showed `edit_name`; staging that shows it gives it the text focus (IWN-086).
+    text_shown: bool,
 }
 
 #[derive(Debug)]
@@ -290,7 +292,10 @@ impl Service {
             help: None,
             help_page: None,
             clear_text: true,
+            text_shown: false,
         });
+        // IWN-086 (Q-1893): a click elsewhere in the window, on `str_label` included, leaves the entry's focus alone.
+        ui.set_keep_entry_focus(window, true);
         ui.show(window, false);
     }
 
@@ -300,6 +305,7 @@ impl Service {
             return Vec::new();
         };
         controls::close(core, ui, session.window, false);
+        ui.set_keep_entry_focus(session.window, false);
         if let Some(help) = session.help {
             ui.hide(help);
         }
@@ -1202,6 +1208,29 @@ impl Service {
         cells
     }
 
+    /// IWN-001, IWN-050: the copy cells that show no item, their units staged or performed, so no tooltip shows
+    /// over them. Staging changes only the window (IWN-087), so the bag copy still holds these items.
+    pub(crate) fn empty_cells(
+        &self,
+        core: &Core,
+        ui: &WindowManager,
+        windows: &Windows,
+        data: &Data<'_>,
+    ) -> Vec<NodeId> {
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        session
+            .copy_cells(ui, windows, core, data)
+            .into_iter()
+            .filter(|cell| match cell.source {
+                Source::Place(at) => session.copy_item(core, at).is_none(),
+                _ => false,
+            })
+            .map(|cell| cell.node)
+            .collect()
+    }
+
     pub(crate) fn window(&self) -> Option<WindowId> {
         Some(self.session.as_ref()?.window)
     }
@@ -1245,6 +1274,16 @@ impl Service {
                 entry.password = session.row.text == Text::Secret;
                 entry.max_bytes = entry.max_bytes.min(64);
             }
+        }
+        // IWN-086 (Q-1893): when staging shows `edit_name`, it takes the text focus (UIS-034) without a click. Only
+        // on the change from hidden: a player who then focuses another entry keeps that focus.
+        let shown = show_text && !session.text_shown;
+        session.text_shown = show_text;
+        if shown
+            && let Some(entry) = windows.control(ui, name, "edit_name")
+            && let Some(window) = ui.window_mut(session.window)
+        {
+            window.tree.focus_entry(Some(entry));
         }
         set_visible(ui, "btn_review", session.row.preview);
         set_visible(
@@ -1440,6 +1479,9 @@ impl Service {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod text_focus_tests;
 
 #[cfg(test)]
 mod tests {

@@ -3019,6 +3019,31 @@ file = "1C-content-brief.md"
 status = "n/a"
 reason = "assets repository content brief"
 
+[id."ART-040"]
+file = "1C-content-brief.md"
+status = "n/a"
+reason = "assets repository content brief"
+
+[id."ART-041"]
+file = "1C-content-brief.md"
+status = "n/a"
+reason = "assets repository content brief"
+
+[id."ART-042"]
+file = "1C-content-brief.md"
+status = "n/a"
+reason = "assets repository content brief"
+
+[id."ART-043"]
+file = "1C-content-brief.md"
+status = "n/a"
+reason = "assets repository content brief"
+
+[id."ART-044"]
+file = "1C-content-brief.md"
+status = "n/a"
+reason = "assets repository content brief"
+
 [file."1D-items-looks.md"]
 side = "client"
 
@@ -12484,9 +12509,12 @@ side = "client"
 
 [id."IWN-001"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-client/src/items/mod.rs::rebind", "crates/cs-profile/src/engine/items_ui/layouts.rs"]
+# An empty cell has no tooltip: the tooltip skips the cells its window draws empty.
+implemented = ["crates/cs-client/src/items/mod.rs::rebind", "crates/cs-profile/src/engine/items_ui/layouts.rs", "crates/cs-client/src/items/tooltip/source.rs::hover_on_page", "crates/cs-client/src/items/service.rs::empty_cells", "crates/cs-client/src/items/core.rs::empty_nodes"]
 tested = [
     "cs-client::items::tests::t_iwn_01_item_bindings_and_missing_controls",
+    "cs-client::items::tooltip::tests::iwn_050_a_copy_cell_emptied_by_right_click_staging_shows_no_tooltip",
+    "cs-client::items::tooltip::tests::iwn_050_a_trade_bag_cell_emptied_by_an_offer_shows_no_tooltip",
     "cs-profile::engine::ui_bindings::tests::loot_allows_layouts_without_close_take_all_or_money_text",
     "cs-profile::engine::ui_bindings::tests::npc_menus_bind_fallback_captions_and_close_buttons_when_present",
     "cs-profile::engine::ui_bindings::tests::count_dialog_binds_controls_at_the_root_without_a_wrapper",
@@ -12748,8 +12776,10 @@ tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_05_status_tabs_pa
 [id."IWN-050"]
 file = "2C-item-windows.md"
 # Q-1804: after an item drag ends, no tooltip shows until the cursor next moves; then it shows at once.
-implemented = ["crates/cs-client/src/items/tooltip.rs::present", "crates/cs-client/src/items/tooltip.rs::hovered", "crates/cs-client/src/items/tooltip.rs::track_drag", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info"]
-tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves"]
+# The icon under the cursor is read every frame from what its window draws, so a cell emptied under a still
+# cursor (a unit staged in a service window, an item offered in trade) loses its tooltip at once.
+implemented = ["crates/cs-client/src/items/tooltip.rs::present", "crates/cs-client/src/items/tooltip.rs::hovered", "crates/cs-client/src/items/tooltip.rs::track_drag", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info", "crates/cs-client/src/items/tooltip/source.rs::hover_on_page", "crates/cs-client/src/items/runtime.rs::empty_item_cells", "crates/cs-client/src/items/service.rs::empty_cells", "crates/cs-client/src/items/core.rs::empty_nodes"]
+tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_a_copy_cell_emptied_by_right_click_staging_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_trade_bag_cell_emptied_by_an_offer_shows_no_tooltip"]
 
 [id."IWN-051"]
 file = "2C-item-windows.md"
@@ -12914,8 +12944,19 @@ tested = ["cs-client/tests/world_session/trade.rs::t_iwn_09_cancel_from_close_es
 
 [id."IWN-086"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-profile/src/engine/items_ui/layouts.rs", "crates/cs-client/src/items/service.rs::open", "crates/cs-client/src/items/service.rs::observe"]
-tested = ["cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_10_service_at_sixty_frames"]
+implemented = [
+    "crates/cs-profile/src/engine/items_ui/layouts.rs",
+    "crates/cs-client/src/items/service.rs::open",
+    "crates/cs-client/src/items/service.rs::observe",
+    "crates/cs-client/src/items/service.rs::refresh", # Q-1893: staging that shows edit_name gives it the text focus
+    "crates/cs-ui/src/windows.rs::set_keep_entry_focus", # Q-1893: a click elsewhere in the window keeps the focus
+]
+tested = [
+    "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_10_service_at_sixty_frames",
+    "cs-client::items::service::text_focus_tests::iwn_086_staging_focuses_the_secret_entry_and_a_label_click_keeps_it", # Q-1893
+    "cs-client::items::service::text_focus_tests::iwn_086_focus_is_given_once_and_never_for_a_service_without_text", # Q-1893
+    "cs-ui::windows::tests::iwn_086_background_press_keeps_entry_focus_only_where_asked", # Q-1893
+]
 
 [id."IWN-087"]
 file = "2C-item-windows.md"
@@ -22266,6 +22307,10 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::selecting_clicks", # Q-1766: a selecting click 0.3 s before an rclick on an npc placement, not before the previous step
     "crates/cs-client/src/capture/session/live.rs::selecting_plays", # Q-1766: skipped while the NPC is the character's target
     "crates/cs-client/src/capture/session/live.rs::due_inputs", # Q-1766: the click just before its rclick, with no step index or report record
+    "crates/cs-client/src/capture/session/model.rs::StepMenu", # Q-1903: an rclick's menu = "server", a menu opened by command
+    "crates/cs-client/src/capture/session/model.rs::server_menu", # Q-1903: the npc placement whose menu the server sends
+    "crates/cs-client/src/capture/session/model.rs::validate_entities", # Q-1903: menu only on an rclick whose entity names an npc placement
+    "crates/cs-client/src/capture/session/live.rs::server_menu", # Q-1903: after the click, the server's interaction with the NPC, its menu awaited and noted with the target
     "crates/cs-client/src/capture/session/live.rs::kill_corpse", # Q-1749: waits for the corpse in view, else notes it
     "crates/cs-client/src/capture/session/model.rs::entities", # the placements a step names
     "crates/cs-client/src/capture/session/server.rs::kill_npc", # die of a placed NPC, credited to a character
@@ -22303,14 +22348,44 @@ implemented = [
     "crates/cs-client/src/m11/letters_runtime.rs::replay_close_mail_alarm", # Q-1818: as its btn_ok does
     "crates/cs-client/src/capture/session/server.rs::seed_stats", # Q-1836: a start without stats starts from creation; its free_stat_points win
     "crates/cs-client/src/capture/session/server.rs::creation_base", # Q-1836: the race and class creation base stats
+    "crates/cs-client/src/capture/session/server.rs::seed_players", # Q-1836: placed players start from their race and class creation base stats
     "crates/cs-client/src/capture/session/server.rs::level_stat_points", # Q-1836: level_rewards for levels 2 to the start's, unspent
+    "crates/cs-client/src/capture/session/setup.rs::leader", # Q-1890: party.leader, a placed party member, or the character by default
+    "crates/cs-client/src/capture/session/setup.rs::validate", # Q-1890: party.leader names a player placement in the world with party = true
+    "crates/cs-client/src/capture/session/server.rs::led_party_invitees", # Q-1890: the other members in placement order, seeded members last
+    "crates/cs-client/src/capture/session/server.rs::party_invitees", # Q-1894: either leader invites in placement order, seeded members last
+    "crates/cs-client/src/capture/session/server.rs::leader_invite", # Q-1890: the leader's client invites; the members accept its invitations
+    "crates/cs-client/src/capture/session/live.rs::form_led_party", # Q-1890: the leader invites the character, then the others; no lead hand-over
+    "crates/cs-client/src/capture/session/live.rs::party_rows", # Q-1890: the note of the rows the client lists
+    "crates/cs-client/src/m10/npc/party/runtime.rs::replay_accept_party_invite", # Q-1890: the invitation box answered as its Yes button does
+    "crates/cs-client/src/m10/npc/party/runtime.rs::replay_party_rows", # Q-1890: the party copy in display order, with the leader mark
+    "crates/cs-client/src/capture/session/server.rs::seed_sealed", # Q-1897, Q-1899: [[sealed]], a copy of the start character sealed into the bag item
+    "crates/cs-client/src/capture/session/server.rs::sealed_name", # Q-1899: the copy's name, the start's with a number added
+    "crates/cs-client/src/capture/session/start.rs::ServerProfile", # Q-1905: [server], server profile values with server_notes
+    "crates/cs-client/src/capture/session/model.rs::parse_toml", # Q-1905: a start's [server] table keeps its server_notes
+    "crates/cs-client/src/capture/session/server.rs::server_profile", # Q-1905: the server loads a copy of the release holding the start's values
+    "crates/cs-client/src/capture/session/server.rs::check_server_profile", # Q-1905: the copy differs in the start's values alone
+    "crates/cs-client/src/capture/session/live.rs::open_runtime", # Q-1905: the client accepts the copy the replay's server runs
 ]
 tested = [
+    "cs-client::capture::session::start::tests::q1905_server_reads_profile_values_with_their_note", # Q-1905
+    "cs-client::capture::session::start::tests::q1905_server_refuses_values_without_a_note_unknown_keys_and_wrong_types", # Q-1905
+    "cs-client::capture::session::server::setup_tests::q1905_server_profile_value_turns_the_seal_on_for_the_replay", # Q-1905
+    "cs-client/tests/net_session/reference.rs::ixc_050_replay_right_click_on_the_start_sealed_item_shows_its_information", # Q-1899, Q-1905: a release with the seal off
+    "cs-client::capture::session::start::tests::q1899_sealed_reads_the_published_session_start_form", # Q-1899
+    "cs-client::capture::session::start::tests::q1899_rejects_a_sealed_slot_listed_twice_empty_or_holding_a_stack", # Q-1897
+    "cs-client::capture::session::server::setup_tests::q1899_sealed_item_answers_seal_info_with_a_copy_of_the_start_character", # Q-1899
+    "cs-client::capture::session::server::setup_tests::q1899_sealed_slot_needs_a_sealed_item_and_a_free_character_slot", # Q-1899
     "cs-client::capture::session::setup::tests::q1818_unread_letters_close_the_entry_alarm_unless_mail_alarm_is_open", # Q-1818
+    "cs-client::capture::session::setup::tests::q1890_party_leader_is_the_character_or_a_placed_party_member", # Q-1890
+    "cs-client::capture::session::server::setup_tests::q1890_a_placed_leader_invites_the_character_and_then_the_other_members", # Q-1890
+    "cs-client::capture::session::server::setup_tests::q1894_the_character_invites_the_members_in_placement_order", # Q-1894
+    "cs-client/tests/net_session/reference.rs::q1890_start_party_led_by_a_placed_member_lists_the_leader_first", # Q-1890
     "cs-client::capture::session::server::setup_tests::q1836_start_without_stats_gets_the_creation_base_and_the_level_points", # Q-1836
     "cs-client::capture::session::server::setup_tests::q1836_a_class_without_a_creation_row_starts_from_its_lines_base", # Q-1836
     "cs-client::capture::session::server::setup_tests::q1836_explicit_free_stat_points_win_over_the_level_points", # Q-1836
     "cs-client::capture::session::server::setup_tests::q1836_start_with_stats_is_seeded_as_recorded", # Q-1836
+    "cs-client::capture::session::server::setup_tests::q1836_placed_party_members_get_the_creation_base_hp_and_mp", # Q-1836
     "cs-client::capture::session::server::setup_tests::q1823_start_letters_are_sent_in_list_order", # Q-1823
     "cs-client::capture::session::server::setup_tests::q1824_start_letters_expire_as_posted", # Q-1824
     "cs-client::capture::session::start::tests::q1824_mail_capacity_is_an_optional_capacity_of_1_to_200", # Q-1824
@@ -22453,6 +22528,9 @@ tested = [
     "cs-client::capture::session::live::tests::q1766_selecting_click_is_scheduled_earlier_at_the_rclick_point_for_npcs_only", # Q-1766
     "cs-client::capture::session::live::tests::q1766_selecting_click_is_skipped_when_the_npc_is_the_target", # Q-1766
     "cs-client::capture::session::live::tests::q1766_selecting_click_keeps_step_indices_and_labels", # Q-1766
+    "cs-client::capture::session::live::tests::q1903_server_menu_rclick_gets_no_selecting_click", # Q-1903
+    "cs-client::capture::session::model::tests::q1903_menu_server_is_accepted_only_on_an_rclick_naming_an_npc_placement", # Q-1903
+    "cs-client/tests/net_session/reference.rs::q1903_server_menu_step_opens_the_npc_menu_without_a_selection", # Q-1903, Q-1766
     "cs-client::capture::session::start::tests::q1768_start_without_time_of_day_starts_at_noon_with_a_note", # Q-1768
     "cs-client::capture::session::start::tests::q1768_stated_time_of_day_is_kept_without_a_note", # Q-1768
     "cs-client::capture::session::live::tests::q1768_replay_start_hour_is_noon_unless_stated", # Q-1768
@@ -22498,8 +22576,16 @@ implemented = [
     "crates/cs-engine/src/scene/world.rs::set_cloud_offsets", # Q-1880: ENV-043's offsets, the accumulator restarted
     "crates/cs-world/src/environment/mod.rs::set_cloud_offsets", # Q-1880
     "crates/cs-world/src/environment/sky.rs::set_offsets", # Q-1880
+    "crates/cs-client/src/capture/session/start.rs::notices_at", # Q-1898: seconds after entry, 0 by default; given only with notices
+    "crates/cs-client/src/capture/session/live.rs::notices_time", # Q-1898: entry + notices_at; none for 0, sent at entry
+    "crates/cs-client/src/capture/session/live.rs::due_notices", # Q-1898: due once on the clock of the steps and server events
+    "crates/cs-client/src/capture/session/live.rs::send_notices", # Q-1898: the NoticeLines send, at entry or when due
 ]
 tested = [
+    "cs-client::capture::session::start::tests::q1898_notices_at_is_seconds_after_entry_given_with_notices", # Q-1898
+    "cs-client::capture::session::live::tests::q1898_notices_at_sends_the_notices_once_at_entry_plus_its_seconds", # Q-1898
+    "cs-client::capture::session::live::tests::q1898_notices_at_zero_sends_at_entry", # Q-1898
+    "cs-client/tests/net_session/reference.rs::q1898_notices_at_sends_the_start_notices_after_entry", # Q-1898
     "cs-client::capture::session::start::tests::q1880_cloud_offset_is_stated_or_zero_with_a_note", # Q-1880
     "cs-client::capture::session::start::tests::q1880_cloud_offset_rejects_a_wrong_length_or_non_finite_values", # Q-1880
     "cs-client::capture::session::live::tests::q1880_replay_start_clouds_are_zero_unless_stated", # Q-1880
@@ -22555,6 +22641,8 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::drive",
     "crates/cs-client/src/capture/session/input.rs",
     "crates/cs-client/src/capture/session/input.rs::step_input", # a coordinate step's per-tick input, as the replay schedules it
+    "crates/cs-client/src/capture/session/input.rs::play_step", # the same, fed back the client's cursor hold each tick
+    "crates/cs-client/src/capture/session/input.rs::take", # INP-111: a held right drag moves the cursor from the held position by each tick's step
     "crates/cs-client/src/capture/session/live.rs::window_refusal",
     "crates/cs-client/src/capture/session/arrive.rs",
     "crates/cs-client/src/capture/session/live.rs::settle",
@@ -22595,6 +22683,7 @@ tested = [
     "cs-client::capture::session::live::tests::ref_033_only_a_pointer_press_needs_a_drawn_frame", # press picks on a drawn frame
     "cs-client::capture::session::live::tests::ref_033_a_tick_draws_once_before_a_due_pointer_press_and_never_without_one", # once per tick, before the input
     "cs-client/tests/world_session/item_windows/npc_windows.rs::ref_033_replayed_drag_from_a_bag_cell_onto_a_merchant_cell_sells", # a one-tick `drag` step through the replay's gesture scheduling picks the icon up on the press and drops it on the release
+    "cs-client/tests/world_session/input_playtest.rs::ref_033_replayed_right_drag_turns_the_view_evenly_under_the_cursor_hold", # INP-111: g × each tick's step in `cursor` and `raw` motion
 ]
 
 [id."REF-034"]

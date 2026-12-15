@@ -285,6 +285,8 @@ pub(super) struct Gestures {
 enum Scheduled {
     Event(InputEvent),
     Drag(Drag),
+    /// A drag's release, after its final movement tick.
+    Release(MouseButton, CursorPosition),
 }
 
 struct Drag {
@@ -326,7 +328,13 @@ impl Gestures {
         })
     }
 
-    pub fn take(&mut self, tick: u64) -> Vec<InputEvent> {
+    /// The input due at `tick`. `hold` is the client's cursor hold as its last frame left it
+    /// (`ClientInput::cursor_hold`). While the client holds the cursor for a right drag, the pointer behaves as a real
+    /// one under that hold (INP-111, PLAT-022): it is put back at the held position each frame, so each tick's movement
+    /// reports the held position plus that tick's step, not the next point along the line, and on release the cursor
+    /// is at the held position. Without a hold the cursor follows the line, whose successive positions already give
+    /// each step. The raw motion is each tick's step either way.
+    pub fn take(&mut self, tick: u64, hold: Option<CursorPosition>) -> Vec<InputEvent> {
         let mut events = Vec::new();
         for scheduled in self.pending.remove(&tick).into_iter().flatten() {
             match scheduled {
@@ -335,20 +343,35 @@ impl Gestures {
                     let from = drag.position(drag.elapsed);
                     drag.elapsed += 1;
                     let to = drag.position(drag.elapsed);
-                    events.push(InputEvent::CursorMoved(to));
+                    let [dx, dy] = [to.x - from.x, to.y - from.y];
+                    let cursor = match hold.filter(|_| drag.button == MouseButton::Right) {
+                        Some(held) => CursorPosition {
+                            x: held.x + dx,
+                            y: held.y + dy,
+                        },
+                        None => to,
+                    };
+                    events.push(InputEvent::CursorMoved(cursor));
                     if drag.button == MouseButton::Right {
-                        events.push(InputEvent::RawMotion {
-                            dx: to.x - from.x,
-                            dy: to.y - from.y,
-                        });
+                        events.push(InputEvent::RawMotion { dx, dy });
                     }
                     // The camera samples held state for the whole tick. Release after the final delta.
                     let next = if drag.elapsed == drag.duration {
-                        Scheduled::Event(button(drag.button, ButtonState::Released, to))
+                        Scheduled::Release(drag.button, cursor)
                     } else {
                         Scheduled::Drag(drag)
                     };
                     self.pending.entry(tick + 1).or_default().push(next);
+                }
+                Scheduled::Release(mouse, position) => {
+                    match hold.filter(|_| mouse == MouseButton::Right) {
+                        // INP-111: the held cursor reappears at the held position on release.
+                        Some(held) => {
+                            events.push(InputEvent::CursorMoved(held));
+                            events.push(button(mouse, ButtonState::Released, held));
+                        }
+                        None => events.push(button(mouse, ButtonState::Released, position)),
+                    }
                 }
             }
         }
@@ -422,6 +445,7 @@ impl Gestures {
                 control,
                 entity,
                 hold,
+                ..
             } => {
                 let position = resolve(*x, *y, control, entity)?;
                 let hold = pointer_ticks(*hold, rate).ok_or("invalid click hold")?;
@@ -505,11 +529,30 @@ pub(super) fn button(button: MouseButton, state: ButtonState, position: CursorPo
 }
 
 /// REF-033: the input one `[[step]]` table of `steps.toml` plays at `rate`, one entry per tick from the tick it is due:
-/// the events the replay queues on each of those ticks' client frames, scheduled as the replay schedules them. The
-/// step gives window pixels; a step naming a control or an entity needs the live replay and is refused. For tests that
-/// drive a client through the replay's own gesture timing.
+/// the events the replay queues on each of those ticks' client frames, scheduled as the replay schedules them for a
+/// client that holds no cursor. The step gives window pixels; a step naming a control or an entity needs the live
+/// replay and is refused. For tests that drive a client through the replay's own gesture timing.
 #[doc(hidden)]
 pub fn step_input(step: &str, rate: f64) -> Result<Vec<Vec<InputEvent>>> {
+    let mut ticks = Vec::new();
+    play_step(step, rate, |events| {
+        ticks.push(events);
+        None
+    })?;
+    Ok(ticks)
+}
+
+/// REF-033: plays one `[[step]]` table of `steps.toml` at `rate` as the live replay does, one call of `frame` per tick
+/// from the tick it is due with the events queued on that tick's client frame. `frame` runs the frame and returns the
+/// client's cursor hold after it (`ClientInput::cursor_hold`), which the next tick's right drag movement follows
+/// (`Gestures::take`). The step gives window pixels; a step naming a control or an entity needs the live replay and is
+/// refused. For tests that drive a client through the replay's own gesture timing.
+#[doc(hidden)]
+pub fn play_step(
+    step: &str,
+    rate: f64,
+    mut frame: impl FnMut(Vec<InputEvent>) -> Option<CursorPosition>,
+) -> Result<()> {
     let step: super::model::Step = super::model::parse_toml(step.as_bytes())?;
     let windows = WindowManager::new(
         cs_formats::layout::registry::read(b"")?,
@@ -531,11 +574,13 @@ pub fn step_input(step: &str, rate: f64) -> Result<Vec<Vec<InputEvent>>> {
     if let Some(Hidden { reason, .. }) = hidden.first() {
         return Err(format!("a named control needs the live replay: {reason}").into());
     }
-    let mut ticks = Vec::new();
+    let mut hold = None;
+    let mut tick = 0;
     while !gestures.is_empty() {
-        ticks.push(gestures.take(ticks.len() as u64));
+        hold = frame(gestures.take(tick, hold));
+        tick += 1;
     }
-    Ok(ticks)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -617,7 +662,7 @@ mod tests {
                 .unwrap();
             let actual = (0..=9)
                 .flat_map(|tick| {
-                    gestures.take(tick).into_iter().filter_map(move |event| {
+                    gestures.take(tick, None).into_iter().filter_map(move |event| {
                         let InputEvent::MouseButton { button, state, .. } = event else {
                             return None;
                         };
@@ -717,7 +762,7 @@ mod tests {
         let mut sampler = InputSampler::new(Duration::from_millis(500), 5);
         for tick in 0..=21 {
             let now = tick as f64 / RATE;
-            let events = gestures.take(tick);
+            let events = gestures.take(tick, None);
             let delta = events
                 .iter()
                 .find_map(|event| match event {
@@ -815,32 +860,32 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            gestures.take(0).as_slice(),
+            gestures.take(0, None).as_slice(),
             [InputEvent::CursorMoved(cursor), InputEvent::MouseButton {
                 button: MouseButton::Right, state: ButtonState::Pressed, position, ..
             }] if *cursor == point(100, 200) && *position == *cursor
         ));
-        assert!(gestures.take(1).is_empty());
+        assert!(gestures.take(1, None).is_empty());
         assert!(matches!(
-            gestures.take(2).as_slice(),
+            gestures.take(2, None).as_slice(),
             [InputEvent::MouseButton { state: ButtonState::Released, position, .. }]
                 if *position == point(100, 200)
         ));
         assert!(matches!(
-            gestures.take(3).as_slice(),
+            gestures.take(3, None).as_slice(),
             [InputEvent::CursorMoved(cursor), InputEvent::MouseButton {
                 button: MouseButton::Right, state: ButtonState::Pressed, ..
             }] if *cursor == point(100, 200)
         ));
         for (tick, expected) in [(4, point(120, 210)), (5, point(140, 220))] {
             assert!(matches!(
-                gestures.take(tick).as_slice(),
+                gestures.take(tick, None).as_slice(),
                 [InputEvent::CursorMoved(cursor), InputEvent::RawMotion { dx: 20.0, dy: 10.0 }]
                     if *cursor == expected
             ));
         }
         assert!(matches!(
-            gestures.take(6).as_slice(),
+            gestures.take(6, None).as_slice(),
             [InputEvent::MouseButton { state: ButtonState::Released, position, .. }]
                 if *position == point(140, 220)
         ));
@@ -1088,7 +1133,7 @@ mod tests {
             )
         };
         let pressed = |gestures: &mut Gestures| {
-            let events = gestures.take(0);
+            let events = gestures.take(0, None);
             let [
                 InputEvent::CursorMoved(moved),
                 InputEvent::MouseButton {
@@ -1179,7 +1224,7 @@ mod tests {
                 now: Duration::from_secs_f64(tick as f64 / RATE),
                 elapsed: Duration::from_secs_f64(1.0 / RATE),
             };
-            let frame = ui.frame(time, gestures.take(tick), &mut NoPlatform, &mut ());
+            let frame = ui.frame(time, gestures.take(tick, None), &mut NoPlatform, &mut ());
             answers.extend(frame.events.into_iter().filter_map(|event| match event {
                 UiEvent::BoxAnswered { role, answer, .. } => Some((role, answer)),
                 _ => None,
@@ -1245,9 +1290,9 @@ target = "{to}"
         )
         .unwrap();
     assert!(
-        matches!(gestures.take(0).first(), Some(InputEvent::CursorMoved(point)) if *point == position(&windows, &none, None, from, Some([0, 0])).unwrap())
+        matches!(gestures.take(0, None).first(), Some(InputEvent::CursorMoved(point)) if *point == position(&windows, &none, None, from, Some([0, 0])).unwrap())
     );
     assert!(
-        matches!(gestures.take(1).first(), Some(InputEvent::CursorMoved(point)) if *point == position(&windows, &none, None, to, Some([0, 0])).unwrap())
+        matches!(gestures.take(1, None).first(), Some(InputEvent::CursorMoved(point)) if *point == position(&windows, &none, None, to, Some([0, 0])).unwrap())
     );
 }

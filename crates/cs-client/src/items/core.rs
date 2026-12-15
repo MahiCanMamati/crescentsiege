@@ -684,6 +684,20 @@ impl Core {
         self.hand.as_ref().is_some_and(|hand| hand.cell.node == node)
     }
 
+    /// IWN-001, IWN-050: the bag and storage cells of `cells` that show no item as their window draws them (a trade
+    /// bag cell less its offer included), so no tooltip shows over them. A cell whose icon is in the hand still
+    /// holds its item.
+    pub(crate) fn empty_nodes(&self, cells: &[Cell]) -> Vec<NodeId> {
+        cells
+            .iter()
+            .filter(|cell| {
+                matches!(cell.source, Source::Place(_) | Source::TradeBag(_))
+                    && self.item(cell.source).is_none()
+            })
+            .map(|cell| cell.node)
+            .collect()
+    }
+
     pub fn draw_hand(&self, data: &Data<'_>, ui: &WindowManager, list: &mut UiDrawList) {
         if let (Some(hand), Some(cursor)) = (&self.hand, self.cursor)
             && !self

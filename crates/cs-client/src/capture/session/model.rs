@@ -19,6 +19,7 @@ use cs_engine::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::setup::{Placement, PlacementKind};
 use super::start::{LegacyWeather, Start, WeatherChange};
 
 pub(super) const VIEWPORT: [u32; 2] = [1024, 768];
@@ -228,6 +229,10 @@ pub(super) enum Action {
         entity: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         hold: Option<f64>,
+        /// REF-030 (Q-1903): `"server"`, a menu opened by command: the replay adds no selecting click, and its
+        /// server sends `entity`'s menu once the click has played.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        menu: Option<StepMenu>,
     },
     Move {
         x: i32,
@@ -295,6 +300,27 @@ impl Action {
         };
         entities.into_iter().flatten()
     }
+
+    /// REF-030 (Q-1903): the `npc` placement whose menu the replay's server sends for an `rclick` with
+    /// `menu = "server"`.
+    pub fn server_menu(&self) -> Option<&str> {
+        match self {
+            Self::Rclick {
+                entity,
+                menu: Some(StepMenu::Server),
+                ..
+            } => entity.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// REF-030 (Q-1903): who opens the menu an `rclick` step's frames show: `"server"`, the only value, for a menu opened
+/// by command rather than by the click.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum StepMenu {
+    Server,
 }
 
 /// What an `arrive` step marks (REF-030).
@@ -454,7 +480,7 @@ impl Recording {
         manifest.validate(&mut warnings)?;
         let steps = Script::read(folder, &mut manifest, &mut warnings)?;
         let marks = validate_steps(&steps, manifest.session.rate)?;
-        validate_entities(&steps, &manifest.session.start)?;
+        validate_entities(&steps, &manifest.session.start.placements)?;
         let session = &manifest.session;
         let checkpoints = read_checkpoints(folder, session.checkpoints(), &marks, session.rate)?;
         for name in manifest
@@ -586,7 +612,7 @@ impl Recording {
             .collect();
         let steps = Script::read(folder, &mut manifest, &mut warnings)?;
         let marks = validate_steps(&steps, RATE)?;
-        validate_entities(&steps, &manifest.session.start)?;
+        validate_entities(&steps, &manifest.session.start.placements)?;
         if single_screenshot
             && !steps
                 .last()
@@ -913,15 +939,38 @@ pub(super) fn identifier(value: &str, field: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_entities(steps: &[Step], start: &Start) -> Result<()> {
-    let ids: BTreeSet<_> = start
-        .placements
-        .iter()
-        .map(|placement| placement.id.as_str())
-        .collect();
+fn validate_entities(steps: &[Step], placements: &[Placement]) -> Result<()> {
+    let ids: BTreeSet<_> = placements.iter().map(|placement| placement.id.as_str()).collect();
     for (index, step) in steps.iter().enumerate() {
         if let Some(id) = step.action.entities().find(|id| !ids.contains(id)) {
             return Err(format!("steps.toml step {} names an unknown placement {id:?}", index + 1).into());
+        }
+        // REF-030 (Q-1903): `menu = "server"` names the npc placement whose menu the server sends.
+        if let Action::Rclick {
+            entity,
+            menu: Some(_),
+            ..
+        } = &step.action
+        {
+            let Some(id) = entity else {
+                return Err(format!(
+                    "steps.toml step {}: menu = \"server\" needs an `entity` naming an npc placement (Q-1903)",
+                    index + 1
+                )
+                .into());
+            };
+            let kind = placements
+                .iter()
+                .find(|placement| placement.id == *id)
+                .map(|placement| &placement.kind);
+            if kind != Some(&PlacementKind::Npc) {
+                return Err(format!(
+                    "steps.toml step {}: menu = \"server\" names placement {id:?}, which is not an npc placement \
+                     (Q-1903)",
+                    index + 1
+                )
+                .into());
+            }
         }
     }
     Ok(())
@@ -989,6 +1038,7 @@ fn validate_steps(steps: &[Step], rate: f64) -> Result<BTreeMap<&str, Mark>> {
                     control,
                     entity,
                     hold,
+                    ..
                 } => {
                     target_point(*x, *y, control, entity)?;
                     if pointer_ticks(*hold, rate).is_none_or(|ticks| {
@@ -1304,20 +1354,26 @@ fn comment_key(key: &str) -> bool {
 }
 
 pub(super) fn parse_toml<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    fn strip_notes(value: &mut toml::Value) {
+    /// `start` is set for the root and for a table under a `start` key: the tables a start's fields can sit in.
+    fn strip_notes(value: &mut toml::Value, start: bool) {
         match value {
             toml::Value::Table(table) => {
                 table.retain(|key, _| !comment_key(key));
-                for (_, field) in table.iter_mut() {
-                    strip_notes(field);
+                for (key, field) in table.iter_mut() {
+                    // Q-1905 (REF-020A): a start's `[server]` table is read whole: its keys are server profile keys,
+                    // and its `server_notes` is the note the start must give with them.
+                    if start && key == "server" && field.is_table() {
+                        continue;
+                    }
+                    strip_notes(field, key == "start");
                 }
             }
-            toml::Value::Array(values) => values.iter_mut().for_each(strip_notes),
+            toml::Value::Array(values) => values.iter_mut().for_each(|value| strip_notes(value, false)),
             _ => {}
         }
     }
     let mut value: toml::Value = toml::from_slice(bytes)?;
-    strip_notes(&mut value);
+    strip_notes(&mut value, true);
     Ok(value.try_into()?)
 }
 
@@ -2025,6 +2081,83 @@ national_points = 1234
         )
         .unwrap();
         assert!(read_traffic(dir, "traffic.csv").is_err());
+    }
+
+    /// REF-030 (Q-1903): `menu = "server"` is accepted on an `rclick` whose `entity` names an npc placement, and kept
+    /// in the step's report record; it is refused on any other step, with any other value, without an `entity`, with a
+    /// `control` and with an `entity` naming a monster or a player, each with a message naming `menu`.
+    #[test]
+    fn q1903_menu_server_is_accepted_only_on_an_rclick_naming_an_npc_placement() {
+        let placements: Vec<Placement> = [
+            ("sage", PlacementKind::Npc),
+            ("wolf", PlacementKind::Monster),
+            ("ally", PlacementKind::Player),
+        ]
+        .into_iter()
+        .map(|(id, kind)| Placement {
+            id: id.into(),
+            kind,
+            ..Placement::default()
+        })
+        .collect();
+        let check = |action: &str| -> Result<Vec<Step>> {
+            let script: Script = toml::from_str(&format!("[[step]]\nt = 1\n{action}\n"))?;
+            validate_steps(&script.steps, 30.0)?;
+            validate_entities(&script.steps, &placements)?;
+            Ok(script.steps)
+        };
+        let steps = check("action = 'rclick'\nx = 1\ny = 2\nentity = 'sage'\nmenu = 'server'").unwrap();
+        assert_eq!(steps[0].action.server_menu(), Some("sage"));
+        assert_eq!(
+            serde_json::to_value(&steps[0].action).unwrap()["menu"],
+            serde_json::json!("server")
+        );
+        let plain = check("action = 'rclick'\nx = 1\ny = 2\nentity = 'sage'").unwrap();
+        assert_eq!(plain[0].action.server_menu(), None);
+        for (action, expected) in [
+            (
+                "action = 'click'\nx = 1\ny = 2\nentity = 'sage'\nmenu = 'server'",
+                "unknown field `menu`",
+            ),
+            (
+                "action = 'dclick'\nx = 1\ny = 2\nentity = 'sage'\nmenu = 'server'",
+                "unknown field `menu`",
+            ),
+            (
+                "action = 'drag'\nx1 = 0\ny1 = 0\nx2 = 1\ny2 = 1\nfrom_entity = 'sage'\nmenu = 'server'",
+                "unknown field `menu`",
+            ),
+            (
+                "action = 'rclick'\nx = 1\ny = 2\nentity = 'sage'\nmenu = 'client'",
+                "unknown variant `client`, expected `server`",
+            ),
+            (
+                "action = 'rclick'\nx = 1\ny = 2\nmenu = 'server'",
+                "menu = \"server\" needs an `entity` naming an npc placement",
+            ),
+            (
+                "action = 'rclick'\nx = 1\ny = 2\ncontrol = 'hud.ok'\nmenu = 'server'",
+                "menu = \"server\" needs an `entity` naming an npc placement",
+            ),
+            (
+                "action = 'rclick'\nx = 1\ny = 2\ncontrol = 'hud.ok'\nentity = 'sage'\nmenu = 'server'",
+                "pointer target must choose either control or entity",
+            ),
+            (
+                "action = 'rclick'\nx = 1\ny = 2\nentity = 'wolf'\nmenu = 'server'",
+                "names placement \"wolf\", which is not an npc placement",
+            ),
+            (
+                "action = 'rclick'\nx = 1\ny = 2\nentity = 'ally'\nmenu = 'server'",
+                "names placement \"ally\", which is not an npc placement",
+            ),
+        ] {
+            let error = check(action)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(error.contains(expected), "{action}: {error:?}");
+        }
     }
 
     /// REF-030 (Q-1746): an `arrive` step names a world or zone arrival; it is not a checkpoint's step, and any other
