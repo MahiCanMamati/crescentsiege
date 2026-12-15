@@ -57,7 +57,7 @@ use super::{
     },
     Recorder, Target, arrive, input,
     model::{self, Action, ArrivalKind, Direction, Recording},
-    report::{Report, Run, Window},
+    report::{LogWindow, Report, Run, Window},
     server::{Embedded, EventContext, Placed},
     setup::{self, Event, PlacementKind, TimedEvent},
     start::{Camera, Equipment, Hotkey, Slot, Start, StartScreen, WeatherChange, Zone, clockwise_radians},
@@ -333,6 +333,26 @@ impl<'a> Live<'a> {
         ));
     }
 
+    /// REF-032 (Q-1884): the log windows the run shows (chat and information box) with their lines and scroll
+    /// tracks, from the live UI tree, in screen pixels.
+    fn log_windows(&self) -> Vec<LogWindow> {
+        let Some(hud) = self.front.hud.as_ref() else {
+            return Vec::new();
+        };
+        let ui = &self.front.ui.windows;
+        hud.chat
+            .log_geometry(ui, &hud.windows, &self.front.content.profile)
+            .into_iter()
+            .filter_map(|log| {
+                Some(LogWindow {
+                    name: ui.window(log.window)?.name().into(),
+                    lines: log.lines,
+                    track: log.track,
+                })
+            })
+            .collect()
+    }
+
     /// Q-1002: the HP and MP gauges and numbers, as report masks.
     fn vital_masks(&self) -> Vec<Rect> {
         let Some(hud) = self.front.hud.as_ref() else {
@@ -542,6 +562,15 @@ impl<'a> Live<'a> {
             Zone::Asset(id) => find_zone(&self.front.content, &id.parse()?)
                 .ok_or_else(|| PrerequisiteMissing(format!("converted zone {id}")))?,
         };
+        // REF-033 (Q-1888): the server sends a start in a war zone with no war open home at login (WAR-022); the
+        // replay logs in there and reaches the start with the GM zone move before the first step.
+        let released = match self.target {
+            Target::Embedded(server) => server.releases_home(zone),
+            Target::External(_) => super::server::released_home(&self.front.content.profile, zone, None),
+        };
+        if released {
+            self.reach_start_zone(zone, character.position)?;
+        }
         if matches!(self.target, Target::External(_)) {
             self.setup_external(recording, zone)?;
         }
@@ -850,12 +879,60 @@ impl<'a> Live<'a> {
     }
 
     fn gm(&mut self, line: &str) -> Result<()> {
-        self.front
-            .send_world(ClientMessage::GmCommand { line: line.into() })?;
-        let (ok, text) = self.link.borrow_mut().gm_result()?;
+        let (ok, text) = self.gm_reply(line)?;
         if !ok {
             self.notes.push(format!("GM {line} refused: {text}"));
         }
+        Ok(())
+    }
+
+    /// Sends the GM command `line` and returns the server's reply: whether it was carried out, and its text.
+    fn gm_reply(&mut self, line: &str) -> Result<(bool, String)> {
+        self.front
+            .send_world(ClientMessage::GmCommand { line: line.into() })?;
+        self.link.borrow_mut().gm_result()
+    }
+
+    /// REF-033 (Q-1888): moves the character the server sent home at login to the start's `zone` and `position` with
+    /// the GM zone move, `goto <zone> <x> <z>` (z as the HUD shows it, GM-002; WAR-020 exempts it from the war zone
+    /// entry check; it keeps the character's heading). Waits for the client's first world frame in `zone`, as the
+    /// world arrival does, and notes the move. A refused move, or one that does not bring the character into `zone`
+    /// within the setup's wait, is a setup error.
+    fn reach_start_zone(&mut self, zone: u16, [x, _, z]: [f32; 3]) -> Result<()> {
+        let from = self
+            .front
+            .world_player()
+            .ok_or("no world character for session setup")?
+            .zone;
+        let settings = HudSettings::from_profile(&self.front.content.profile);
+        let line = format!("goto {zone} {x} {}", z * f32::from(settings.coords_z_sign));
+        // The embedded server's character is a game master for the move only, as for the environment commands.
+        let server = match self.target {
+            Target::Embedded(server) => Some(server),
+            Target::External(_) => None,
+        };
+        if let Some(server) = server {
+            server.gm_level(from, true)?;
+        }
+        let reached = match self.gm_reply(&line) {
+            Ok((true, _)) => self.until(&format!("the start zone {zone} after the GM move"), |front| {
+                world_ready(front) && front.world_player().is_some_and(|player| player.zone == zone)
+            }),
+            Ok((false, text)) => Err(format!("GM {line} refused: {text}").into()),
+            Err(error) => Err(error),
+        };
+        let now = self.front.world_player().map_or(from, |player| player.zone);
+        let restored = server.map_or(Ok(()), |server| server.gm_level(now, false));
+        reached.map_err(|error| {
+            format!(
+                "session.start.character.zone {zone} is unreachable (Q-1888): {error}; the character is in zone {now}"
+            )
+        })?;
+        restored?;
+        self.notes.push(format!(
+            "start zone {zone}: the server sent the character home to zone {from} at login (a war zone with no war \
+             open, WAR-022); reached by the GM move `{line}` before the first step (Q-1888)"
+        ));
         Ok(())
     }
 
@@ -1313,6 +1390,7 @@ impl<'a> Live<'a> {
                 } else {
                     Vec::new()
                 };
+                let logs = self.log_windows();
                 report.frame(
                     tick,
                     Run {
@@ -1320,6 +1398,7 @@ impl<'a> Live<'a> {
                         categories: rendered.categories.as_ref(),
                         ui_coverage: rendered.ui_coverage.as_ref(),
                         windows: &windows,
+                        logs: &logs,
                         vary: &vary,
                     },
                 )?;

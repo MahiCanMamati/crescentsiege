@@ -2453,6 +2453,99 @@ async fn q1746_zone_arrive_aligns_on_the_runs_first_frame_of_the_new_zone() {
     assert_eq!(zoned["status"], "passed", "{zoned}");
 }
 
+/// The reference fixture with war 3 holding zone 2, and zone 1 the home of nation 1 (the replay character's): a
+/// character entering zone 2 while the war is closed is sent home to zone 1 (WAR-022).
+fn closed_war_zone_files(files: &mut BTreeMap<String, Vec<u8>>) {
+    fixture_files(files, false);
+    let manifest = files.get_mut("profile/profile.toml").unwrap();
+    *manifest = std::str::from_utf8(manifest)
+        .unwrap()
+        .replace("\"hud\"", "\"hud\", \"war\"")
+        .into_bytes();
+    files.insert(
+        "profile/war.toml".into(),
+        b"[[war]]\nid = 3\nname = 'war.closed'\nzones = [2]\n".to_vec(),
+    );
+    let zones = files.get_mut("tables/zones.toml").unwrap();
+    *zones = std::str::from_utf8(zones)
+        .unwrap()
+        .replacen("id = 1\n", "id = 1\nhome_nation = 1\n", 1)
+        .into_bytes();
+}
+
+/// Replays a one-still session whose game-master character starts in the closed war zone 2 at `position`, and returns
+/// the run's output and summary.
+async fn closed_war_zone_replay(position: &str) -> (Output, serde_json::Value) {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("reference");
+    arrive_session(
+        &root,
+        "war-zone-start",
+        &format!(
+            "character = {{ name = 'ReplayWalker', race = 1, class = 1, level = 1, zone = 2, position = {position}, \
+             heading = 0, gm = true }}"
+        ),
+        "[[step]]\nt = 0\naction = 'mark'\nname = 'arrival'\n",
+        "arrival,0,0,still,0,20\n",
+        &[0.0],
+    );
+    let output = arrive_replay(fixture.path(), &root, closed_war_zone_files).await;
+    // A replay that fails before its first step writes no summary.
+    let summary = fs::read(fixture.path().join("report/war-zone-start/summary.json"))
+        .map_or(serde_json::Value::Null, |summary| {
+            serde_json::from_slice(&summary).unwrap()
+        });
+    (output, summary)
+}
+
+/// REF-033 (Q-1888): the server sends a start in a war zone with no war open home at login (WAR-022). The replay
+/// logs in there, then reaches the start's zone and position with the GM zone move before the first step, and notes
+/// it.
+#[tokio::test]
+async fn q1888_closed_war_zone_start_is_reached_by_a_gm_move() {
+    let (output, summary) = closed_war_zone_replay("[5, 0, 5]").await;
+    assert!(output.status.success(), "{}", describe(&output));
+    let notes: Vec<_> = summary["setup_notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|note| note.as_str())
+        .collect();
+    assert!(
+        notes.iter().any(|note| note.starts_with("start zone 2: ")
+            && note.contains("reached by the GM move `goto 2 5 ")
+            && note.contains("(Q-1888)")),
+        "{summary}"
+    );
+    // The setup's own check finds the character at the start's zone and position.
+    assert!(
+        !notes.iter().any(|note| note.starts_with("wanted zone")),
+        "{summary}"
+    );
+    assert_eq!(summary["checkpoints"][0]["status"], "passed", "{summary}");
+}
+
+/// REF-033 (Q-1888): a closed war zone start the GM move cannot reach (a point off the zone's terrain, which the move
+/// refuses) fails the replay as a setup error instead of replaying from the home zone.
+#[tokio::test]
+async fn q1888_unreachable_war_zone_start_is_a_setup_error() {
+    let (output, summary) = closed_war_zone_replay("[500, 0, 500]").await;
+    assert!(!output.status.success(), "{}", describe(&output));
+    // The setup fails before the first step, so the run reports the failure and writes no summary.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let reason = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("FAILED session/war-zone-start/capture.toml ("))
+        .unwrap_or_else(|| panic!("{}", describe(&output)));
+    assert!(
+        reason.starts_with("session.start.character.zone 2 is unreachable (Q-1888): ")
+            && reason.contains("outside the terrain"),
+        "{}",
+        describe(&output)
+    );
+    assert!(summary.is_null(), "{summary}");
+}
+
 /// The zone of [`object_npc_replay`]: the fixture's flat zone with one server-owned object of event id `event`, a
 /// banner shape, at `position`.
 fn object_npc_zone(event: u32, position: [f32; 3]) -> Vec<u8> {

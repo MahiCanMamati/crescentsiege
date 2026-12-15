@@ -119,10 +119,18 @@ either list, the run's own open windows stand in, so only the coverage test appl
 registry window names exactly. A listed window the run does not have open fails with `open = false` and no
 pixel shares. An empty name in `windows` is refused. Each window region lists `opaque` (the
 scored share), `covered` (the share with any coverage) and `open`.
+In every compare mode, when a checkpoint's masks cover any of a log window's lines (the chat output `text0`
+or the information box output `text_message`), the report also masks that window's scroll track, from below
+its up button to above its down button across the `scroll` bar, as `LOG_SCROLL`. The thumb follows the line
+count, which the masked lines hide, and the replay does not fill the logs. The entry in `mask_reasons` names
+the window. The buttons and the rest of the window stay scored, and a log window whose lines no mask covers
+keeps its track scored. The geometry comes from the run's UI at the compared frame, for log windows shown
+with their output and scroll bar.
 
 | Start fields | Replay behavior |
 | --- | --- |
 | `account`, `character`, `money`, `inventory`, `equipment`, `skills`, `skill_points` | The disposable server database supplies the character's profile, pose, possessions and skill points. Learned skills follow the release's rules. Equipment accepts the release's slot keys, including `upper`, `belt`, `lower`, `hands` and `feet` where defined. |
+| `character.zone` in a war zone | A start in a war zone with no war open at login is sent home by the server (WAR-022). No war is open when the start's `war` names none that holds the zone. The replay logs in where the server places the character. Before the first step it moves to the start's zone and position with the GM `goto` command, the same on the embedded and an external server. It then waits for that zone's first world frame and records a setup note. The move keeps the placed heading, so a different start heading is noted. A refused move, or one that does not bring the character into the start's zone, fails the replay with a setup error. |
 | `screen`, `camera`, `hotkey_page`, `hotkeys`, `time_of_day`, `weather` | The replay selects the initial screen, sets the camera and hotkeys in the client, and applies time and weather through ordinary GM requests. |
 | `clan.grade`, `clan.role` | The database is seeded before world startup. A `member` starts alongside a seeded offline chief. Use `chief` or `leader` for the replay character to lead. |
 | `letters` | Public mail storage seeds each `from`, `title`, `text`, `coins` and `read`. `coins_taken` leaves the letter with no remaining coins. |

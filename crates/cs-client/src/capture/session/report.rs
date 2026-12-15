@@ -34,6 +34,16 @@ pub(super) struct Window {
     pub rect: [i32; 4],
 }
 
+/// REF-032 (Q-1884): a log window the run shows (the chat and information box logs), from its live UI tree, in screen
+/// pixels (left, top, right, bottom): its lines (the output control) and its scroll bar's track, from below the up
+/// button to above the down button, across the bar.
+#[derive(Clone, Debug)]
+pub(super) struct LogWindow {
+    pub name: String,
+    pub lines: [i32; 4],
+    pub track: [i32; 4],
+}
+
 #[derive(Clone, Serialize)]
 struct Score {
     pixels: u64,
@@ -104,6 +114,9 @@ pub(super) const UI_SEE_THROUGH: &str = "UI_SEE_THROUGH";
 /// Q-1769 (REF-034): a window the recorded frame shows that the run does not have open, or that has UI coverage on
 /// under 5% of its rectangle in the run.
 pub(super) const UI_MISSING: &str = "UI_MISSING";
+/// REF-032 (Q-1884): the mask reason of a log window's scroll track when the checkpoint's masks cover any of its
+/// lines, as the thumb follows the line count the masked lines hide.
+pub(super) const LOG_SCROLL: &str = "LOG_SCROLL";
 /// Q-1769: the least coverage byte of a scored UI pixel, UI alpha at least 0.9: `a / 255 >= 0.9` holds from
 /// `a = ceil(229.5) = 230` (229 / 255 is about 0.898, 230 / 255 about 0.902).
 const SCORED: u8 = 230;
@@ -473,6 +486,34 @@ fn write_ui_coverage(out: &Path, coverage: &UiCoverageImage) -> Result<()> {
     )
 }
 
+/// REF-032 (Q-1884): the [`LOG_SCROLL`] masks of a frame: the scroll track of each log window whose lines any of the
+/// checkpoint's `masks` overlaps, clipped to the frame, with the window's name. A window whose lines no mask touches
+/// keeps its track scored, and the buttons and the rest of every window stay scored.
+fn log_scroll_masks<'a>(
+    [width, height]: [u32; 2],
+    masks: &[Rect],
+    logs: &'a [LogWindow],
+) -> Vec<(Rect, &'a str)> {
+    let overlaps = |&Rect([x, y, w, h]): &Rect, [left, top, right, bottom]: [i32; 4]| {
+        let (x, y) = (i64::from(x), i64::from(y));
+        x < i64::from(right)
+            && x + i64::from(w) > i64::from(left)
+            && y < i64::from(bottom)
+            && y + i64::from(h) > i64::from(top)
+    };
+    logs.iter()
+        .filter(|log| masks.iter().any(|mask| overlaps(mask, log.lines)))
+        .filter_map(|log| {
+            let [left, top, right, bottom] = log.track;
+            let clip = |coordinate: i32, limit: u32| (coordinate.max(0) as u32).min(limit);
+            let (left, top) = (clip(left, width), clip(top, height));
+            let (right, bottom) = (clip(right, width), clip(bottom, height));
+            (left < right && top < bottom)
+                .then(|| (Rect([left, top, right - left, bottom - top]), log.name.as_str()))
+        })
+        .collect()
+}
+
 fn world_masks([width, height]: [u32; 2], windows: &[Window]) -> Vec<Rect> {
     let windows: Vec<_> = windows
         .iter()
@@ -534,7 +575,8 @@ pub(super) const VITALS_VARY: &str = "HP and MP numbers and fills: the start sta
 struct MaskReason {
     rect: [u32; 4],
     reason: String,
-    /// Q-1767: for `UI_SEE_THROUGH`, the window and how many pixels of its rectangle (`rect`) are masked.
+    /// Q-1767: for `UI_SEE_THROUGH`, the window and how many pixels of its rectangle (`rect`) are masked; for
+    /// `LOG_SCROLL` (Q-1884), the log window whose scroll track `rect` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     window: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -549,6 +591,8 @@ pub(super) struct Run<'a> {
     /// Q-1767: the UI coverage pass, present for a `compare = "ui"` frame ([`Report::wants_ui_coverage`]).
     pub ui_coverage: Option<&'a UiCoverageImage>,
     pub windows: &'a [Window],
+    /// REF-032 (Q-1884): the log windows the run shows, for [`LOG_SCROLL`].
+    pub logs: &'a [LogWindow],
     pub vary: &'a [Rect],
 }
 
@@ -589,6 +633,7 @@ struct Held {
     categories: Option<CategoryImage>,
     ui_coverage: Option<UiCoverageImage>,
     windows: Vec<Window>,
+    logs: Vec<LogWindow>,
     vary: Vec<Rect>,
 }
 
@@ -926,6 +971,7 @@ impl<'a> Report<'a> {
                             categories: held.categories.as_ref(),
                             ui_coverage: held.ui_coverage.as_ref(),
                             windows: &held.windows,
+                            logs: &held.logs,
                             vary: &held.vary,
                         },
                     )?;
@@ -1022,6 +1068,7 @@ impl<'a> Report<'a> {
             categories,
             ui_coverage,
             windows,
+            logs,
             vary,
         } = run;
         if self.holding() {
@@ -1031,6 +1078,7 @@ impl<'a> Report<'a> {
                 categories: categories.cloned(),
                 ui_coverage: ui_coverage.cloned(),
                 windows: windows.to_vec(),
+                logs: logs.to_vec(),
                 vary: vary.to_vec(),
             });
         }
@@ -1062,6 +1110,7 @@ impl<'a> Report<'a> {
             categories,
             ui_coverage,
             windows,
+            logs,
             vary,
         } = run;
         let compares_ui = self.compares_ui();
@@ -1087,6 +1136,10 @@ impl<'a> Report<'a> {
             images::drop_alpha(&mut actual);
         }
         let mut masks: Vec<_> = sample.masks.iter().map(|&(rect, _)| rect).collect();
+        // REF-032 (Q-1884): the checkpoint's own masks over a log window's lines mask its scroll track, in every
+        // compare mode.
+        let log_scroll = log_scroll_masks([reference.width, reference.height], &masks, logs);
+        masks.extend(log_scroll.iter().map(|&(rect, _)| rect));
         masks.extend(vary.iter().copied());
         let checkpoint = self
             .checkpoints
@@ -1143,6 +1196,12 @@ impl<'a> Report<'a> {
                         pixels: None,
                     })
                 })
+                .chain(log_scroll.iter().map(|&(rect, window)| MaskReason {
+                    rect: rect.0,
+                    reason: LOG_SCROLL.into(),
+                    window: Some(window.into()),
+                    pixels: None,
+                }))
                 .chain(vary.iter().map(|rect| MaskReason {
                     rect: rect.0,
                     reason: VITALS_VARY.into(),
@@ -1677,6 +1736,7 @@ mod tests {
                         categories: None,
                         ui_coverage: None,
                         windows: &[],
+                        logs: &[],
                         vary: &[],
                     };
                     report.frame(tick, run).unwrap();
@@ -1990,6 +2050,7 @@ mod tests {
                     categories: None,
                     ui_coverage: None,
                     windows: &windows,
+                    logs: &[],
                     vary: &[],
                 };
                 report.frame(tick, run)?;
@@ -2001,6 +2062,195 @@ mod tests {
         let frame = &scores["frames"][0];
         assert!(frame["mask_reasons"].is_null(), "{frame}");
         assert_eq!(frame["regions"]["panel"]["pixels"].as_u64(), Some(8), "{frame}");
+        Ok(())
+    }
+
+    /// An 8 × 6 frame with two log windows side by side, `chat` (x 0 to 4) and `info_box` (x 4 to 8). Each has its
+    /// lines in its first three columns and its scroll bar in the last: the up button in the top row, the track in
+    /// rows 1 to 4 and the down button in the bottom row.
+    fn q1884_windows() -> (Vec<Window>, Vec<LogWindow>) {
+        let windows = ["chat", "info_box"]
+            .into_iter()
+            .zip([0, 4])
+            .map(|(name, x)| Window {
+                name: name.into(),
+                rect: [x, 0, x + 4, 6],
+            })
+            .collect();
+        let logs = ["chat", "info_box"]
+            .into_iter()
+            .zip([0, 4])
+            .map(|(name, x)| LogWindow {
+                name: name.into(),
+                lines: [x, 0, x + 3, 6],
+                track: [x + 3, 1, x + 4, 5],
+            })
+            .collect();
+        (windows, logs)
+    }
+
+    /// The pixel index of (`x`, `y`) in an 8-wide frame.
+    fn q1884_pixel(x: usize, y: usize) -> usize {
+        (y * 8 + x) * 4
+    }
+
+    /// The `LOG_SCROLL` masks added (rectangle and window) and whether each window region passed.
+    type Q1884Scored = (Vec<([u32; 4], String)>, BTreeMap<String, bool>);
+
+    /// Scores `run` against a black 8 × 6 frame with the checkpoint's `masks` and the log windows' `LOG_SCROLL`
+    /// masks, without the UI layer (any compare mode); returns the masks added and each window region's result.
+    fn q1884_score(
+        run: &RgbaImage,
+        masks: &[Rect],
+        windows: &[Window],
+        logs: &[LogWindow],
+    ) -> Result<Q1884Scored> {
+        let reference = q1769_black(8, 6);
+        let scrolls: Vec<_> = log_scroll_masks([8, 6], masks, logs)
+            .into_iter()
+            .map(|(rect, name)| (rect.0, name.to_owned()))
+            .collect();
+        let mut all = masks.to_vec();
+        all.extend(scrolls.iter().map(|&(rect, _)| Rect(rect)));
+        let (_, regions) = score(&reference, run, None, &all, windows, None, &Tolerance::default())?;
+        let passed = regions
+            .into_iter()
+            .filter(|(name, _)| windows.iter().any(|window| window.name == *name))
+            .map(|(name, score)| (name, score.passed))
+            .collect();
+        Ok((scrolls, passed))
+    }
+
+    /// REF-032 (Q-1884): a checkpoint mask over a log window's lines masks that window's scroll track as
+    /// `LOG_SCROLL`, so a difference only in the track passes; a difference in the up or down button still fails.
+    #[test]
+    fn q1884_masked_log_lines_mask_the_scroll_track() -> Result<()> {
+        let (windows, logs) = q1884_windows();
+        let logs = &logs[..1];
+        let windows = &windows[..1];
+        // An other-player mask over one of the chat's lines.
+        let masks = [Rect([1, 2, 1, 1])];
+        let mut run = q1769_black(8, 6);
+        for y in 1..5 {
+            run.rgba[q1884_pixel(3, y)] = 200;
+        }
+        let (scrolls, passed) = q1884_score(&run, &masks, windows, logs)?;
+        assert_eq!(scrolls, [([3, 1, 1, 4], "chat".to_owned())]);
+        assert!(passed["chat"]);
+        // The up and down buttons stay scored.
+        for y in [0, 5] {
+            let mut run = run.clone();
+            run.rgba[q1884_pixel(3, y)] = 200;
+            let (_, passed) = q1884_score(&run, &masks, windows, logs)?;
+            assert!(!passed["chat"], "button row {y}");
+        }
+        Ok(())
+    }
+
+    /// REF-032 (Q-1884): with no mask on a log window's lines its track is not masked, so a track difference fails,
+    /// whether the checkpoint has no mask or one elsewhere in the frame.
+    #[test]
+    fn q1884_unmasked_log_lines_keep_the_track_scored() -> Result<()> {
+        let (windows, logs) = q1884_windows();
+        let (windows, logs) = (&windows[..1], &logs[..1]);
+        let mut run = q1769_black(8, 6);
+        run.rgba[q1884_pixel(3, 2)] = 200;
+        // A mask on the up button or beside the window does not cover the lines.
+        for masks in [vec![], vec![Rect([3, 0, 1, 1])], vec![Rect([4, 0, 4, 6])]] {
+            let (scrolls, passed) = q1884_score(&run, &masks, windows, logs)?;
+            assert_eq!(scrolls, [], "{masks:?}");
+            assert!(!passed["chat"], "{masks:?}");
+        }
+        Ok(())
+    }
+
+    /// REF-032 (Q-1884): of two log windows, only the one whose lines a mask covers gets its track masked.
+    #[test]
+    fn q1884_only_the_window_with_masked_lines_gets_the_track_mask() -> Result<()> {
+        let (windows, logs) = q1884_windows();
+        let mut run = q1769_black(8, 6);
+        for x in [3, 7] {
+            run.rgba[q1884_pixel(x, 3)] = 200;
+        }
+        // The mask covers the information box's lines.
+        let (scrolls, passed) = q1884_score(&run, &[Rect([5, 4, 1, 2])], &windows, &logs)?;
+        assert_eq!(scrolls, [([7, 1, 1, 4], "info_box".to_owned())]);
+        assert_eq!(
+            passed,
+            BTreeMap::from([("chat".to_owned(), false), ("info_box".to_owned(), true)])
+        );
+        Ok(())
+    }
+
+    /// REF-032 (Q-1884): the report adds the `LOG_SCROLL` mask in every compare mode, lists it in `mask_reasons`
+    /// with its window and in the frame's masks, and scores the track when no checkpoint mask covers the lines.
+    #[test]
+    fn q1884_report_lists_log_scroll_masks() -> Result<()> {
+        let windows = q1767_window();
+        // A 4 × 2 frame: the lines in the first three columns, the track the last.
+        let logs = [LogWindow {
+            name: "panel".into(),
+            lines: [0, 0, 3, 2],
+            track: [3, 0, 4, 2],
+        }];
+        let mut image = q1767_black();
+        image.rgba[7 * 4] = 200;
+        let coverage = q1767_coverage([255; 8]);
+        for start in ["", "compare = 'ui'\n"] {
+            for (mask, listed) in [("[1, 1, 1, 1]", true), ("[3, 0, 1, 1]", false)] {
+                let (folder, _) = q1767_session(start)?;
+                fs::write(
+                    folder.path().join("steps.toml"),
+                    format!(
+                        "[[mask]]\nrect = {mask}\nreason = 'other player'\n\
+                         [[step]]\nt = 0.5\naction = 'mark'\nname = 'rest'\n"
+                    ),
+                )?;
+                let recording = Recording::read(folder.path(), false)?;
+                let out = tempfile::tempdir()?;
+                let mut report = Report::new(&recording, out.path())?;
+                for tick in 0..12 {
+                    if report.observe("world", &windows, tick)? {
+                        let run = Run {
+                            image: &image,
+                            categories: None,
+                            ui_coverage: report.wants_ui_coverage().then_some(&coverage),
+                            windows: &windows,
+                            logs: &logs,
+                            vary: &[],
+                        };
+                        report.frame(tick, run)?;
+                    }
+                }
+                assert_eq!(report.finish(&[], None)?, listed, "{start:?} {mask}");
+                let scores: serde_json::Value =
+                    serde_json::from_slice(&fs::read(out.path().join("rest/scores.json"))?)?;
+                let frame = &scores["frames"][0];
+                let reasons: Vec<_> = frame["mask_reasons"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|reason| reason["reason"] == LOG_SCROLL)
+                    .collect();
+                if listed {
+                    assert_eq!(
+                        reasons,
+                        [
+                            &serde_json::json!({"rect": [3, 0, 1, 2], "reason": "LOG_SCROLL", "window": "panel"})
+                        ],
+                        "{start:?} {frame}"
+                    );
+                    assert!(
+                        frame["masks"]
+                            .as_array()
+                            .is_some_and(|masks| masks.contains(&serde_json::json!([3, 0, 1, 2]))),
+                        "{frame}"
+                    );
+                } else {
+                    assert!(reasons.is_empty(), "{start:?} {frame}");
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2062,6 +2312,7 @@ mod tests {
                         categories: None,
                         ui_coverage: coverage.as_ref(),
                         windows: &windows,
+                        logs: &[],
                         vary: &[],
                     };
                     report.frame(tick, run)?;
@@ -2152,6 +2403,7 @@ mod tests {
                         categories: None,
                         ui_coverage: Some(&coverage),
                         windows,
+                        logs: &[],
                         vary: &[],
                     };
                     report.frame(tick, run)?;
@@ -2221,6 +2473,7 @@ mod tests {
                         categories: None,
                         ui_coverage: Some(&coverage),
                         windows,
+                        logs: &[],
                         vary: &[],
                     };
                     report.frame(tick, run)?;

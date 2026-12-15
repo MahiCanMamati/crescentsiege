@@ -596,6 +596,41 @@ fn drag_handles() -> V {
     )
 }
 
+/// The edge of the followed control a follow rule places from (HUD-108).
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowEdge {
+    Top,
+    Bottom,
+}
+
+/// HUD-108 (Q-1886): `control`'s top becomes `to`'s `edge` plus `offset` px; with `keep_height` its bottom moves
+/// with it, else the bottom stays.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct FollowRule {
+    pub control: String,
+    pub to: String,
+    pub edge: FollowEdge,
+    #[serde(default)]
+    pub offset: i32,
+    #[serde(default)]
+    pub keep_height: bool,
+}
+
+fn follow_rules() -> V {
+    array(
+        record(
+            &[
+                ("control", control()),
+                ("to", control()),
+                ("edge", V::enumeration(&["top", "bottom"])),
+            ],
+            &[("offset", V::int(-U16, U16)), ("keep_height", V::Bool)],
+        ),
+        MAX_LIST,
+    )
+}
+
 const CHAT_ACTIONS: &[&str] = &[
     "whisper_target",
     "whisper_name",
@@ -851,6 +886,8 @@ fields! {
     chat_max_size: [f32; 2], "hud.chat.max_size", V::list(V::float(0.0, 1.0), 2, 2),
         vec![0.6, 0.7], "Chat resize limits as viewport fractions.";
     chat_stretch: Vec<String>, "hud.chat.stretch", array(control(), MAX_LIST), empty(), "Controls that stretch when the chat or information box resizes.";
+    chat_follow: Vec<FollowRule>, "hud.chat.follow", follow_rules(), empty(), "Ordered chat controls placed from another control's edge after each layout and resize.";
+    info_follow: Vec<FollowRule>, "hud.info.follow", follow_rules(), empty(), "Ordered information box controls placed from another control's edge after each layout and resize.";
     chat_entry_controls: Vec<String>, "hud.chat.entry_controls", array(control(), MAX_LIST), empty(), "Controls visible only while the chat entry has focus.";
     chat_hit: Vec<String>, "hud.chat.hit", array(control(), 256), empty(), "Window hit control by chat view.";
     chat_pass_through: Vec<String>, "hud.chat.pass_through", array(control(), MAX_LIST), empty(), "Chat areas that pass unhandled presses through.";
@@ -1186,5 +1223,53 @@ mod tests {
         }
         let unknown = load("{control='btn_00',action='none',show_when=['party_member']}").unwrap_err();
         assert!(unknown.contains("unknown button condition"), "{unknown}");
+    }
+
+    fn load_hud(values: &str) -> Result<Profile, String> {
+        let source = MemorySource::new()
+            .with(
+                MANIFEST_ID,
+                "name='hud-fixture'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['hud']",
+            )
+            .with(super::FILE, values);
+        Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap())
+            .map_err(|error| error.to_string())
+    }
+
+    // HUD-108 (Q-1886): the follow rules of both windows read in order, `offset` and `keep_height` default to 0 and
+    // false, and an edge other than "top" or "bottom" is refused like every other enumerated value.
+    #[test]
+    fn hud_108_follow_rules_read_in_order_and_refuse_an_unknown_edge() {
+        use super::{FollowEdge, FollowRule, chat_follow, info_follow};
+
+        let profile = load_hud(
+            "chat.follow=[{control='a',to='b',edge='bottom',offset=-3,keep_height=true},{control='c',to='a',edge='top'}]\n\
+             info.follow=[{control='d',to='e',edge='top',offset=2}]",
+        )
+        .unwrap();
+        assert_eq!(
+            chat_follow(&profile),
+            [
+                FollowRule {
+                    control: "a".into(),
+                    to: "b".into(),
+                    edge: FollowEdge::Bottom,
+                    offset: -3,
+                    keep_height: true,
+                },
+                FollowRule {
+                    control: "c".into(),
+                    to: "a".into(),
+                    edge: FollowEdge::Top,
+                    offset: 0,
+                    keep_height: false,
+                },
+            ]
+        );
+        assert_eq!(info_follow(&profile).len(), 1);
+        assert!(info_follow(&profile)[0].offset == 2 && !info_follow(&profile)[0].keep_height);
+        assert!(chat_follow(&load_hud("").unwrap()).is_empty());
+        let refused = load_hud("chat.follow=[{control='a',to='b',edge='left'}]").unwrap_err();
+        assert!(refused.contains("chat.follow"), "{refused}");
     }
 }

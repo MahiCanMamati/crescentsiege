@@ -383,6 +383,12 @@ impl Embedded {
         })
     }
 
+    /// REF-033 (Q-1888): whether this server sends a start in `zone` home at login ([`released_home`]); the start's
+    /// `war` is the only war open before the character enters.
+    pub fn releases_home(&self, zone: u16) -> bool {
+        released_home(&self.content().profile, zone, self.war)
+    }
+
     /// Raises the replay character to a game master for a scoped command, or restores its own level.
     pub fn gm_level(&self, zone: u16, enabled: bool) -> Result<()> {
         let level = if enabled {
@@ -1579,6 +1585,17 @@ fn profile_wars(profile: &cs_profile::Profile) -> impl Iterator<Item = ProfileWa
                 zones,
             })
         })
+}
+
+/// REF-033 (Q-1888, WAR-020 to WAR-022): whether the server sends a character entering the world in `zone` home before
+/// `EnterWorld`: `zone` is a war zone of the profile and no war holding it is open (`open` is the war open at entry).
+/// A game master's level does not keep it there, as the entry check admits one only while a war is open. The server's
+/// own rule is private to it, so the replay reads the same war definitions.
+pub(super) fn released_home(profile: &cs_profile::Profile, zone: u16, open: Option<u16>) -> bool {
+    let mut holders = profile_wars(profile)
+        .filter(|war| war.zones.contains(&zone))
+        .peekable();
+    holders.peek().is_some() && !holders.any(|war| open == Some(war.id))
 }
 
 /// Q-1731: the war each `war_open` opens, by its `server_events` index, for those that do not name one: the

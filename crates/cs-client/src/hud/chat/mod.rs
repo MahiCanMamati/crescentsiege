@@ -212,8 +212,12 @@ impl Chat {
     }
 
     pub(crate) fn set_party_available(&mut self, available: bool) {
+        // Leaving a party moves the selection off the party channel. A party channel selected by its button while
+        // outside a party (NQP-069, Q-1885) stays selected through later updates that find no party either.
+        let left = self.in_party && !available;
         self.in_party = available;
-        if let Some(selected) = self.selected
+        if left
+            && let Some(selected) = self.selected
             && !self.available(selected)
         {
             self.selected = (0..self.channels.len())

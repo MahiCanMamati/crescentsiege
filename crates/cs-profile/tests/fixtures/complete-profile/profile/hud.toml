@@ -33,6 +33,7 @@ chat.entry_controls = ["input_field", "input_frame"]
 chat.fade = 5.0
 chat.filter_on_arrival = true
 chat.filter_lowercase = false
+chat.follow = [{ control = "scroll", to = "text0", edge = "top", offset = 2 }, { control = "btn_up", to = "scroll", edge = "top", keep_height = true }]
 chat.garble_enemy = false
 chat.gm_colour = 0xffcd9bff
 chat.history = 0
@@ -78,6 +79,7 @@ helper.hp_low = 30
 hp_bar.snap = 10.0
 info.dock = 6.0
 info.drag_handles = [{ control = "view_button" }]
+info.follow = [{ control = "view_button", to = "info_output", edge = "bottom", offset = -1 }]
 info.hit = ["info_frame", "info_frame", "view_button", "view_button"]
 info.max_width = 0.3
 info.pass_through = ["info_output"]

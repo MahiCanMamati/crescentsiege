@@ -65,7 +65,8 @@ and T-WKC-05, including the shared merchant's right-press interaction (INP-065).
 The client displays accepted sends when the server echoes them. The session server decides the
 audience and range. Chat and information each keep a separate scrollback. The output wraps an entry
 to two font cells, cuts the remainder and follows the newest row until scrolled. Tabs filter the chat
-output. The filter panel can disable a channel for receiving and sending. The whisper toggle updates
+output. The filter panel can disable a channel for receiving and sending. The party channel's button
+stays enabled outside a party and selects the channel, but a line typed in it is sent only in a party. The whisper toggle updates
 `social.block_whispers` and sends the corresponding session request. `profile/blocks.toml` can
 set `hide_chat = false` to display messages from names on the account block list.
 
@@ -77,7 +78,12 @@ whisper prefix and recipient. The `chat_insert_target` binding inserts a selecte
 
 The option button cycles the profile's views and remains available when the output is hidden.
 Fading views age lines from arrival. The resize handle changes the top and outer edge in view 0.
-The opposite lower corner stays fixed. Move, size and lock are saved in `state.windows`, while
+The opposite lower corner stays fixed; the controls in `hud.chat.stretch` grow and the others keep their offsets
+from that corner. `hud.chat.follow` and `hud.info.follow` then place controls from another control's edge, in list
+order: each `{ control, to, edge, offset, keep_height }` puts the control's top on `to`'s `edge` (`"top"` or
+`"bottom"`) plus `offset` px. With `keep_height` the control moves with its children; without it only its own top
+moves and its children stay. The rules run at the first layout and after every resize; a rule naming a control the
+layout lacks is skipped with one warning. Move, size and lock are saved in `state.windows`, while
 views and enable switches use the corresponding `interface.*` settings. A saved chat or information position
 of exactly x = 0, y = 0 means the default place the registry gives, with the saved size and the same fixed corner
 (Q-1773); other windows keep (0, 0) as a real place.

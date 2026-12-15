@@ -10858,6 +10858,10 @@ tested = [
 [id."HUD-108"]
 file = "29-hud.md"
 implemented = [
+    "crates/cs-client/src/hud/chat/window.rs::bind",
+    "crates/cs-client/src/hud/chat/window.rs::place",
+    "crates/cs-client/src/hud/chat/window.rs::follow",
+    "crates/cs-profile/src/engine/hud/rows.rs::FollowRule",
     "crates/cs-client/src/hud/chat/window.rs::resize_input",
     "crates/cs-client/src/hud/chat/window.rs::restore",
     "crates/cs-client/src/hud/chat/window.rs::save",
@@ -10869,6 +10873,9 @@ tested = [
     "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_chat_handles_snap_and_info_docks",
     "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_view_hit_control_limits_mouse_capture_and_passes_empty_output",
     "cs-client/tests/hud_core/chat_acceptance.rs::hud_108_chat_and_info_box_drags_move_and_save_them_and_a_resize_keeps_them", # #84
+    "cs-client::hud::chat::window::tests::hud_108_follow_rules_run_at_the_first_layout_and_after_each_resize_after_the_stretch", # Q-1886
+    "cs-client::hud::chat::window::tests::hud_108_a_follow_rule_naming_a_missing_control_is_skipped_with_one_warning", # Q-1886
+    "cs-profile::engine::hud::rows::tests::hud_108_follow_rules_read_in_order_and_refuse_an_unknown_edge", # Q-1886
 ]
 
 [id."HUD-109"]
@@ -14030,11 +14037,18 @@ tested = ["cs-client/tests/world_session/m11_clans.rs::t_hud_078_party_leader_sy
 
 [id."NQP-069"]
 file = "2E-npc-quest-party.md"
-implemented = ["crates/cs-profile/src/engine/ui_bindings/foundation.rs"]
+implemented = [
+    "crates/cs-profile/src/engine/ui_bindings/foundation.rs",
+    "crates/cs-client/src/hud/chat/window.rs::sync_buttons",
+    "crates/cs-client/src/hud/chat/window.rs::select",
+    "crates/cs-client/src/hud/chat/window.rs::input",
+    "crates/cs-client/src/hud/chat/mod.rs::set_party_available",
+]
 tested = [
     "cs-client/tests/world_session/m10/party.rs::t_nqp_party_01_07_invitation_roster_target_loot_chat_and_leave",
+    "cs-client::hud::chat::window::tests::nqp_069_party_button_outside_a_party_selects_its_channel_but_sends_nothing", # Q-1885
+    "cs-client::hud::chat::window::tests::nqp_069_party_button_with_its_filter_off_prints_the_blocked_text", # Q-1885
 ]
-source = "auto"
 
 [id."NQP-070"]
 file = "2E-npc-quest-party.md"
@@ -22516,8 +22530,23 @@ tested = ["cs-client::capture::session::model::tests::t_ref_03_reads_recorded_an
 
 [id."REF-032"]
 file = "61-reference-captures.md"
-implemented = ["crates/cs-client/src/capture/session/model.rs::masks", "crates/cs-client/src/capture/session/report.rs::world_masks"]
-tested = ["cs-client::capture::session::model::tests::t_ref_02_timed_mask_uses_each_motion_frames_timestamp", "cs-client::capture::session::report::tests::t_ref_02_masks_and_ranks_overlapping_windows_and_world"]
+implemented = [
+    "crates/cs-client/src/capture/session/model.rs::masks",
+    "crates/cs-client/src/capture/session/report.rs::world_masks",
+    "crates/cs-client/src/capture/session/report.rs::log_scroll_masks", # Q-1884: LOG_SCROLL over a log window's track
+    "crates/cs-client/src/capture/session/report.rs::LogWindow",
+    "crates/cs-client/src/capture/session/live.rs::log_windows",
+    "crates/cs-client/src/hud/chat/window.rs::log_geometry",
+]
+tested = [
+    "cs-client::capture::session::model::tests::t_ref_02_timed_mask_uses_each_motion_frames_timestamp",
+    "cs-client::capture::session::report::tests::t_ref_02_masks_and_ranks_overlapping_windows_and_world",
+    "cs-client::capture::session::report::tests::q1884_masked_log_lines_mask_the_scroll_track",
+    "cs-client::capture::session::report::tests::q1884_unmasked_log_lines_keep_the_track_scored",
+    "cs-client::capture::session::report::tests::q1884_only_the_window_with_masked_lines_gets_the_track_mask",
+    "cs-client::capture::session::report::tests::q1884_report_lists_log_scroll_masks",
+    "cs-client::hud::chat::window::log_tests::q1884_log_geometry_is_the_output_and_the_track_between_the_buttons",
+]
 
 [id."REF-033"]
 file = "61-reference-captures.md"
@@ -22534,9 +22563,15 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::on_displayed_frame", # the world drawn once before that input, so the press picks against drawn characters
     "crates/cs-client/src/capture/session/live.rs::draw_for_press", # the draw, discarded: no report or recorder frame
     "crates/cs-client/src/world/pick.rs::linked_object_point", # REF-020A anvil: a linked character is pressed on its zone object
+    "crates/cs-client/src/capture/session/server.rs::released_home", # Q-1888: a start the server sends home at login (WAR-022)
+    "crates/cs-client/src/capture/session/server.rs::releases_home", # Q-1888: with the start's war, the one open at entry
+    "crates/cs-client/src/capture/session/live.rs::reach_start_zone", # Q-1888: the GM move to the start, its wait and note
 ]
 tested = [
     "cs-client::front::screens::world::entity_point_tests::ref_033_a_tall_entity_is_pressed_on_its_visible_part",
+    "cs-client::capture::session::server::setup_tests::q1888_a_start_in_a_war_zone_with_no_war_open_is_sent_home",
+    "cs-client/tests/net_session/reference.rs::q1888_closed_war_zone_start_is_reached_by_a_gm_move",
+    "cs-client/tests/net_session/reference.rs::q1888_unreachable_war_zone_start_is_a_setup_error",
     "cs-client/tests/net_session/reference.rs::ref_033_entity_click_selects_an_npc_drawn_through_its_zone_object", # REF-020A anvil
     "cs-client/tests/net_session/reference.rs::ref_033_entity_click_presses_the_zone_object_of_an_npc_out_of_view", # REF-020A anvil
     "cs-client/tests/net_session/reference.rs::t_ref_02_records_and_replays_a_live_session_with_named_windows",

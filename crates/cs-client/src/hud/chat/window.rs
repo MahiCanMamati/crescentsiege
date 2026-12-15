@@ -1,9 +1,9 @@
 //! M4 bindings, input, window views and saved chat geometry.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cs_formats::layout::{NodeKind, Rect, TextValue};
-use cs_profile::engine::hud::{self, ChatProtocolChannel, HudString, WindowRole};
+use cs_profile::engine::hud::{self, ChatProtocolChannel, FollowEdge, HudString, WindowRole};
 use cs_ui::{
     NodeId, UiEvent, UiFrame,
     controls::ControlState,
@@ -20,6 +20,8 @@ use super::{
     },
     Chat, Intent, Preferences, ROLES,
 };
+#[cfg(feature = "dev")]
+use cs_profile::Profile;
 
 const ENTRIES: [&str; 2] = ["text0", "text_message"];
 const LOCKS: [&str; 2] = ["btn_chat_lock", "btn_msgwnd_lock"];
@@ -40,6 +42,20 @@ pub(in crate::hud) struct Window {
     last_saved: Option<[i32; 5]>,
     moved: bool,
     before_input: Option<Rect>,
+    /// The HUD-108 follow rules whose controls the layout has, in list order.
+    follow: Vec<Follow>,
+    /// Controls a follow rule named that the layout lacked, each warned about once.
+    follow_warned: BTreeSet<String>,
+}
+
+/// A HUD-108 follow rule resolved to the window's controls (Q-1886); `offset` is in screen px.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Follow {
+    control: NodeId,
+    to: NodeId,
+    edge: FollowEdge,
+    offset: i32,
+    keep_height: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +75,7 @@ impl Chat {
     pub fn bind(&mut self, ui: &mut WindowManager, windows: &Windows, text: Text<'_>) {
         for ((index, role), state) in ROLES.into_iter().enumerate().zip(&mut self.windows) {
             let Some(id) = windows.id(role) else { continue };
+            let scale = ui.scale().factor();
             let Some(window) = ui.window_mut(id) else { continue };
             let region = window.rect();
             let tree = &mut window.tree;
@@ -99,6 +116,37 @@ impl Chat {
                     );
                 }
             }
+            // HUD-108 (Q-1886): the follow rules also run at the first layout, at the layout's size, as `place`
+            // runs them after every resize.
+            let rules = if role == WindowRole::Chat {
+                hud::chat_follow(text.profile)
+            } else {
+                hud::info_follow(text.profile)
+            };
+            state.follow.clear();
+            for rule in rules {
+                let found = [&rule.control, &rule.to].map(|name| (name, lookup.find(tree, name)));
+                if let [(_, Some(control)), (_, Some(to))] = found {
+                    state.follow.push(Follow {
+                        control,
+                        to,
+                        edge: rule.edge,
+                        offset: (f64::from(rule.offset) * scale).round() as i32,
+                        keep_height: rule.keep_height,
+                    });
+                    continue;
+                }
+                for (name, _) in found.into_iter().filter(|(_, id)| id.is_none()) {
+                    if state.follow_warned.insert(name.clone()) {
+                        tracing::warn!(
+                            window = role.name(),
+                            control = name.as_str(),
+                            "a chat follow rule names a control the layout lacks; the rule is skipped"
+                        );
+                    }
+                }
+            }
+            follow(tree, &state.follow);
             if let Some(node) = handle.and_then(|id| tree.node_mut(id)) {
                 node.click_on_press = true;
             }
@@ -404,7 +452,15 @@ impl Chat {
         text: Text<'_>,
         index: usize,
     ) {
-        let Some(row) = self.channels.get(index).filter(|_| self.available(index)) else {
+        if self.available(index) {
+            self.select(ui, windows, text, index);
+        }
+    }
+
+    /// HUD-113: selects channel `index` whether or not it can send now. A channel button's click selects its channel
+    /// as this does, outside a party too: it tests only the channel's filter (NQP-069, Q-1885).
+    fn select(&mut self, ui: &mut WindowManager, windows: &Windows, text: Text<'_>, index: usize) {
+        let Some(row) = self.channels.get(index) else {
             return;
         };
         let role = WindowRole::Chat;
@@ -459,17 +515,9 @@ impl Chat {
                     tree.set_hidden(alt, !self.clan_alt || window.hidden.contains_key(&alt));
                 }
                 if let Some(id) = self.channel_button(index, &lookup, tree) {
+                    // NQP-069 (Q-1885): the party channel's button is never disabled; outside a party it shows its
+                    // up state, or down while selected, as every other channel button does.
                     checked(tree, id, self.selected == Some(index));
-                    if row.send == Some(ChatProtocolChannel::Party)
-                        && let Some(node) = tree.node_mut(id)
-                    {
-                        node.disabled = !self.in_party;
-                        node.button_visual = if self.in_party {
-                            cs_ui::tree::ButtonVisual::Normal
-                        } else {
-                            cs_ui::tree::ButtonVisual::Disabled
-                        };
-                    }
                     if row.send == Some(ChatProtocolChannel::Whisper)
                         && let Some(node) = tree.node_mut(id)
                     {
@@ -581,13 +629,13 @@ impl Chat {
             self.filter_open = !self.filter_open;
         }
         for i in 0..self.channels.len() {
-            let Some(row) = self.channels.get(i).filter(|_| self.available(i)) else {
-                continue;
-            };
-            if row
-                .filter_toggle
-                .as_deref()
-                .is_some_and(|button| clicked(ui, windows, text, role, frame, button))
+            // A channel that cannot be used now (the party channel outside a party) keeps its filter toggle inert;
+            // its button still takes clicks below (NQP-069, Q-1885).
+            if let Some(row) = self.channels.get(i).filter(|_| self.available(i))
+                && row
+                    .filter_toggle
+                    .as_deref()
+                    .is_some_and(|button| clicked(ui, windows, text, role, frame, button))
             {
                 let hidden = self.shown(i);
                 if Some(i) == self.whisper() {
@@ -608,7 +656,9 @@ impl Chat {
                     .iter()
                     .any(|event| matches!(event, UiEvent::Click { node } if *node == button))
             }) {
-                if !self.shown(i) {
+                // HUD-114 and NQP-069 (Q-1885): the click tests only the channel's filter, not the party; a line typed
+                // in the party channel outside a party is still not sent (`send`).
+                if self.shown.get(i) != Some(&true) {
                     if let Some(id) = &row.blocked_text {
                         self.information(
                             windows.has_layout(ui, WindowRole::InfoBox),
@@ -621,7 +671,7 @@ impl Chat {
                 } else {
                     let whisper = Some(i) == self.whisper();
                     let prefix = row.prefix.clone();
-                    self.select_channel(ui, windows, text, i);
+                    self.select(ui, windows, text, i);
                     if whisper {
                         if let Some(target) = target {
                             intents.push(Intent::WhisperPartner(target.to_owned()));
@@ -1142,6 +1192,127 @@ impl Window {
         if let Some(root) = window.tree.root().and_then(|id| window.tree.node_mut(id)) {
             root.rect = region;
         }
+        // HUD-108 (Q-1886): after the stretch, on the placed rects.
+        follow(&mut window.tree, &self.follow);
+    }
+}
+
+/// HUD-108 follow rules (Q-1886), in list order, so a rule sees the places earlier rules gave: the control's top
+/// becomes `to`'s edge plus the offset. With `keep_height` the control moves, its bottom with it, and so does its
+/// subtree, its hit and drag rects included, as any move of a control moves its children. Without it only the
+/// control's own top changes, and the top of a hit or drag rect that shares that top edge with it; its children and
+/// any other hit or drag rect keep the places the stretch gave them, since each control is placed on its own and a
+/// control that must move names its own rule.
+fn follow(tree: &mut UiTree, rules: &[Follow]) {
+    for rule in rules {
+        let Some(edge) = tree.node(rule.to).map(|node| match rule.edge {
+            FollowEdge::Top => node.rect[1],
+            FollowEdge::Bottom => node.rect[3],
+        }) else {
+            continue;
+        };
+        let Some(top) = tree.node(rule.control).map(|node| node.rect[1]) else {
+            continue;
+        };
+        let dy = edge.saturating_add(rule.offset).saturating_sub(top);
+        if dy == 0 {
+            continue;
+        }
+        if rule.keep_height {
+            let mut pending = vec![rule.control];
+            while let Some(id) = pending.pop() {
+                let Some(node) = tree.node_mut(id) else { continue };
+                node.rect = translate(node.rect, 0, dy);
+                node.hit = node.hit.map(|rect| translate(rect, 0, dy));
+                node.drag = node.drag.map(|rect| translate(rect, 0, dy));
+                pending.extend_from_slice(node.children());
+            }
+        } else if let Some(node) = tree.node_mut(rule.control) {
+            node.rect = shift_top(node.rect, top, dy);
+            node.hit = node.hit.map(|rect| shift_top(rect, top, dy));
+            node.drag = node.drag.map(|rect| shift_top(rect, top, dy));
+        }
+    }
+}
+
+/// `rect` with its top moved by `dy` when that top is `top`, its bottom kept.
+fn shift_top([l, t, r, b]: Rect, top: i32, dy: i32) -> Rect {
+    let t = if t == top { t.saturating_add(dy) } else { t };
+    [l, t, r, b]
+}
+
+/// REF-032 (Q-1884): a shown log window's lines and scroll track, in screen pixels (left, top, right, bottom).
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LogGeometry {
+    pub window: WindowId,
+    /// The output control's rectangle (`text0`, `text_message`).
+    pub lines: Rect,
+    /// The `scroll` bar's track: from below its up button to above its down button, across the bar.
+    pub track: Rect,
+}
+
+#[cfg(feature = "dev")]
+impl Chat {
+    /// REF-032 (Q-1884): the log windows (the chat and information box outputs) shown with their output and scroll
+    /// bar, with each one's lines and scroll track. The track runs along the bar between its up (role 0) and down
+    /// (role 1) buttons, or from the bar's own edge where it has no such button; a window whose track is empty is
+    /// left out.
+    pub(crate) fn log_geometry(
+        &self,
+        ui: &WindowManager,
+        windows: &Windows,
+        profile: &Profile,
+    ) -> Vec<LogGeometry> {
+        ROLES
+            .into_iter()
+            .zip(ENTRIES)
+            .filter_map(|(role, output)| {
+                let id = windows.id(role).filter(|_| windows.visible(ui, role))?;
+                let tree = windows.tree(ui, role)?;
+                let lookup = Lookup::new(profile, role, tree, None);
+                let shown = |name: &str| {
+                    lookup
+                        .find(tree, name)
+                        .filter(|&node| tree.is_visible(node))
+                        .and_then(|node| tree.node(node))
+                };
+                let lines = shown(output)?.rect;
+                let bar = shown("scroll")?;
+                let vertical = !matches!(
+                    bar.kind,
+                    NodeKind::Scrollbar { vertical: false } | NodeKind::Slider { vertical: false }
+                );
+                let button = |role: u32| {
+                    bar.children().iter().rev().find_map(|&child| {
+                        tree.node(child)
+                            .filter(|node| node.role == role && matches!(node.kind, NodeKind::Button { .. }))
+                            .map(|node| node.rect)
+                    })
+                };
+                let [left, top, right, bottom] = bar.rect;
+                let track = match (vertical, button(0), button(1)) {
+                    (true, up, down) => [
+                        left,
+                        up.map_or(top, |[_, _, _, b]| b),
+                        right,
+                        down.map_or(bottom, |[_, t, _, _]| t),
+                    ],
+                    (false, up, down) => [
+                        up.map_or(left, |[_, _, r, _]| r),
+                        top,
+                        down.map_or(right, |[l, _, _, _]| l),
+                        bottom,
+                    ],
+                };
+                let [l, t, r, b] = track;
+                (l < r && t < b).then_some(LogGeometry {
+                    window: id,
+                    lines,
+                    track,
+                })
+            })
+            .collect()
     }
 }
 
@@ -1264,5 +1435,419 @@ fn constrain(
         [l, t, l.saturating_add(w), b]
     } else {
         [r.saturating_sub(w), t, r, b]
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use cs_formats::{
+        layout::{self, registry},
+        strings::Catalog,
+    };
+    use cs_profile::{
+        MANIFEST_ID, MemorySource, Profile,
+        engine::{engine_tables, profile_schema},
+    };
+    use cs_ui::{input::MouseButtonState, tree::ButtonVisual};
+
+    use super::*;
+    use crate::session::messages::{ChatChannel, ClientMessage};
+
+    /// A 200 x 100 chat window. `anchor` stretches; `mover` and `grower` each have a drag rect and a child `part`
+    /// (a child's layout rect is relative to its parent: `mover/part` sits at [62, 12, 70, 18], `grower/part` at
+    /// [112, 80, 120, 88]).
+    const LAYOUT: &str = "format=1\ndesign_size=[200,100]\n[root]\nkind='window'\nrect=[0,0,200,100]\n\
+        [[root.children]]\nid='anchor'\nkind='window'\nrect=[0,40,50,60]\n\
+        [[root.children]]\nid='mover'\nkind='window'\nrect=[60,10,100,20]\ndrag=[60,10,100,14]\n\
+        [[root.children.children]]\nid='part'\nkind='window'\nrect=[2,2,10,8]\n\
+        [[root.children]]\nid='grower'\nkind='window'\nrect=[110,5,150,90]\ndrag=[110,5,150,90]\n\
+        [[root.children.children]]\nid='part'\nkind='window'\nrect=[2,75,10,83]\n\
+        [[root.children]]\nid='chained'\nkind='window'\nrect=[160,0,190,10]\n\
+        [[root.children]]\nid='img_sizechange'\nkind='image'\nrect=[186,0,200,14]\n\
+        [[root.children]]\nid='btn_say'\nkind='button'\nrect=[0,90,20,100]\n\
+        [[root.children]]\nid='btn_party'\nkind='button'\nrect=[24,90,44,100]\n";
+
+    const FOLLOW: &str = "chat.stretch=['anchor']\nchat.follow=[\
+        {control='mover',to='anchor',edge='bottom',offset=2,keep_height=true},\
+        {control='grower',to='anchor',edge='top',offset=-10},\
+        {control='chained',to='mover',edge='bottom',offset=1,keep_height=true}]";
+
+    fn fixture(hud_values: &str) -> (Profile, Catalog, WindowManager, Windows) {
+        let registry = "[chat]\nlayout='ui/chat.cslayout'\n";
+        let profile = Profile::load(
+            &MemorySource::new()
+                .with(
+                    MANIFEST_ID,
+                    "name='chat-window'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['hud']",
+                )
+                .with(registry::ASSET_ID, registry)
+                .with(hud::FILE, hud_values),
+            &profile_schema().unwrap(),
+            &engine_tables().unwrap(),
+        )
+        .unwrap();
+        let mut ui = WindowManager::new(
+            registry::read(registry.as_bytes()).unwrap(),
+            [800, 600],
+            Default::default(),
+        )
+        .unwrap();
+        ui.insert_layout(
+            "ui/chat.cslayout".into(),
+            layout::read(LAYOUT.as_bytes()).unwrap(),
+        );
+        let mut windows = Windows::default();
+        windows.create(&mut ui, &profile, 1);
+        (profile, Catalog::new("en").unwrap(), ui, windows)
+    }
+
+    /// The rect and drag rect of the control at `path`, relative to the window's top-left corner.
+    fn placed(ui: &WindowManager, windows: &Windows, path: &[&str]) -> (Rect, Option<Rect>) {
+        let window = ui.window(windows.id(WindowRole::Chat).unwrap()).unwrap();
+        let node = window
+            .tree
+            .node(window.tree.find(path.iter().copied()).unwrap())
+            .unwrap();
+        (
+            relative(node.rect, window.rect()),
+            node.drag.map(|rect| relative(rect, window.rect())),
+        )
+    }
+
+    fn player(in_party: bool) -> Player {
+        Player {
+            zone: 1,
+            nation: 1,
+            gm_level: 0,
+            gm: false,
+            sitting: false,
+            still: true,
+            helper_ready: false,
+            party: in_party,
+            in_party,
+            party_leader: false,
+            recruiting: false,
+        }
+    }
+
+    fn held(cursor: [f64; 2], events: Vec<UiEvent>) -> UiFrame {
+        let mut frame = UiFrame {
+            events,
+            ..UiFrame::default()
+        };
+        frame.input.cursor = Some(CursorPosition {
+            x: cursor[0],
+            y: cursor[1],
+        });
+        frame.input.left = MouseButtonState {
+            held: true,
+            ..MouseButtonState::default()
+        };
+        frame
+    }
+
+    // HUD-108 (Q-1886): in list order each rule puts the control's top on the followed control's edge plus the
+    // offset, at the first layout at the layout's size and again after every resize step, after the stretch.
+    // `keep_height` moves the control with its subtree and drag rect; without it only the top moves (and a drag rect
+    // sharing that top), the child staying where the stretch put it. `chained` follows `mover` after `mover` moved.
+    #[test]
+    fn hud_108_follow_rules_run_at_the_first_layout_and_after_each_resize_after_the_stretch() {
+        let (profile, catalog, mut ui, windows) = fixture(FOLLOW);
+        let text = Text {
+            profile: &profile,
+            catalog: &catalog,
+            language: "en",
+        };
+        let mut chat = Chat::new(&profile);
+        chat.bind(&mut ui, &windows, text);
+        chat.restore(&mut ui, &windows, text, None);
+        let id = windows.id(WindowRole::Chat).unwrap();
+        assert_eq!(super::size(ui.window(id).unwrap().rect()), [200, 100]);
+        let layout_size = [
+            (&["anchor"][..], ([0, 40, 50, 60], None)),
+            (&["mover"], ([60, 62, 100, 72], Some([60, 62, 100, 66]))),
+            (&["mover", "part"], ([62, 64, 70, 70], None)),
+            (&["grower"], ([110, 30, 150, 90], Some([110, 30, 150, 90]))),
+            (&["grower", "part"], ([112, 80, 120, 88], None)),
+            (&["chained"], ([160, 73, 190, 83], None)),
+        ];
+        for (path, expected) in layout_size {
+            assert_eq!(
+                placed(&ui, &windows, path),
+                expected,
+                "{path:?} at the layout's size"
+            );
+        }
+
+        // A drag of `img_sizechange` 30 px up grows the window by 30 px, keeping its bottom-left corner.
+        ui.move_to(id, [100, 300]);
+        let handle = windows
+            .tree(&ui, WindowRole::Chat)
+            .and_then(|tree| tree.find(["img_sizechange"]))
+            .unwrap();
+        let frames = [
+            held([390.0, 305.0], vec![UiEvent::Down { node: handle }]),
+            held([390.0, 275.0], Vec::new()),
+        ];
+        for frame in &frames {
+            chat.resize_input(&mut ui, &windows, text, 0, frame);
+        }
+        assert_eq!(ui.window(id).unwrap().rect(), [100, 270, 300, 400]);
+        let resized = [
+            (&["anchor"][..], ([0, 40, 50, 90], None)),
+            (&["mover"], ([60, 92, 100, 102], Some([60, 92, 100, 96]))),
+            (&["mover", "part"], ([62, 94, 70, 100], None)),
+            (&["grower"], ([110, 30, 150, 120], Some([110, 30, 150, 120]))),
+            (&["grower", "part"], ([112, 110, 120, 118], None)),
+            (&["chained"], ([160, 103, 190, 113], None)),
+        ];
+        for (path, expected) in resized {
+            assert_eq!(placed(&ui, &windows, path), expected, "{path:?} after a resize");
+        }
+
+        // A saved size is a resize step too: once the resize is saved, another saved row is restored.
+        let mut saved = toml::Table::new();
+        assert!(chat.save(&ui, &windows, false, &mut saved));
+        let saved: toml::Table = "chat = { x = 100, y = 200, w = 200, h = 150 }".parse().unwrap();
+        chat.restore(&mut ui, &windows, text, Some(&saved));
+        assert_eq!(ui.window(id).unwrap().rect(), [100, 200, 300, 350]);
+        assert_eq!(placed(&ui, &windows, &["mover"]).0, [60, 112, 100, 122]);
+        assert_eq!(placed(&ui, &windows, &["chained"]).0, [160, 123, 190, 133]);
+        assert_eq!(placed(&ui, &windows, &["grower"]).0, [110, 30, 150, 140]);
+    }
+
+    /// Collects the messages of the events logged while it is the default subscriber.
+    struct Messages(std::sync::Mutex<Vec<String>>);
+
+    struct Message(String);
+
+    impl tracing::field::Visit for Message {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0.push_str(&format!("{value:?}"));
+            }
+        }
+    }
+
+    impl tracing::Subscriber for Messages {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            if let Ok(mut messages) = self.0.lock() {
+                messages.push(message.0);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    // HUD-108 (Q-1886): a rule naming a control the layout lacks is skipped and warned about once, however often the
+    // window is laid out; the other rules still run.
+    #[test]
+    fn hud_108_a_follow_rule_naming_a_missing_control_is_skipped_with_one_warning() {
+        if !crate::test_process::alone(concat!(
+            module_path!(),
+            "::hud_108_a_follow_rule_naming_a_missing_control_is_skipped_with_one_warning"
+        )) {
+            return;
+        }
+        let (profile, catalog, mut ui, windows) = fixture(
+            "chat.follow=[{control='absent',to='anchor',edge='top'},\
+             {control='mover',to='anchor',edge='top',keep_height=true}]",
+        );
+        let text = Text {
+            profile: &profile,
+            catalog: &catalog,
+            language: "en",
+        };
+        let mut chat = Chat::new(&profile);
+        let messages = std::sync::Arc::new(Messages(std::sync::Mutex::new(Vec::new())));
+        tracing::subscriber::with_default(messages.clone(), || {
+            chat.bind(&mut ui, &windows, text);
+            chat.bind(&mut ui, &windows, text);
+        });
+        let warnings = messages
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|message| message.contains("follow rule"))
+            .count();
+        assert_eq!(warnings, 1);
+        assert_eq!(placed(&ui, &windows, &["mover"]).0, [60, 40, 100, 50]);
+    }
+
+    fn party_fixture(shown: bool) -> (Profile, Catalog, WindowManager, Windows) {
+        fixture(&format!(
+            "chat.channels=[{{name='say',receive=['say'],send='say',button='btn_say'}},\
+             {{name='party',receive=['party'],send='party',prefix='%',button='btn_party',\
+             blocked_text='hud.fixture.party_hidden',shown={shown}}}]"
+        ))
+    }
+
+    // NQP-069 (Q-1885): outside a party the party channel's button is not disabled and shows its up state; a click
+    // selects the channel as in a party, but a line typed in it is still not sent until the player is in a party.
+    #[test]
+    fn nqp_069_party_button_outside_a_party_selects_its_channel_but_sends_nothing() {
+        let (profile, catalog, mut ui, windows) = party_fixture(true);
+        let text = Text {
+            profile: &profile,
+            catalog: &catalog,
+            language: "en",
+        };
+        let mut chat = Chat::new(&profile);
+        chat.bind(&mut ui, &windows, text);
+        let party = chat.channel("party").unwrap();
+        let button = windows
+            .tree(&ui, WindowRole::Chat)
+            .and_then(|tree| tree.find(["btn_party"]))
+            .unwrap();
+        // Disabled, drawn state and held down.
+        let state = |ui: &WindowManager| {
+            let node = windows.tree(ui, WindowRole::Chat).unwrap().node(button).unwrap();
+            let down = matches!(&node.control, ControlState::Button(state) if state.checked());
+            (node.disabled, node.button_visual, down)
+        };
+        assert_eq!(state(&ui), (false, ButtonVisual::Normal, false));
+
+        let click = UiFrame {
+            events: vec![UiEvent::Click { node: button }],
+            ..UiFrame::default()
+        };
+        chat.input(&mut ui, &windows, text, &click, &[], player(false), None, false);
+        assert_eq!(chat.selected, Some(party));
+        assert!(matches!(state(&ui), (false, _, true)));
+        assert!(chat.submit(text, "hello".into(), player(false)).is_none());
+        chat.set_party_available(false);
+        assert_eq!(
+            chat.selected,
+            Some(party),
+            "an update without a party keeps the selection"
+        );
+
+        chat.set_party_available(true);
+        assert!(matches!(
+            chat.submit(text, "hello".into(), player(true)),
+            Some(Intent::Send(ClientMessage::ChatSend {
+                channel: ChatChannel::Party,
+                ..
+            }))
+        ));
+    }
+
+    // NQP-069 and HUD-114 (Q-1885): with the party channel's filter off, a click on its button outside a party prints
+    // its blocked text and leaves the selection.
+    #[test]
+    fn nqp_069_party_button_with_its_filter_off_prints_the_blocked_text() {
+        let (profile, catalog, mut ui, windows) = party_fixture(false);
+        let text = Text {
+            profile: &profile,
+            catalog: &catalog,
+            language: "en",
+        };
+        let mut chat = Chat::new(&profile);
+        chat.bind(&mut ui, &windows, text);
+        let button = windows
+            .tree(&ui, WindowRole::Chat)
+            .and_then(|tree| tree.find(["btn_party"]))
+            .unwrap();
+        let selected = chat.selected;
+        let blocked = |chat: &Chat| chat.lines(false).filter(|line| line.colour == 0xffffff00).count();
+        assert_eq!(blocked(&chat), 0);
+        let click = UiFrame {
+            events: vec![UiEvent::Click { node: button }],
+            ..UiFrame::default()
+        };
+        chat.input(&mut ui, &windows, text, &click, &[], player(false), None, false);
+        assert_eq!(blocked(&chat), 1);
+        assert_eq!(chat.selected, selected);
+    }
+}
+
+#[cfg(all(test, feature = "dev"))]
+mod log_tests {
+    use cs_formats::layout::{self, registry};
+    use cs_profile::{
+        MemorySource,
+        engine::{engine_tables, profile_schema},
+    };
+
+    use super::*;
+
+    /// A chat layout: the output `text0` at (0, 0) to (60, 60), and the `scroll` bar beside it at x 60 to 70 with
+    /// its up button (role 0) 10 high at the top, its down button (role 1) 10 high at the bottom and its slider
+    /// between them.
+    const CHAT: &str = "format=1\ndesign_size=[100,100]\n[root]\nkind='window'\nrect=[0,0,80,60]\n\
+        [[root.children]]\nid='text0'\nkind='text'\nrect=[0,0,60,60]\nfont={role='ui',size=10}\n\
+        [[root.children]]\nid='scroll'\nkind='scrollbar'\nrect=[60,0,70,60]\nvertical=true\n\
+        [[root.children.children]]\nid='btn_up'\nkind='button'\nrect=[0,0,10,10]\nrole=0\n\
+        [[root.children.children]]\nid='btn_down'\nkind='button'\nrect=[0,50,10,60]\nrole=1\n\
+        [[root.children.children]]\nid='slider'\nkind='slider'\nrect=[0,10,10,50]\nvertical=true\n";
+
+    /// An information box layout with its output `text_message` and no scroll bar.
+    const INFO: &str = "format=1\ndesign_size=[100,100]\n[root]\nkind='window'\nrect=[0,0,80,40]\n\
+        [[root.children]]\nid='text_message'\nkind='text'\nrect=[0,0,60,40]\nfont={role='ui',size=10}\n";
+
+    /// REF-032 (Q-1884): a shown log window's geometry is its output's rectangle and its scroll bar's track between
+    /// the up and down buttons, in screen pixels; a log window without a shown scroll bar, or not shown itself,
+    /// gives none.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn q1884_log_geometry_is_the_output_and_the_track_between_the_buttons() {
+        let registry = "[chat]\nlayout='ui/chat.cslayout'\n[info_box]\nlayout='ui/info.cslayout'\n";
+        let profile = Profile::load(
+            &MemorySource::new()
+                .with(
+                    cs_profile::MANIFEST_ID,
+                    "name='log-test'\nversion='1.0.0'\nprofile_api='1.0'\n",
+                )
+                .with(registry::ASSET_ID, registry),
+            &profile_schema().unwrap(),
+            &engine_tables().unwrap(),
+        )
+        .unwrap();
+        let mut ui = WindowManager::new(
+            registry::read(registry.as_bytes()).unwrap(),
+            [100, 100],
+            Default::default(),
+        )
+        .unwrap();
+        ui.insert_layout("ui/chat.cslayout".into(), layout::read(CHAT.as_bytes()).unwrap());
+        ui.insert_layout("ui/info.cslayout".into(), layout::read(INFO.as_bytes()).unwrap());
+        let mut windows = Windows::default();
+        windows.create(&mut ui, &profile, 1);
+        let chat = Chat::new(&profile);
+        let id = windows.id(WindowRole::Chat).unwrap();
+        assert!(windows.visible(&ui, WindowRole::Chat) && windows.visible(&ui, WindowRole::InfoBox));
+
+        let logs = chat.log_geometry(&ui, &windows, &profile);
+        let [log] = logs.as_slice() else {
+            panic!("only the chat has a scroll bar: {logs:?}");
+        };
+        let [x, y, right, bottom] = log.lines;
+        assert_eq!((log.window, [right - x, bottom - y]), (id, [60, 60]));
+        assert_eq!(log.track, [x + 60, y + 10, x + 70, y + 50]);
+
+        // Hiding the scroll bar or the window leaves the log out.
+        let tree = windows.tree_mut(&mut ui, WindowRole::Chat).unwrap();
+        let bar = tree.find(["scroll"]).unwrap();
+        tree.set_hidden(bar, true);
+        assert_eq!(chat.log_geometry(&ui, &windows, &profile), []);
+        windows
+            .tree_mut(&mut ui, WindowRole::Chat)
+            .unwrap()
+            .set_hidden(bar, false);
+        assert_eq!(chat.log_geometry(&ui, &windows, &profile).len(), 1);
+        windows.show(&mut ui, WindowRole::Chat, false);
+        assert_eq!(chat.log_geometry(&ui, &windows, &profile), []);
     }
 }

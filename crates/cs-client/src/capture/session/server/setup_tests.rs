@@ -958,6 +958,50 @@ fn q1738_gm_start_in_a_war_zone_needs_no_war() {
     );
 }
 
+/// REF-033 (Q-1888, WAR-022): a start whose zone a profile war holds is sent home at login unless a war holding that
+/// zone is the one open at entry (the start's `war`); a zone no war holds is never sent home.
+#[test]
+fn q1888_a_start_in_a_war_zone_with_no_war_open_is_sent_home() {
+    let source = cs_profile::MemorySource::new()
+        .with(
+            cs_profile::MANIFEST_ID,
+            "name='war-start'\nversion='1.0.0'\nprofile_api='1.20'\n[parts]\nvalues=['war']",
+        )
+        .with(
+            "profile/war.toml",
+            "[[war]]\nid = 3\nname = 'war.one'\nzones = [2]\n\
+             [[war]]\nid = 4\nname = 'war.two'\nkind = 'event'\nzones = [2, 5]\n\
+             [[war]]\nid = 6\nname = 'war.three'\nzones = [7]\n",
+        );
+    let profile = cs_profile::Profile::load(
+        &source,
+        &cs_profile::engine::profile_schema().unwrap(),
+        &cs_profile::engine::engine_tables().unwrap(),
+    )
+    .unwrap();
+    for (zone, open, sent_home) in [
+        // No war open, or only one holding other zones.
+        (2, None, true),
+        (2, Some(6), true),
+        (5, Some(3), true),
+        (7, None, true),
+        // A war holding the zone is open, whichever of its holders.
+        (2, Some(3), false),
+        (2, Some(4), false),
+        (5, Some(4), false),
+        (7, Some(6), false),
+        // No war holds the zone.
+        (1, None, false),
+        (1, Some(3), false),
+    ] {
+        assert_eq!(
+            released_home(&profile, zone, open),
+            sent_home,
+            "zone {zone}, open {open:?}"
+        );
+    }
+}
+
 /// Q-1733: a `warmap_flags` without `war` after a start `war` uses that war where it holds the replay zone, though
 /// another war holds the zone too, and also in a zone no war holds.
 #[test]
