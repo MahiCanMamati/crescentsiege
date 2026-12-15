@@ -16,6 +16,8 @@
 //!   [`ProfileSource`], checks the profile API version ([`PROFILE_API`], ARCH-043), rejects unknown keys,
 //!   wrong types and out-of-range values with messages naming the file and key (ARCH-040), and resolves
 //!   every entry to the profile's value or its default (ARCH-041).
+//!   Warnings that do not stop a load ([`LoadWarning`]) are printed to standard error, or handed back inside
+//!   [`collect_warnings`] (ENG-164); the profile keeps them ([`Profile::warnings`]).
 //!
 //! The file layout is documented in `docs/formats/profile.md`. The public API and the file formats are a
 //! format (ARCH-012): changes are recorded in `CHANGELOG.md` and, for profile files, bump [`PROFILE_API`].
@@ -64,6 +66,7 @@ mod source;
 mod tables;
 pub use engine::terrain;
 mod value;
+mod warnings;
 
 pub use api::{ApiVersion, ApiVersionError, PROFILE_API};
 pub use error::{LoadError, Problem, ProblemKind};
@@ -85,3 +88,4 @@ pub use value::{
     MAX_ENUM_VALUES, MAX_LIST_ITEMS, MAX_STRING_LEN, ProfileValue, RecordField, ValueProblem, ValueType,
     format_duration, parse_duration,
 };
+pub use warnings::{LoadWarning, collect_warnings};

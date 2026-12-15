@@ -25,7 +25,8 @@ fn load(root: &Path, path: &str, kind: AssetKind) -> Vec<u8> {
     let version = match kind {
         AssetKind::Mesh => mesh::FORMAT_VERSION,
         AssetKind::Part => part::FORMAT_VERSION,
-        AssetKind::Plug => plug::FORMAT_VERSION,
+        // PKG-051: a package without a skeletal plug records plug 3.
+        AssetKind::Plug => plug::BASE_FORMAT_VERSION,
         _ => 1,
     };
     assert_eq!(entry.format, version);
@@ -539,6 +540,69 @@ fn t_mesh_004_pkg_091_character_glb_kinds_validate_and_round_trip() {
             }
         }
     }
+}
+
+/// A skeletal plug (CHR-035) carrying the sample character, whose clip map plays its walk.
+const SKELETAL_PLUG: &str = "character = 'models/sample.cschr'\njoint = 'root'\n\
+                             clip_map = [{ from = 0, to = 3, slot = 'walk' }]\n";
+
+/// The format version the package `base` built in `root` records for each of `ids`.
+fn recorded(root: &Path, ids: &[&str]) -> Vec<u32> {
+    let store = BlobStore::new(root, Limits::default());
+    let index = fs::read_to_string(root.join("packages/base/1.0.0.manifest")).unwrap();
+    let manifest = PackageManifest::read(&store, index.trim().parse().unwrap()).unwrap();
+    ids.iter()
+        .map(|id| {
+            let id: AssetId = id.parse().unwrap();
+            let entry = manifest.assets().iter().find(|entry| entry.id == id).unwrap();
+            assert_eq!(entry.kind, AssetKind::Plug);
+            entry.format
+        })
+        .collect()
+}
+
+// PKG-051 (Q-1868): a package records, per kind, the highest version among its assets of that kind, each written at
+// the lowest version that expresses it. Its plugs record plug 3 while none is skeletal, so a package that uses nothing
+// of plug format 4 is unchanged; with a skeletal plug, which only format 4 expresses, every plug of the package
+// records 4.
+#[test]
+fn pkg_051_a_package_records_plug_4_only_with_a_skeletal_plug() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input");
+    descriptor(&input, "base", "");
+    put(&input, "models/sample.part.glb", character(Some(1.0)));
+    put(&input, "models/lower.part.glb", character(Some(0.75)));
+    put(&input, "models/sample.skel.glb", character(None));
+    put(&input, "models/sample.timeline.glb", timeline());
+    put(&input, "models/sample.csclips", CLIPS);
+    put(&input, "models/sample.cschr", CHARACTER);
+    put(&input, "models/held.csplug", PLUG);
+    put(
+        &input,
+        "models/spare.csplug",
+        "mesh = 'items/spare.glb'\njoint = 0\n",
+    );
+
+    let plain = dir.path().join("plain");
+    success(&mut build(&input, &plain));
+    let plugs = ["models/held.csplug", "models/spare.csplug"];
+    assert_eq!(
+        recorded(&plain, &plugs),
+        [3, 3],
+        "a package without a skeletal plug"
+    );
+
+    put(&input, "models/bow.csplug", SKELETAL_PLUG);
+    let skeletal = dir.path().join("skeletal");
+    success(&mut build(&input, &skeletal));
+    assert_eq!(
+        recorded(
+            &skeletal,
+            &["models/held.csplug", "models/spare.csplug", "models/bow.csplug"]
+        ),
+        [4, 4, 4],
+        "a package with a skeletal plug"
+    );
 }
 
 #[test]

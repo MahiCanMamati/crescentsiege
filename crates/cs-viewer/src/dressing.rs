@@ -14,7 +14,7 @@ use cs_engine::assets::{PrerequisiteMissing, ReleaseProfile, RuntimeProfile, rea
 use cs_engine::scene::character::AnimationSource;
 use cs_formats::character::ClipTable;
 use cs_formats::character::descriptor::{self, Character};
-use cs_formats::character::plug::JointRef;
+use cs_formats::character::plug::{self, ClipMapRow, JointRef};
 use cs_pack_core::{AssetId, AssetKind, Resolver};
 use cs_profile::Profile;
 use cs_profile::engine::entities::{AnimationKind, ClipReference};
@@ -302,6 +302,32 @@ pub struct ChosenPlug {
     /// The joint the looks row puts it on (ITM-075); `None` uses the plug's own joint.
     pub joint: Option<u32>,
     pub in_package: bool,
+    /// The character it carries when it is a skeletal plug (CHR-035); `None` for any other plug, or one the package
+    /// lacks or cannot read.
+    pub skeletal: Option<SkeletalPlug>,
+}
+
+/// A skeletal plug's character and clip map (CHR-035): the whole animated character the plug carries on its joint,
+/// and which of its clips each range of the wearer's clips plays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkeletalPlug {
+    /// The plug character (a character asset, CHR-001).
+    pub character: AssetId,
+    /// The plug's `clip_map`, in order.
+    pub clip_map: Vec<ClipMapRow>,
+}
+
+impl SkeletalPlug {
+    /// The skeletal plug `id` of the package, if it is one: `None` for a plug the package lacks, cannot read, or that
+    /// draws a mesh or a cloak.
+    pub fn read(resolver: &Resolver, id: &AssetId) -> Option<Self> {
+        let bytes = read_kind(resolver, id, AssetKind::Plug).ok()?;
+        let descriptor = plug::parse(&bytes).ok()?;
+        Some(Self {
+            character: descriptor.character?.parse().ok()?,
+            clip_map: descriptor.clip_map,
+        })
+    }
 }
 
 /// An effect plug of the outfit (FXR-080).
@@ -601,6 +627,7 @@ fn explain(
             })
             .map_or(Origin::Character, Worn::origin);
         let (asset, in_package) = asset(&plug.asset)?;
+        let skeletal = in_package.then(|| SkeletalPlug::read(resolver, &asset)).flatten();
         plugs.push(ChosenPlug {
             slot: slot.to_owned(),
             asset,
@@ -610,6 +637,7 @@ fn explain(
                 JointRef::Name(_) => None,
             }),
             in_package,
+            skeletal,
         });
     }
 

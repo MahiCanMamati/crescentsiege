@@ -58,24 +58,13 @@ pub(super) enum Pulse {
     },
     /// An effect mesh part's UV scroll: the texture offset at `pointer` is `scroll` × t.
     Scroll { pointer: String, scroll: [f32; 2] },
-    /// One frame of a flipbook (Q-1860, Q-1861): the node shows while `flipbook` shows `frame` and not otherwise, as
-    /// STEP keys on what `shows` says.
+    /// One frame of a flipbook (Q-1860, Q-1861) on a rigid mesh (glows, effect meshes, plugs and cloaks): the node's
+    /// scale is 1 while `flipbook` shows `frame` and 0 otherwise, as STEP keys.
     Frame {
         node: usize,
         flipbook: Flipbook,
         frame: usize,
-        shows: Shows,
     },
-}
-
-/// How a flipbook frame's node shows or hides.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Shows {
-    /// Its scale, 1 or 0: a rigid mesh (glows, effect meshes, plugs and cloaks).
-    Scale,
-    /// Its `KHR_node_visibility` `visible`, through `KHR_animation_pointer`: a skinned part's mesh, whose node's own
-    /// transform glTF ignores.
-    Visibility,
 }
 
 /// What a flipbook shows after its last frame.
@@ -98,7 +87,7 @@ pub(super) const MAX_FLIPBOOK_FRAMES: usize = 32;
 const MAX_FLIPBOOK_STEPS: u32 = 100_000;
 
 /// A texture flipbook's timing: a glow's skin part frames (FXR-040, FXR-085), an effect mesh part's frame textures
-/// (FXR-050), or a part's or plug's material frames (MESH-022) or texture sequence (TEX-030, Q-1861), its clock
+/// (FXR-050), or a plug's or cloak's material frames (MESH-022) or texture sequence (TEX-030, Q-1861), its clock
 /// starting at the clip's start.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Flipbook {
@@ -195,28 +184,9 @@ fn clip_to(points: Vec<(f32, f32)>, length: f32) -> Vec<(f32, f32)> {
 }
 
 impl Pulse {
-    /// Whether the channel targets a material or a node's visibility through `KHR_animation_pointer`.
+    /// Whether the channel targets a material through `KHR_animation_pointer`.
     pub fn uses_pointer(&self) -> bool {
-        matches!(
-            self,
-            Self::Emissive { .. }
-                | Self::Scroll { .. }
-                | Self::Frame {
-                    shows: Shows::Visibility,
-                    ..
-                }
-        )
-    }
-
-    /// Whether the channel's values are booleans (unsigned bytes, 0 for false and 1 for true).
-    pub fn boolean(&self) -> bool {
-        matches!(
-            self,
-            Self::Frame {
-                shows: Shows::Visibility,
-                ..
-            }
-        )
+        matches!(self, Self::Emissive { .. } | Self::Scroll { .. })
     }
 
     /// The channel's interpolation: `STEP` for a flipbook frame, else `LINEAR`.
@@ -283,12 +253,7 @@ impl Pulse {
                 node,
                 flipbook,
                 frame,
-                shows,
             } => {
-                let width = match shows {
-                    Shows::Scale => 3,
-                    Shows::Visibility => 1,
-                };
                 let mut times = Vec::new();
                 let mut values: Vec<Vec<f32>> = Vec::new();
                 let mut previous = None;
@@ -296,7 +261,7 @@ impl Pulse {
                     let scale = if shown == Some(frame) { 1.0 } else { 0.0 };
                     if previous != Some(scale) {
                         times.push(time);
-                        values.push(vec![scale; width]);
+                        values.push(vec![scale; 3]);
                         previous = Some(scale);
                     }
                 }
@@ -306,18 +271,7 @@ impl Pulse {
                     times.push(length);
                     values.push(last);
                 }
-                let target = match shows {
-                    Shows::Scale => json!({ "node": node, "path": "scale" }),
-                    Shows::Visibility => json!({
-                        "path": "pointer",
-                        "extensions": {
-                            "KHR_animation_pointer": {
-                                "pointer": format!("/nodes/{node}/extensions/KHR_node_visibility/visible")
-                            }
-                        },
-                    }),
-                };
-                (times, values, target)
+                (times, values, json!({ "node": node, "path": "scale" }))
             }
             &Self::Push {
                 node,
@@ -769,7 +723,6 @@ impl Exporter<'_> {
                         node: shown,
                         flipbook: timing,
                         frame,
-                        shows: Shows::Scale,
                     });
                 }
             } else {

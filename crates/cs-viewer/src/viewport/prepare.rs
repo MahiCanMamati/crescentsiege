@@ -26,6 +26,7 @@ use super::{
     render_error,
 };
 use crate::dressing::DressingTables;
+use crate::package::ProgressSink;
 
 /// The name of the thread a viewport's package is prepared on.
 pub(super) const PREPARE_THREAD: &str = "cs-viewport-prepare";
@@ -71,6 +72,8 @@ pub(super) struct Preparation {
     pub source: Source,
     /// Profile overrides applied when the profile is loaded here.
     pub overrides: Vec<String>,
+    /// Where the profile loaded here and a folder read again report their warnings; `None` prints them.
+    pub sink: Option<Arc<dyn ProgressSink>>,
     /// The zones table the host already read; `None` reads it from the package.
     pub zones: Option<Arc<Zones>>,
     pub gpu: GpuDevice,
@@ -162,6 +165,7 @@ impl Preparation {
         let Self {
             source,
             overrides,
+            sink,
             zones,
             gpu,
             settings,
@@ -175,7 +179,7 @@ impl Preparation {
         } = self;
         let load_profile = |resolver: &Resolver| {
             progress.report(LoadStep::Profile);
-            let profile = RuntimeProfile::load(resolver, &overrides).map_err(load_error);
+            let profile = load_runtime_profile(resolver, &overrides, sink.as_deref()).map_err(load_error);
             progress.report(LoadStep::Preparing);
             profile
         };
@@ -193,9 +197,14 @@ impl Preparation {
                 changed,
                 current,
             } => {
-                let resolver =
-                    cs_pack::load_folder(&folder, None, &limits, &crate::package::supported_formats())
-                        .map_err(|error| ViewportError::Reload(error.to_string()))?;
+                let resolver = cs_pack::load_folder_with(
+                    &folder,
+                    None,
+                    &limits,
+                    &crate::package::supported_formats(),
+                    sink.clone(),
+                )
+                .map_err(|error| ViewportError::Reload(error.to_string()))?;
                 let differs = changed.iter().any(|id| {
                     let before = current.get(id).map(|asset| asset.entry());
                     let after = resolver.get(id).map(|asset| asset.entry());
@@ -279,6 +288,24 @@ impl Preparation {
             drawing,
         }))
     }
+}
+
+/// Loads the package's runtime profile. With a `sink`, the profile's load warnings go to it as `warning: <message>`
+/// and none to standard error (ENG-164); without one, the load prints them, as a runtime profile load does.
+fn load_runtime_profile(
+    resolver: &Resolver,
+    overrides: &[String],
+    sink: Option<&dyn ProgressSink>,
+) -> cs_engine::assets::Result<RuntimeProfile> {
+    let load = || RuntimeProfile::load(resolver, overrides);
+    let Some(sink) = sink else {
+        return load();
+    };
+    let (profile, warnings) = cs_profile::collect_warnings(load);
+    for warning in warnings {
+        sink.diagnostic(&format!("warning: {warning}"));
+    }
+    profile
 }
 
 /// The package's looks and item tables for dressed subjects (ENG-165): opened here, once per package, so that a

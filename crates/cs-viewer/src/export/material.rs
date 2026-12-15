@@ -186,7 +186,7 @@ impl Exporter<'_> {
         ))
     }
 
-    /// For a part's or plug's `material` that flips 2 to 32 frame textures (Q-1861), one material per frame, each
+    /// For a plug's or cloak's `material` that flips 2 to 32 frame textures (Q-1861), one material per frame, each
     /// `material` drawing its frame's texture, named `<name>:frame:<k>`, and the flipbook; `None` for one texture or
     /// a longer flipbook, which draws its first frame with the frame list in the material's `extras`.
     pub(super) fn frame_materials(

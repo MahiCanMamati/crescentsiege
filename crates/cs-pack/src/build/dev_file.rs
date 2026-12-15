@@ -176,7 +176,10 @@ fn compile(folder: &Path, source: &AssetId, limits: &Limits, preview: bool) -> R
             size,
             stored_size: size,
             kind: input.kind.asset_kind,
-            format: input.kind.format,
+            format: match &bytes {
+                Some(bytes) => kinds::asset_format(&input.kind, bytes).at(&input.path)?,
+                None => input.kind.format,
+            },
             role: input.role,
             licence: None,
         },

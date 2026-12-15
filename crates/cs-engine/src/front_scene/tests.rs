@@ -1302,7 +1302,7 @@ fn redeclared_as_plug(resolver: &cs_pack_core::Resolver, id: &str) -> cs_pack_co
     let mut builder = PackageBuilder::in_memory(&limits, package.name.clone(), package.version.clone());
     for (entry, bytes) in &assets {
         let (kind, format) = if entry.id.as_str() == id {
-            (AssetKind::Plug, cs_formats::character::plug::FORMAT_VERSION)
+            (AssetKind::Plug, cs_formats::character::plug::BASE_FORMAT_VERSION)
         } else {
             (entry.kind, entry.format)
         };

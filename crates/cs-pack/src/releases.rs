@@ -88,7 +88,7 @@ pub(crate) fn compose(
     progress.total(total);
     progress.advance(resolved);
     let event_sets = read_events(&resolver, progress).at(&path)?;
-    let (profile, event_exports) = load_profile(&resolver, &event_sets).at(&path)?;
+    let (profile, event_exports) = load_profile(&resolver, &event_sets, progress).at(&path)?;
     for warning in validate_strings(&resolver, &profile, progress).at(&path)? {
         progress.diagnostic(format_args!("warning: {warning}"));
     }
@@ -329,13 +329,20 @@ fn read_events(resolver: &Resolver, progress: &Progress) -> Result<EventAssets> 
     Ok(events)
 }
 
-fn load_profile(resolver: &Resolver, events: &EventAssets) -> Result<(Profile, BTreeSet<String>)> {
+fn load_profile(
+    resolver: &Resolver,
+    events: &EventAssets,
+    progress: &Progress,
+) -> Result<(Profile, BTreeSet<String>)> {
     let source = ResolvedProfile(resolver);
     let has_profile = resolver
         .assets_for(Role::Both)
         .any(|asset| asset.entry().id.as_str().starts_with(PROFILE_PREFIX));
-    let (profile, event_exports) =
-        tables::load_profile(has_profile.then_some(&source as &dyn ProfileSource), events)?;
+    let (profile, event_exports) = tables::load_profile(
+        has_profile.then_some(&source as &dyn ProfileSource),
+        events,
+        progress,
+    )?;
     if let Some(icon) = profile.str("fam.skills.locked_icon")
         && resolver
             .get(&icon.parse()?)

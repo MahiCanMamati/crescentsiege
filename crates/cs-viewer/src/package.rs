@@ -242,8 +242,12 @@ pub fn open_folder(path: &Path, limits: Limits) -> Result<OpenedPackage, OpenErr
 /// With `Some(sink)`, every warning the build finds (missing strings, for one) goes to [`ProgressSink::diagnostic`]
 /// and nothing to standard error; the sink also receives the build's start, phases and asset counts, as
 /// [`cs_pack::load_folder_with`] reports them. With `None`, warnings are printed to standard error, as
-/// [`open_folder`] prints them. A later [`Viewport::reload`](crate::Viewport::reload) of the folder does not use the
-/// sink.
+/// [`open_folder`] prints them. A later [`Viewport::reload`](crate::Viewport::reload) of the folder reports to the
+/// viewport's own sink ([`ViewportConfig::sink`](crate::viewport::ViewportConfig::sink)), not this one.
+///
+/// The build defers the profile's checks against the package's compiled tables to the runtime profile load, so the
+/// warnings of that load (a quest without a step 1, for one) are not among these: a viewport given a sink reports
+/// them there, and a host that loads the runtime profile itself takes them with [`cs_profile::collect_warnings`].
 pub fn open_folder_with(
     path: &Path,
     limits: Limits,

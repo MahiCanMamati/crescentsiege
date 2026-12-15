@@ -737,7 +737,8 @@ fn t_pkg_080_every_asset_validates_and_full_release_composes() {
         let format = match kind {
             AssetKind::Mesh => mesh::FORMAT_VERSION,
             AssetKind::Part => part::FORMAT_VERSION,
-            AssetKind::Plug => plug::FORMAT_VERSION,
+            // PKG-051: the synthetic package has no skeletal plug, so it records plug 3.
+            AssetKind::Plug => plug::BASE_FORMAT_VERSION,
             _ => 1,
         };
         compiled_assets.push((final_id, kind, format, role, data, already_compressed));

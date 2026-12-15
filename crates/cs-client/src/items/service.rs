@@ -210,7 +210,12 @@ impl Service {
                 }
                 let mut animation = Animation::None;
                 session.settled_prompt = Some(None);
-                if let Some(outcome) = session.row.outcomes.iter().find(|row| row.id == *outcome) {
+                // IWN-089 (Q-1870): a preview changes nothing, so it plays no frames, opens the covers at once
+                // and skips the outcome's text and sound; only its result shows.
+                let outcome = (*action == ServiceAction::Perform)
+                    .then(|| session.row.outcomes.iter().find(|row| row.id == *outcome))
+                    .flatten();
+                if let Some(outcome) = outcome {
                     if let Some(text) = &outcome.text {
                         session.settled_prompt = Some(data.text(text, &[]));
                         core.line(data, text, outcome.colour);

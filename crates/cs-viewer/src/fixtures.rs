@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use cs_formats::character::plug::{ClipMapRow, Plug, PlugClip};
 use cs_formats::character::{part, plug};
 use cs_formats::effect;
 use cs_formats::mesh::{BlendFactor, TextureSource};
@@ -209,4 +210,73 @@ pub(crate) fn dressing(clip: Option<&str>) -> Dressing {
         equipment: equipment(),
         clip: clip.map(str::to_owned),
     }
+}
+
+/// [`skeletal`]'s left-hand item and its equipment slot: a bow whose look is [`BOW`], with the glow of the glaive's
+/// variant (FXR-085) on its effect mesh.
+pub(crate) const BOW_ITEM: u32 = 1020;
+pub(crate) const LEFT_HAND: u8 = 5;
+/// The bow item's plug: a skeletal plug (CHR-035) carrying [`BOW_CHARACTER`] on the sword's joint.
+pub(crate) const BOW: &str = "looks/bow.csplug";
+/// The character [`BOW`] carries: the synthetic hero, whose collision part and plugs a plug character never draws.
+pub(crate) const BOW_CHARACTER: &str = "characters/hero/hero.cschr";
+/// [`BOW`]'s scale.
+pub(crate) const BOW_SCALE: f32 = 0.3;
+
+/// [`BOW`]'s clip map: the wearer's idle (clip 0) loops the hero's idle, its walk (1) loops the hero's shorter
+/// `upper_wave`, its attack (2) plays the hero's attack once and holds it, and its two upper-body clips (3 and 4) loop
+/// the hero's walk.
+pub(crate) fn bow_clip_map() -> Vec<ClipMapRow> {
+    let row = |from, to, slot, once| ClipMapRow { from, to, slot, once };
+    vec![
+        row(0, 0, PlugClip::Name("idle".to_owned()), false),
+        row(1, 1, PlugClip::Name("upper_wave".to_owned()), false),
+        row(2, 2, PlugClip::Name("attack".to_owned()), true),
+        row(3, 4, PlugClip::Index(1), false),
+    ]
+}
+
+/// [`dressed`] with [`bow`].
+pub(crate) fn skeletal(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    dressed(path)?;
+    bow(path)
+}
+
+/// Adds to a [`dressed`] package a left-hand slot ([`LEFT_HAND`]) and [`BOW_ITEM`], whose look is [`BOW`]: a
+/// skeletal plug (CHR-035) with the sword's joint, offset, rotation, effect mesh and trail, scaled by [`BOW_SCALE`].
+pub(crate) fn bow(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let sword = plug::parse(&std::fs::read(path.join(SWORD))?)?;
+    let mut bow = Plug::skeletal(BOW_CHARACTER, sword.joint.clone(), bow_clip_map());
+    bow.offset = sword.offset;
+    bow.rotation = sword.rotation;
+    bow.scale = [BOW_SCALE; 3];
+    bow.effect_mesh = sword.effect_mesh.clone();
+    bow.trail = sword.trail;
+    std::fs::write(path.join(BOW), bow.to_toml())?;
+    append(
+        path,
+        "tables/equipment_slots.toml",
+        &format!("[[row]]\nid = {LEFT_HAND}\nkey = 'left_hand'\nrole = 'left_hand'"),
+    )?;
+    append(
+        path,
+        "tables/items.toml",
+        &format!(
+            "[[row]]\nid = {BOW_ITEM}\nname = 'item.synthetic_bow'\ncategory = 'weapon'\nmodel = 6\n\
+             slots = [{LEFT_HAND}]\nglow_effect = 2"
+        ),
+    )?;
+    append(
+        path,
+        "tables/item_looks.toml",
+        &format!("[[row]]\nid = 6\nmodel = 6\nplug = '{BOW}'"),
+    )?;
+    Ok(())
+}
+
+/// [`equipment`] with [`BOW_ITEM`] in the left hand.
+pub(crate) fn equipment_with_bow() -> Vec<(u8, u32)> {
+    let mut equipment = equipment();
+    equipment.push((LEFT_HAND, BOW_ITEM));
+    equipment
 }

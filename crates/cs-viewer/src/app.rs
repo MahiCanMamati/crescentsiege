@@ -211,6 +211,7 @@ impl ViewerApp {
                 render_settings: self.render_settings.clone(),
                 target_format: UNUSED_TARGET_FORMAT,
                 zones: None,
+                sink: None,
             },
         )?;
         viewport.wait_prepared(LOAD_TIMEOUT)?;

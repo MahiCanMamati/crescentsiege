@@ -5,6 +5,8 @@ const SERVICE: &str = "familiar_service";
 const NPC: u32 = 73;
 const SERVICE_ID: u16 = 4;
 const TEXT: &str = "kind='text'\nfont={role='default',size=12}";
+const SOUND_ID: u32 = 7;
+const SOUND: &str = "audio/service-fixture.ogg";
 const SETTINGS: &str = r#"
 [iwn.services.fixture]
 cells = [{role=0,controls=['target']}, {role=1,controls=['first','second']}, {role='result',controls=['result']}]
@@ -42,6 +44,7 @@ outcomes = [
     {{ id = 1, key = "success", animation = "success", text = "items.service.success" }},
     {{ id = 2, key = "failure", animation = "failure" }},
     {{ id = 3, key = "none", animation = "none" }},
+    {{ id = 4, key = "loud", animation = "success", text = "items.service.success", sound = {SOUND_ID} }},
 ]
 "#
         ),
@@ -535,6 +538,186 @@ fn t_iwn_10_service_at_sixty_frames() {
     assert_eq!(count_text(&front, SERVICE, &["text_prompt"]), "Choose materials");
 }
 
+struct ProbeUi;
+
+impl cs_ui::UiPlatform for ProbeUi {
+    fn set_ime_allowed(&mut self, _: bool) {}
+    fn set_ime_purpose(&mut self, _: cs_ui::ImePurpose) {}
+    fn set_ime_cursor_area(&mut self, _: cs_formats::layout::Rect) {}
+    fn clipboard_text(&mut self) -> Option<String> {
+        None
+    }
+    fn set_clipboard_text(&mut self, _: &str) {}
+    fn set_cursor_shape(&mut self, _: cs_ui::CursorShape) {}
+}
+
+/// Runs the session's frames and keeps the UI sounds each frame asks for.
+struct SoundProbe<'a> {
+    front: &'a mut FrontRuntime,
+    sounds: Vec<String>,
+}
+
+impl cs_engine::frame::FrameHost for SoundProbe<'_> {
+    fn step(&mut self, step: cs_engine::frame::FrameStep, time: cs_engine::clock::FrameTime) {
+        if step == cs_engine::frame::FrameStep::Ui {
+            let frame = self.front.run_ui(&mut ProbeUi);
+            self.sounds
+                .extend(frame.events.into_iter().filter_map(|event| match event {
+                    cs_ui::UiEvent::PlaySound { asset } => Some(asset),
+                    _ => None,
+                }));
+        } else {
+            self.front.step(step, time);
+        }
+    }
+}
+
+impl SoundProbe<'_> {
+    fn click(&mut self, clock: &mut FrameLoop, id: &str) {
+        let position = point(self.front, SERVICE, id);
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            self.front.queue_input(InputEvent::MouseButton {
+                button: MouseButton::Left,
+                state,
+                position,
+                synthetic: false,
+            });
+            clock.run(self);
+        }
+    }
+
+    fn outcome_lines(&self) -> usize {
+        self.front
+            .hud()
+            .unwrap()
+            .lines()
+            .iter()
+            .filter(|line| line.text == "Service complete")
+            .count()
+    }
+}
+
+#[test]
+fn t_iwn_10_preview_reply_shows_its_result_at_once() {
+    // IWN-089 (Q-1870): outcome 4 has a success animation, a text and a sound. A preview reply with it plays no
+    // frames, opens the covers at once, shows its result, and prints and plays nothing; a perform reply with the
+    // same outcome still does all of that.
+    let script = WorldScript::new(OWN)
+        .at(
+            0,
+            snapshot(
+                1250,
+                0,
+                100,
+                vec![(at(BAG, 0), stack(100, 5)), (at(BAG, 1), stack(501, 6))],
+            ),
+        )
+        .at(
+            0,
+            ServerMessage::ServiceOpen {
+                npc: NPC,
+                service: SERVICE_ID,
+            },
+        )
+        .on_send(
+            service_request(0, ServiceAction::Preview),
+            [(0, service_result(0, ServiceAction::Preview, ItemCode::Ok, 4))],
+        )
+        .on_send(
+            service_request(1, ServiceAction::Perform),
+            [(0, service_result(1, ServiceAction::Perform, ItemCode::Ok, 4))],
+        );
+    // Without a roulette, `btn_ok` performs.
+    let settings = SETTINGS.replace("roulette = { '100' = [100, 501, 502] }", "");
+    let (mut front, mut clock, log) = start_shaped(script, false, &settings, "0.016666667", |content| {
+        content.tables.insert(
+            "sound".into(),
+            fixture_entity_table(
+                "column=[{name='id',type='u32',key=true},{name='asset',type='asset'}]",
+                vec![RowInput::new(()).with("id", SOUND_ID).with("asset", SOUND)],
+            ),
+        );
+    });
+    run_until(&mut front, &mut clock, |front| {
+        front
+            .ui
+            .windows
+            .named_window(SERVICE)
+            .and_then(|id| front.ui.windows.window(id))
+            .is_some_and(|window| window.accepts_input())
+    });
+    stage(&mut front, &mut clock);
+    let result_rect = window_tree(&front, SERVICE)
+        .node(control(&front, SERVICE, "result"))
+        .unwrap()
+        .rect;
+    let result_shown = |front: &mut FrontRuntime| {
+        roulette_icon(front, result_rect).as_deref() == Some("icons/test-material-b.ktx2")
+    };
+    let frames_shown = |front: &FrontRuntime| {
+        ["img_s_load_0", "img_s_load_1", "img_f_load_0"]
+            .iter()
+            .any(|frame| visible(front, SERVICE, frame))
+    };
+
+    let mut probe = SoundProbe {
+        front: &mut front,
+        sounds: Vec::new(),
+    };
+    probe.click(&mut clock, "btn_review");
+    assert_eq!(
+        item_messages(&log),
+        vec![service_request(0, ServiceAction::Preview)]
+    );
+    let mut waited = 0;
+    while !result_shown(probe.front) {
+        assert!(
+            visible(probe.front, SERVICE, "img_cover_01"),
+            "covers close while waiting"
+        );
+        waited += 1;
+        assert!(waited < 30, "the preview result never showed");
+        clock.run(&mut probe);
+    }
+    // The frame the reply lands on already has the covers open and the result in its cell.
+    for frame in 0..30 {
+        assert!(!visible(probe.front, SERVICE, "img_cover_01"), "frame {frame}");
+        assert!(!visible(probe.front, SERVICE, "img_cover_02"), "frame {frame}");
+        assert!(!frames_shown(probe.front), "frame {frame}");
+        assert!(result_shown(probe.front), "frame {frame}");
+        clock.run(&mut probe);
+    }
+    assert_eq!(probe.outcome_lines(), 0);
+    assert!(!probe.sounds.contains(&SOUND.to_owned()), "{:?}", probe.sounds);
+    assert_ne!(
+        count_text(probe.front, SERVICE, &["text_prompt_sub"]),
+        "Service complete"
+    );
+
+    probe.click(&mut clock, "btn_ok");
+    assert_eq!(
+        item_messages(&log),
+        vec![
+            service_request(0, ServiceAction::Preview),
+            service_request(1, ServiceAction::Perform)
+        ]
+    );
+    let mut waited = 0;
+    while !frames_shown(probe.front) {
+        waited += 1;
+        assert!(waited < 30, "the perform frames never played");
+        clock.run(&mut probe);
+    }
+    assert!(visible(probe.front, SERVICE, "img_cover_01"));
+    assert_eq!(probe.outcome_lines(), 1);
+    assert_eq!(
+        probe.sounds.iter().filter(|sound| *sound == SOUND).count(),
+        1,
+        "{:?}",
+        probe.sounds
+    );
+}
+
 #[test]
 fn t_iwn_10_each_service_failure_resets() {
     let codes = [
@@ -583,6 +766,7 @@ fn t_iwn_10_each_service_failure_resets() {
             [(0, service_result(seq, ServiceAction::Perform, code, 0))],
         );
     }
+    // Without a roulette, `btn_ok` performs.
     let settings = SETTINGS.replace("roulette = { '100' = [100, 501, 502] }", "");
     let (mut front, mut clock, log) = start_with(script, false, &settings, "0.05");
     for (seq, code) in (0..).zip(codes) {

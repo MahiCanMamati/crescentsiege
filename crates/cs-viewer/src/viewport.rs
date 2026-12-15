@@ -38,9 +38,16 @@
 //! loader threads report as they go, so a host can show it (CONV-056). The host can cancel a running load with
 //! [`Viewport::cancel_load`]: the viewport drops it and returns to the last subject it had ready, or to empty,
 //! without waiting for its threads.
+//!
+//! An effect subject is framed by what it draws (ENG-160): its load samples one loop of the effect on the loader
+//! thread and keeps the world box around everything the loop draws, grown by a 10 % margin, which
+//! [`Viewport::bounds`] returns and the camera frames. One that draws nothing in its loop frames a default 2 m box at
+//! the origin and says why ([`Viewport::effect_visibility`], [`EffectVisibility::NothingDrawn`]), for the host to
+//! show.
 
 mod character;
 mod compose;
+mod effect;
 mod layout;
 mod prepare;
 mod progress;
@@ -83,9 +90,11 @@ pub(crate) use progress::StepHook;
 use crate::capture::effects::EffectScene;
 use crate::dressing::DressingTables;
 pub use crate::dressing::{ClipSlot, Dressing, DressingResult};
-use crate::package::{OpenedPackage, PackageOrigin};
+use crate::package::{OpenedPackage, PackageOrigin, ProgressSink};
 pub use character::ClipStatus;
 use character::ObjectScene;
+use effect::EffectSubject;
+pub use effect::{EffectVisibility, NothingDrawn};
 
 /// One thing a viewport shows (ENG-160).
 #[derive(Debug, Clone, PartialEq)]
@@ -112,7 +121,8 @@ pub enum Subject {
     Dressed(Dressing),
     /// A zone of the package's zones table, by its row ID.
     Zone { id: u32, view: ZoneView },
-    /// An effect asset, started again each time it ends.
+    /// An effect asset, started again each time it ends, framed by what one loop of it draws
+    /// ([`Viewport::bounds`], [`Viewport::effect_visibility`]).
     Effect(AssetId),
     /// A front-end screen (GST-001) by its screen ID, without a server: the windows of the front-end set that the
     /// screen shows (GST-010), drawn together as [`Subject::LayoutWindow`] draws one, with their layout defaults. No
@@ -233,7 +243,6 @@ pub struct ViewportRect {
 }
 
 /// What a [`Viewport`] is made from.
-#[derive(Debug)]
 pub struct ViewportConfig {
     /// The opened package: a folder package (which [`Viewport::reload`] reads again) or a packed release.
     pub package: OpenedPackage,
@@ -251,6 +260,28 @@ pub struct ViewportConfig {
     /// `cs_engine::scene::zones_for_release`): the viewport uses it as given and does not read the package's. `None`
     /// reads it on the viewport's preparation thread. A later package change reads the new package's table.
     pub zones: Option<Arc<Zones>>,
+    /// Where the viewport reports the warnings of the loads it makes (ENG-164): with `Some(sink)`, each warning of
+    /// the runtime profile it loads (a quest without a step 1, for one) and of the folder package it reads again on a
+    /// [`Viewport::reload`] goes to [`ProgressSink::diagnostic`] as `warning: <message>`, on the viewport's
+    /// preparation thread, and none to standard error; a reload's folder read also reports its start, phases and
+    /// asset counts, as [`crate::package::open_folder_with`] does. `None` prints them to standard error. A profile
+    /// the host loads itself ([`Self::profile`], [`Viewport::replace_package`]) reports where the host's load does.
+    pub sink: Option<Arc<dyn ProgressSink>>,
+}
+
+impl std::fmt::Debug for ViewportConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewportConfig")
+            .field("package", &self.package)
+            .field("limits", &self.limits)
+            .field("profile", &self.profile)
+            .field("profile_overrides", &self.profile_overrides)
+            .field("render_settings", &self.render_settings)
+            .field("target_format", &self.target_format)
+            .field("zones", &self.zones)
+            .field("sink", &self.sink.as_ref().map(|_| "ProgressSink"))
+            .finish()
+    }
 }
 
 impl ViewportConfig {
@@ -264,6 +295,7 @@ impl ViewportConfig {
             render_settings: default_render_settings()?,
             target_format,
             zones: None,
+            sink: None,
         })
     }
 }
@@ -361,7 +393,7 @@ enum Scene {
     Object(Box<ObjectScene>),
     World(Box<WorldState>),
     Layout(Box<layout::LayoutScene>),
-    Effect(Box<EffectScene>),
+    Effect(Box<EffectSubject>),
 }
 
 impl Scene {
@@ -602,6 +634,8 @@ pub struct Viewport {
     origin: PackageOrigin,
     limits: Limits,
     profile_overrides: Vec<String>,
+    /// Where the preparations report their load warnings ([`ViewportConfig::sink`]).
+    sink: Option<Arc<dyn ProgressSink>>,
     /// The package's view: the one the host opened until a changed package is applied.
     resolver: Arc<Resolver>,
     /// The package's caches, once prepared.
@@ -718,6 +752,7 @@ impl Viewport {
             origin: config.package.origin,
             limits: config.limits,
             profile_overrides: config.profile_overrides,
+            sink: config.sink,
             resolver: Arc::clone(&config.package.resolver),
             assets: None,
             renderer: None,
@@ -784,6 +819,7 @@ impl Viewport {
         let preparation = Preparation {
             source,
             overrides: self.profile_overrides.clone(),
+            sink: self.sink.clone(),
             zones,
             gpu: self.gpu.clone(),
             settings: self.settings.clone(),
@@ -1138,20 +1174,40 @@ impl Viewport {
         }
     }
 
-    /// The bounds of a model or character subject, as authored at the origin.
+    /// The bounds of the subject shown: a model or character subject's as authored at the origin; an effect's, the
+    /// world box around everything one loop of it draws, grown by a 10 % margin, or the default 2 m box at the origin
+    /// when it draws nothing ([`Self::effect_visibility`]). `None` for other subjects and with none shown.
     pub fn bounds(&self) -> Option<Aabb> {
         match &self.scene {
             Scene::Object(scene) => Some(scene.object.preview.bounds()),
+            Scene::Effect(effect) => Some(effect.bounds),
             _ => None,
         }
     }
 
-    /// Frames the camera on the subject: a zone's start camera, a model's bounds, or a default box.
+    /// Whether the effect subject shown draws anything over one loop (ENG-160), for a host to show:
+    /// [`EffectVisibility::NothingDrawn`] gives the reason when nothing draws (no parts, no part starting before the
+    /// effect's life ends, only empty frames the profile skips, or every part hidden or transparent throughout), which
+    /// is then framed by a default box.
+    /// `None` when the subject shown is not an effect. Cheap enough to read every frame.
+    pub fn effect_visibility(&self) -> Option<EffectVisibility> {
+        match &self.scene {
+            Scene::Effect(effect) => Some(effect.visibility),
+            _ => None,
+        }
+    }
+
+    /// Frames the camera on the subject: a zone's start camera, a model's bounds, an effect's loop bounds
+    /// ([`Self::bounds`]), or a default box.
     pub fn frame_subject(&mut self) -> Result<(), ViewportError> {
         match &self.scene {
             Scene::World(state) => state.world.reset_camera(&mut self.camera).map_err(load_error),
             Scene::Object(scene) => {
                 self.camera.frame_bounds(scene.object.preview.bounds());
+                Ok(())
+            }
+            Scene::Effect(effect) => {
+                self.camera.frame_bounds(effect.bounds);
                 Ok(())
             }
             _ => {
@@ -1523,7 +1579,8 @@ impl Viewport {
                 )
                 .map_err(load_error)
             }
-            Scene::Effect(scene) => {
+            Scene::Effect(effect) => {
+                let scene = &mut effect.scene;
                 scene.effects.set_camera(self.camera.effect_camera());
                 scene.effects.advance_looping(dt.as_secs_f64());
                 Ok(())
@@ -1580,7 +1637,8 @@ impl Viewport {
                 .map(|scene| (Some(scene), None))
                 .map_err(render_error),
             Scene::Layout(layout) => layout.prepare(size).map(|ui| (None, Some(ui))),
-            Scene::Effect(scene) => {
+            Scene::Effect(effect) => {
+                let scene = &mut effect.scene;
                 let view = View::preview(&self.camera, size, elapsed, self.debug);
                 scene.effects.set_camera(self.camera.effect_camera());
                 scene
@@ -1774,7 +1832,7 @@ impl Loader<'_> {
         if pending.frame_camera {
             match &scene {
                 Scene::Object(scene) => self.camera.frame_bounds(scene.object.preview.bounds()),
-                Scene::Effect(_) => self.camera.frame_bounds(default_bounds()),
+                Scene::Effect(effect) => self.camera.frame_bounds(effect.bounds),
                 _ => {}
             }
         }
@@ -1856,18 +1914,23 @@ impl Loader<'_> {
         Ok(Object::from(Preview::Character(character)))
     }
 
-    fn load_effect(&mut self, id: &AssetId) -> Result<EffectScene, ViewportError> {
+    /// Loads an effect subject and samples one loop of it for its bounds, here on the loader thread.
+    fn load_effect(&mut self, id: &AssetId) -> Result<EffectSubject, ViewportError> {
         let kind = self.kind_of(id)?;
         if kind != AssetKind::Effect {
             return Err(ViewportError::Load(format!("{id} is a {kind}, not an effect")));
         }
         let capture = effect_capture(id)?;
-        let settings =
+        let mut settings =
             crate::capture::settings::Settings::from_values(self.settings.clone(), &BTreeMap::new(), false)
                 .map_err(load_error)?;
+        // The camera's distance follows the effect's size and the user's zoom, so its particles do not thin with it.
+        settings.particle_thinning = false;
         let size = self.resolution;
         let camera = self.camera.effect_camera();
-        EffectScene::new(&capture, self.assets, &mut [], false, &settings, size, camera).map_err(load_error)
+        let scene = EffectScene::new(&capture, self.assets, &mut [], false, &settings, size, camera)
+            .map_err(load_error)?;
+        EffectSubject::new(scene).map_err(load_error)
     }
 
     fn load_zone(
@@ -1980,7 +2043,7 @@ fn subject_step(
     asset.map(|asset| LoadStep::Subject { asset })
 }
 
-/// The box a camera frames when the subject has no bounds of its own.
+/// The box a camera frames when the subject has no bounds of its own, or an effect draws nothing in its loop.
 fn default_bounds() -> Aabb {
     Aabb::new(Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0))
 }

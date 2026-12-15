@@ -1,5 +1,6 @@
-//! Plug descriptors (spec 15 §4 and §5, CHR-030 to CHR-032, CHR-040 to CHR-043): T-CHR-04 (data side),
-//! every field, defaults, each invalid value refused naming its key, and the deterministic writer.
+//! Plug descriptors (spec 15 §4 and §5, CHR-030 to CHR-032, CHR-035, CHR-040 to CHR-043): T-CHR-04 (data
+//! side), every field, defaults, skeletal plugs, each invalid value refused naming its key, and the deterministic
+//! writer.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,7 +11,7 @@
 )]
 
 use cs_formats::character::cloak::{CloakModel, CloakRender, LodGrid};
-use cs_formats::character::plug::{self, DescError, JointRef, Plug, Trail};
+use cs_formats::character::plug::{self, ClipMapRow, DescError, JointRef, Plug, PlugClip, Trail};
 use cs_formats::mesh::{Address, Blend, BlendFactor, Material, Texture2Mode, TextureSource};
 
 const SWORD: &str = r#"
@@ -216,7 +217,10 @@ fn chr_030_every_field() {
     );
     assert!(p.cloak.is_none());
     let info = plug::validate(SWORD.as_bytes()).unwrap();
-    assert_eq!((info.format_version, info.trail, info.cloak), (3, true, false));
+    assert_eq!(
+        (info.format_version, info.trail, info.cloak, info.skeletal),
+        (3, true, false, false)
+    );
 }
 
 #[test]
@@ -319,7 +323,7 @@ fn chr_042_cloth_cloak_and_chr_043_render() {
 
 #[test]
 fn writer_round_trips() {
-    for text in [SWORD, SIMPLE_CLOAK, CLOTH_CLOAK] {
+    for text in [SWORD, SIMPLE_CLOAK, CLOTH_CLOAK, BOW] {
         round_trip(&plug::parse(text.as_bytes()).unwrap());
     }
     let mut p = Plug::new("x/y.glb", JointRef::Name("we\"ird \\ name".into()));
@@ -638,4 +642,221 @@ fn floats_read_back_exactly() {
         let back = plug::parse(p.to_toml().as_bytes()).unwrap();
         assert_eq!(back.offset.map(f32::to_bits), v.map(f32::to_bits));
     }
+}
+
+/// A skeletal plug (CHR-035): a synthetic self-drawing bow carried on joint 3.
+const BOW: &str = r#"
+character = "items/bow.cschr"
+joint = 3
+offset = [0.0, 0.2, 0.0]
+scale = [1.0, 2.0, 1.0]
+effect_mesh = "items/bow_glow.glb"
+clip_map = [
+    { from = 0, to = 13, slot = 0 },
+    { from = 16, to = 25, slot = "draw", once = true },
+    { from = 26, to = 26, slot = 1, once = false },
+]
+
+[trail]
+steps = 4
+point_a = 0.1
+point_b = 0.9
+colour = [10, 20, 30, 40]
+"#;
+
+// CHR-035: a plug may name `character` in place of `mesh`, with a clip map of `{ from, to, slot, once }` rows (slot
+// by index or name, `once` false by default) kept in order; the writer writes it back to an equal plug.
+#[test]
+fn chr_035_skeletal_plug_reads_character_and_clip_map() {
+    let p = plug::parse(BOW.as_bytes()).unwrap();
+    assert_eq!(p.character.as_deref(), Some("items/bow.cschr"));
+    assert_eq!(p.mesh, None);
+    assert!(p.is_skeletal());
+    assert_eq!(
+        p.clip_map,
+        [
+            ClipMapRow {
+                from: 0,
+                to: 13,
+                slot: PlugClip::Index(0),
+                once: false
+            },
+            ClipMapRow {
+                from: 16,
+                to: 25,
+                slot: PlugClip::Name("draw".into()),
+                once: true
+            },
+            ClipMapRow {
+                from: 26,
+                to: 26,
+                slot: PlugClip::Index(1),
+                once: false
+            },
+        ]
+    );
+    assert!(p.clip_map[0].covers(0) && p.clip_map[0].covers(13) && !p.clip_map[0].covers(14));
+    assert!(p.clip_map[2].covers(26) && !p.clip_map[2].covers(25));
+    assert_eq!(p.effect_mesh.as_deref(), Some("items/bow_glow.glb"));
+    assert_eq!(p.trail.map(|t| t.steps), Some(4));
+    let info = plug::validate(BOW.as_bytes()).unwrap();
+    assert_eq!(
+        (info.format_version, info.trail, info.cloak, info.skeletal),
+        (4, true, false, true)
+    );
+    round_trip(&p);
+    let rows = (0..64)
+        .map(|i| ClipMapRow {
+            from: i,
+            to: i,
+            slot: PlugClip::Index(plug::MAX_CLIP_SLOT),
+            once: i % 2 == 0,
+        })
+        .collect();
+    round_trip(&Plug::skeletal("a/b.cschr", JointRef::Name("hand".into()), rows));
+}
+
+// CHR-035: exactly one of `mesh`, `character` and a cloak; `clip_map` only and always with `character`, 1 to 64
+// rows, each with `from <= to` in the clip slot range and a `slot` index or name; each problem names its key.
+#[test]
+fn chr_035_invalid_skeletal_plugs_are_refused_naming_the_key() {
+    let b = BOW;
+    let row = "{ from = 0, to = 13, slot = 0 }";
+    let rows = |n: usize| {
+        let rows: Vec<String> = (0..n)
+            .map(|i| format!("{{ from = {i}, to = {i}, slot = 0 }}"))
+            .collect();
+        format!("clip_map = [{}]\n", rows.join(", "))
+    };
+    let map = "clip_map = [\n    { from = 0, to = 13, slot = 0 },\n    { from = 16, to = 25, slot = \"draw\", once = true },\n    { from = 26, to = 26, slot = 1, once = false },\n]\n";
+    let cases: Vec<(String, &str)> = vec![
+        (with(b, "character = \"items/bow.cschr\"\n", ""), "mesh"),
+        (
+            with(
+                b,
+                "character = \"items/bow.cschr\"\n",
+                "character = \"items/bow.cschr\"\nmesh = \"items/bow.glb\"\n",
+            ),
+            "character",
+        ),
+        (with(b, "items/bow.cschr", "Items/Bow.cschr"), "character"),
+        (
+            with(b, "character = \"items/bow.cschr\"", "character = 7"),
+            "character",
+        ),
+        (with(b, map, ""), "clip_map"),
+        (
+            with(
+                SWORD,
+                "joint = 12\n",
+                &format!("joint = 12\nclip_map = [{row}]\n"),
+            ),
+            "clip_map",
+        ),
+        (with(b, map, "clip_map = []\n"), "clip_map"),
+        (with(b, map, &rows(65)), "clip_map"),
+        (
+            with(b, map, "clip_map = { from = 0, to = 1, slot = 0 }\n"),
+            "clip_map",
+        ),
+        (with(b, map, "clip_map = [3]\n"), "clip_map[0]"),
+        (with(b, row, "{ from = 5, to = 4, slot = 0 }"), "clip_map[0].to"),
+        (with(b, row, "{ to = 4, slot = 0 }"), "clip_map[0].from"),
+        (with(b, row, "{ from = 0, slot = 0 }"), "clip_map[0].to"),
+        (
+            with(b, row, "{ from = -1, to = 4, slot = 0 }"),
+            "clip_map[0].from",
+        ),
+        (
+            with(b, row, "{ from = 0, to = 4096, slot = 0 }"),
+            "clip_map[0].to",
+        ),
+        (with(b, row, "{ from = 0, to = 13 }"), "clip_map[0].slot"),
+        (
+            with(b, row, "{ from = 0, to = 13, slot = 4096 }"),
+            "clip_map[0].slot",
+        ),
+        (
+            with(b, row, "{ from = 0, to = 13, slot = 1.5 }"),
+            "clip_map[0].slot",
+        ),
+        (
+            with(b, row, "{ from = 0, to = 13, slot = \"\" }"),
+            "clip_map[0].slot",
+        ),
+        (
+            with(
+                b,
+                row,
+                &format!("{{ from = 0, to = 13, slot = \"{}\" }}", "n".repeat(65)),
+            ),
+            "clip_map[0].slot",
+        ),
+        (
+            with(b, row, "{ from = 0, to = 13, slot = 0, once = 1 }"),
+            "clip_map[0].once",
+        ),
+        (
+            with(b, row, "{ from = 0, to = 13, slot = 0, loop = true }"),
+            "clip_map[0].loop",
+        ),
+        (
+            with(
+                b,
+                "slot = \"draw\", once = true",
+                "slot = \"draw\", once = \"yes\"",
+            ),
+            "clip_map[1].once",
+        ),
+    ];
+    for (text, key) in cases {
+        let (got, reason) = err(&text);
+        assert_eq!(got, key, "{reason}\n{text}");
+    }
+    // A cloak cannot be skeletal.
+    let cloak = with(
+        SIMPLE_CLOAK,
+        "joint",
+        &format!("character = \"items/bow.cschr\"\n{map}joint"),
+    );
+    assert_eq!(err(&cloak).0, "character");
+    // The last row of a 64-row map and the last clip slot are accepted.
+    plug::parse(with(b, map, &rows(64)).as_bytes()).unwrap();
+    plug::parse(with(b, row, "{ from = 4095, to = 4095, slot = 4095 }").as_bytes()).unwrap();
+}
+
+// PKG-051 (Q-1868): a plug is written at the lowest version that expresses it: a skeletal plug at version 4
+// (`character` and `clip_map` are new in it), a mesh plug or a cloak at version 3, whatever else it uses.
+#[test]
+fn pkg_051_a_plug_is_written_at_the_lowest_version_that_expresses_it() {
+    assert_eq!((plug::BASE_FORMAT_VERSION, plug::FORMAT_VERSION), (3, 4));
+    for (name, source, version) in [
+        ("a mesh plug", SWORD, 3),
+        ("a cloak", SIMPLE_CLOAK, 3),
+        ("a skeletal plug", BOW, 4),
+    ] {
+        assert_eq!(
+            plug::validate(source.as_bytes()).unwrap().format_version,
+            version,
+            "{name}"
+        );
+        let parsed = plug::parse(source.as_bytes()).unwrap();
+        assert_eq!(parsed.format_version(), version, "{name}");
+        let written = plug::validate(parsed.to_toml().as_bytes()).unwrap();
+        assert_eq!(written.format_version, version, "{name}, written again");
+    }
+    let mut sword = plug::parse(SWORD.as_bytes()).unwrap();
+    sword.mesh = None;
+    sword.character = Some("characters/bow.cschr".into());
+    sword.clip_map = vec![ClipMapRow {
+        from: 0,
+        to: 0,
+        slot: PlugClip::Index(0),
+        once: false,
+    }];
+    assert_eq!(
+        sword.format_version(),
+        plug::FORMAT_VERSION,
+        "a plug turned skeletal"
+    );
 }

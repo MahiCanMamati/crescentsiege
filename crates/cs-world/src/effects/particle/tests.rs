@@ -590,6 +590,29 @@ fn t_fxr_04_thinning_at_near_far_and_beyond() {
     }
 }
 
+// FXR-032: settings without thinning keep the full limit at any distance, as `no_thinning` does; the detail
+// setting still halves it.
+#[test]
+fn t_fxr_04_without_thinning_keeps_the_full_limit_at_any_distance() {
+    let asset = ParticlePart {
+        max_particles: 12,
+        ..particle_asset()
+    };
+    let tuning = ParticleTuning::default().without_thinning();
+    for distance in [0.0, 10.0, 30.0, 1000.0] {
+        assert_eq!(
+            tuning.limit(&asset, EffectDetail::Full, distance),
+            12,
+            "distance {distance}"
+        );
+        assert_eq!(
+            tuning.limit(&asset, EffectDetail::Reduced, distance),
+            6,
+            "distance {distance}"
+        );
+    }
+}
+
 #[test]
 fn t_fxr_04_profile_tuning_is_applied_to_the_runtime() {
     let source = MemorySource::new()

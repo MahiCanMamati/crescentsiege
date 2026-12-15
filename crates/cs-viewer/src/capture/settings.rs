@@ -19,6 +19,9 @@ pub(crate) struct Settings {
     pub shadows: Option<bool>,
     pub weapon_effects: bool,
     pub effect_detail: EffectDetail,
+    /// Whether particle parts thin with the camera distance (FXR-032); a capture always thins, the viewport's
+    /// effect preview does not.
+    pub particle_thinning: bool,
     pub effect_primitive_limit: Option<u32>,
     pub effect_distance: Option<u8>,
     pub audio_effects: Option<bool>,
@@ -42,6 +45,7 @@ impl Settings {
             shadows: None,
             weapon_effects: true,
             effect_detail: EffectDetail::Full,
+            particle_thinning: true,
             effect_primitive_limit: None,
             effect_distance: None,
             audio_effects: None,

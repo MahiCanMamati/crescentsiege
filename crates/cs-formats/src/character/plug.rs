@@ -1,6 +1,6 @@
 //! `plug` assets (spec/specs/15-characters.md §4 and §5): the strict TOML plug descriptor (`*.csplug`,
-//! CHR-030), its transform (CHR-031), its weapon trail parameters (CHR-032) and its optional `cloak` table
-//! (CHR-040 to CHR-043, [`super::cloak`]).
+//! CHR-030), its transform (CHR-031), its weapon trail parameters (CHR-032), a skeletal plug's inner
+//! character and clip map (CHR-035) and its optional `cloak` table (CHR-040 to CHR-043, [`super::cloak`]).
 //!
 //! - [`parse`] reads and validates a descriptor; every unknown key and invalid value is refused with a
 //!   [`DescError`] naming the key. [`validate`] is the kind validator for `cs-pack build`.
@@ -14,13 +14,17 @@
 
 use std::fmt;
 
+use super::clips::{MAX_CLIPS, MAX_NAME_BYTES as MAX_CLIP_NAME_BYTES};
 use super::cloak::Cloak;
 use crate::gltf::json::{self, Number};
 use crate::mesh::{Material, MaterialError};
 use crate::table::ids::is_valid_asset_id;
 
-/// The `plug` format version.
-pub const FORMAT_VERSION: u32 = 3;
+/// The `plug` format version. Version 4 adds skeletal plugs (`character` and `clip_map`, CHR-035).
+pub const FORMAT_VERSION: u32 = 4;
+/// The version of every plug that is not skeletal: the lowest that expresses it (PKG-051). A skeletal plug is
+/// [`FORMAT_VERSION`]; see [`Plug::format_version`].
+pub const BASE_FORMAT_VERSION: u32 = 3;
 /// The asset kind (PKG-082: `*.csplug`).
 pub const KIND: &str = "plug";
 /// Largest descriptor accepted, checked before parsing.
@@ -35,6 +39,11 @@ pub const MAX_JOINT_NAME_BYTES: usize = 255;
 pub const DEFAULT_TRAIL_STEP_FRAMES: f32 = 1.0 / 3.0;
 /// Profile default for `trail.inner_divisor` (CHR-032): the A edge's RGB divisor.
 pub const DEFAULT_TRAIL_INNER_DIVISOR: u32 = 4;
+/// Most `clip_map` rows of a skeletal plug (CHR-035).
+pub const MAX_CLIP_MAP_ROWS: usize = 64;
+/// Largest clip slot index a `clip_map` row may name, for the wearer's range or the plug character's clip: the
+/// last index of the largest clip table.
+pub const MAX_CLIP_SLOT: u32 = MAX_CLIPS as u32 - 1;
 
 /// Why a TOML descriptor (`*.csplug` or `*.cschr`) was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -122,13 +131,60 @@ impl Trail {
     }
 }
 
+/// A clip of a skeletal plug's character (CHR-035): by its position in that character's clip table or by its name
+/// (CHR-012).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PlugClip {
+    /// A clip index (TOML integer).
+    Index(u32),
+    /// A clip name (TOML string), resolved against the plug character's clip table.
+    Name(String),
+}
+
+impl fmt::Display for PlugClip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PlugClip::Index(i) => write!(f, "clip {i}"),
+            PlugClip::Name(n) => write!(f, "clip `{n}`"),
+        }
+    }
+}
+
+/// One row of a skeletal plug's `clip_map` (CHR-035): while the wearer plays a clip whose slot index lies in
+/// `from..=to`, the plug character plays `slot`, looped, or once and then held (`once`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipMapRow {
+    /// `from`: the first wearer clip slot index of the range.
+    pub from: u32,
+    /// `to`: the last wearer clip slot index of the range (inclusive, at least `from`).
+    pub to: u32,
+    /// `slot`: the plug character's clip.
+    pub slot: PlugClip,
+    /// `once` [false]: play the clip once and hold its end, instead of looping it.
+    pub once: bool,
+}
+
+impl ClipMapRow {
+    /// Whether the wearer's clip slot index `wearer` lies in the row's range.
+    #[must_use]
+    pub fn covers(&self, wearer: usize) -> bool {
+        (self.from as usize..=self.to as usize).contains(&wearer)
+    }
+}
+
 /// A plug descriptor (CHR-030).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Plug {
     /// `mesh`: the mesh asset drawn (usually progressive). Required unless the plug is a cloak, which must
-    /// not have one (its mesh is `cloak.grid`).
+    /// not have one (its mesh is `cloak.grid`), or a skeletal plug, which draws `character` in its place.
     pub mesh: Option<String>,
+    /// `character`: a character asset (CHR-001) drawn in place of `mesh`, a whole animated character carried on
+    /// the joint (a skeletal plug, CHR-035). Exclusive with `mesh` and `cloak`.
+    pub character: Option<String>,
+    /// `clip_map`: a skeletal plug's clip map (CHR-035), 1 to [`MAX_CLIP_MAP_ROWS`] rows, in order. Required with
+    /// `character` and refused without it; empty for any other plug.
+    pub clip_map: Vec<ClipMapRow>,
     /// `material`: the inline classic material (MESH-020) [all defaults].
     pub material: Material,
     /// `joint`: the default joint it attaches to (the profile may override per slot).
@@ -153,6 +209,8 @@ impl Plug {
     pub fn new(mesh: impl Into<String>, joint: JointRef) -> Plug {
         Plug {
             mesh: Some(mesh.into()),
+            character: None,
+            clip_map: Vec::new(),
             material: Material::default(),
             joint,
             offset: [0.0; 3],
@@ -161,6 +219,42 @@ impl Plug {
             trail: None,
             effect_mesh: None,
             cloak: None,
+        }
+    }
+
+    /// A skeletal plug (CHR-035) carrying the character `character` at `joint` with the clip map `clip_map`,
+    /// default material and transform.
+    #[must_use]
+    pub fn skeletal(character: impl Into<String>, joint: JointRef, clip_map: Vec<ClipMapRow>) -> Plug {
+        Plug {
+            mesh: None,
+            character: Some(character.into()),
+            clip_map,
+            material: Material::default(),
+            joint,
+            offset: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            trail: None,
+            effect_mesh: None,
+            cloak: None,
+        }
+    }
+
+    /// Whether the plug is a skeletal plug (CHR-035): it names a `character`.
+    #[must_use]
+    pub fn is_skeletal(&self) -> bool {
+        self.character.is_some()
+    }
+
+    /// The lowest format version that expresses the plug (PKG-051): [`FORMAT_VERSION`] for a skeletal plug,
+    /// [`BASE_FORMAT_VERSION`] for any other.
+    #[must_use]
+    pub fn format_version(&self) -> u32 {
+        if self.is_skeletal() {
+            FORMAT_VERSION
+        } else {
+            BASE_FORMAT_VERSION
         }
     }
 
@@ -220,6 +314,9 @@ impl Plug {
         if let Some(m) = &self.mesh {
             w.kv("mesh", &toml_util::string(m));
         }
+        if let Some(c) = &self.character {
+            w.kv("character", &toml_util::string(c));
+        }
         w.kv("joint", &toml_util::joint(&self.joint));
         if self.offset != [0.0; 3] {
             w.kv("offset", &toml_util::floats(&self.offset));
@@ -232,6 +329,10 @@ impl Plug {
         }
         if let Some(e) = &self.effect_mesh {
             w.kv("effect_mesh", &toml_util::string(e));
+        }
+        if !self.clip_map.is_empty() {
+            let rows: Vec<String> = self.clip_map.iter().map(clip_map_row_toml).collect();
+            w.kv("clip_map", &format!("[\n    {},\n]", rows.join(",\n    ")));
         }
         if self.material != Material::default() {
             w.json_table("material", &self.material.to_json());
@@ -250,6 +351,16 @@ impl Plug {
     }
 }
 
+/// One `clip_map` row as an inline TOML table.
+fn clip_map_row_toml(row: &ClipMapRow) -> String {
+    let slot = match &row.slot {
+        PlugClip::Index(i) => i.to_string(),
+        PlugClip::Name(n) => toml_util::string(n),
+    };
+    let once = if row.once { ", once = true" } else { "" };
+    format!("{{ from = {}, to = {}, slot = {slot}{once} }}", row.from, row.to)
+}
+
 /// The rotation as used (CHR-003): normalised, or identity when all zero (or not finite).
 #[must_use]
 pub fn normalised_rotation(q: [f32; 4]) -> [f32; 4] {
@@ -265,12 +376,15 @@ pub fn normalised_rotation(q: [f32; 4]) -> [f32; 4] {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PlugInfo {
-    /// [`FORMAT_VERSION`].
+    /// The lowest format version that expresses the plug ([`Plug::format_version`], PKG-051): the version a
+    /// package records for it.
     pub format_version: u32,
     /// Whether the plug has a trail.
     pub trail: bool,
     /// Whether the plug is a cloak.
     pub cloak: bool,
+    /// Whether the plug is a skeletal plug (CHR-035).
+    pub skeletal: bool,
 }
 
 /// Validates a `plug` asset for `cs-pack build` (PKG-091).
@@ -280,14 +394,17 @@ pub struct PlugInfo {
 pub fn validate(bytes: &[u8]) -> Result<PlugInfo, DescError> {
     let p = parse(bytes)?;
     Ok(PlugInfo {
-        format_version: FORMAT_VERSION,
+        format_version: p.format_version(),
         trail: p.trail.is_some(),
         cloak: p.cloak.is_some(),
+        skeletal: p.is_skeletal(),
     })
 }
 
 const PLUG_KEYS: &[&str] = &[
     "mesh",
+    "character",
+    "clip_map",
     "material",
     "joint",
     "offset",
@@ -298,6 +415,7 @@ const PLUG_KEYS: &[&str] = &[
     "cloak",
 ];
 const TRAIL_KEYS: &[&str] = &["steps", "point_a", "point_b", "colour"];
+const CLIP_MAP_KEYS: &[&str] = &["from", "to", "slot", "once"];
 
 /// Parses and validates a plug descriptor (`*.csplug`).
 ///
@@ -310,16 +428,39 @@ pub fn parse(bytes: &[u8]) -> Result<Plug, DescError> {
     t.allow(PLUG_KEYS)?;
     let cloak = t.table("cloak")?.map(|c| Cloak::parse(&c)).transpose()?;
     let mesh = t.asset_id("mesh")?;
-    match (&mesh, &cloak) {
-        (None, None) => return Err(t.err("mesh", "is required (unless the plug has a `cloak` table)")),
-        (Some(_), Some(_)) => {
+    let character = t.asset_id("character")?;
+    match (&mesh, &character, &cloak) {
+        (None, None, None) => {
+            return Err(t.err(
+                "mesh",
+                "is required (unless the plug has a `character` or a `cloak` table)",
+            ));
+        }
+        (Some(_), Some(_), _) => {
+            return Err(t.err(
+                "character",
+                "is not allowed with `mesh` (a skeletal plug draws its character in place of a mesh)",
+            ));
+        }
+        (Some(_), None, Some(_)) => {
             return Err(t.err(
                 "mesh",
                 "is not allowed with a `cloak` table (the cloak's mesh is `cloak.grid`)",
             ));
         }
+        (None, Some(_), Some(_)) => {
+            return Err(t.err("character", "is not allowed with a `cloak` table"));
+        }
         _ => {}
     }
+    let clip_map = match (t.get("clip_map"), &character) {
+        (Some(v), Some(_)) => parse_clip_map(v, &t.key("clip_map"))?,
+        (None, Some(_)) => return Err(t.err("clip_map", "is required with `character` (CHR-035)")),
+        (Some(_), None) => {
+            return Err(t.err("clip_map", "is only allowed with `character` (a skeletal plug)"));
+        }
+        (None, None) => Vec::new(),
+    };
     let material = match t.get("material") {
         None => Material::default(),
         Some(v) => {
@@ -337,6 +478,8 @@ pub fn parse(bytes: &[u8]) -> Result<Plug, DescError> {
     let effect_mesh = t.asset_id("effect_mesh")?;
     Ok(Plug {
         mesh,
+        character,
+        clip_map,
         material,
         joint,
         offset,
@@ -346,6 +489,48 @@ pub fn parse(bytes: &[u8]) -> Result<Plug, DescError> {
         effect_mesh,
         cloak,
     })
+}
+
+/// `clip_map` (CHR-035): 1 to [`MAX_CLIP_MAP_ROWS`] tables of `from`, `to` (wearer clip slot indices, `from <=
+/// to`), `slot` (a clip index or name of the plug character) and `once` (optional boolean).
+fn parse_clip_map(v: &toml::Value, key: &str) -> Result<Vec<ClipMapRow>, DescError> {
+    let rows = toml_util::array(v, key, 1, MAX_CLIP_MAP_ROWS)?;
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let at = format!("{key}[{i}]");
+            let toml::Value::Table(row) = row else {
+                return Err(toml_util::field(at, "must be a table of from, to, slot and once"));
+            };
+            let row = toml_util::Tbl::at(row, at);
+            row.allow(CLIP_MAP_KEYS)?;
+            let from = row.req_u32("from", 0, MAX_CLIP_SLOT)?;
+            let to = row.req_u32("to", 0, MAX_CLIP_SLOT)?;
+            if to < from {
+                return Err(row.err("to", format!("{to} is below `from` ({from})")));
+            }
+            let slot = match row.get("slot") {
+                None => return Err(row.err("slot", "is required")),
+                Some(v @ toml::Value::Integer(_)) => {
+                    PlugClip::Index(toml_util::int_value(v, &row.key("slot"), 0, MAX_CLIP_SLOT)?)
+                }
+                Some(toml::Value::String(name)) => {
+                    if name.is_empty() || name.len() > MAX_CLIP_NAME_BYTES || name.chars().any(char::is_control) {
+                        return Err(row.err(
+                            "slot",
+                            format!(
+                                "a clip name must be 1 to {MAX_CLIP_NAME_BYTES} bytes without control characters"
+                            ),
+                        ));
+                    }
+                    PlugClip::Name(name.clone())
+                }
+                Some(_) => return Err(row.err("slot", "must be a clip index or a clip name")),
+            };
+            let once = row.bool("once")?.unwrap_or(false);
+            Ok(ClipMapRow { from, to, slot, once })
+        })
+        .collect()
 }
 
 fn material_error(e: &MaterialError) -> DescError {

@@ -585,7 +585,8 @@ impl<'a> Live<'a> {
                 .world_controls
                 .as_mut()
                 .ok_or("camera setup needs world controls")?;
-            pose.apply(&mut controls.camera, heading);
+            let height = controls.body.height;
+            pose.apply(&mut controls.camera, &self.front.content.profile, heading, height);
         }
         self.notes.extend(
             self.front.setup_replay_hotkeys(

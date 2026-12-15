@@ -701,8 +701,23 @@ tested = [
 
 [id."PKG-051"]
 file = "10-content-model.md"
-implemented = ["crates/cs-formats/src/admitted.rs", "crates/cs-pack-core/src/resolver.rs"]
-tested = ["cs-pack-core/tests/release_model.rs::t_pkg_04_rejects_bad_dependencies_formats_profiles_and_overlay_order"]
+# Each asset is written at the lowest version that expresses it (kinds.rs asset_format: a table's from its header, a
+# plug's from plug::validate, 4 when skeletal and 3 otherwise, any other kind's current version), and the package
+# records each kind's highest on all its assets (record_highest_versions). Tables are recorded per table, each at its
+# own version, and each kind's floor is its version at Q-1868 (mesh 3, part 3, plug 3), as PKG-051 states (Q-1869).
+implemented = [
+    "crates/cs-formats/src/admitted.rs",
+    "crates/cs-pack-core/src/resolver.rs",
+    "crates/cs-formats/src/character/plug.rs::BASE_FORMAT_VERSION",
+    "crates/cs-pack/src/kinds.rs::asset_format",
+    "crates/cs-pack/src/kinds.rs::record_highest_versions",
+]
+tested = [
+    "cs-pack-core/tests/release_model.rs::t_pkg_04_rejects_bad_dependencies_formats_profiles_and_overlay_order",
+    "cs-formats/tests/chr_plug.rs::pkg_051_a_plug_is_written_at_the_lowest_version_that_expresses_it",
+    "cs-pack::kinds::tests::pkg_051_each_kind_records_its_highest_asset_version",
+    "cs-pack/tests/cli/meshes.rs::pkg_051_a_package_records_plug_4_only_with_a_skeletal_plug",
+]
 
 [id."PKG-060"]
 file = "10-content-model.md"
@@ -1510,6 +1525,37 @@ tested = ["cs-world/tests/chr_runtime_plug.rs::t_chr_04_plug_follows_the_current
 file = "15-characters.md"
 implemented = ["crates/cs-world/src/character_runtime/plug.rs", "crates/cs-render/src/character/mod.rs::trail"]
 tested = ["cs-world/tests/chr_runtime_plug.rs::t_chr_04_eight_step_swing_has_the_expected_vertices_and_colours", "cs-world/tests/chr_runtime_plug.rs::t_chr_04_only_complete_active_windows_and_drawable_trails_are_sampled", "cs-render::character::tests::trail_vertices_decode_rgb_and_keep_authored_alpha"]
+
+[id."CHR-035"]
+file = "15-characters.md"
+# A plug names a character instead of a mesh, with a clip_map of 1 to 64 rows (plug.rs). The plug character starts on
+# clip 0 looped; each update the wearer's clip slot index (the clip-table index of its upper-body clip while one plays,
+# else its main clip) chooses the first row covering it, which starts its clip looped or once and held, or keeps the
+# playing clip; then its own clock steps at rate 1 (skeletal.rs ClipMap::tick). It is drawn at plug x joint x wearer
+# placement x its own scale, its parts only, with the plug's glow (scene/character.rs SkeletalAttachment).
+implemented = [
+    "crates/cs-formats/src/character/plug.rs::ClipMapRow",
+    "crates/cs-formats/src/character/plug.rs::parse_clip_map",
+    "crates/cs-world/src/character_runtime/skeletal.rs::ClipMap",
+    "crates/cs-world/src/character_runtime/skeletal.rs::wearer_clip",
+    "crates/cs-world/src/character_runtime/skeletal.rs::inner_placement",
+    "crates/cs-world/src/character_runtime/skeletal.rs::inner_parts",
+    "crates/cs-engine/src/scene/character.rs::SkeletalAttachment",
+    "crates/cs-engine/src/scene/character.rs::tick_skeletal_plugs",
+]
+tested = [
+    "cs-formats/tests/chr_plug.rs::chr_035_skeletal_plug_reads_character_and_clip_map",
+    "cs-formats/tests/chr_plug.rs::chr_035_invalid_skeletal_plugs_are_refused_naming_the_key",
+    "cs-world::character_runtime::skeletal::tests::chr_035_clip_map_starts_on_clip_0_keeps_and_holds_clips",
+    "cs-world::character_runtime::skeletal::tests::chr_035_plug_clock_runs_at_rate_1_whatever_the_wearer_speed",
+    "cs-world::character_runtime::skeletal::tests::chr_035_wearer_clip_is_the_active_clip",
+    "cs-world::character_runtime::skeletal::tests::chr_035_clip_map_rows_resolve_against_the_plug_clips",
+    "cs-world::character_runtime::skeletal::tests::chr_035_plug_character_is_placed_on_the_joint",
+    "cs-world::character_runtime::skeletal::tests::chr_035_plug_character_draws_no_collision_or_plugs",
+    "cs-engine::scene::world::tests::chr_035_a_skeletal_plug_plays_its_own_clips_on_the_wearer_joint",
+    "cs-formats/tests/chr_plug.rs::pkg_051_a_plug_is_written_at_the_lowest_version_that_expresses_it",
+    "cs-pack/tests/cli/meshes.rs::pkg_051_a_package_records_plug_4_only_with_a_skeletal_plug",
+]
 
 [id."CHR-040"]
 file = "15-characters.md"
@@ -5782,6 +5828,11 @@ implemented = [
     "crates/cs-pack/src/cli.rs::run",
     "crates/cs-pack/src/build.rs::load_folder_with",
     "crates/cs-viewer/src/package.rs::open_folder_with",
+    "crates/cs-profile/src/warnings.rs::collect_warnings",
+    "crates/cs-profile/src/warnings.rs::LoadWarning",
+    "crates/cs-pack/src/progress.rs::profile_load",
+    "crates/cs-viewer/src/viewport.rs::ViewportConfig",
+    "crates/cs-viewer/src/viewport/prepare.rs::load_runtime_profile",
 ]
 tested = [
     "cs-pack::api::tests::eng_164_options_default_to_the_command_line_defaults",
@@ -5792,7 +5843,15 @@ tested = [
     "cs-pack/tests/library.rs::eng_164_cli_and_library_write_identical_output",
     "cs-pack::build::sink_tests::eng_164_load_folder_with_a_sink_reports_warnings_there_and_none_to_stderr",
     "cs-pack::build::sink_tests::eng_164_load_folder_with_no_sink_prints_warnings_to_stderr",
+    "cs-pack::build::sink_tests::eng_164_build_package_with_no_sink_prints_warnings_to_stderr",
     "cs-viewer::package::tests::eng_164_open_folder_with_reports_the_build_warnings_to_the_sink",
+    "cs-profile::warnings::tests::eng_164_collected_profile_warnings_are_handed_back_not_printed",
+    "cs-profile::warnings::tests::eng_164_a_plain_profile_load_prints_its_warnings_to_stderr",
+    "cs-profile::warnings::tests::eng_164_nested_collections_take_their_own_warnings",
+    "cs-pack::build::sink_tests::eng_164_compose_release_with_a_sink_reports_profile_warnings_there",
+    "cs-pack::build::sink_tests::eng_164_compose_release_with_no_sink_prints_profile_warnings_to_stderr",
+    "cs-viewer::viewport::tests::dressed::eng_164_a_viewport_with_a_sink_reports_profile_warnings_there",
+    "cs-viewer::viewport::tests::dressed::eng_164_a_viewport_with_no_sink_prints_profile_warnings_to_stderr",
 ]
 
 [id."ENG-150"]
@@ -5810,13 +5869,16 @@ file = "20-engine-core.md"
 # (clip_slots: the profile's player bindings for that looks row, then the general ones, then the clip names), play,
 # pause, seek (posed at once), speed clamped to 0.1 to 4, looping, and read the clip's length and time (ClipStatus);
 # no clip draws PoseRequest::Rest, the pose of a character with an empty clip table. Cloaks simulate in update, and
-# an outfit with equipped effects runs its glows, trails and effect plugs in an EffectScene after the pose.
+# an outfit with equipped effects runs its glows, trails and effect plugs in an EffectScene after the pose. A
+# skeletal plug (CHR-035) is drawn with its own clock, and DressingResult names it (ChosenPlug::skeletal: its
+# character and clip map).
 implemented = [
     "crates/cs-viewer/src/dressing.rs::Dressing",
     "crates/cs-viewer/src/dressing.rs::DressingTables",
     "crates/cs-viewer/src/dressing.rs::dress",
     "crates/cs-viewer/src/dressing.rs::DressingResult",
     "crates/cs-viewer/src/dressing.rs::clip_slots",
+    "crates/cs-viewer/src/dressing.rs::SkeletalPlug",
     "crates/cs-viewer/src/viewport.rs::Subject",
     "crates/cs-viewer/src/viewport/character.rs::ObjectScene",
     "crates/cs-viewer/src/viewport/character.rs::ClipStatus",
@@ -5834,6 +5896,7 @@ tested = [
     "cs-viewer::viewport::tests::dressed::eng_165_a_dressed_load_reports_its_character_then_its_pieces",
     "cs-viewer::viewport::tests::dressed::eng_165_a_dressed_character_runs_and_draws_its_glow_and_effect_plug",
     "cs-viewer::viewport::tests::dressed::eng_165_no_clip_poses_the_rest_pose_of_a_character_without_clips",
+    "cs-viewer::viewport::tests::dressed::eng_165_a_dressed_character_draws_and_lists_its_skeletal_plug",
 ]
 
 [id."ENG-166"]
@@ -5852,28 +5915,34 @@ file = "20-engine-core.md"
 # a vertex with no weight on a skeleton joint bound to an extra last joint cs:static under the root (identity inverse
 # bind matrix, only when some vertex needs it); glow layers as emissive blended meshes (KHR_materials_emissive_strength)
 # on the weapon plug, a flipbook of up to 32 frames as one mesh per frame shown in turn by STEP scale keys (effects.rs
-# Flipbook, Q-1860; effect mesh frame textures the same way; part, plug and cloak materials' inline frames at their
-# fps, looping, and texture sequences at their rate and loop mode, Q-1861: material.rs flipbook_of and
-# frame_materials, a plug's or cloak's frames children of its node with STEP scale keys (scene.rs rigid_mesh), a
-# skinned part's frames skinned root nodes shown by STEP KHR_node_visibility keys through KHR_animation_pointer, since
-# glTF ignores a skinned mesh node's transform); ITM-087 emissive items; effect plug,
+# Flipbook, Q-1860; effect mesh frame textures the same way; plug and cloak materials' inline frames at their fps,
+# looping, and texture sequences at their rate and loop mode, Q-1861: material.rs flipbook_of and frame_materials,
+# frames children of the plug's node with STEP scale keys, scene.rs rigid_mesh); a skinned part's flipbook (glTF
+# ignores a skinned mesh node's transform) is the part's one node and mesh drawing its first frame, the frame list and
+# timing in the material's extras: cs_texture_frames (frames, fps) for inline frames, cs_texture_sequence (frames,
+# frame_rate, loop_mode) for a texture sequence (Q-1865; no KHR_node_visibility); ITM-087 emissive items; effect plug,
 # glow tail and plug effect parts as fx:<effect>:<part> nodes with their parameters in extras, an effect mesh part's
 # node holding its shape (export/effect_mesh.rs: base scale, root transform, each shape part at its pivot, emissive
 # and blended); one animation per clip slot sampled at the clip's keys (linear, rotations as quaternions; a channel
 # whose first key is after the clip's start holds its rest value until 1 ms before it, Q-1860), with the
 # glow pushes, the emissive pulses, the effect meshes' root motion at their shape frames and their UV scrolls
 # (KHR_texture_transform offsets) over the clip's length, the material ones through KHR_animation_pointer. Metres, Y up, +Z forward as the engine (MESH-003),
-# so no axis change; the root node carries the character's scale. Sorted JSON keys and no clocks make the file
+# so no axis change; the root node carries the character's scale. A skeletal plug (CHR-035) is a skeletal:<slot>:<character>
+# node with the character's scale under the plug's node, holding its own armature and its parts skinned to its own
+# skin (armature:<slot>, after the character's), the plug's glow shading them; the plug's node has cs_character and
+# cs_clip_map in extras; each clip slot's animation drives it with the clip the map chooses (start_of), sampled as
+# cs-world plays it from its first frame at rate 1 over the clip's length, looped (with a jump at each wrap) or held,
+# the choice in the animation's cs_skeletal_clips extras. Sorted JSON keys and no clocks make the file
 # byte-identical for the same inputs. spawn_export and Viewport::export run it on a thread (ExportJob: poll, wait,
 # cancel). The tests check the file with a structural checker of the validator's rules (export/tests/checker.rs).
 # Gap: the Khronos glTF validator is not run on the export (unverified); export/tests.rs's ignored
 # eng_166_write_the_fixture_export writes the file for it.
-# Gap: flipbooks of more than 32 frames (glow, effect mesh, part and plug frames and texture sequences) show their
-# first frame, the frames listed in extras; a texture sequence used by a glow or effect mesh, or as one frame of an
-# inline flipbook, shows its first frame; a reader without KHR_node_visibility draws every frame of a skinned part's
-# flipbook at once; an effect
-# mesh part's motion, spin, growth and camera facing, glow jitter and tail regions, cloak emblems and blend textures,
-# weapon trails and wear overlays are in extras or not exported. The part offset as an effect mesh root's
+# Gap: flipbooks of more than 32 frames (glow, effect mesh, plug and cloak frames and texture sequences) and every
+# skinned part flipbook (Q-1865) show their first frame, the frames listed in extras; a texture sequence used by a
+# glow or effect mesh, or as one frame of an inline flipbook, shows its first frame; an effect mesh part's motion,
+# spin, growth and camera facing, glow jitter and tail regions, cloak emblems and blend textures, weapon trails and
+# wear overlays are in extras or not exported. A skeletal plug's character shows its clip's first frame from the start
+# of a pause_blend back (the blend is not exported) and never blends between clips. The part offset as an effect mesh root's
 # translation is untested: the synthetic shape keys its root translation, which replaces it (FXR-051).
 implemented = [
     "crates/cs-viewer/src/export.rs::export_glb",
@@ -5898,6 +5967,9 @@ implemented = [
     "crates/cs-viewer/src/export/material.rs::flipbook_of",
     "crates/cs-viewer/src/export/material.rs::frame_materials",
     "crates/cs-viewer/src/export/scene.rs::rigid_mesh",
+    "crates/cs-viewer/src/export/scene.rs::skeletal_plug",
+    "crates/cs-viewer/src/export/scene.rs::skeletal_skins",
+    "crates/cs-viewer/src/export/scene.rs::skeletal_keys",
     "crates/cs-viewer/src/export/texture.rs::srgb_from_linear",
     "crates/cs-viewer/src/viewport/character.rs::export",
 ]
@@ -5920,9 +5992,13 @@ tested = [
     "cs-viewer::export::tests::eng_166_an_additive_glow_and_effect_mesh_carry_cs_blend_add",
     "cs-viewer::export::tests::eng_166_every_glow_and_effect_material_carries_cs_blend",
     "cs-viewer::export::tests::eng_166_a_material_flipbook_shows_the_frame_the_engine_draws_in_every_loop_mode",
-    "cs-viewer::export::tests::eng_166_a_part_or_plug_flipbook_over_32_frames_shows_its_first_frame",
-    "cs-viewer::export::tests::eng_166_part_plug_and_cloak_flipbooks_are_a_mesh_per_frame_shown_in_turn",
+    "cs-viewer::export::tests::eng_166_a_plug_or_cloak_flipbook_over_32_frames_shows_its_first_frame",
+    "cs-viewer::export::tests::eng_166_a_skinned_part_flipbook_is_its_first_frame_and_plug_and_cloak_frames_flip_by_scale",
     "cs-viewer::viewport::tests::dressed::eng_166_a_viewport_exports_the_package_it_shows",
+    "cs-viewer::export::tests::eng_166_a_skeletal_plug_exports_its_own_armature_on_the_wearer_joint",
+    "cs-viewer::export::tests::eng_166_each_wearer_clip_drives_the_plug_character_with_its_mapped_clip",
+    "cs-viewer::export::tests::eng_166_a_skeletal_plug_glow_shades_its_character_parts",
+    "cs-viewer::export::tests::eng_166_a_skeletal_plug_export_is_byte_identical_when_written_twice",
 ]
 
 [id."ENG-160"]
@@ -5943,7 +6019,10 @@ file = "20-engine-core.md"
 # update applies it, and a preparation that fails or panics is Failed. While it loads, Viewport::waiting_on names
 # the LoadStep the preparation or load is at (Q-1855), which their threads report through a shared Progress (the
 # texture cache's pending observer gives the textures still pending), and Viewport::cancel_load drops the running
-# load or preparation without waiting and returns to the subject shown, or to Empty.
+# load or preparation without waiting and returns to the subject shown, or to Empty. An effect subject is framed by
+# what one loop of it draws: Effects::loop_draws steps a twin of each instance (same runtime and serial) through the
+# loop at the fixed step and unions its draws' world boxes; EffectSubject keeps them with a 10 % margin for
+# Viewport::bounds and the framing, or the default box and a NothingDrawn reason (Viewport::effect_visibility).
 implemented = [
     "crates/cs-viewer/src/viewport.rs::Viewport",
     "crates/cs-viewer/src/viewport.rs::Subject",
@@ -5960,12 +6039,25 @@ implemented = [
     "crates/cs-viewer/src/viewport/compose.rs::Compose",
     "crates/cs-viewer/src/viewport/layout.rs::LayoutScene",
     "crates/cs-viewer/src/capture/effects.rs::advance_looping",
+    "crates/cs-viewer/src/capture/effects.rs::loop_draws",
+    "crates/cs-viewer/src/capture/effects.rs::loop_seconds",
+    "crates/cs-viewer/src/viewport/effect.rs::EffectSubject",
+    "crates/cs-viewer/src/viewport/effect.rs::EffectVisibility",
+    "crates/cs-viewer/src/viewport.rs::effect_visibility",
     "crates/cs-viewer/src/app.rs::ViewerApp",
 ]
 tested = [
     "cs-viewer::viewport::tests::eng_160_a_model_and_a_character_look_reach_ready_and_draw_in_the_host_rectangle",
     "cs-viewer::viewport::tests::eng_160_a_zone_reaches_ready_from_a_camera_and_along_a_fly_through",
     "cs-viewer::viewport::tests::eng_160_an_effect_reaches_ready_and_loops",
+    "cs-viewer::viewport::tests::eng_160_an_effect_subject_is_framed_by_what_its_loop_draws",
+    "cs-viewer::viewport::tests::eng_160_an_effect_framed_from_far_still_draws_its_particles",
+    "cs-viewer::viewport::tests::eng_160_an_effect_that_draws_nothing_frames_the_default_box_and_says_why",
+    "cs-viewer::capture::effects::tests::eng_160_effect_loop_bounds_hold_a_large_raised_mesh_part",
+    "cs-viewer::capture::effects::tests::eng_160_effect_loop_bounds_of_small_particles_sit_around_their_emitter",
+    "cs-viewer::capture::effects::tests::eng_160_an_effect_that_draws_nothing_in_its_loop_says_why",
+    "cs-viewer::capture::effects::tests::eng_160_an_effect_with_life_0_everywhere_is_sampled_over_the_fixed_window",
+    "cs-viewer::capture::effects::tests::eng_160_effect_loop_length_and_its_step_cap",
     "cs-viewer::viewport::tests::eng_160_a_layout_window_and_the_hud_set_reach_ready",
     "cs-viewer::viewport::tests::eng_160_a_front_end_screen_draws_its_windows",
     "cs-viewer::viewport::tests::eng_160_a_missing_id_and_a_broken_asset_fail_as_values",
@@ -5983,6 +6075,8 @@ tested = [
     "cs-viewer::viewport::tests::eng_160_cancel_load_mid_load_returns_to_the_subject_ready_before",
     "cs-viewer::viewport::tests::eng_160_cancel_load_with_nothing_ready_ends_empty",
     "cs-viewer::viewport::tests::eng_160_cancel_load_during_a_package_change_keeps_the_old_package_and_subject",
+    "cs-viewer::viewport::tests::dressed::eng_164_a_viewport_with_a_sink_reports_profile_warnings_there",
+    "cs-viewer::viewport::tests::dressed::eng_164_a_viewport_with_no_sink_prints_profile_warnings_to_stderr",
 ]
 
 [id."ENG-161"]
@@ -6933,6 +7027,7 @@ implemented = ["crates/cs-world/src/effects/particle.rs::limit"]
 tested = [
     "cs-world::effects::particle::tests::t_fxr_04_thinning_at_near_far_and_beyond",
     "cs-world::effects::particle::tests::t_fxr_04_zero_thinning_limit_hides_moving_particles",
+    "cs-world::effects::particle::tests::t_fxr_04_without_thinning_keeps_the_full_limit_at_any_distance",
 ]
 
 [id."FXR-033"]
@@ -12736,7 +12831,7 @@ tested = ["cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_1
 [id."IWN-089"]
 file = "2C-item-windows.md"
 implemented = ["crates/cs-profile/src/engine/items_ui/layouts.rs", "crates/cs-client/src/items/service.rs::observe", "crates/cs-client/src/items/service.rs::refresh", "crates/cs-client/src/items/service/playback.rs"]
-tested = ["cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_10_service_at_sixty_frames", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_10_each_service_failure_resets"]
+tested = ["cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_10_service_at_sixty_frames", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_10_each_service_failure_resets", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_10_preview_reply_shows_its_result_at_once"]
 
 [id."IWN-090"]
 file = "2C-item-windows.md"
@@ -22286,6 +22381,8 @@ implemented = [
     "crates/cs-client/src/capture/session/report.rs::arrival_clock", # Q-1847
     "crates/cs-client/src/capture/session/live.rs::checkpoint_end", # Q-1847
     "crates/cs-client/src/capture/session/mod.rs::Recorder", # Q-1847
+    "crates/cs-client/src/capture/session/start.rs::CameraPose", # Q-1871: the session camera's view
+    "crates/cs-client/src/world/camera.rs::set_replay_view", # Q-1871
 ]
 tested = [
     "cs-client::capture::session::model::tests::q1847_still_with_settle_takes_its_masks_and_reference_frame_at_its_t", # Q-1847
@@ -22299,6 +22396,11 @@ tested = [
     "cs-client::capture::session::start::tests::q1726_validates_new_start_fields",
     "cs-client::capture::session::model::tests::q1726_ignores_notes_and_names_the_file_and_unknown_key",
     "cs-client::capture::session::model::tests::q1746_parses_arrive_steps_and_refuses_an_unknown_what",
+    "cs-client::capture::session::start::tests::q1871_camera_view_parses_with_optional_yaw_and_distance", # Q-1871
+    "cs-client::capture::session::start::tests::camera_apply::q1871_behind_without_distance_keeps_the_default_zoom", # Q-1871
+    "cs-client::capture::session::start::tests::camera_apply::q1871_distance_sets_the_zoom_that_gives_it", # Q-1871
+    "cs-client::capture::session::start::tests::camera_apply::q1871_pitch_is_clamped_to_the_views_range", # Q-1871
+    "cs-client::capture::session::start::tests::camera_apply::q1871_orbit_pose_is_unchanged", # Q-1871
 ]
 
 [id."REF-031"]

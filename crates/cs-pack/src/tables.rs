@@ -10,10 +10,14 @@ use cs_script::{Side, profile::RuleLoader};
 use cs_server_data::events::{EventAssets, event_rules};
 
 use crate::files::{Context, Result};
+use crate::progress::Progress;
 
+/// Loads the package's profile, or the defaults without `source`. The profile's own warnings go to `progress`
+/// when it has a sink, and to standard error otherwise.
 pub(crate) fn load_profile(
     source: Option<&dyn ProfileSource>,
     events: &EventAssets,
+    progress: &Progress,
 ) -> Result<(Profile, BTreeSet<String>)> {
     let mut event_names = BTreeSet::new();
     for event in events.values().flat_map(|set| &set.events) {
@@ -28,20 +32,23 @@ pub(crate) fn load_profile(
         // The structured item and looks options (ITM, MAP-347) load as the runtime loads them.
         Some(source) => {
             let mut loader = RuleLoader::new(Side::Server).with_table_source(source);
-            ItemProfile::load_with_rule_exports(source, &schema, &tables, |profile, file, bytes| {
-                let mut exports = loader.exports(profile, file, bytes)?;
-                exports.retain(|name| {
-                    if event_names.contains(name) && cs_profile::rules::engine_rule(name).is_none() {
-                        event_exports.insert(name.clone());
-                        false
-                    } else {
-                        true
-                    }
-                });
-                Ok(exports)
-            })?
-            .profile()
-            .clone()
+            progress
+                .profile_load(|| {
+                    ItemProfile::load_with_rule_exports(source, &schema, &tables, |profile, file, bytes| {
+                        let mut exports = loader.exports(profile, file, bytes)?;
+                        exports.retain(|name| {
+                            if event_names.contains(name) && cs_profile::rules::engine_rule(name).is_none() {
+                                event_exports.insert(name.clone());
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        Ok(exports)
+                    })
+                })?
+                .profile()
+                .clone()
         }
         None => Profile::defaults(&schema, &tables),
     };
@@ -380,6 +387,7 @@ mod tests {
         let profile = load_profile(
             Some(&cs_profile::FolderSource::new(&fixture)),
             &EventAssets::new(),
+            &Progress::default(),
         )
         .unwrap()
         .0;
@@ -588,7 +596,9 @@ type = "bool"
 
     #[test]
     fn t_itm_02_looks_bad_patterns_fail_source_and_precompiled_builds_with_row_and_column() {
-        let profile = load_profile(None, &EventAssets::new()).unwrap().0;
+        let profile = load_profile(None, &EventAssets::new(), &Progress::default())
+            .unwrap()
+            .0;
         let schema = schema(profile.tables(), looks::LOOKS).unwrap();
         for (column, pattern) in [
             ("face_pattern", "parts/face00.part.glb"),

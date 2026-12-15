@@ -709,7 +709,6 @@ impl Gltf {
                     .unwrap_or("");
                 // The type a pointer's value needs: that of the value it names.
                 let mut pointed = None;
-                let mut boolean = false;
                 let target = match path {
                     "pointer" => {
                         let pointer = channel
@@ -721,11 +720,6 @@ impl Gltf {
                                 problem(format!("{at}'s pointer {pointer} names nothing in the document"))
                             }
                             Some(Value::Number(_)) => pointed = Some("SCALAR"),
-                            // KHR_animation_pointer: a boolean's keys are unsigned bytes, with STEP.
-                            Some(Value::Bool(_)) => {
-                                pointed = Some("SCALAR");
-                                boolean = true;
-                            }
                             Some(Value::Array(values)) => {
                                 pointed = ["", "", "VEC2", "VEC3", "VEC4"].get(values.len()).copied();
                             }
@@ -793,9 +787,6 @@ impl Gltf {
                 };
                 if kind != expected {
                     problem(format!("{at}'s output is {kind}, not {expected}"));
-                }
-                if boolean && (!is(output_accessor, &[UNSIGNED_BYTE], "SCALAR") || interpolation != "STEP") {
-                    problem(format!("{at} animates a boolean without unsigned-byte STEP keys"));
                 }
                 if path == "rotation"
                     && values

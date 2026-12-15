@@ -58,6 +58,18 @@ impl ParticleTuning {
         Ok(tuning)
     }
 
+    /// These settings with distance thinning off: every particle part emits to its full `max_particles` at any
+    /// camera distance, as with `no_thinning` (FXR-032). For a tool's preview, whose camera distance follows the
+    /// subject's size or the user's zoom; the detail setting still applies.
+    #[must_use]
+    pub fn without_thinning(self) -> Self {
+        Self {
+            thin_near: f32::INFINITY,
+            thin_far: f32::INFINITY,
+            ..self
+        }
+    }
+
     pub(super) fn point_factory(self) -> ParticleFactory {
         factory(self, |_| None)
     }

@@ -81,7 +81,7 @@ pub struct BuildOptions {
     pub limits: Limits,
     /// The zstd level for new blobs (`pack.compression_level`).
     pub compression_level: i32,
-    /// Where progress and warnings go. `None` drops them.
+    /// Where progress and warnings go. `None` prints the warnings to standard error and reports no progress.
     pub progress: Option<Arc<dyn ProgressSink>>,
 }
 
@@ -131,7 +131,7 @@ pub struct BuildReport {
 /// Build a package from a folder package (PKG-080) into a release store, as `cs-pack build` does: validate the
 /// folder, compile its assets, write their blobs and the package manifest, and write the package index.
 ///
-/// Nothing is printed; progress and warnings go to `options.progress`.
+/// Progress and warnings go to `options.progress`; without one, the warnings are printed to standard error.
 pub fn build_package(options: &BuildOptions) -> Result<BuildReport, PackError> {
     let store = store(&options.out, options.limits, options.compression_level)?;
     let cache = options
@@ -176,7 +176,7 @@ pub struct ReleaseOptions {
     pub limits: Limits,
     /// The zstd level for new blobs (`pack.compression_level`).
     pub compression_level: i32,
-    /// Where progress and warnings go. `None` drops them.
+    /// Where progress and warnings go. `None` prints the warnings to standard error and reports no progress.
     pub progress: Option<Arc<dyn ProgressSink>>,
 }
 
@@ -242,7 +242,8 @@ pub struct ReleaseReport {
 /// manifest, resolve and validate the stack, and write the release file and the server-only blob list. A signature
 /// file left from an earlier release of the channel is removed.
 ///
-/// Nothing is printed; progress and warnings go to `options.progress`.
+/// Progress and warnings go to `options.progress`; without one, the warnings (the profile's own load warnings
+/// included) are printed to standard error ([`ProgressSink`]).
 pub fn compose_release(options: &ReleaseOptions) -> Result<ReleaseReport, PackError> {
     let store = store(&options.out, options.limits, options.compression_level)?;
     let progress = Progress::reporting(options.progress.clone());
@@ -326,7 +327,7 @@ mod tests {
     }
 
     // ENG-164: the library reports progress and warnings to the caller's sink, held warnings in input order, and
-    // without a sink drops them.
+    // without a sink prints the warnings to standard error (`sink_tests`).
     #[test]
     fn eng_164_a_sink_receives_progress_and_warnings_in_order() {
         let recorder = Arc::new(Recorder::default());
@@ -352,9 +353,6 @@ mod tests {
                 "warning third"
             ]
         );
-        let silent = Progress::reporting(None);
-        silent.start();
-        silent.diagnostic(format_args!("dropped"));
     }
 
     // ENG-164: an error's message is the one the command line prints.

@@ -124,13 +124,45 @@ impl FollowCamera {
         }
     }
 
+    /// REF-030: a replay start in `orbit` at bearing `yaw`; see [`Self::set_replay_view`].
     #[cfg(feature = "dev")]
-    pub(crate) fn set_replay_orbit(&mut self, yaw: f32, pitch: f32, distance: f32) {
-        self.view = View::Orbit;
+    pub(crate) fn set_replay_orbit(&mut self, profile: &Profile, yaw: f32, pitch: f32, distance: f32) {
         self.adjustments.orbit_yaw = yaw;
-        let [.., orbit_pitch] = &mut self.adjustments.pitches;
-        *orbit_pitch = pitch;
-        self.adjustments.orbit_distance = distance;
+        self.set_replay_view(profile, View::Orbit, pitch, Some(distance), 0.0);
+    }
+
+    /// REF-030 (Q-1871): a replay start in `view` at `pitch` (radians), clamped to the view's INP-104 range.
+    /// `distance` is the eye's distance from the look-at point: the orbit distance, or in `behind` and `front` the
+    /// zoom that gives it by INP-103 for a character `height` tall. Either is clamped to its INP-106 range; without
+    /// a distance the view keeps its own.
+    #[cfg(feature = "dev")]
+    pub(crate) fn set_replay_view(
+        &mut self,
+        profile: &Profile,
+        view: View,
+        pitch: f32,
+        distance: Option<f32>,
+        height: f32,
+    ) {
+        self.view = view;
+        let (low, high) = pitch_range(profile, view == View::Orbit);
+        if let Some(current) = self.adjustments.pitches.get_mut(view as usize) {
+            *current = pitch.clamp(low, high);
+        }
+        let Some(distance) = distance else { return };
+        match view {
+            View::Orbit => self.adjustments.orbit_distance = distance,
+            View::Behind => {
+                let fov_y = cs_render::shading::CameraSettings::from_profile(profile).fov_y;
+                self.adjustments.zoom =
+                    distance * fov_y / (value(profile, "camera.behind.distance", 2.0) * height);
+            }
+            View::Front => {
+                self.adjustments.zoom = distance / (value(profile, "camera.front.distance", 2.0) * height);
+            }
+            View::FirstPerson => return,
+        }
+        self.zoom(profile, 0.0);
     }
 
     pub fn view(&self) -> View {
@@ -273,16 +305,9 @@ impl FollowCamera {
             self.adjustments.orbit_yaw = angle_delta(self.adjustments.orbit_yaw + yaw, 0.0);
             yaw = 0.0;
         }
-        let (low, high) = if orbit {
-            ("camera.orbit.pitch_min", "camera.orbit.pitch_max")
-        } else {
-            ("camera.pitch_min", "camera.pitch_max")
-        };
+        let (low, high) = pitch_range(profile, orbit);
         if let Some(current) = self.adjustments.pitches.get_mut(self.view as usize) {
-            *current = (*current + pitch).clamp(
-                value(profile, low, if orbit { 0.1745 } else { -0.8727 }),
-                value(profile, high, 1.2217),
-            );
+            *current = (*current + pitch).clamp(low, high);
         }
         self.zoom(profile, zoom);
         yaw
@@ -419,6 +444,21 @@ impl FollowCamera {
             }
             _ => {}
         }
+    }
+}
+
+/// INP-104: the pitch range of `orbit`, or of the other views.
+fn pitch_range(profile: &Profile, orbit: bool) -> (f32, f32) {
+    if orbit {
+        (
+            value(profile, "camera.orbit.pitch_min", 0.1745),
+            value(profile, "camera.orbit.pitch_max", 1.2217),
+        )
+    } else {
+        (
+            value(profile, "camera.pitch_min", -0.8727),
+            value(profile, "camera.pitch_max", 1.2217),
+        )
     }
 }
 

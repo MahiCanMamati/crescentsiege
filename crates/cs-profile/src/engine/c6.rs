@@ -303,6 +303,7 @@ pub(crate) fn validate_compiled_references(
     profile: &crate::Profile,
     source: &dyn crate::ProfileSource,
     problems: &mut Vec<crate::Problem>,
+    warnings: &mut Vec<crate::LoadWarning>,
 ) {
     use crate::{SourceError, TableOpenError};
     use cs_formats::events::{self, EventSet};
@@ -399,7 +400,11 @@ pub(crate) fn validate_compiled_references(
             if let KeyRef::U32(quest) = row.key()
                 && !first_steps.contains(&u64::from(quest))
             {
-                eprintln!("tables/quests.cstbl row {quest}: quest has no step 1");
+                warnings.push(crate::LoadWarning::at(
+                    "tables/quests.cstbl",
+                    format!("row {quest}"),
+                    "quest has no step 1",
+                ));
             }
         }
     }

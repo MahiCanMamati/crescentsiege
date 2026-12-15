@@ -412,10 +412,10 @@ fn eng_160_an_effect_reaches_ready_and_loops() {
     let mut clocks = Vec::new();
     for _ in 0..200 {
         viewport.update(STEP).unwrap();
-        let Scene::Effect(scene) = &viewport.scene else {
+        let Scene::Effect(effect) = &viewport.scene else {
             panic!("not an effect scene");
         };
-        let now = scene.effects.clocks();
+        let now = effect.scene.effects.clocks();
         restarts += now
             .iter()
             .zip(&clocks)
@@ -432,6 +432,245 @@ fn eng_160_an_effect_reaches_ready_and_loops() {
         "the effect started again only {restarts} times in 10 s"
     );
     assert!(drawn > 150, "the effect was drawn in only {drawn} of 200 frames");
+}
+
+/// The synthetic package's mesh part shape.
+const EFFECT_SHAPE: &str = "meshes/shape_banner.glb";
+
+/// Writes `parts` as the effect `id` (life 0: it plays until stopped) into the folder package at `folder`.
+fn write_effect(folder: &Path, id: &str, life: f32, parts: Vec<cs_formats::effect::EffectPart>) -> AssetId {
+    let bytes = cs_formats::effect::write(&cs_formats::effect::Effect {
+        life,
+        speed: 0.0,
+        shake_delay: 0.0,
+        forward: 1,
+        flags: 0,
+        parts,
+    })
+    .unwrap();
+    let path = folder.join(id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+    id.parse().unwrap()
+}
+
+fn effect_common(offset: [f32; 3], life: f32, frame: Option<&str>) -> cs_formats::effect::PartCommon {
+    cs_formats::effect::PartCommon {
+        state: 0b0001_0011,
+        src_factor: cs_formats::mesh::BlendFactor::SrcAlpha,
+        dst_factor: cs_formats::mesh::BlendFactor::InvSrcAlpha,
+        start_time: 0.0,
+        life,
+        fade_in: 0.0,
+        fade_out: 0.0,
+        show_time: 0.0,
+        hide_time: 0.0,
+        offset,
+        velocity: [0.0; 3],
+        acceleration: [0.0; 3],
+        spin: [0.0; 3],
+        frame_rate: 0.0,
+        frame_flags: 0,
+        frames: frame.map_or_else(Vec::new, |frame| vec![Some(frame.into())]),
+    }
+}
+
+/// A mesh part of the synthetic banner shape at `offset`, scaled by `scale`, live until stopped.
+fn effect_mesh_part(offset: [f32; 3], scale: f32) -> cs_formats::effect::EffectPart {
+    cs_formats::effect::EffectPart {
+        common: effect_common(offset, 0.0, None),
+        kind: cs_formats::effect::PartKind::Mesh(cs_formats::effect::MeshPart {
+            shape: EFFECT_SHAPE.into(),
+            shape_rate: 12.0,
+            flags: 0,
+            face_camera: cs_formats::effect::FaceCamera::None,
+            uv_scroll: [0.0; 2],
+            base_scale: [scale; 3],
+            grow: [0.0; 3],
+            grow_acceleration: [0.0; 3],
+        }),
+    }
+}
+
+/// The camera `viewport`'s camera becomes when framed on `bounds`.
+fn framed_on(viewport: &Viewport, bounds: Aabb) -> Camera {
+    let mut camera = viewport.camera().clone();
+    camera.frame_bounds(bounds);
+    camera
+}
+
+// ENG-160: an effect subject is framed by what its loop draws. A mesh part raised and set off-centre, larger than the
+// default 2 m box and live until stopped (life 0 everywhere, so the loop is the fixed sampling window): after its
+// load the camera frames the effect's bounds, which `bounds` returns and which hold every placed shape box the shown
+// effect draws.
+#[test]
+fn eng_160_an_effect_subject_is_framed_by_what_its_loop_draws() {
+    let folder = folder(with_effects);
+    let effect = write_effect(
+        folder.path(),
+        "fx/raised_mesh.cseffect",
+        0.0,
+        vec![effect_mesh_part([5.0, 6.0, -4.0], 6.0)],
+    );
+    let shape =
+        cs_formats::shape::ShapeAsset::from_slice(&std::fs::read(folder.path().join(EFFECT_SHAPE)).unwrap())
+            .unwrap();
+    let mut viewport = viewport(folder.path());
+    let empty = {
+        viewport.set_subject_keep_camera(Subject::Model(first_of(&viewport, AssetKind::Mesh, "meshes/")));
+        viewport.clear();
+        draw(&mut viewport)
+    };
+    viewport.set_subject(Subject::Effect(effect));
+    load(&mut viewport).unwrap();
+    assert_eq!(viewport.state(), &ViewportState::Ready);
+    assert_eq!(viewport.effect_visibility(), Some(EffectVisibility::Visible));
+    let bounds = viewport.bounds().expect("an effect subject has bounds");
+    assert_ne!(bounds, default_bounds());
+    assert_eq!(viewport.camera(), &framed_on(&viewport, bounds));
+    let mut meshes = 0;
+    for _ in 0..40 {
+        viewport.update(STEP).unwrap();
+        let Scene::Effect(subject) = &viewport.scene else {
+            panic!("not an effect scene");
+        };
+        for primitive in subject.scene.effects.primitives() {
+            let cs_world::effects::Primitive::MeshPart {
+                part,
+                world_from_mesh,
+                ..
+            } = primitive
+            else {
+                continue;
+            };
+            meshes += 1;
+            let mesh = &shape.mesh_asset().meshes()[shape.parts()[part].mesh];
+            for corner in 0..8_usize {
+                let local = Vec3::new(
+                    [mesh.bounds.min[0], mesh.bounds.max[0]][corner & 1],
+                    [mesh.bounds.min[1], mesh.bounds.max[1]][(corner >> 1) & 1],
+                    [mesh.bounds.min[2], mesh.bounds.max[2]][(corner >> 2) & 1],
+                );
+                let world = world_from_mesh.transform_point3(local);
+                assert!(
+                    bounds.min.cmple(world + 1e-3).all() && bounds.max.cmpge(world - 1e-3).all(),
+                    "{bounds:?} does not hold the drawn corner {world}"
+                );
+            }
+        }
+    }
+    assert!(meshes > 0, "the effect drew no mesh part");
+    assert_ne!(draw(&mut viewport), empty, "the framed effect drew nothing");
+    // Framing the subject again frames the same bounds.
+    viewport.orbit(0.5, 0.2);
+    viewport.frame_subject().unwrap();
+    assert_eq!(viewport.camera(), &framed_on(&viewport, bounds));
+}
+
+// ENG-160: an effect framed from far away (a large mesh part) still draws its small particle emitter's particles: the
+// preview does not thin particles with the camera distance (FXR-032).
+#[test]
+fn eng_160_an_effect_framed_from_far_still_draws_its_particles() {
+    let folder = folder(with_effects);
+    let particles = cs_formats::effect::EffectPart {
+        common: effect_common([0.0, 1.0, 0.0], 0.0, Some("textures/seq_frame_0.ktx2")),
+        kind: cs_formats::effect::PartKind::Particle(cs_formats::effect::ParticlePart {
+            max_particles: 8,
+            burst: 2,
+            emit_kind: cs_formats::effect::EmitKind::Spread,
+            flags: 0,
+            size_min: 0.1,
+            size_max: 0.2,
+            life_min: 0.5,
+            life_max: 0.5,
+            box_min: [-0.1; 3],
+            box_max: [0.1; 3],
+            emit_interval: 0.05,
+            spread: 20.0,
+            gather_point: [0.0; 3],
+            emit_direction: [0.0, 1.0, 0.0],
+            speed: 0.5,
+            particle_spin: 0.0,
+            gravity: 0.0,
+            texture_spin: 0.0,
+            grow: [0.0; 2],
+            keys: vec![[255; 4]],
+            emitter_shape: None,
+            emitter_rate: 0.0,
+        }),
+    };
+    let effect = write_effect(
+        folder.path(),
+        "fx/wide_mesh_and_sparks.cseffect",
+        0.0,
+        vec![effect_mesh_part([0.0, 1.0, 0.0], 40.0), particles],
+    );
+    let mut viewport = viewport(folder.path());
+    viewport.set_subject(Subject::Effect(effect));
+    load(&mut viewport).unwrap();
+    assert_eq!(viewport.state(), &ViewportState::Ready);
+    let distance = viewport.camera().eye().length();
+    assert!(
+        distance > 30.0,
+        "the camera is only {distance} m from the effect: no thinning to test"
+    );
+    let mut most = 0;
+    for _ in 0..10 {
+        viewport.update(STEP).unwrap();
+        let Scene::Effect(subject) = &viewport.scene else {
+            panic!("not an effect scene");
+        };
+        let count = subject
+            .scene
+            .effects
+            .primitives()
+            .iter()
+            .filter(|primitive| primitive.is_particle())
+            .count();
+        most = most.max(count);
+    }
+    assert!(most > 0, "no particle drew with the camera {distance} m away");
+}
+
+// ENG-160: an effect that draws nothing in its loop (its only part stays at alpha 0) is Ready, frames the default box
+// and says why, as a value the host can show.
+#[test]
+fn eng_160_an_effect_that_draws_nothing_frames_the_default_box_and_says_why() {
+    let folder = folder(with_effects);
+    let faint = cs_formats::effect::EffectPart {
+        common: cs_formats::effect::PartCommon {
+            fade_in: 1000.0,
+            ..effect_common([3.0, 0.0, 3.0], 1.0, Some("textures/seq_frame_2.ktx2"))
+        },
+        kind: cs_formats::effect::PartKind::Ground(cs_formats::effect::GroundPart {
+            size: [6.0; 2],
+            grow: [0.0; 2],
+            lift: 0.0,
+            flags: 0,
+        }),
+    };
+    let effect = write_effect(folder.path(), "fx/faint.cseffect", 0.5, vec![faint]);
+    let mut viewport = viewport(folder.path());
+    viewport.set_camera(Camera {
+        target: Vec3::new(20.0, 5.0, 0.0),
+        distance: 50.0,
+        ..Camera::default()
+    });
+    viewport.set_subject(Subject::Effect(effect));
+    load(&mut viewport).unwrap();
+    assert_eq!(viewport.state(), &ViewportState::Ready);
+    let Some(EffectVisibility::NothingDrawn(reason)) = viewport.effect_visibility() else {
+        panic!("the note is {:?}", viewport.effect_visibility());
+    };
+    assert_eq!(reason, NothingDrawn::NothingVisible);
+    assert!(!reason.to_string().is_empty());
+    assert_eq!(viewport.bounds(), Some(default_bounds()));
+    assert_eq!(viewport.camera(), &framed_on(&viewport, default_bounds()));
+    viewport.update(STEP).unwrap();
+    // A model subject has no note.
+    viewport.set_subject(Subject::Model(first_of(&viewport, AssetKind::Mesh, "meshes/")));
+    load(&mut viewport).unwrap();
+    assert_eq!(viewport.effect_visibility(), None);
 }
 
 // ENG-160: a layout window of a packed release and the HUD set of the default layout set reach Ready at a

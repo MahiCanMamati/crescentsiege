@@ -536,21 +536,60 @@ pub(super) enum DefaultCamera {
     Default,
 }
 
+/// REF-030 (Q-1871): the view a camera pose starts in.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum PoseView {
+    Behind,
+    Front,
+    #[default]
+    Orbit,
+}
+
+/// REF-030 `camera = { view, yaw, pitch, distance }`: degrees and metres. `yaw` (relative to the character's
+/// heading) applies to `orbit` only, which also needs `yaw` and `distance`; `behind` and `front` without a
+/// `distance` keep their zoom.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CameraPose {
-    pub yaw: f32,
+    #[serde(default)]
+    pub view: PoseView,
+    pub yaw: Option<f32>,
     pub pitch: f32,
-    pub distance: f32,
+    pub distance: Option<f32>,
 }
 
 impl CameraPose {
-    pub(super) fn apply(&self, camera: &mut crate::world::camera::FollowCamera, heading: f32) {
-        camera.set_replay_orbit(
-            heading + clockwise_radians(self.yaw),
-            self.pitch.to_radians(),
-            self.distance,
-        );
+    /// Sets the follow camera for a character with `heading` (radians) and model `height` (metres).
+    pub(super) fn apply(
+        &self,
+        camera: &mut crate::world::camera::FollowCamera,
+        profile: &cs_profile::Profile,
+        heading: f32,
+        height: f32,
+    ) {
+        use crate::world::camera::View;
+
+        let pitch = self.pitch.to_radians();
+        match self.view {
+            PoseView::Orbit => camera.set_replay_orbit(
+                profile,
+                heading + clockwise_radians(self.yaw.unwrap_or_default()),
+                pitch,
+                self.distance.unwrap_or_default(),
+            ),
+            PoseView::Behind => camera.set_replay_view(profile, View::Behind, pitch, self.distance, height),
+            PoseView::Front => camera.set_replay_view(profile, View::Front, pitch, self.distance, height),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        let orbit = self.view == PoseView::Orbit;
+        self.yaw.map_or(!orbit, f32::is_finite)
+            && (-90.0..=90.0).contains(&self.pitch)
+            && self
+                .distance
+                .map_or(!orbit, |distance| distance.is_finite() && distance > 0.0)
     }
 }
 
@@ -815,12 +854,12 @@ impl Start {
             return Err("invalid weather t, type or amount (expected type 1–255 and amount 0–100)".into());
         }
         if let Some(Camera::Pose(pose)) = &self.camera
-            && (!pose.yaw.is_finite()
-                || !(-90.0..=90.0).contains(&pose.pitch)
-                || !pose.distance.is_finite()
-                || pose.distance <= 0.0)
+            && !pose.valid()
         {
-            return Err("camera needs finite yaw, pitch in -90..=90 and positive finite distance".into());
+            return Err(
+                "camera needs pitch in -90..=90, a finite yaw and positive finite distance when given, and both for orbit"
+                    .into(),
+            );
         }
         if self.hotkey_page == Some(0) {
             return Err("hotkey_page is 1-based".into());
@@ -1029,10 +1068,19 @@ equipment = [{ slot = "right_hand", item = 1002 }]
                 .collect::<Vec<_>>(),
             [(0.0, 4, 3), (151.0, 1, 42)]
         );
-        let Some(Camera::Pose(CameraPose { yaw, pitch, distance })) = start.camera else {
+        let Some(Camera::Pose(CameraPose {
+            view,
+            yaw,
+            pitch,
+            distance,
+        })) = start.camera
+        else {
             panic!("missing camera pose")
         };
-        assert_eq!((yaw, pitch, distance), (45.0, 20.0, 4.2));
+        assert_eq!(
+            (view, yaw, pitch, distance),
+            (PoseView::Orbit, Some(45.0), 20.0, Some(4.2))
+        );
         let [key] = start.hotkeys.as_slice() else {
             panic!("missing hotkey")
         };
@@ -1527,5 +1575,190 @@ tracker = { quests = [101], minimized = true }
             );
         }
         Ok(())
+    }
+
+    fn camera_of(input: &str) -> CameraPose {
+        let start = parse(&MACHINE.replace(
+            "{ yaw = 45, pitch = 20, distance = 4.2, yaw_notes = \"relative\" }",
+            input,
+        ))
+        .unwrap();
+        let Some(Camera::Pose(pose)) = start.camera else {
+            panic!("missing camera pose in {input}")
+        };
+        pose
+    }
+
+    /// Q-1871 (REF-030): `view` is `behind`, `front` or `orbit` (default); `yaw` and `distance` are optional
+    /// outside `orbit`; an unknown view is refused.
+    #[test]
+    fn q1871_camera_view_parses_with_optional_yaw_and_distance() {
+        let behind = camera_of("{ view = \"behind\", pitch = 0 }");
+        assert_eq!(
+            (behind.view, behind.yaw, behind.pitch, behind.distance),
+            (PoseView::Behind, None, 0.0, None)
+        );
+        let front = camera_of("{ view = \"front\", pitch = 5, distance = 4 }");
+        assert_eq!(
+            (front.view, front.yaw, front.pitch, front.distance),
+            (PoseView::Front, None, 5.0, Some(4.0))
+        );
+        let orbit = camera_of("{ yaw = 45, pitch = 20, distance = 4.2 }");
+        assert_eq!(
+            (orbit.view, orbit.yaw, orbit.pitch, orbit.distance),
+            (PoseView::Orbit, Some(45.0), 20.0, Some(4.2))
+        );
+        let explicit = camera_of("{ view = \"orbit\", yaw = 45, pitch = 20, distance = 4.2 }");
+        assert_eq!(explicit.view, PoseView::Orbit);
+
+        for bad in [
+            "{ view = \"side\", pitch = 0 }",
+            "{ view = \"first_person\", pitch = 0 }",
+            "{ view = \"behind\", pitch = 91 }",
+            "{ view = \"behind\", pitch = nan }",
+            "{ view = \"behind\", pitch = 0, distance = 0 }",
+            "{ view = \"front\", pitch = 0, distance = inf }",
+            "{ view = \"front\", yaw = nan, pitch = 0 }",
+            "{ view = \"orbit\", pitch = 20, distance = 4.2 }",
+            "{ yaw = 45, pitch = 20 }",
+        ] {
+            let error = parse(&MACHINE.replace(
+                "{ yaw = 45, pitch = 20, distance = 4.2, yaw_notes = \"relative\" }",
+                bad,
+            ))
+            .err()
+            .unwrap_or_else(|| panic!("{bad} was accepted"))
+            .to_string();
+            assert!(
+                error.contains("camera") || error.contains("view"),
+                "{bad}: {error}"
+            );
+        }
+    }
+
+    mod camera_apply {
+        use cs_engine::scene::camera::Camera as SceneCamera;
+        use cs_profile::{
+            Profile,
+            engine::{engine_tables, profile_schema},
+        };
+        use cs_world::movement::Vec3;
+
+        use super::*;
+        use crate::world::camera::{Anchor, FollowCamera, View};
+
+        const HEIGHT: f32 = 1.7;
+
+        fn applied(input: &str) -> (FollowCamera, SceneCamera, Profile) {
+            let profile = Profile::defaults(&profile_schema().unwrap(), &engine_tables().unwrap());
+            let mut follow = FollowCamera::new(&profile, None);
+            let anchor = Anchor {
+                position: Vec3::new(8.0, 0.0, -11.0),
+                heading: 0.5,
+                height: HEIGHT,
+                sitting_root_y: None,
+            };
+            camera_of(input).apply(&mut follow, &profile, anchor.heading, anchor.height);
+            let mut camera = SceneCamera::default();
+            follow.build_view(&profile, anchor, &mut camera);
+            (follow, camera, profile)
+        }
+
+        fn eye_distance(camera: &SceneCamera) -> f32 {
+            (camera.target - camera.position).length()
+        }
+
+        fn fov_y(profile: &Profile) -> f32 {
+            cs_render::shading::CameraSettings::from_profile(profile).fov_y
+        }
+
+        /// Q-1871: `behind` at pitch 0 with no distance starts in that view, level, at the default zoom (1).
+        #[test]
+        fn q1871_behind_without_distance_keeps_the_default_zoom() {
+            let (follow, camera, profile) = applied("{ view = \"behind\", pitch = 0 }");
+            assert_eq!(follow.view(), View::Behind);
+            assert!(camera.pitch.abs() < 1e-6, "{}", camera.pitch);
+            assert!((camera.yaw - 0.5).abs() < 1e-6, "{}", camera.yaw);
+            let default = 2.0 * HEIGHT * 1.0 / fov_y(&profile);
+            assert!(
+                (eye_distance(&camera) - default).abs() < 1e-4,
+                "{}",
+                eye_distance(&camera)
+            );
+        }
+
+        /// Q-1871: a distance puts the eye that far from the look-at point (INP-103), in `behind` and `front`; a
+        /// distance past the zoom range stops at its end (INP-106).
+        #[test]
+        fn q1871_distance_sets_the_zoom_that_gives_it() {
+            for (input, view, distance) in [
+                (
+                    "{ view = \"behind\", pitch = 0, distance = 3.5 }",
+                    View::Behind,
+                    3.5,
+                ),
+                ("{ view = \"front\", pitch = 5, distance = 4 }", View::Front, 4.0),
+            ] {
+                let (follow, camera, _) = applied(input);
+                assert_eq!(follow.view(), view, "{input}");
+                assert!(
+                    (eye_distance(&camera) - distance).abs() < 1e-4,
+                    "{input}: {}",
+                    eye_distance(&camera)
+                );
+            }
+            let (_, camera, profile) = applied("{ view = \"behind\", pitch = 0, distance = 100 }");
+            let widest = 2.0 * HEIGHT * 1.6 / fov_y(&profile);
+            assert!(
+                (eye_distance(&camera) - widest).abs() < 1e-4,
+                "{}",
+                eye_distance(&camera)
+            );
+            let (_, camera, _) = applied("{ view = \"front\", pitch = 0, distance = 0.1 }");
+            assert!(
+                (eye_distance(&camera) - 2.0 * HEIGHT * 0.4).abs() < 1e-4,
+                "{}",
+                eye_distance(&camera)
+            );
+        }
+
+        /// Q-1871: pitch is clamped to the view's INP-104 range (−50° to 70° outside `orbit`).
+        #[test]
+        fn q1871_pitch_is_clamped_to_the_views_range() {
+            for (input, expected) in [
+                ("{ view = \"behind\", pitch = -80 }", -0.8727_f32),
+                ("{ view = \"front\", pitch = 85 }", 1.2217),
+                ("{ yaw = 0, pitch = 0, distance = 5 }", 0.1745),
+            ] {
+                let (_, camera, _) = applied(input);
+                assert!(
+                    (-camera.pitch - expected).abs() < 1e-4,
+                    "{input}: {}",
+                    camera.pitch
+                );
+            }
+        }
+
+        /// Q-1871: the orbit form keeps its meaning: bearing relative to the heading, pitch and distance.
+        #[test]
+        fn q1871_orbit_pose_is_unchanged() {
+            let (follow, camera, _) = applied("{ yaw = 45, pitch = 20, distance = 4.2 }");
+            assert_eq!(follow.view(), View::Orbit);
+            assert!(
+                (camera.yaw - (0.5 + clockwise_radians(45.0))).abs() < 1e-5,
+                "{}",
+                camera.yaw
+            );
+            assert!(
+                (camera.pitch + 20_f32.to_radians()).abs() < 1e-5,
+                "{}",
+                camera.pitch
+            );
+            assert!(
+                (eye_distance(&camera) - 4.2).abs() < 1e-4,
+                "{}",
+                eye_distance(&camera)
+            );
+        }
     }
 }

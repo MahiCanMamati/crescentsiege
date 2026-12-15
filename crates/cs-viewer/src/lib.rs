@@ -37,8 +37,8 @@ pub mod viewport;
 pub use dressing::{Dressing, dress};
 pub use export::{ExportError, ExportJob, ExportPackage, ExportRequest, export_glb, spawn_export};
 pub use viewport::{
-    ClipStatus, LoadStep, Look, Subject, Viewport, ViewportConfig, ViewportError, ViewportRect,
-    ViewportState, ZoneView,
+    ClipStatus, EffectVisibility, LoadStep, Look, NothingDrawn, Subject, Viewport, ViewportConfig,
+    ViewportError, ViewportRect, ViewportState, ZoneView,
 };
 
 #[cfg(test)]

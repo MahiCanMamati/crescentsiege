@@ -77,6 +77,7 @@ const KINDS: &[Kind] = &[
         format: part::FORMAT_VERSION,
         validator: Validator::Glb,
     },
+    // The newest version written; each plug is recorded at its own ([`asset_format`], PKG-051).
     Kind {
         asset_kind: AssetKind::Plug,
         format: plug::FORMAT_VERSION,
@@ -163,6 +164,46 @@ const KINDS: &[Kind] = &[
 // The manifest has one format version for both kinds of animation files and all zone formats (ZON-022).
 const _: () = assert!(timeline::FORMAT_VERSION == clips::FORMAT_VERSION);
 const _: () = assert!(zone::FORMAT_VERSION == walk::FORMAT_VERSION);
+
+/// The format version of an asset of kind `kind` built as `data`: the lowest version that expresses it (PKG-051). A
+/// table's is in its header; a plug's is its validator's (a skeletal plug is version 4, any other 3); every asset of
+/// any other kind is written at the kind's current version.
+///
+/// # Errors
+/// A table too short for its header, or a plug that does not validate.
+pub(crate) fn asset_format(kind: &Kind, data: &[u8]) -> Result<u32> {
+    Ok(match kind.asset_kind {
+        AssetKind::Table => u32::from(u16::from_le_bytes(
+            data.get(8..10)
+                .ok_or("missing table format version")?
+                .try_into()?,
+        )),
+        AssetKind::Plug => plug::validate(data)?.format_version,
+        _ => kind.format,
+    })
+}
+
+/// What a package records as the format version of its assets (PKG-051): for each kind, the highest of its assets'
+/// own versions (`(kind, version)` each), given to every asset of that kind. Tables keep each its own version, as the
+/// manifest has always recorded them.
+pub(crate) fn record_highest_versions<'a>(assets: impl IntoIterator<Item = (AssetKind, &'a mut u32)>) {
+    let assets: Vec<(AssetKind, &mut u32)> = assets
+        .into_iter()
+        .filter(|(kind, _)| *kind != AssetKind::Table)
+        .collect();
+    let mut highest: Vec<(AssetKind, u32)> = Vec::new();
+    for (kind, format) in &assets {
+        match highest.iter_mut().find(|(seen, _)| seen == kind) {
+            Some((_, version)) => *version = (*version).max(**format),
+            None => highest.push((*kind, **format)),
+        }
+    }
+    for (kind, format) in assets {
+        if let Some((_, version)) = highest.iter().find(|(seen, _)| *seen == kind) {
+            *format = *version;
+        }
+    }
+}
 
 pub(crate) fn get(asset_kind: AssetKind) -> Option<Kind> {
     KINDS.iter().find(|kind| kind.asset_kind == asset_kind).copied()
@@ -258,6 +299,33 @@ pub(crate) fn table_name(id: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // PKG-051 (Q-1868): each kind records the highest of its assets' own versions on all of them (a plug's is 3, or
+    // 4 when skeletal); tables keep each its own.
+    #[test]
+    fn pkg_051_each_kind_records_its_highest_asset_version() {
+        let plug_kind = get(AssetKind::Plug).unwrap();
+        let skeletal = b"character = 'a.cschr'\njoint = 0\nclip_map = [{ from = 0, to = 0, slot = 0 }]\n";
+        assert_eq!(
+            asset_format(&plug_kind, b"mesh = 'a.glb'\njoint = 0\n").unwrap(),
+            3
+        );
+        assert_eq!(asset_format(&plug_kind, skeletal).unwrap(), 4);
+        let mut formats = [
+            (AssetKind::Plug, 3),
+            (AssetKind::Table, 1),
+            (AssetKind::Plug, 4),
+            (AssetKind::Table, 2),
+            (AssetKind::Plug, 3),
+            (AssetKind::Mesh, 1),
+        ];
+        record_highest_versions(formats.iter_mut().map(|(kind, format)| (*kind, format)));
+        let recorded: Vec<u32> = formats.iter().map(|&(_, format)| format).collect();
+        assert_eq!(recorded, [4, 1, 4, 2, 4, 1]);
+        let mut plain = [(AssetKind::Plug, 3), (AssetKind::Plug, 3)];
+        record_highest_versions(plain.iter_mut().map(|(kind, format)| (*kind, format)));
+        assert_eq!(plain.map(|(_, format)| format), [3, 3]);
+    }
 
     #[test] // PKG-091 dispatch smoke test for invalid M4 asset inputs.
     fn m4_kind_validators_are_wired() {

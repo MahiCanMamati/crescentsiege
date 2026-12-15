@@ -4132,6 +4132,199 @@ mod tests {
         assert!(error.to_string().contains("unknown part slot tail"), "{error}");
     }
 
+    /// CHR-035: a plug naming `character` carries a whole animated character on the wearer's joint. It loads that
+    /// character's parts only (no collision part or plugs of its own), starts on its clip 0 looped and follows its
+    /// clip map from the wearer's playing clip on its own clock at rate 1, as cs-world's animation does with the same
+    /// map and times: the wearer's speed does not stretch it, a pause stops it, a `once` clip holds and an unmapped
+    /// wearer clip keeps it. It draws one more skinned character draw than the wearer without it.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn chr_035_a_skeletal_plug_plays_its_own_clips_on_the_wearer_joint() {
+        use cs_formats::character::plug::{ClipMapRow, JointRef, Plug, PlugClip};
+        use cs_formats::character::{ClipTable, Skeleton, Timeline, clips, descriptor};
+        use cs_pack_core::{AssetId, AssetKind};
+        use cs_world::animation::Animation;
+        use cs_world::character_runtime::skeletal::ClipMap;
+
+        use crate::assets::read_kind;
+        use crate::scene::character::{CharacterAction, CharacterDrawContext, CharacterFrameDraw};
+        use crate::scene::draw::Placement;
+
+        let rows = vec![
+            ClipMapRow {
+                from: 0,
+                to: 0,
+                slot: PlugClip::Name("idle".into()),
+                once: false,
+            },
+            ClipMapRow {
+                from: 1,
+                to: 1,
+                slot: PlugClip::Index(1),
+                once: false,
+            },
+            ClipMapRow {
+                from: 2,
+                to: 2,
+                slot: PlugClip::Name("attack".into()),
+                once: true,
+            },
+        ];
+        let map_rows = rows.clone();
+        let (_folder, mut assets, _options) = fixture_assets(move |root| {
+            cs_testdata::generate(root).unwrap();
+            let hero = root.join("characters/hero");
+            let mut bow = Plug::skeletal(
+                "characters/hero/hero.cschr",
+                JointRef::Name("hand_r".into()),
+                map_rows,
+            );
+            bow.offset = [0.0, 0.1, 0.0];
+            bow.scale = [0.5; 3];
+            std::fs::write(hero.join("bow.csplug"), bow.to_toml()).unwrap();
+            let mut archer = descriptor::parse(&std::fs::read(hero.join("hero.cschr")).unwrap()).unwrap();
+            archer.plugs.get_mut("right_hand").unwrap().plug = "characters/hero/bow.csplug".into();
+            std::fs::write(hero.join("archer.cschr"), archer.to_toml()).unwrap();
+        });
+        let archer: AssetId = "characters/hero/archer.cschr".parse().unwrap();
+        let hero: AssetId = "characters/hero/hero.cschr".parse().unwrap();
+        let mut character = crate::scene::Character::load(&mut assets, &archer).unwrap();
+
+        // The plug character's parts, in slot order; never its collision part, plugs or cloaks.
+        let loaded = character.skeletal_plugs();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(
+            (loaded[0].slot.as_str(), &loaded[0].character),
+            ("right_hand", &hero)
+        );
+        let part = |name: &str| -> AssetId { format!("characters/hero/{name}.part.glb").parse().unwrap() };
+        assert_eq!(loaded[0].parts, [part("head"), part("lower"), part("upper")]);
+        assert_eq!((loaded[0].clip, loaded[0].frame, loaded[0].once), (0, 0.0, false));
+
+        // The reference: cs-world's animation of the plug character, driven by the same map.
+        let inner =
+            descriptor::parse(&read_kind(&assets.resolver, &hero, AssetKind::Character).unwrap()).unwrap();
+        let read = |id: &str, kind| read_kind(&assets.resolver, &id.parse().unwrap(), kind).unwrap();
+        let skeleton = Skeleton::from_slice(&read(&inner.skeleton, AssetKind::Skeleton)).unwrap();
+        let timeline = Timeline::from_slice(&read(&inner.timeline, AssetKind::Animation)).unwrap();
+        let table: ClipTable = clips::parse(&read(&inner.clips, AssetKind::Animation)).unwrap();
+        let map = ClipMap::resolve(&rows, &table).unwrap();
+        let mut reference = Animation::new(
+            &skeleton,
+            &timeline,
+            &table,
+            0,
+            &inner.layers,
+            assets.profile.speed,
+        )
+        .unwrap();
+        let mut check = |character: &mut crate::scene::Character, wearer, seconds: f32, label: &str| {
+            map.tick(&mut reference, Some(wearer), seconds).unwrap();
+            let main = *reference.main();
+            let status = character.skeletal_plugs().remove(0);
+            assert_eq!(
+                (status.clip, status.frame, status.once),
+                (main.clip, main.frame, main.once_and_hold),
+                "{label}"
+            );
+            let joints: Vec<_> = reference.pose().joint_matrices().to_vec();
+            assert_eq!(character.skeletal_plug_joints(), [joints], "{label}");
+            main
+        };
+
+        let view = View::preview(
+            &Camera::default(),
+            ENTRY_SIZE,
+            Duration::ZERO,
+            PreviewDebug::default(),
+        );
+        let step = |character: &mut crate::scene::Character, assets: &Assets, seconds: f32| {
+            character
+                .update_preview(
+                    assets,
+                    &view,
+                    Placement::default(),
+                    Duration::from_secs_f32(seconds),
+                )
+                .unwrap();
+        };
+        step(&mut character, &assets, 0.25);
+        let idle = check(&mut character, 0, 0.25, "clip 0 looped at rate 1");
+        assert!((idle.frame - 7.5).abs() < 1e-3, "{idle:?}");
+        character.apply(&mut assets, CharacterAction::Speed(3.0)).unwrap();
+        step(&mut character, &assets, 0.25);
+        let idle = check(
+            &mut character,
+            0,
+            0.25,
+            "the wearer's speed does not stretch the plug",
+        );
+        assert!((idle.frame - 15.0).abs() < 1e-3, "{idle:?}");
+        character.apply(&mut assets, CharacterAction::Speed(1.0)).unwrap();
+        character.apply(&mut assets, CharacterAction::Clip(2)).unwrap();
+        step(&mut character, &assets, 0.5);
+        let attack = check(&mut character, 2, 0.5, "wearer clip 2 maps to attack, once");
+        assert_eq!((attack.clip, attack.once_and_hold), (2, true));
+        step(&mut character, &assets, 3.0);
+        let held = check(&mut character, 2, 3.0, "a once clip holds its end");
+        assert_eq!(held.frame, 90.0);
+        character.apply(&mut assets, CharacterAction::Clip(3)).unwrap();
+        step(&mut character, &assets, 0.5);
+        let kept = check(
+            &mut character,
+            3,
+            0.5,
+            "an unmapped wearer clip keeps the plug's clip",
+        );
+        assert_eq!((kept.clip, kept.frame), (2, 90.0));
+        character.apply(&mut assets, CharacterAction::Clip(1)).unwrap();
+        step(&mut character, &assets, 0.5);
+        let walk = check(&mut character, 1, 0.5, "wearer clip 1 maps to walk, looped");
+        character.apply(&mut assets, CharacterAction::PlayPause).unwrap();
+        step(&mut character, &assets, 0.5);
+        let paused = check(&mut character, 1, 0.0, "a paused wearer pauses the plug");
+        assert_eq!((paused.clip, paused.frame), (walk.clip, walk.frame));
+
+        // The plug character draws as one more skinned draw on the wearer's joint.
+        let drawer = cs_render::character::CharacterDrawer::with_colour_pipeline(
+            &assets.gpu,
+            assets.profile.render.color_pipeline,
+        )
+        .unwrap();
+        let count = |character: &mut crate::scene::Character, assets: &Assets| {
+            let mut lines = Lines::new(view.clip(), assets.gpu.device().limits().max_buffer_size);
+            character
+                .prepare(
+                    assets,
+                    &drawer,
+                    &view,
+                    Placement::default(),
+                    None,
+                    CharacterDrawContext {
+                        lines: &mut lines,
+                        bench: None,
+                        shadow: None,
+                        force_visible: true,
+                    },
+                )
+                .unwrap()
+                .iter()
+                .filter(|draw| matches!(draw, CharacterFrameDraw::Character(draw) if draw.has_geometry()))
+                .count()
+        };
+        let with_bow = count(&mut character, &assets);
+        character
+            .apply(
+                &mut assets,
+                CharacterAction::Plug {
+                    slot: "right_hand".into(),
+                    enabled: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(count(&mut character, &assets), with_bow - 1);
+    }
+
     /// A clip started for locomotion once holds at its end, where it is finished; the same clip looping never is. The
     /// motion height is the look's height scaled with the descriptor, or the skeleton's own.
     #[cfg(feature = "gpu")]

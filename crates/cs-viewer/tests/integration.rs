@@ -601,7 +601,8 @@ fn pack_synthetic_assets<'a>(root: &Path, paths: impl IntoIterator<Item = &'a st
     }
     for (id, kind, role, bytes) in &assets {
         let format = match kind {
-            AssetKind::Plug => cs_formats::character::plug::FORMAT_VERSION,
+            // PKG-051: no plug here is skeletal, so the package records plug 3.
+            AssetKind::Plug => cs_formats::character::plug::BASE_FORMAT_VERSION,
             AssetKind::Table => u32::from(cs_formats::table::FORMAT_VERSION),
             _ => 1,
         };

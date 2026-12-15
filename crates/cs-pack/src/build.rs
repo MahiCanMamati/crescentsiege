@@ -408,7 +408,7 @@ fn compile_with(
         bytes.insert(id.clone(), data);
     }
     let (profile, event_exports) = if has_profile {
-        tables::load_profile(Some(&profile_source), &event_sets).at(folder)?
+        tables::load_profile(Some(&profile_source), &event_sets, progress).at(folder)?
     } else if let Some(input) = first_table {
         let profile_folder = external_profile.ok_or_else(|| {
             format!(
@@ -416,13 +416,13 @@ fn compile_with(
                 shown(&input.path)
             )
         })?;
-        load_external_profile(profile_folder, &depends, limits, &event_sets)?
+        load_external_profile(profile_folder, &depends, limits, &event_sets, progress)?
     } else if let Some(profile_folder) =
         external_profile.filter(|_| walk_sources.has_generated() || !event_sets.is_empty())
     {
-        load_external_profile(profile_folder, &depends, limits, &event_sets)?
+        load_external_profile(profile_folder, &depends, limits, &event_sets, progress)?
     } else {
-        tables::load_profile(None, &event_sets)?
+        tables::load_profile(None, &event_sets, progress)?
     };
 
     // Profile sources are taken out first, so that compiling an output changes no shared state.
@@ -614,20 +614,13 @@ fn compile_with(
             .ok_or_else(|| format!("{id}: missing asset data"))?;
         let already_compressed = matches!(input.kind.validator, Validator::Audio)
             || (matches!(input.kind.validator, Validator::Texture) && !id.as_str().ends_with(".cstexseq"));
+        let format = kinds::asset_format(&input.kind, &data).at(&input.path)?;
         assets.insert(
             id,
             CompiledAsset {
                 path: input.path,
                 kind: input.kind.asset_kind,
-                format: if input.kind.asset_kind == AssetKind::Table {
-                    u32::from(u16::from_le_bytes(
-                        data.get(8..10)
-                            .ok_or("missing table format version")?
-                            .try_into()?,
-                    ))
-                } else {
-                    input.kind.format
-                },
+                format,
                 role: input.role,
                 bytes: data,
                 already_compressed,
@@ -660,6 +653,7 @@ fn compile_with(
             None => Err(format!("missing texture asset {}", image.asset)),
         })?;
     }
+    kinds::record_highest_versions(assets.values_mut().map(|asset| (asset.kind, &mut asset.format)));
     Ok(CompiledPackage {
         spec,
         profile_api: profile.manifest().map(|manifest| manifest.profile_api.major),
@@ -1159,6 +1153,7 @@ fn load_external_profile(
     dependencies: &[PackageDependency],
     limits: &Limits,
     events: &EventAssets,
+    progress: &Progress,
 ) -> Result<(Profile, std::collections::BTreeSet<String>)> {
     let path = folder.join("package.toml");
     let package = PackageToml::read(&path, limits)?;
@@ -1190,7 +1185,7 @@ fn load_external_profile(
     for (id, path) in files {
         source.insert(id.as_str(), files::read(&path, source_size(&id, limits))?);
     }
-    tables::load_profile(Some(&source), events).at(folder)
+    tables::load_profile(Some(&source), events, progress).at(folder)
 }
 
 fn check_count(count: usize, limits: &Limits, path: &Path) -> Result<()> {
@@ -1516,7 +1511,8 @@ mod cursor_tests {
         for (id, asset) in compiled.assets {
             source.insert(id.as_str(), asset.bytes);
         }
-        let (profile, _) = tables::load_profile(Some(&source), &EventAssets::new()).unwrap();
+        let (profile, _) =
+            tables::load_profile(Some(&source), &EventAssets::new(), &Progress::default()).unwrap();
         let table = profile.front_data().creation.table("forms").unwrap();
         assert!(matches!(table.get(1_u32).unwrap().get("look"), Some(Value::Null)));
         assert!(matches!(

@@ -23,7 +23,7 @@ use glam::Quat;
 use serde_json::{Value, json};
 
 use super::ExportError;
-use super::effects::{Flipbook, FlipbookEnd, MAX_FLIPBOOK_FRAMES, Pulse, RootPath, Shows};
+use super::effects::{Flipbook, FlipbookEnd, MAX_FLIPBOOK_FRAMES, Pulse, RootPath};
 use super::material::Glowing;
 use super::scene::{Exporter, Geometry, full_detail};
 
@@ -239,7 +239,6 @@ impl Exporter<'_> {
                         node: shown,
                         flipbook: timing,
                         frame,
-                        shows: Shows::Scale,
                     });
                 }
                 continue;

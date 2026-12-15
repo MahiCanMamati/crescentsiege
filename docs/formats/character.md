@@ -247,12 +247,16 @@ Errors: `PartError::Mesh` (the shared layer or the mesh rules) or `PartError::Ru
 
 ## Plugs
 
-Module `cs_formats::character::plug`. Asset kind `plug` (`*.csplug`, PKG-082), format version **3**
-(`plug::FORMAT_VERSION` and validator metadata). Version 3 adds the classic material colour operations
-(MESH-020). Version 2 is still readable. The TOML root has no version key. Regular plugs retain
-their syntax. Version 1 cloak tables must migrate to the model and movement-state tables below.
-Implements CHR-030, and the data of CHR-031 and CHR-032. Validator: `plug::validate(bytes)`; parser:
-`plug::parse(bytes)` → `Plug`; writer: `Plug::to_toml`.
+Module `cs_formats::character::plug`. Asset kind `plug` (`*.csplug`, PKG-082), format version **4**
+(`plug::FORMAT_VERSION` and validator metadata). Version 4 adds skeletal plugs (`character` and `clip_map`,
+CHR-035). Version 3 adds the classic material colour operations (MESH-020). Versions 2 and 3 are still
+readable. The TOML root has no version key. Each plug is written at the lowest version that expresses it
+(PKG-051): a skeletal plug is version 4, any other plug version 3 (`plug::BASE_FORMAT_VERSION`,
+`Plug::format_version`, `PlugInfo::format_version`). A package records, per kind, the highest version among its
+assets, so a package records plug 4 only when it has a skeletal plug. Regular plugs retain their syntax. Version 1 cloak tables must
+migrate to the model and movement-state tables below.
+Implements CHR-030 and CHR-035, and the data of CHR-031 and CHR-032. Validator: `plug::validate(bytes)`;
+parser: `plug::parse(bytes)` → `Plug`; writer: `Plug::to_toml`.
 
 Strict TOML (UTF-8, at most 1 MiB, checked before parsing). Unknown keys, wrong types and invalid values are
 refused with `DescError::Field { key, reason }`, `key` being the dotted path (`trail.steps`,
@@ -280,7 +284,8 @@ colour = [255, 128, 64, 200]
 
 | Key | Type | Rule [default] |
 |---|---|---|
-| `mesh` | asset ID | the mesh drawn (usually progressive). Required, except with a `cloak` table, where it is refused (the cloak's mesh is `cloak.grid`) |
+| `mesh` | asset ID | the mesh drawn (usually progressive). A plug has exactly one of `mesh`, `character` and a `cloak` table (the cloak's mesh is `cloak.grid`); the error names the key that is missing or extra |
+| `character` | asset ID | a character (CHR-001) carried on the joint: a skeletal plug (CHR-035), below. Requires `clip_map` |
 | `material` | table | a classic material: exactly the members of `CS_material` (`docs/formats/mesh.md` §4), errors named `material.<member>` [all defaults] |
 | `joint` | integer or string | required. An integer is a joint index (0 to 65,535; CHR-001); a string (1 to 255 bytes, no control characters) is a joint name resolved against the skeleton. The profile may override it per slot |
 | `offset` | 3 numbers | [0, 0, 0] |
@@ -298,6 +303,24 @@ colour = [255, 128, 64, 200]
 | `point_a`, `point_b` | number | heights along the plug's y axis |
 | `colour` | 4 integers | RGBA8, each 0 to 255 |
 
+`clip_map` (CHR-035), required with `character` and refused without it: an array of 1 to 64 rows, each
+`{ from, to, slot, once }`:
+
+| Key | Type | Rule [default] |
+|---|---|---|
+| `from`, `to` | integer | the wearer's clip index range, inclusive, each 0 to 4,095; `to` below `from` is refused (`clip_map[i].to`) |
+| `slot` | integer or string | the plug character's clip: an index, or a clip name of 1 to 64 bytes with no control characters, resolved against its clip table when the plug is loaded |
+| `once` | boolean | play once and hold the last frame, rather than loop [false] |
+
+```toml
+character = "items/bow.cschr"
+joint = "hand_l"
+clip_map = [
+    { from = 0, to = 0, slot = "idle" },
+    { from = 2, to = 4, slot = "draw", once = true },
+]
+```
+
 `trail.step_frames` (default 1/3) and `trail.inner_divisor` (default 4) are profile constants, not plug
 fields (`DEFAULT_TRAIL_STEP_FRAMES`, `DEFAULT_TRAIL_INNER_DIVISOR`). `Trail::edge_colours(j, inner_divisor)`
 gives sample j's colours: B = the trail colour with RGB × (N − j) / N in integer arithmetic, A = B with RGB ÷
@@ -307,8 +330,8 @@ gives sample j's colours: B = the trail colour with RGB × (N − j) / N in inte
 that scales, then rotates, then translates by `offset × scale` component-wise. The run time draws the plug at
 plug matrix × joint matrix × placement; a plug whose joint index is out of range is not drawn.
 
-**Writer.** `Plug::to_toml` writes `mesh`, `joint`, `offset`, `rotation`, `scale` and `effect_mesh`, leaving out
-defaults, then
+**Writer.** `Plug::to_toml` writes `mesh` or `character`, `joint`, `offset`, `rotation`, `scale`, `effect_mesh` and
+`clip_map` (one row per line, `once` only when true), leaving out defaults, then
 `[material]` (only members that differ from their defaults, in key order), `[trail]` and the cloak tables.
 Floats are written in their shortest round-trip form as `f32`, always with a `.` or an exponent. Parsing
 the output gives an equal `Plug`; the same value always gives the same text.

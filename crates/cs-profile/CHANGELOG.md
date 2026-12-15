@@ -4,6 +4,12 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Load warnings are values (ENG-164). New: `LoadWarning` (`file`, `at`, `message`; it displays as the line a load
+  prints), `Profile::warnings` and `collect_warnings(|| ...)`, which runs a closure with every profile load it makes on
+  the calling thread handing its warnings back instead of printing them. `Profile::load` and
+  `Profile::load_with_rule_exports` outside it print each warning to standard error as before, with the same text
+  (`tables/quests.cstbl row 7: quest has no step 1`).
+
 - Declare `entities.quest_state_bits = [{ bit, quest, status }]` (default `[]`, at most 16 rows, `bit` 16–31, `quest` u32, `status` a quest status name as `quests.offer_requires.status` takes it: `available`, `active`, `ready`, `done`): a player's entity state bit held while the player's record of `quest` has `status`. Loading refuses a bit used by two rows (NQS-070, MSG-010, Q-1667, Q-1669).
 - `clans.title_symbols` rows may name `state_bit` (0–31, an MSG-010 entity state bit) in place of `title`; a row names exactly one of them (CSC-012, Q-1667).
 - Declare `move.stall_allowance` (seconds, 0 to 10, default 2): the most server time a stalled tick may count toward one move (WLD-010, Q-1668).

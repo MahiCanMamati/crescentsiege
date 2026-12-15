@@ -27,6 +27,7 @@ use cs_world::animation::{
 use cs_world::character_runtime::cloak::{CloakFrame, CloakSimulation, Movement};
 use cs_world::character_runtime::lod::{self, LodInput, LodPass, LodSelection};
 use cs_world::character_runtime::plug::{self, TrailSettings};
+use cs_world::character_runtime::skeletal::{self, ClipMap};
 use cs_world::effects::random::{Pcg32, streams};
 use cs_world::effects::{
     EffectSettings, Primitive,
@@ -130,6 +131,27 @@ impl AnimationSource {
                 profile.profile.float("anim.speed_min").unwrap_or(0.01) as f32,
                 profile.profile.float("anim.speed_max").unwrap_or(10.0) as f32,
             ),
+        })
+    }
+
+    /// A skeletal plug's character (CHR-035): its skeleton, timeline and clips, with its own layer ranges only (it
+    /// never plays an upper-body clip) and no death or movement clips.
+    fn load_plug_character(
+        resolver: &Resolver,
+        profile: &RuntimeProfile,
+        descriptor: &descriptor::Character,
+    ) -> Result<Self> {
+        let read = |id: &str, kind| read_kind(resolver, &id.parse()?, kind);
+        let clips = clips::parse(&read(&descriptor.clips, AssetKind::Animation)?)?;
+        Ok(Self {
+            skeleton: Skeleton::from_slice(&read(&descriptor.skeleton, AssetKind::Skeleton)?)?,
+            timeline: Timeline::from_slice(&read(&descriptor.timeline, AssetKind::Animation)?)?,
+            death_clips: vec![false; clips.clips().len()],
+            movement_clips: vec![false; clips.clips().len()],
+            clips: Arc::new(clips),
+            layers: descriptor.layers.clone(),
+            speed: profile.speed,
+            normal_speed: 1.0,
         })
     }
 
@@ -539,6 +561,90 @@ impl CloakSource {
 enum Attachment {
     Mesh(Box<MeshAttachment>),
     Cloak(Cloak),
+    /// A skeletal plug (CHR-035).
+    Skeletal(Box<SkeletalAttachment>),
+}
+
+impl Attachment {
+    /// The plug descriptor of a mesh or skeletal plug, whose transform, trail and effect mesh it draws with.
+    fn descriptor(&self) -> Option<&Plug> {
+        match self {
+            Self::Mesh(mesh) => Some(&mesh.descriptor),
+            Self::Skeletal(skeletal) => Some(&skeletal.descriptor),
+            Self::Cloak(_) => None,
+        }
+    }
+
+    fn descriptor_mut(&mut self) -> Option<&mut Plug> {
+        match self {
+            Self::Mesh(mesh) => Some(&mut mesh.descriptor),
+            Self::Skeletal(skeletal) => Some(&mut skeletal.descriptor),
+            Self::Cloak(_) => None,
+        }
+    }
+}
+
+/// A skeletal plug (CHR-035): a whole animated character carried on the joint, on its own clock, drawing its parts
+/// only (no collision part, plug or effect plug of its own).
+#[derive(Debug)]
+struct SkeletalAttachment {
+    descriptor: Plug,
+    /// The plug character.
+    character: AssetId,
+    /// Its skeleton, timeline and clips, and its own playback.
+    animation: Animator,
+    map: ClipMap,
+    /// Its parts, in slot name order.
+    parts: Vec<Part>,
+    /// Its descriptor's scale.
+    scale: [f32; 3],
+}
+
+impl SkeletalAttachment {
+    fn load(assets: &mut Assets, id: &str, descriptor: Plug) -> Result<Self> {
+        let character: AssetId = descriptor
+            .character
+            .as_deref()
+            .ok_or("plug has no character")?
+            .parse()?;
+        // The plug character's own plugs are never drawn, so its plug slots are not checked against the profile.
+        let inner = descriptor::parse(&read_kind(&assets.resolver, &character, AssetKind::Character)?)?;
+        let source = AnimationSource::load_plug_character(&assets.resolver, &assets.profile, &inner)?;
+        let map = ClipMap::resolve(&descriptor.clip_map, &source.clips)
+            .map_err(|error| format!("{id}: {error}"))?;
+        let animation = Animator::try_new(Arc::new(source), |source| source.runtime())?;
+        let skeleton = &animation.borrow_owner().skeleton;
+        let parts = skeletal::inner_parts(&inner)
+            .into_iter()
+            .map(|(_, part)| Part::load(assets, part.parse()?, skeleton))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            descriptor,
+            character,
+            animation,
+            map,
+            parts,
+            scale: inner.scale,
+        })
+    }
+
+    /// One update (CHR-035): the clip the wearer's clip `wearer` chooses, then `seconds` at rate 1.
+    fn tick(&mut self, wearer: Option<usize>, seconds: f32) -> Result<()> {
+        let map = &self.map;
+        Ok(self
+            .animation
+            .with_dependent_mut(|_, animation| map.tick(animation, wearer, seconds))?)
+    }
+
+    fn check(&self) -> Result<()> {
+        self.parts.iter().try_for_each(Part::check)
+    }
+
+    fn loading(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| part.textures.iter().any(Textures::loading))
+    }
 }
 
 #[derive(Debug)]
@@ -589,13 +695,25 @@ fn descriptor_plug(entry: &PlugEntry) -> OutfitPlug {
 impl AttachmentSlot {
     fn loading(&self) -> bool {
         self.textures.loading()
-            || matches!(&self.attachment, Attachment::Mesh(mesh)
-            if mesh.handle.state() == cs_render::mesh::MeshLoadState::Loading)
+            || match &self.attachment {
+                Attachment::Mesh(mesh) => mesh.handle.state() == cs_render::mesh::MeshLoadState::Loading,
+                Attachment::Skeletal(skeletal) => skeletal.loading(),
+                Attachment::Cloak(_) => false,
+            }
     }
 
     fn ready(&self) -> bool {
-        self.textures.check().is_ok()
+        self.check().is_ok()
             && !matches!(&self.attachment, Attachment::Mesh(mesh) if mesh.handle.asset().is_none())
+    }
+
+    /// Whether its textures, and a skeletal plug's parts' textures, loaded.
+    fn check(&self) -> Result<()> {
+        self.textures.check()?;
+        match &self.attachment {
+            Attachment::Skeletal(skeletal) => skeletal.check(),
+            _ => Ok(()),
+        }
     }
 
     fn load(
@@ -694,6 +812,8 @@ impl AttachmentSlot {
                 CloakSource::simulation,
             )?;
             Attachment::Cloak(cloak)
+        } else if descriptor.is_skeletal() {
+            Attachment::Skeletal(Box::new(SkeletalAttachment::load(assets, &id, descriptor)?))
         } else {
             let mesh = descriptor.mesh.as_deref().ok_or("plug has no mesh")?;
             let source = MeshAsset::from_slice(&assets.read(mesh, AssetKind::Mesh)?)?;
@@ -735,6 +855,23 @@ impl AttachmentSlot {
             emissive: entry.emissive,
         }))
     }
+}
+
+/// A skeletal plug a character carries (CHR-035), as it plays now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkeletalPlugStatus {
+    /// The plug slot.
+    pub slot: String,
+    /// The plug character.
+    pub character: AssetId,
+    /// The plug character's parts it draws, in slot name order (never a collision part or plug of its own).
+    pub parts: Vec<AssetId>,
+    /// The plug character's clip, by its index in that character's clip table.
+    pub clip: usize,
+    /// Its frame on the plug character's timeline.
+    pub frame: f32,
+    /// Whether the clip plays once and holds its end.
+    pub once: bool,
 }
 
 /// Assembled character model, appearance, animation and attached visuals.
@@ -994,7 +1131,7 @@ impl Character {
                         let plug = load(assets, entry)?;
                         assets.textures.finish_pending(LOAD_TIMEOUT)?;
                         if let Some(plug) = &plug {
-                            plug.textures.check()?;
+                            plug.check()?;
                         }
                         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(plug)
                     };
@@ -1118,9 +1255,68 @@ impl Character {
         now: f64,
         dt: f32,
     ) -> Result<()> {
-        Ok(self
-            .animation
-            .with_dependent_mut(|_, runtime| store.animate(id, runtime, now, dt))?)
+        self.animation
+            .with_dependent_mut(|_, runtime| store.animate(id, runtime, now, dt))?;
+        self.tick_skeletal_plugs(dt)
+    }
+
+    /// CHR-035: one update of each skeletal plug's character, beside the update that advanced the wearer: the clip
+    /// the wearer's playing clip chooses, then `seconds` of the plug's own clock at rate 1.
+    fn tick_skeletal_plugs(&mut self, seconds: f32) -> Result<()> {
+        let wearer = skeletal::wearer_clip(self.animation.borrow_dependent());
+        for (_, plug) in &mut self.plugs {
+            if let Some(plug) = plug
+                && let Attachment::Skeletal(skeletal) = &mut plug.attachment
+            {
+                skeletal.tick(wearer, seconds)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The time a host's playback step gives skeletal plugs (CHR-035): `seconds` while the wearer's clip plays, none
+    /// while the host pauses or scrubs it. Its speed factor does not stretch them.
+    fn plug_seconds(&self, seconds: f32) -> f32 {
+        if self.playback.playing { seconds } else { 0.0 }
+    }
+
+    /// The skeletal plugs the character carries (CHR-035), in plug order: each one's slot, character, parts and the
+    /// clip it plays now.
+    #[must_use]
+    pub fn skeletal_plugs(&self) -> Vec<SkeletalPlugStatus> {
+        self.plugs
+            .iter()
+            .filter_map(|(slot, plug)| match &plug.as_ref()?.attachment {
+                Attachment::Skeletal(skeletal) => {
+                    let main = skeletal.animation.borrow_dependent().main();
+                    Some(SkeletalPlugStatus {
+                        slot: slot.clone(),
+                        character: skeletal.character.clone(),
+                        parts: skeletal.parts.iter().map(|part| part.id.clone()).collect(),
+                        clip: main.clip,
+                        frame: main.frame,
+                        once: main.once_and_hold,
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Each skeletal plug's character's current joint matrices (CHR-035), in plug order.
+    #[cfg(all(test, feature = "gpu"))]
+    pub(crate) fn skeletal_plug_joints(&mut self) -> Vec<Vec<Mat4>> {
+        self.plugs
+            .iter_mut()
+            .filter_map(|(_, plug)| match &mut plug.as_mut()?.attachment {
+                Attachment::Skeletal(skeletal) => Some(
+                    skeletal
+                        .animation
+                        .with_dependent_mut(|_, animation| animation.pose().joint_matrices().to_vec()),
+                ),
+                _ => None,
+            })
+            .collect()
     }
 
     pub(super) fn animate_entity_body(
@@ -1318,13 +1514,13 @@ impl Character {
                 else {
                     continue;
                 };
-                let Attachment::Mesh(mesh) = &plug.attachment else {
+                let Some(descriptor) = plug.attachment.descriptor() else {
                     continue;
                 };
-                let (Some(joint), Some(trail)) = (joints.get(plug.joint), &mesh.descriptor.trail) else {
+                let (Some(joint), Some(trail)) = (joints.get(plug.joint), &descriptor.trail) else {
                     continue;
                 };
-                let matrix = world * *joint * Mat4::from_cols_array(&mesh.descriptor.matrix());
+                let matrix = world * *joint * Mat4::from_cols_array(&descriptor.matrix());
                 let tip = matrix.transform_point3(Vec3::Y * trail.point_b);
                 if hand == "right" {
                     strike.right_tip = Some(tip);
@@ -1536,8 +1732,8 @@ impl Character {
             {
                 let (glow, colour) = effects.attach_glow(plug.visuals, plug.glow_mesh.as_ref())?;
                 plug.glow = glow;
-                if let Attachment::Mesh(attachment) = &mut plug.attachment
-                    && let Some(trail) = &mut attachment.descriptor.trail
+                if let Some(descriptor) = plug.attachment.descriptor_mut()
+                    && let Some(trail) = &mut descriptor.trail
                 {
                     trail.colour = colour.unwrap_or(trail.colour);
                 }
@@ -1766,7 +1962,7 @@ impl Character {
         }
         for (_, plug) in &self.plugs {
             if let Some(plug) = plug {
-                plug.textures.check()?;
+                plug.check()?;
             }
         }
         if let Some(part) = &self.collision {
@@ -2047,12 +2243,14 @@ impl Character {
     pub fn advance_locomotion(&mut self, seconds: f32, speed: f32) -> Result<()> {
         self.playback.speed = speed;
         self.animation
-            .with_dependent_mut(|source, runtime| self.playback.advance(runtime, &source.clips, seconds))
+            .with_dependent_mut(|source, runtime| self.playback.advance(runtime, &source.clips, seconds))?;
+        self.tick_skeletal_plugs(self.plug_seconds(seconds))
     }
 
     pub fn step_capture(&mut self, seconds: f32) -> Result<()> {
         self.animation
-            .with_dependent_mut(|_, runtime| step_capture(runtime, seconds))
+            .with_dependent_mut(|_, runtime| step_capture(runtime, seconds))?;
+        self.tick_skeletal_plugs(seconds)
     }
 
     pub(super) fn can_draw(&self, assets: &Assets, view: &View, mut placement: Placement) -> bool {
@@ -2156,6 +2354,7 @@ impl Character {
         let seconds = elapsed.as_secs_f32();
         self.animation
             .with_dependent_mut(|source, runtime| self.playback.advance(runtime, &source.clips, seconds))?;
+        self.tick_skeletal_plugs(self.plug_seconds(seconds))?;
         self.update_staged(assets, view, placement, elapsed)
     }
 
@@ -2255,7 +2454,18 @@ impl Character {
         }
         let mut placement = placement;
         placement.scale *= Vec3::from(self.descriptor.scale);
-        let advance_playback = !self.preview_in_update;
+        // ANI-050: a preview with no update step advances as it draws, and its skeletal plugs with it (CHR-035); a
+        // ticked preview's controllers advanced in its host's update (`update_preview`).
+        if !self.preview_in_update
+            && request.is_none()
+            && bench.as_ref().is_none_or(|bench| bench.pose.is_none())
+        {
+            let seconds = view.elapsed.as_secs_f32();
+            self.animation.with_dependent_mut(|source, animation| {
+                self.playback.advance(animation, &source.clips, seconds)
+            })?;
+            self.tick_skeletal_plugs(self.plug_seconds(seconds))?;
+        }
         let source = self.animation.borrow_owner();
         let draw_lod = self
             .draw_lod(assets, view, placement)
@@ -2380,11 +2590,6 @@ impl Character {
                 )
             }),
             None => self.animation.with_dependent_mut(|source, animation| {
-                // ANI-050: a ticked preview's controllers advanced in its host's update (`update_preview`).
-                if advance_playback {
-                    self.playback
-                        .advance(animation, &source.clips, view.elapsed.as_secs_f32())?;
-                }
                 let clip = animation.upper().unwrap_or(animation.main()).clip;
                 let frame = self.playback.frame(animation);
                 let main_clip = animation.main().clip;
@@ -2867,6 +3072,98 @@ impl CharacterFrame<'_, '_> {
                         })?;
                     }
                 }
+                Attachment::Skeletal(skeletal) => {
+                    let _span = CpuStage::PlugPrep.start(cpu);
+                    let Some(&joint_matrix) = pose.joint_matrices().get(joint) else {
+                        continue;
+                    };
+                    let SkeletalAttachment {
+                        descriptor,
+                        animation,
+                        parts,
+                        scale,
+                        ..
+                    } = skeletal.as_mut();
+                    // CHR-035: plug matrix × current joint matrix × placement, then the plug character's scale.
+                    let world = Mat4::from_cols_array(&skeletal::inner_placement(
+                        descriptor,
+                        &joint_matrix.to_cols_array(),
+                        &placement.to_cols_array(),
+                        *scale,
+                    ));
+                    for part in parts.iter_mut() {
+                        part.advance(view);
+                    }
+                    // The plug's glow (ITM-087) shades every part of the plug character.
+                    let parts_draw: Vec<PartDraw<'_>> = parts
+                        .iter()
+                        .map(|part| PartDraw {
+                            part: &part.asset.gpu,
+                            textures: &part.views,
+                            overlay: None,
+                            emissive,
+                        })
+                        .collect();
+                    animation.with_dependent_mut(|_, inner| -> Result<()> {
+                        let inner_pose = inner.pose();
+                        let state = || CharacterState {
+                            pose: inner_pose,
+                            lod: Some(lod),
+                            placement: world,
+                            parts: &parts_draw,
+                            plugs: &mut [],
+                            cloak: None,
+                            lights: &view.lights,
+                            mesh_settings: assets.profile.mesh,
+                        };
+                        let mut draw = drawer.prepare(state())?;
+                        draw.set_opacity(plug_opacity);
+                        draws.push(CharacterFrameDraw::Character(draw));
+                        if let Some(shadow) = &mut shadow {
+                            shadow.capture(state())?;
+                        }
+                        Ok(())
+                    })?;
+                    // CHR-032 on the wearer's joint, as for a mesh plug.
+                    let trail = trail_clip
+                        .filter(|_| trails)
+                        .and_then(|(clip, frame)| {
+                            plug::trail_vertices(
+                                descriptor,
+                                joint,
+                                clip,
+                                frame,
+                                TrailSettings::default(),
+                                |frame, joint| {
+                                    let local =
+                                        timeline::sample_pose(&source.timeline, &source.skeleton, frame);
+                                    source.skeleton.pose_matrices(&local).get(joint).copied()
+                                },
+                            )
+                        })
+                        .unwrap_or_default();
+                    if !trail.is_empty() {
+                        let mut draw = drawer.prepare(CharacterState {
+                            pose,
+                            lod: Some(lod),
+                            placement,
+                            parts: &[],
+                            plugs: &mut [PlugDraw {
+                                plug: descriptor,
+                                joint,
+                                mesh: None,
+                                textures: &views,
+                                trail: &trail,
+                                emissive: None,
+                            }],
+                            cloak: None,
+                            lights: &view.lights,
+                            mesh_settings: assets.profile.mesh,
+                        })?;
+                        draw.set_opacity(plug_opacity);
+                        draws.push(CharacterFrameDraw::Character(draw));
+                    }
+                }
                 Attachment::Cloak(cloak) if cloaks => {
                     let _span = CpuStage::CloakGeometry.start(cpu);
                     let source = cloak.borrow_owner();
@@ -2990,10 +3287,10 @@ fn set_effect_pose(
     for (_, plug) in attachments {
         if let Some(plug) = plug
             && plug.glow.is_some()
-            && let Attachment::Mesh(mesh) = &plug.attachment
+            && let Some(descriptor) = plug.attachment.descriptor()
             && let Some(matrix) = joints.get(plug.joint)
         {
-            plug.world_from_plug = model * *matrix * Mat4::from_cols_array(&mesh.descriptor.matrix());
+            plug.world_from_plug = model * *matrix * Mat4::from_cols_array(&descriptor.matrix());
         }
     }
 }
@@ -3011,7 +3308,7 @@ fn set_effects_drawn(
     for (_, plug) in attachments {
         if let Some(plug) = plug
             && plug.glow.is_some()
-            && matches!(plug.attachment, Attachment::Mesh(_))
+            && plug.attachment.descriptor().is_some()
             && plug.joint < joints
         {
             plug.drawn = plug.enabled && drawn;

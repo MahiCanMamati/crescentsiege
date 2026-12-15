@@ -16,6 +16,7 @@ use crate::tables::{
     EffectiveTables, EngineTables, TABLE_SCHEMA_PREFIX, TABLE_SCHEMA_SUFFIX, TableSchemaError, schema_file_id,
 };
 use crate::value::{ProfileValue, toml_kind};
+use crate::warnings::LoadWarning;
 
 /// Largest manifest, value file, table schema file or rule chunk, in bytes.
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
@@ -52,6 +53,7 @@ pub struct Profile {
     animation_bindings: Vec<entities::AnimationBinding>,
     rule_bindings: BTreeMap<String, String>,
     world_weather: Option<cs_formats::zone_server::Weather>,
+    warnings: Vec<LoadWarning>,
 }
 
 impl Profile {
@@ -69,6 +71,7 @@ impl Profile {
             animation_bindings: Vec::new(),
             rule_bindings: BTreeMap::new(),
             world_weather: None,
+            warnings: Vec::new(),
         };
         if profile.get("iwn.icon_uv").is_some() {
             profile.item_conditions = items_ui::defaults(&profile);
@@ -328,6 +331,7 @@ impl Profile {
                     animation_bindings,
                     rule_bindings: BTreeMap::new(),
                     world_weather,
+                    warnings: Vec::new(),
                 };
                 crate::engine::effects::validate_motion(&profile, &mut problems);
                 entities::validate_values(&profile, &mut problems);
@@ -351,7 +355,16 @@ impl Profile {
                 crate::engine::item_server::validate_compiled_shop_entries(&profile, source, &mut problems);
                 crate::engine::companion_tables::validate_compiled(&profile, source, &mut problems);
                 crate::engine::npcs::validate_compiled_references(&profile, source, &mut problems);
-                crate::engine::c6::validate_compiled_references(&profile, source, &mut problems);
+                let mut warnings = Vec::new();
+                crate::engine::c6::validate_compiled_references(
+                    &profile,
+                    source,
+                    &mut problems,
+                    &mut warnings,
+                );
+                // Reported here, where the check used to print them, so a failing load still shows them.
+                crate::warnings::report(&warnings);
+                profile.warnings = warnings;
                 if let Some(nation) = profile.front_data.creation.default_nation(&profile)
                     && let Some(entry) = profile.values.get_mut("front.default_nation")
                     && entry.origin == Origin::Default
@@ -375,6 +388,14 @@ impl Profile {
     /// Compiled conditions used by the item-window profile.
     pub fn item_conditions(&self) -> &items_ui::Conditions {
         &self.item_conditions
+    }
+
+    /// The warnings the load found that did not stop it (a quest without a step 1, for one), in the order found.
+    /// [`Self::load`] and [`Self::load_with_rule_exports`] also print them to standard error, one line each, unless
+    /// run inside [`crate::collect_warnings`]. Empty for [`Profile::defaults`].
+    #[must_use]
+    pub fn warnings(&self) -> &[LoadWarning] {
+        &self.warnings
     }
 
     /// The manifest, or `None` for [`Profile::defaults`].

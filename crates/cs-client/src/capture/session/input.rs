@@ -653,7 +653,7 @@ mod tests {
 
     #[test]
     fn t_ref_03_start_camera_yaw_zero_puts_the_eye_behind_the_character() {
-        use super::super::start::{CameraPose, clockwise_radians};
+        use super::super::start::{CameraPose, PoseView, clockwise_radians};
 
         let profile = Profile::defaults(&profile_schema().unwrap(), &engine_tables().unwrap());
         let mut follow = FollowCamera::new(&profile, None);
@@ -666,11 +666,12 @@ mod tests {
         assert!((anchor.heading - 125_f32.to_radians()).abs() < 0.000_01);
         for (yaw, expected) in [(0.0, 125_f32), (90.0, 35_f32)] {
             let pose = CameraPose {
-                yaw,
+                view: PoseView::Orbit,
+                yaw: Some(yaw),
                 pitch: 25.0,
-                distance: 6.0,
+                distance: Some(6.0),
             };
-            pose.apply(&mut follow, anchor.heading);
+            pose.apply(&mut follow, &profile, anchor.heading, anchor.height);
             let mut camera = Camera::default();
             follow.build(&Flat, &profile, anchor, &mut camera);
             let eye_to_character = (anchor.position - camera.eye()).with_y(0.0).normalize();

@@ -181,3 +181,116 @@ fn eng_164_load_folder_with_no_sink_prints_warnings_to_stderr() {
         );
     }
 }
+
+// ENG-164: `build_package` without a sink prints the folder's warnings to standard error, as `cs-pack build` and
+// `load_folder` do, rather than dropping them.
+#[test]
+fn eng_164_build_package_with_no_sink_prints_warnings_to_stderr() {
+    let Some(output) = in_child(concat!(
+        module_path!(),
+        "::eng_164_build_package_with_no_sink_prints_warnings_to_stderr"
+    )) else {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input");
+        folder(&input);
+        crate::build_package(&crate::BuildOptions::new(&input, dir.path().join("store"))).unwrap();
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for warning in WARNINGS {
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.starts_with("warning: ") && line.contains(warning)),
+            "{warning:?} not on standard error:\n{stderr}"
+        );
+    }
+}
+
+/// The warning the profile of [`quest_folder`] gives when a release is composed from it.
+const QUEST_WARNING: &str = "tables/quests.cstbl row 7: quest has no step 1";
+
+/// A folder package with a profile and a quest 7 that has a step 2 and no step 1.
+fn quest_folder(root: &Path) {
+    for (file, text) in [
+        ("package.toml", "name = 'base'\nversion = '1.0.0'\n"),
+        (
+            "profile/profile.toml",
+            "name = 'demo'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+        ),
+        ("tables/quests.toml", "[[row]]\nid = 7\ntitle = 'quest.seven'\n"),
+        (
+            "tables/quest_steps.toml",
+            "[[row]]\nquest = 7\nstep = 2\nvariant = 0\n",
+        ),
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
+/// Builds [`quest_folder`] into a store and composes a release of it, reporting to `sink`.
+fn compose_quests(sink: Option<Arc<dyn ProgressSink>>) {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input");
+    let out = dir.path().join("store");
+    quest_folder(&input);
+    let built = crate::build_package(&crate::BuildOptions::new(&input, &out)).unwrap();
+    let mut options = crate::ReleaseOptions::new(
+        &out,
+        "test-realm".parse().unwrap(),
+        "live".parse().unwrap(),
+        std::num::NonZeroU64::MIN,
+        time::OffsetDateTime::UNIX_EPOCH,
+        vec![built.package],
+    );
+    options.progress = sink;
+    crate::compose_release(&options).unwrap();
+}
+
+// ENG-164: composing a release with a sink sends the profile's own load warnings (a quest without a step 1) to the
+// sink as warnings, and none to standard error.
+#[test]
+fn eng_164_compose_release_with_a_sink_reports_profile_warnings_there() {
+    let Some(output) = in_child(concat!(
+        module_path!(),
+        "::eng_164_compose_release_with_a_sink_reports_profile_warnings_there"
+    )) else {
+        let recorder = Arc::new(Recorder::default());
+        compose_quests(Some(recorder.clone()));
+        for call in recorder.calls() {
+            println!("sink: {call}");
+        }
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == format!("sink: warning warning: {QUEST_WARNING}")),
+        "{QUEST_WARNING:?} not given to the sink:\n{stdout}"
+    );
+    assert!(
+        !stderr.contains("quest has no step 1"),
+        "the release wrote to standard error:\n{stderr}"
+    );
+}
+
+// ENG-164: without a sink, the profile's load warnings are printed to standard error, as a profile load prints them.
+#[test]
+fn eng_164_compose_release_with_no_sink_prints_profile_warnings_to_stderr() {
+    let Some(output) = in_child(concat!(
+        module_path!(),
+        "::eng_164_compose_release_with_no_sink_prints_profile_warnings_to_stderr"
+    )) else {
+        compose_quests(None);
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.lines().any(|line| line == QUEST_WARNING),
+        "{QUEST_WARNING:?} not on standard error:\n{stderr}"
+    );
+}

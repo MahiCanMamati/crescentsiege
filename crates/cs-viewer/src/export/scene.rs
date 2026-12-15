@@ -4,19 +4,22 @@ use std::collections::BTreeMap;
 
 use cs_engine::assets::{ReleaseProfile, RuntimeProfile, read_kind};
 use cs_engine::scene::mesh_node_matrix;
+use cs_formats::character::descriptor::Layers;
 use cs_formats::character::plug::{self as format_plug, Plug, normalised_rotation};
 use cs_formats::character::skeleton::normalize_rotation;
 use cs_formats::character::timeline::{Sample, sample_channel};
-use cs_formats::character::{ChannelPath, Clip, Skeleton, Timeline, part};
+use cs_formats::character::{ChannelPath, Clip, ClipTable, Skeleton, Timeline, clips, descriptor, part};
 use cs_formats::mesh::{Indices, Material, MeshAsset, PrimitiveData, Target, TextureSource};
 use cs_pack_core::{AssetId, AssetKind, Resolver};
 use cs_profile::engine::items::Emissive;
+use cs_world::animation::{Animation, Playback, SpeedLimits, StartOptions};
+use cs_world::character_runtime::skeletal::{self, ClipMap};
 use cs_world::items::outfit::OutfitPlug;
 use glam::{Mat3, Mat4, Vec3};
 use serde_json::{Value, json};
 
 use super::ExportError;
-use super::effects::{Pulse, Shows};
+use super::effects::Pulse;
 use super::glb::{Glb, View, number, numbers};
 use super::material::Glowing;
 use crate::dressing::{self, ClipSlot, Dressed};
@@ -44,6 +47,31 @@ pub(super) struct Written {
     pub indices: usize,
 }
 
+/// A part written as a node (see [`Exporter::part`]).
+struct PartNode {
+    node: usize,
+    /// Whether some vertex is bound to its armature's `cs:static` joint.
+    needs_static: bool,
+}
+
+/// A skeletal plug's character (CHR-035), written as its own armature under the plug's node, whose skin and channels
+/// are written after the character's.
+struct SkeletalArmature {
+    slot: String,
+    skeleton: Skeleton,
+    timeline: Timeline,
+    clips: ClipTable,
+    layers: Layers,
+    map: ClipMap,
+    /// The node under the plug's node that carries the plug character's scale.
+    root: usize,
+    joints: Vec<usize>,
+    targets: Vec<(usize, usize)>,
+    /// Its part nodes with a mesh, skinned to its own skin.
+    parts: Vec<usize>,
+    needs_static: bool,
+}
+
 /// Builds the glTF document of one dressed character.
 pub(super) struct Exporter<'a> {
     pub resolver: &'a Resolver,
@@ -68,6 +96,8 @@ pub(super) struct Exporter<'a> {
     pub pulses: Vec<Pulse>,
     /// The pieces the dressed character draws that the file leaves out, and why.
     pub skipped: Vec<Value>,
+    /// The skeletal plugs' characters (CHR-035), in plug order.
+    skeletal: Vec<SkeletalArmature>,
 }
 
 impl std::fmt::Debug for Exporter<'_> {
@@ -236,6 +266,7 @@ impl<'a> Exporter<'a> {
             needs_static: false,
             pulses: Vec::new(),
             skipped: Vec::new(),
+            skeletal: Vec::new(),
         }
     }
 
@@ -272,14 +303,16 @@ impl<'a> Exporter<'a> {
                 .worn_parts
                 .get(&chosen.slot)
                 .and_then(|worn| worn.emissive);
-            if let Some(node) = self.part(
+            if let Some(part) = self.part(
                 &chosen.slot,
                 chosen.asset.as_str(),
                 default.map(String::as_str),
                 emissive,
                 skeleton,
+                ("", Some(0)),
             )? {
-                skinned.push(node);
+                self.needs_static |= part.needs_static;
+                skinned.push(part.node);
             }
         }
         for chosen in &dressed.result.plugs {
@@ -295,6 +328,7 @@ impl<'a> Exporter<'a> {
             self.effect_plug(&effect.asset, effect.gated, skeleton.len())?;
         }
         self.skin(skeleton, &skinned)?;
+        self.skeletal_skins()?;
         self.animations(dressed, clips)?;
         let extras = json!({
             "cs_character": dressed.character.as_str(),
@@ -307,12 +341,27 @@ impl<'a> Exporter<'a> {
 
     /// The joint nodes under the root (see the [module](super)).
     fn armature(&mut self, skeleton: &Skeleton) -> Result<(), ExportError> {
+        let (joints, targets) = self.armature_under(skeleton, self.root)?;
+        self.joints = joints;
+        self.targets = targets;
+        Ok(())
+    }
+
+    /// The joint nodes of `skeleton` under node `root`: each joint's node, and the nodes its channels drive.
+    #[expect(clippy::type_complexity)]
+    fn armature_under(
+        &mut self,
+        skeleton: &Skeleton,
+        root: usize,
+    ) -> Result<(Vec<usize>, Vec<(usize, usize)>), ExportError> {
+        let mut joints: Vec<usize> = Vec::new();
+        let mut targets = Vec::new();
         for (index, joint) in skeleton.joints().iter().enumerate() {
             let name = joint.name.clone().unwrap_or_else(|| format!("joint{index}"));
             let parent = joint
                 .parent
-                .and_then(|parent| self.joints.get(parent).copied())
-                .unwrap_or(self.root);
+                .and_then(|parent| joints.get(parent).copied())
+                .unwrap_or(root);
             let rest = joint.rest;
             let rotation = normalize_rotation(rest.rotation);
             let (outer, node) = if joint.scale_in_parent_space {
@@ -330,10 +379,10 @@ impl<'a> Exporter<'a> {
             };
             self.glb.set(node, "extras", json!({ "cs_joint": index }));
             self.glb.child(parent, outer);
-            self.joints.push(node);
-            self.targets.push((outer, node));
+            joints.push(node);
+            targets.push((outer, node));
         }
-        Ok(())
+        Ok((joints, targets))
     }
 
     /// Writes `geometry` and returns its primitive's attributes and indices.
@@ -389,8 +438,9 @@ impl<'a> Exporter<'a> {
         self.glb.meshes.len() - 1
     }
 
-    /// The part `asset` of `slot` (or the slot's default when it does not read, as the engine falls back), skinned;
-    /// `None` when neither reads or it has no geometry.
+    /// The part `asset` of `slot` (or the slot's default when it does not read, as the engine falls back), skinned
+    /// to `skeleton`'s armature; `None` when neither reads or it has no geometry. `(prefix, skin)`: its node's name
+    /// is `<prefix>part:<slot>:<asset>`, and its mesh is skinned by skin `skin` (`None`: set later).
     fn part(
         &mut self,
         slot: &str,
@@ -398,7 +448,8 @@ impl<'a> Exporter<'a> {
         default: Option<&str>,
         emissive: Option<Emissive>,
         skeleton: &Skeleton,
-    ) -> Result<Option<usize>, ExportError> {
+        (prefix, skin): (&str, Option<usize>),
+    ) -> Result<Option<PartNode>, ExportError> {
         let load = |id: &str| -> Result<part::PartData, ExportError> {
             part::read(&read(self.resolver, id, AssetKind::Part)?).map_err(|error| asset_error(id, error))
         };
@@ -434,9 +485,9 @@ impl<'a> Exporter<'a> {
             return Ok(None);
         };
         let static_joint = u16::try_from(skeleton.len()).map_err(|_| asset_error(id, "too many joints"))?;
-        let name = format!("part:{slot}:{id}");
+        let name = format!("{prefix}part:{slot}:{id}");
+        let mut needs_static = false;
         let mut written = Vec::new();
-        let mut flipbooks = Vec::new();
         for (index, primitive) in primitives.into_iter().enumerate() {
             let mut geometry = Geometry {
                 positions: primitive.positions.clone(),
@@ -450,7 +501,7 @@ impl<'a> Exporter<'a> {
             let lists: Vec<Vec<(u16, f32)>> = (0..primitive.positions.len())
                 .map(|vertex| influences(primitive, vertex, skeleton.len(), static_joint))
                 .collect();
-            self.needs_static |= lists
+            needs_static |= lists
                 .iter()
                 .any(|list| list.iter().any(|&(joint, _)| joint == static_joint));
             let sets = lists
@@ -483,19 +534,19 @@ impl<'a> Exporter<'a> {
                 .ok_or_else(|| asset_error(id, format!("primitive {index} has no material")))?;
             let glowing = emissive.filter(|_| id == asset).map(Glowing::Item);
             let geometry = self.write_geometry(&geometry, id)?;
-            let material_name = format!("{name}:{index}");
-            if let Some((flipbook, materials)) = self.frame_materials(&material_name, material, glowing)? {
-                flipbooks.push((index, geometry, flipbook, materials));
-            } else {
-                let material = self.material(&material_name, material, glowing)?;
-                written.push((geometry, material));
-            }
+            // Q-1865: a material that flips frames draws its first frame, with the frame list and its timing in the
+            // material's `extras`; glTF ignores a skinned mesh node's own transform, so no scale keys can flip it.
+            let material = self.material(&format!("{name}:{index}"), material, glowing)?;
+            written.push((geometry, material));
+        }
+        if written.is_empty() {
+            return Ok(None);
         }
         let node = self.glb.node(&name);
-        if !written.is_empty() {
-            let mesh = self.mesh(&name, &written);
-            self.glb.set(node, "mesh", json!(mesh));
-            self.glb.set(node, "skin", json!(0));
+        let mesh = self.mesh(&name, &written);
+        self.glb.set(node, "mesh", json!(mesh));
+        if let Some(skin) = skin {
+            self.glb.set(node, "skin", json!(skin));
         }
         self.glb.set(
             node,
@@ -503,45 +554,7 @@ impl<'a> Exporter<'a> {
             json!({ "cs_slot": slot, "cs_asset": id, "cs_lod": lod }),
         );
         self.glb.roots.push(node);
-        // Q-1861: a primitive whose material flips 2 to 32 frames is one skinned mesh per frame, each on its own root
-        // node (glTF ignores a skinned mesh node's transform), shown in turn by its `KHR_node_visibility`.
-        for (index, geometry, flipbook, materials) in flipbooks {
-            let first = flipbook.shown(0.0);
-            let count = materials.len();
-            for (frame, material) in materials.into_iter().enumerate() {
-                let frame_name = format!("{name}:{index}:frame:{frame}");
-                let mesh = self.mesh(&frame_name, &[(geometry.clone(), material)]);
-                let shown = self.glb.node(&frame_name);
-                self.glb.set(shown, "mesh", json!(mesh));
-                self.glb.set(shown, "skin", json!(0));
-                self.glb.set(
-                    shown,
-                    "extensions",
-                    json!({ "KHR_node_visibility": { "visible": first == Some(frame) } }),
-                );
-                self.glb.set(
-                    shown,
-                    "extras",
-                    json!({
-                        "cs_slot": slot,
-                        "cs_asset": id,
-                        "cs_lod": lod,
-                        "cs_primitive": index,
-                        "cs_frame": frame,
-                        "cs_frame_count": count,
-                    }),
-                );
-                self.glb.roots.push(shown);
-                self.pulses.push(Pulse::Frame {
-                    node: shown,
-                    flipbook,
-                    frame,
-                    shows: Shows::Visibility,
-                });
-            }
-            self.glb.use_extension("KHR_node_visibility");
-        }
-        Ok(Some(node))
+        Ok(Some(PartNode { node, needs_static }))
     }
 
     /// `written` on rigid node `node` (named `name`) with `material`, or, when the material flips 2 to 32 frames
@@ -590,7 +603,6 @@ impl<'a> Exporter<'a> {
                 node: shown,
                 flipbook,
                 frame,
-                shows: Shows::Scale,
             });
         }
         Ok(())
@@ -661,11 +673,17 @@ impl<'a> Exporter<'a> {
             normalised_rotation(descriptor.rotation),
             descriptor.scale,
         )?;
-        self.glb.set(
-            node,
-            "extras",
-            json!({ "cs_slot": slot, "cs_asset": id, "cs_joint": joint }),
-        );
+        let extras = match &descriptor.character {
+            Some(character) => json!({
+                "cs_slot": slot,
+                "cs_asset": id,
+                "cs_joint": joint,
+                "cs_character": character,
+                "cs_clip_map": clip_map_extras(&descriptor),
+            }),
+            None => json!({ "cs_slot": slot, "cs_asset": id, "cs_joint": joint }),
+        };
+        self.glb.set(node, "extras", extras);
         let mut material = descriptor.material.clone();
         // ITM-087: a hand plug dressed by a worn item glows; a cloak does not (the back slot takes no row).
         let emissive = entry.emissive;
@@ -685,6 +703,8 @@ impl<'a> Exporter<'a> {
                 written.push(self.write_geometry(&Geometry::rigid(primitive), mesh_id)?);
             }
             self.rigid_mesh(node, &name, &written, &material, emissive.map(Glowing::Item))?;
+        } else if let Some(character) = &descriptor.character {
+            self.skeletal_plug(node, slot, id, character, &descriptor, emissive)?;
         }
         if let Some(glow) = entry.glow_effect(&descriptor) {
             self.glow(node, slot, glow.get(), &descriptor)?;
@@ -735,6 +755,104 @@ impl<'a> Exporter<'a> {
         Ok(geometry)
     }
 
+    /// A skeletal plug's character (CHR-035) under the plug's node `plug_node`: a node with the character's scale, its
+    /// own armature under it and its parts (only: never its collision part or plugs), skinned to its own skin, which
+    /// [`Self::skeletal_skins`] writes; the plug's glow (ITM-087) shades every part.
+    fn skeletal_plug(
+        &mut self,
+        plug_node: usize,
+        slot: &str,
+        id: &str,
+        character: &str,
+        plug: &Plug,
+        emissive: Option<Emissive>,
+    ) -> Result<(), ExportError> {
+        let inner = descriptor::parse(&read(self.resolver, character, AssetKind::Character)?)
+            .map_err(|error| asset_error(character, error))?;
+        let skeleton = Skeleton::from_slice(&read(self.resolver, &inner.skeleton, AssetKind::Skeleton)?)
+            .map_err(|error| asset_error(&inner.skeleton, error))?;
+        let timeline = Timeline::from_slice(&read(self.resolver, &inner.timeline, AssetKind::Animation)?)
+            .map_err(|error| asset_error(&inner.timeline, error))?;
+        let table = clips::parse(&read(self.resolver, &inner.clips, AssetKind::Animation)?)
+            .map_err(|error| asset_error(&inner.clips, error))?;
+        let map = ClipMap::resolve(&plug.clip_map, &table).map_err(|error| asset_error(id, error))?;
+        let root = self.glb.node(&format!("skeletal:{slot}:{character}"));
+        self.glb.child(plug_node, root);
+        self.glb
+            .transform(root, [0.0; 3], [0.0, 0.0, 0.0, 1.0], inner.scale)?;
+        self.glb.set(
+            root,
+            "extras",
+            json!({ "cs_character": character, "cs_scale": numbers(&inner.scale) }),
+        );
+        let (joints, targets) = self.armature_under(&skeleton, root)?;
+        let mut parts = Vec::new();
+        let mut needs_static = false;
+        let prefix = format!("skeletal:{slot}:");
+        for (part_slot, asset) in skeletal::inner_parts(&inner) {
+            self.check_cancelled()?;
+            if let Some(part) = self.part(part_slot, asset, None, emissive, &skeleton, (&prefix, None))? {
+                needs_static |= part.needs_static;
+                parts.push(part.node);
+            }
+        }
+        self.skeletal.push(SkeletalArmature {
+            slot: slot.to_owned(),
+            skeleton,
+            timeline,
+            clips: table,
+            layers: inner.layers,
+            map,
+            root,
+            joints,
+            targets,
+            parts,
+            needs_static,
+        });
+        Ok(())
+    }
+
+    /// Each skeletal plug's skin (CHR-035), after the character's: its joint nodes (and its own `cs:static` under its
+    /// root when a vertex needs it) with its skeleton's inverse bind matrices as stored, skinning its parts.
+    fn skeletal_skins(&mut self) -> Result<(), ExportError> {
+        for index in 0..self.skeletal.len() {
+            let Some(armature) = self.skeletal.get(index) else {
+                continue;
+            };
+            if armature.parts.is_empty() {
+                continue;
+            }
+            let (slot, root, needs_static) = (armature.slot.clone(), armature.root, armature.needs_static);
+            let mut joints = armature.joints.clone();
+            let parts = armature.parts.clone();
+            let mut matrices: Vec<[f32; 16]> = armature
+                .skeleton
+                .joints()
+                .iter()
+                .map(|joint| joint.inverse_bind)
+                .collect();
+            if needs_static {
+                let node = self.glb.node(&format!("cs:static:{slot}"));
+                self.glb.child(root, node);
+                joints.push(node);
+                matrices.push(Mat4::IDENTITY.to_cols_array());
+            }
+            let what = format!("the inverse bind matrices of the skeletal plug {slot}");
+            let inverse_bind = self.glb.floats(&matrices, "MAT4", View::Other, false, &what)?;
+            let skin = self.glb.skins.len();
+            self.glb.skins.push(json!({
+                "name": format!("armature:{slot}"),
+                "joints": joints,
+                "inverseBindMatrices": inverse_bind,
+                "skeleton": root,
+            }));
+            for part in parts {
+                self.glb.set(part, "skin", json!(skin));
+            }
+        }
+        Ok(())
+    }
+
     /// The skin over the joint nodes (and `cs:static` when a vertex needs it), with the skeleton's inverse bind
     /// matrices as stored (CHR-002).
     fn skin(&mut self, skeleton: &Skeleton, skinned: &[usize]) -> Result<(), ExportError> {
@@ -772,6 +890,7 @@ impl<'a> Exporter<'a> {
                 .map_err(|error| asset_error(&descriptor.timeline, error))?;
         let table = dressing::read_clips(self.resolver, descriptor)?;
         let skeleton = dressed.animation.skeleton();
+        let speed = SpeedLimits::from_profile(&self.profile.profile).unwrap_or_default();
         for slot in clips {
             self.check_cancelled()?;
             let clip = table
@@ -811,10 +930,32 @@ impl<'a> Exporter<'a> {
                     }));
                 }
             }
+            // CHR-035: each skeletal plug's character plays the clip the map chooses for this clip, from its start.
+            let mut skeletal_clips = Vec::new();
+            for index in 0..self.skeletal.len() {
+                let Some(armature) = self.skeletal.get(index) else {
+                    continue;
+                };
+                let mapped = armature.map.start_of(slot.clip);
+                skeletal_clips.push(json!({
+                    "slot": armature.slot,
+                    "clip": mapped.clip,
+                    "once": mapped.once,
+                }));
+                let keys = skeletal_keys(armature, mapped, length, &speed)
+                    .map_err(|error| asset_error(&armature.slot, error))?;
+                for (node, name, kind, times, values) in keys {
+                    let sampler = self.sampler(&times, &values, kind, &slot.name, "LINEAR")?;
+                    samplers.push(sampler);
+                    channels.push(json!({
+                        "sampler": samplers.len() - 1,
+                        "target": { "node": node, "path": name },
+                    }));
+                }
+            }
             for pulse in self.pulses.clone() {
                 let (times, values, target) = pulse.keys(length);
                 let kind = match values.first().map(Vec::len) {
-                    _ if pulse.boolean() => "BOOLEAN",
                     Some(4) => "VEC4",
                     Some(2) => "VEC2",
                     _ => "VEC3",
@@ -850,14 +991,14 @@ impl<'a> Exporter<'a> {
                     "cs_length": number(length),
                     "cs_frames": numbers(&[clip.start, clip.end]),
                     "cs_rate": number(clip.rate),
+                    "cs_skeletal_clips": skeletal_clips,
                 },
             }));
         }
         Ok(())
     }
 
-    /// A sampler over `times` (seconds) and `values` of `kind` (`BOOLEAN` for a boolean's unsigned bytes, each value
-    /// true unless 0), with `interpolation` (`LINEAR` or `STEP`).
+    /// A sampler over `times` (seconds) and `values` of `kind`, with `interpolation` (`LINEAR` or `STEP`).
     fn sampler(
         &mut self,
         times: &[f32],
@@ -870,10 +1011,6 @@ impl<'a> Exporter<'a> {
         let times: Vec<[f32; 1]> = times.iter().map(|&time| [time]).collect();
         let input = self.glb.floats(&times, "SCALAR", View::Other, true, &what)?;
         let output = match kind {
-            "BOOLEAN" => {
-                let values: Vec<bool> = values.iter().map(|value| value.first() != Some(&0.0)).collect();
-                self.glb.booleans(&values)
-            }
             "VEC4" => {
                 let values: Vec<[f32; 4]> = values.iter().map(|value| fixed(value)).collect();
                 self.glb.floats(&values, kind, View::Other, false, &what)?
@@ -889,6 +1026,165 @@ impl<'a> Exporter<'a> {
         };
         Ok(json!({ "input": input, "output": output, "interpolation": interpolation }))
     }
+}
+
+/// A skeletal plug's `clip_map` as `extras` (`cs_clip_map`, CHR-035): its rows in order, each `from`, `to`, `slot`
+/// (the clip's index or name, as the plug names it) and `once`.
+fn clip_map_extras(plug: &Plug) -> Value {
+    Value::Array(
+        plug.clip_map
+            .iter()
+            .map(|row| {
+                let slot = match &row.slot {
+                    format_plug::PlugClip::Index(index) => json!(index),
+                    format_plug::PlugClip::Name(name) => json!(name),
+                };
+                json!({ "from": row.from, "to": row.to, "slot": slot, "once": row.once })
+            })
+            .collect(),
+    )
+}
+
+/// The frames a skeletal plug's character shows over a wearer clip of `length` seconds (CHR-035, ENG-166): its clip
+/// `mapped` from its first frame, on its own clock at rate 1 (looped as its loop mode says, or once and held), as
+/// cs-world's animation plays it, at times one clip frame apart (1 ÷ its rate) and at `length`. Where it wraps back
+/// to its start between two of them, the frames add its last frame [`HOLD_BEFORE_FIRST_KEY`] before the wrap and its
+/// first at the wrap, so the file jumps there as the engine does. A blend back (`pause_blend`) is not exported: the
+/// clip shows its first frame from the moment it starts blending.
+fn skeletal_frames(
+    armature: &SkeletalArmature,
+    mapped: skeletal::MappedClip,
+    length: f32,
+    speed: &SpeedLimits,
+) -> Result<Vec<(f32, f32)>, cs_world::animation::AnimationError> {
+    let Some(clip) = armature.clips.get(mapped.clip) else {
+        return Ok(Vec::new());
+    };
+    let mut animation = Animation::new(
+        &armature.skeleton,
+        &armature.timeline,
+        &armature.clips,
+        mapped.clip,
+        &armature.layers,
+        *speed,
+    )?;
+    animation.start_main(
+        mapped.clip,
+        StartOptions {
+            force: true,
+            blend_time: Some(0.0),
+            once_and_hold: mapped.once,
+            ..StartOptions::default()
+        },
+    )?;
+    let mut times = Vec::new();
+    if clip.rate > 0.0 && length > 0.0 {
+        let step = f64::from(clip.rate).recip();
+        let mut k = 0u32;
+        loop {
+            let time = (f64::from(k) * step) as f32;
+            if time >= length {
+                break;
+            }
+            times.push(time);
+            k += 1;
+        }
+    }
+    times.push(length);
+    let mut frames: Vec<(f32, f32)> = Vec::with_capacity(times.len());
+    let mut previous = 0.0f32;
+    for time in times {
+        animation.advance(Playback::Step {
+            seconds: (time - previous).max(0.0),
+            speed: 1.0,
+        })?;
+        let frame = animation.main().frame;
+        if let Some(&(last_time, last_frame)) = frames.last()
+            && frame < last_frame
+            && clip.rate > 0.0
+        {
+            // The clip wrapped between the two: at its end, then back at its start.
+            let wrap = (last_time + (clip.end - last_frame) / clip.rate).clamp(last_time, time);
+            let hold = wrap - HOLD_BEFORE_FIRST_KEY;
+            if hold > last_time {
+                frames.push((hold, clip.end));
+            }
+            if wrap < time && wrap > last_time {
+                frames.push((wrap, clip.start));
+            }
+        }
+        if frames.last().is_none_or(|&(last, _)| time > last) {
+            frames.push((time, frame));
+        }
+        previous = time;
+    }
+    Ok(frames)
+}
+
+/// A skeletal plug's character's channels over a wearer clip of `length` seconds (CHR-035, ENG-166): for each joint
+/// and component its timeline keys, sampled at [`skeletal_frames`] as the engine samples them (a component before its
+/// channel's first key keeps its rest value), rotations on the shortest arc. Each is (node, path, accessor type,
+/// times, values).
+#[expect(clippy::type_complexity)]
+fn skeletal_keys(
+    armature: &SkeletalArmature,
+    mapped: skeletal::MappedClip,
+    length: f32,
+    speed: &SpeedLimits,
+) -> Result<
+    Vec<(usize, &'static str, &'static str, Vec<f32>, Vec<Vec<f32>>)>,
+    cs_world::animation::AnimationError,
+> {
+    let frames = skeletal_frames(armature, mapped, length, speed)?;
+    let mut keys = Vec::new();
+    if frames.is_empty() {
+        return Ok(keys);
+    }
+    let rate = armature.timeline.frame_rate();
+    for (joint, &(outer, inner)) in armature.targets.iter().enumerate() {
+        let Some(timeline_node) = armature.skeleton.joint_node(joint) else {
+            continue;
+        };
+        let rest = armature
+            .skeleton
+            .joints()
+            .get(joint)
+            .map(|joint| joint.rest)
+            .unwrap_or_default();
+        for path in [
+            ChannelPath::Translation,
+            ChannelPath::Rotation,
+            ChannelPath::Scale,
+        ] {
+            let Some(channel) = armature.timeline.channel(timeline_node as usize, path) else {
+                continue;
+            };
+            let rest = rest_value(&rest, path);
+            let mut values: Vec<Vec<f32>> = Vec::with_capacity(frames.len());
+            for &(_, frame) in &frames {
+                let mut value = match sample_channel(channel, rate, frame) {
+                    Some(Sample::Translation(value) | Sample::Scale(value)) => value.to_vec(),
+                    Some(Sample::Rotation(value)) => normalize_rotation(value).to_vec(),
+                    None => rest.clone(),
+                };
+                if path == ChannelPath::Rotation
+                    && let Some(previous) = values.last()
+                    && previous.iter().zip(&value).map(|(a, b)| a * b).sum::<f32>() < 0.0
+                {
+                    value.iter_mut().for_each(|component| *component = -*component);
+                }
+                values.push(value);
+            }
+            let (node, name, kind) = match path {
+                ChannelPath::Translation => (outer, "translation", "VEC3"),
+                ChannelPath::Rotation => (inner, "rotation", "VEC4"),
+                ChannelPath::Scale => (outer, "scale", "VEC3"),
+            };
+            let times = frames.iter().map(|&(time, _)| time).collect();
+            keys.push((node, name, kind, times, values));
+        }
+    }
+    Ok(keys)
 }
 
 /// The first `N` values of `value`, zero-filled.

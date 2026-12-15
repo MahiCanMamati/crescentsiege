@@ -336,7 +336,8 @@ fn t_itm_06_synthetic_build_release_load_and_dress() {
         let format = match kind {
             AssetKind::Mesh => cs_formats::mesh::FORMAT_VERSION,
             AssetKind::Part => cs_formats::character::part::FORMAT_VERSION,
-            AssetKind::Plug => cs_formats::character::plug::FORMAT_VERSION,
+            // PKG-051: no plug here is skeletal, so the package records plug 3.
+            AssetKind::Plug => cs_formats::character::plug::BASE_FORMAT_VERSION,
             _ => 1,
         };
         formats.support(kind, format..=format);

@@ -21,6 +21,13 @@
 //!   rotation and scale (CHR-030, the looks row's height factor of ITM-075 applied), its mesh at full detail with
 //!   the mesh's own node matrix applied (MESH-004); a cloak `cloak:<slot>:<asset ID>` the same way with its grid in its
 //!   rest shape at the most detailed LOD's rows and columns (its simulation is not exported, CHR-040).
+//! - **skeletal plugs (CHR-035):** a plug that carries a character is its `plug:<slot>:<asset ID>` node on its joint
+//!   with the plug's transform, holding `cs_character` and its `clip_map` as `cs_clip_map` in `extras`, and under it
+//!   a node `skeletal:<slot>:<character>` with the plug character's scale, its own armature (as the character's) and
+//!   its parts only (no collision part, plug or effect plug of its own), named `skeletal:<slot>:part:<slot>:<asset
+//!   ID>` and skinned to its own skin `armature:<slot>`, written after the character's (with its own `cs:static`
+//!   `cs:static:<slot>` under that node when a vertex needs it). The plug's glow (ITM-087) shades its parts as it
+//!   shades a plug.
 //! - **materials:** metallic-roughness, roughness 1 and metallic 0, the diffuse colour as the base colour factor and
 //!   the first texture stage as the base colour texture, embedded as an sRGB PNG (see [`texture`]); alpha mode `BLEND`
 //!   for a blending material, `MASK` for an alpha test `greater` than r (the profile's default included, MESH-023)
@@ -31,22 +38,24 @@
 //!   `"alpha"` for any other factors, with the factors in `cs_blend_factors`; any other alpha test
 //!   (`cs_alpha_test`); a second texture stage. A glow or effect material is always `BLEND` and always has
 //!   `cs_blend`, `"none"` when the engine draws it unblended (Q-1860).
-//! - **flipbooks (Q-1861):** a part's, plug's or cloak's material that flips inline frames (MESH-022, at its
+//! - **flipbooks (Q-1861, Q-1865):** a plug's or cloak's material that flips inline frames (MESH-022, at its
 //!   `texture_fps`, looping) or draws a texture sequence (TEX-030, at its frame rate with its loop mode, which
 //!   `cs_texture_sequence` in the material's `extras` also records) has, for 2 to 32 frames, one mesh per frame with
-//!   that frame's texture, shown in turn from the clip's start as a glow's flipbook: a plug's or cloak's on children
-//!   `<plug node>:frame:<k>` by `STEP` scale keys, a part primitive's on skinned root nodes
-//!   `part:<slot>:<asset ID>:<primitive>:frame:<k>` by `STEP` keys on their `KHR_node_visibility` through
-//!   `KHR_animation_pointer` (glTF ignores a skinned mesh node's transform, so scale cannot hide it). A longer
-//!   flipbook draws its first frame, the frame list in the material's `extras`.
+//!   that frame's texture on children `<plug node>:frame:<k>`, shown in turn from the clip's start by `STEP` scale
+//!   keys as a glow's flipbook. A longer flipbook, and any skinned part's (glTF ignores a skinned mesh node's
+//!   transform, so scale cannot hide it), draws its first frame, the frame list and its timing in the material's
+//!   `extras`: `cs_texture_frames` (`frames`, `fps`) or `cs_texture_sequence` (`frames`, `frame_rate`, `loop_mode`).
 //! - **glows and effects (FXR-080, FXR-085):** see [`effects`], and for effect mesh parts [`effect_mesh`].
 //! - **animations:** one per listed clip slot, named after the slot, sampled at the clip's own keys (each channel's
 //!   keys inside the clip, and the clip's first and last frame), linear, rotations as unit quaternions on the
 //!   shortest arc, times in seconds from the clip's start at speed 1; a channel whose first key is after the clip's
 //!   start holds its rest value until 1 ms before that key, as the engine does (Q-1860). Plus, from the clip's start
 //!   over its length: the glow and emissive animations, the effect meshes' root motion, the UV scrolls
-//!   (`KHR_texture_transform` offsets through `KHR_animation_pointer`) and the flipbooks (`STEP` scale or visibility
-//!   keys).
+//!   (`KHR_texture_transform` offsets through `KHR_animation_pointer`) and the flipbooks (`STEP` scale keys). Each
+//!   skeletal plug's armature plays the clip its map chooses for the clip slot (clip 0 looped when no row covers
+//!   it), from that clip's first frame on its own clock at rate 1 over the clip slot's length, looped or once and
+//!   held, sampled at one clip frame apart as cs-world plays it (a looped clip jumps back at each wrap, its blend back
+//!   to the start is not exported); the animation's `extras` list the choice as `cs_skeletal_clips`.
 //! - **units and axes:** metres, Y up, +Z forward: the engine's own axes (MESH-003, ARCH-111), so nothing is converted.
 //!
 //! The same package, dressing and clip list give byte-identical files: every list follows the dressing's order, JSON

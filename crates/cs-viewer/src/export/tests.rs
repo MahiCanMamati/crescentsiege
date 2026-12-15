@@ -660,16 +660,29 @@ fn eng_166_a_cancelled_export_ends_cleanly() {
 /// Where [`eng_166_write_the_fixture_export`] writes the file.
 const OUT: &str = "CS_VIEWER_EXPORT_GLB";
 
-// ENG-166: writes the export of the synthetic package with its glow and effect mesh blending additively and its part,
-// plug and cloak flipping textures ([`fixtures::additive_flipping`]) to the path in `CS_VIEWER_EXPORT_GLB`, for the Khronos validator to be run on it where it
-// is installed and for an importer to see `"cs_blend": "add"`. Run by name with `--ignored`.
+/// [`fixtures::additive_flipping`] with the skeletal bow of [`fixtures::bow`].
+fn additive_flipping_bow(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    fixtures::additive_flipping(path)?;
+    fixtures::bow(path)
+}
+
+// ENG-166: writes the export of the synthetic package with its glow and effect mesh blending additively, its part,
+// plug and cloak flipping textures ([`fixtures::additive_flipping`]) and a skeletal plug in the left hand
+// ([`fixtures::bow`], CHR-035) to the path in `CS_VIEWER_EXPORT_GLB`, for the Khronos validator to be run on it where
+// it is installed and for an importer to see `"cs_blend": "add"` and the plug character's own armature. Run by name
+// with `--ignored`.
 #[test]
 #[ignore = "writes a file for an external validator; set CS_VIEWER_EXPORT_GLB"]
 fn eng_166_write_the_fixture_export() {
     let path = std::env::var_os(OUT).unwrap_or_else(|| panic!("set {OUT} to the file to write"));
-    let package = package_from(fixtures::additive_flipping);
-    let bytes = package.export(&request(&CLIPS)).unwrap();
+    let package = package_from(additive_flipping_bow);
+    let bytes = package.export(&skeletal_request(&CLIPS)).unwrap();
     let gltf = Gltf::check(&bytes);
+    assert_eq!(
+        list(&gltf.json, "skins").len(),
+        2,
+        "the fixture has no skeletal plug"
+    );
     let (glow, _) = effect_materials(&gltf.json);
     assert!(
         glow.iter()
@@ -677,10 +690,10 @@ fn eng_166_write_the_fixture_export() {
         "the fixture's glow is not additive"
     );
     assert!(
-        list(&gltf.json, "nodes")
+        list(&gltf.json, "materials")
             .iter()
-            .any(|node| node["name"].as_str().unwrap().starts_with("part:")
-                && node.get("extensions").is_some()),
+            .any(|material| material["name"].as_str().unwrap().starts_with("part:")
+                && material["extras"].get("cs_texture_sequence").is_some()),
         "the fixture has no part flipbook"
     );
     std::fs::write(path, bytes).unwrap();
@@ -1919,7 +1932,7 @@ fn eng_166_every_glow_and_effect_material_carries_cs_blend() {
     }
 }
 
-// ENG-166 (Q-1861, MESH-022, TEX-030): a part's or plug's flipbook shows the frame the engine draws at each time: inline
+// ENG-166 (Q-1861, MESH-022, TEX-030): a plug's or cloak's flipbook shows the frame the engine draws at each time: inline
 // frames at the material's fps, looping as the engine's material clock does (which starts again at frame 0 after the
 // last, checked mid-frame), and each texture sequence at its frame rate with its loop mode (`loop`, `once` holding the
 // last frame, `ping-pong`), as the engine's `frame_at`.
@@ -1971,10 +1984,10 @@ fn eng_166_a_material_flipbook_shows_the_frame_the_engine_draws_in_every_loop_mo
     }
 }
 
-// ENG-166 (Q-1861): a part's or plug's material flipping 2 to 32 frames is one material per frame, each with its frame's
-// texture; one flipping more than 32 draws its first frame as one material, with the frame list in its `extras`.
+// ENG-166 (Q-1861): a plug's or cloak's material flipping 2 to 32 frames is one material per frame, each with its
+// frame's texture; one flipping more than 32 draws its first frame as one material, with the frame list in its `extras`.
 #[test]
-fn eng_166_a_part_or_plug_flipbook_over_32_frames_shows_its_first_frame() {
+fn eng_166_a_plug_or_cloak_flipbook_over_32_frames_shows_its_first_frame() {
     use cs_formats::mesh::{Material, TextureSource};
     let package = package();
     let never = || false;
@@ -2020,13 +2033,15 @@ fn image_of(json: &Value, node: usize) -> &Value {
     &json["images"][index(&json["textures"][texture]["source"])]["name"]
 }
 
-// ENG-166 (Q-1861): part, plug and cloak flipbooks are one mesh per frame with the frame's texture. A plug's or cloak's
-// frames are children of its node shown in turn by STEP scale keys; a skinned part's are root nodes skinned as the
-// part, shown in turn by STEP `KHR_node_visibility` keys (glTF ignores a skinned mesh node's scale), the part's other
-// primitives staying on its node. Each shows the frame the engine draws at every time of every clip: the plug's inline
-// frames at their fps, looping, and the cloak's and part's texture sequences as `frame_at`.
+// ENG-166 (Q-1861, Q-1865): plug and cloak flipbooks are one mesh per frame with the frame's texture, children of the
+// plug's node shown in turn by STEP scale keys, each showing the frame the engine draws at every time of every clip:
+// the plug's inline frames at their fps, looping, and the cloak's texture sequence as `frame_at`. A skinned part's
+// flipbook (glTF ignores a skinned mesh node's scale) is no frame nodes: the part's one node and mesh draw its first
+// frame's texture, the frame list and its timing in the material's `extras`: a texture sequence's frames, frame rate
+// and loop mode in `cs_texture_sequence`, inline frames and their fps in `cs_texture_frames`. Nothing in the file
+// names `KHR_node_visibility`.
 #[test]
-fn eng_166_part_plug_and_cloak_flipbooks_are_a_mesh_per_frame_shown_in_turn() {
+fn eng_166_a_skinned_part_flipbook_is_its_first_frame_and_plug_and_cloak_frames_flip_by_scale() {
     use cs_formats::texture::sequence;
     let package = package_from(fixtures::flipping);
     let gltf = Gltf::check(&package.export(&request(&CLIPS)).unwrap());
@@ -2038,7 +2053,6 @@ fn eng_166_part_plug_and_cloak_flipbooks_are_a_mesh_per_frame_shown_in_turn() {
             .unwrap()
     };
     let looping = engine_sequence(fixtures::LOOPING);
-    let ping_pong = engine_sequence(fixtures::PING_PONG);
     let named = |prefix: &str| {
         list(json, "nodes")
             .iter()
@@ -2104,7 +2118,80 @@ fn eng_166_part_plug_and_cloak_flipbooks_are_a_mesh_per_frame_shown_in_turn() {
         }
     }
 
-    // The part: its first material's primitives are a skinned root node per frame, shown by their visibility.
+    // The part: one skinned node and mesh, every primitive on it, the flipping one drawing the sequence's first frame.
+    let ping_pong = engine_sequence(fixtures::PING_PONG);
+    let first = &ping_pong.frames()[0];
+    let part = skinned_part_flipbook(&package, json, 0);
+    assert_eq!(
+        part["extras"]["cs_texture_sequence"],
+        serde_json::json!({
+            "frames": ping_pong.frames(),
+            "frame_rate": ping_pong.frame_rate(),
+            "loop_mode": "ping-pong",
+        }),
+        "the part's frame list and timing: {part:#}"
+    );
+    let image = &json["images"][index(&json["textures"][base_texture(part)]["source"])];
+    assert_eq!(image["extras"]["cs_frame"], first.as_str(), "{image:#}");
+    let png = super::texture::png(&package.resolver, first).unwrap();
+    assert_eq!(
+        gltf_image(&gltf, image),
+        png.bytes,
+        "the part's image is not {first}'s"
+    );
+
+    // The same with inline frames, the first not frame file 0.
+    let package = package_from(inline_part_frames);
+    let gltf = Gltf::check(&package.export(&request(&CLIPS)).unwrap());
+    let part = skinned_part_flipbook(&package, &gltf.json, 0);
+    let frames = inline_frames();
+    assert_eq!(
+        part["extras"]["cs_texture_frames"],
+        serde_json::json!({ "fps": fixtures::PLUG_FPS, "frames": frames }),
+        "the part's frame list and timing: {part:#}"
+    );
+    let image = &gltf.json["images"][index(&gltf.json["textures"][base_texture(part)]["source"])];
+    assert_eq!(image["name"], frames[0], "{image:#}");
+    let png = super::texture::png(&package.resolver, frames[0]).unwrap();
+    assert_eq!(
+        gltf_image(&gltf, image),
+        png.bytes,
+        "the part's image is not {}'s",
+        frames[0]
+    );
+}
+
+/// The inline frames [`inline_part_frames`] gives the whole part's first material: the plug's, starting at the last.
+fn inline_frames() -> [&'static str; 3] {
+    let [a, b, c] = fixtures::PLUG_FRAMES;
+    [c, a, b]
+}
+
+/// [`fixtures::flipping`] with the whole part's first material flipping [`inline_frames`] at the plug's fps.
+fn inline_part_frames(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use cs_formats::mesh::TextureSource;
+    fixtures::flipping(path)?;
+    let file = path.join(fixtures::WHOLE);
+    let mut whole = cs_formats::character::part::read(&std::fs::read(&file)?)?;
+    whole.materials[0].texture = TextureSource::Frames {
+        fps: fixtures::PLUG_FPS,
+        frames: inline_frames().map(|frame| Some(frame.to_owned())).to_vec(),
+    };
+    std::fs::write(&file, whole.to_glb()?)?;
+    Ok(())
+}
+
+/// The bytes of `image`, embedded in `gltf`'s buffer.
+fn gltf_image(gltf: &Gltf, image: &Value) -> Vec<u8> {
+    let view = &gltf.json["bufferViews"][index(&image["bufferView"])];
+    let offset = view.get("byteOffset").map_or(0, index);
+    gltf.bin[offset..offset + index(&view["byteLength"])].to_vec()
+}
+
+/// Checks that the coat's whole part is one skinned node and mesh holding every primitive of its first LOD, each
+/// primitive's material named after it, with no frame node and no `KHR_node_visibility` anywhere in `json`; returns
+/// the material of the primitives drawing material `flipping`, which must be some but not all of them.
+fn skinned_part_flipbook<'a>(package: &Package, json: &'a Value, flipping: usize) -> &'a Value {
     let name = format!("part:upper:{}", fixtures::WHOLE);
     let node = node_named(json, &name);
     let data = cs_formats::character::part::read(
@@ -2118,56 +2205,363 @@ fn eng_166_part_plug_and_cloak_flipbooks_are_a_mesh_per_frame_shown_in_turn() {
     .unwrap();
     let primitives: Vec<_> = cs_world::character_runtime::lod::part_primitives(&data, 0).collect();
     let flipped: Vec<usize> = (0..primitives.len())
-        .filter(|&index| primitives[index].material == 0)
+        .filter(|&index| primitives[index].material == flipping)
         .collect();
     assert!(!flipped.is_empty() && flipped.len() < primitives.len());
-    let mesh = index(&json["nodes"][node]["mesh"]);
-    assert_eq!(
-        list(&json["meshes"][mesh], "primitives").len(),
-        primitives.len() - flipped.len()
-    );
     assert_eq!(json["nodes"][node]["skin"], 0);
+    let mesh = &json["meshes"][index(&json["nodes"][node]["mesh"])];
+    let drawn = list(mesh, "primitives");
+    assert_eq!(drawn.len(), primitives.len(), "{name}'s mesh: {mesh:#}");
+    let parts: Vec<&str> = list(json, "nodes")
+        .iter()
+        .filter_map(|node| node["name"].as_str())
+        .filter(|node| node.starts_with("part:"))
+        .collect();
     assert!(
-        list(json, "extensionsUsed")
-            .iter()
-            .any(|used| used == "KHR_node_visibility")
+        parts.iter().all(|node| !node.contains(":frame:")),
+        "a part has frame nodes: {parts:?}"
     );
-    for primitive in flipped {
-        let frames: Vec<usize> = (0..3)
-            .map(|frame| {
-                let shown = node_named(json, &format!("{name}:{primitive}:frame:{frame}"));
-                assert!(!parents.contains_key(&shown), "a skinned frame node has a parent");
-                assert_eq!(json["nodes"][shown]["skin"], 0);
-                assert_eq!(image_of(json, shown), fixtures::PLUG_FRAMES[frame]);
-                assert_eq!(
-                    json["nodes"][shown]["extensions"]["KHR_node_visibility"]["visible"],
-                    frame == 0
-                );
-                shown
-            })
-            .collect();
-        for &(animation, length) in &clips {
-            for time in flipbook_times(length) {
-                let shown: Vec<usize> = frames
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, &frame)| {
-                        let pointer = format!("/nodes/{frame}/extensions/KHR_node_visibility/visible");
-                        let target = serde_json::json!({
-                            "path": "pointer",
-                            "extensions": { "KHR_animation_pointer": { "pointer": pointer } },
-                        });
-                        channel_at(&gltf, animation, &target, time)[0] != 0.0
-                    })
-                    .map(|(frame, _)| frame)
-                    .collect();
-                assert_eq!(
-                    shown,
-                    [sequence::frame_at(&ping_pong, f64::from(time))],
-                    "{name}:{primitive} in {} at {time} s",
-                    animation["name"]
-                );
-            }
+    let text = json.to_string();
+    assert!(
+        !text.contains("KHR_node_visibility"),
+        "the file names KHR_node_visibility"
+    );
+    let materials: Vec<&Value> = flipped
+        .iter()
+        .map(|&primitive| {
+            let material = &json["materials"][index(&drawn[primitive]["material"])];
+            assert_eq!(material["name"], format!("{name}:{primitive}"));
+            material
+        })
+        .collect();
+    for material in &materials {
+        for key in ["extras", "pbrMetallicRoughness"] {
+            assert_eq!(
+                material[key], materials[0][key],
+                "{name}'s flipping materials differ"
+            );
         }
     }
+    materials[0]
+}
+
+/// The skeletal plug's package ([`fixtures::skeletal`]) and a request for the full outfit with the bow in the left hand.
+fn skeletal_request(clips: &[&str]) -> ExportRequest {
+    let mut request = request(clips);
+    request.dressing.equipment = fixtures::equipment_with_bow();
+    request
+}
+
+/// The clip slots the skeletal plug's tests export: the walk (whose plug clip wraps inside it), the attack (whose
+/// plug clip plays once) and the rest pose clip, which no row maps and which lasts no time.
+const SKELETAL_CLIPS: [&str; 3] = ["walk", "attack", "pose_rest"];
+
+/// Every node under `node` in `gltf`, `node` excluded.
+fn descendants(gltf: &Gltf, node: usize) -> Vec<usize> {
+    let parents = gltf.parents();
+    let mut found = Vec::new();
+    for &child in parents.keys() {
+        let mut at = parents.get(&child).copied();
+        while let Some(parent) = at {
+            if parent == node {
+                found.push(child);
+                break;
+            }
+            at = parents.get(&parent).copied();
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+// ENG-166, CHR-035: a skeletal plug exports its character as its own armature (a second skin over its own joint
+// nodes) under the plug's node, which hangs from the wearer's joint node with the plug's transform; the character's
+// parts only (no collision part, no plug of its own) are skinned to that skin; the plug's node keeps its character and
+// clip map in `extras`, and its glow (FXR-085) hangs from it as for any plug. The file passes the structural check.
+#[test]
+fn eng_166_a_skeletal_plug_exports_its_own_armature_on_the_wearer_joint() {
+    let package = package_from(fixtures::skeletal);
+    let bytes = package.export(&skeletal_request(&SKELETAL_CLIPS)).unwrap();
+    let gltf = Gltf::check(&bytes);
+    let json = &gltf.json;
+    let parents = gltf.parents();
+    let skins = list(json, "skins");
+    assert_eq!(skins.len(), 2, "{skins:?}");
+    assert_eq!(skins[1]["name"], "armature:left");
+
+    // The plug on the wearer's joint, with the plug's transform.
+    let dressed = dress(
+        &package.resolver,
+        &package.profile,
+        &package.tables,
+        &skeletal_request(&[]).dressing,
+    )
+    .unwrap();
+    let entry = &dressed.outfit.plugs["left"];
+    assert_eq!(entry.asset, fixtures::BOW);
+    let bytes = read_kind(
+        &package.resolver,
+        &fixtures::BOW.parse().unwrap(),
+        AssetKind::Plug,
+    )
+    .unwrap();
+    let (joint, plug) = entry
+        .resolve(&format_plug::parse(&bytes).unwrap(), &package.skeleton())
+        .unwrap();
+    let plug_node = node_named(json, &format!("plug:left:{}", fixtures::BOW));
+    let wearer_joints: Vec<usize> = list(&skins[0], "joints").iter().map(index).collect();
+    assert_eq!(parents.get(&plug_node), Some(&wearer_joints[joint]));
+    let translation: Vec<f32> = plug.offset.iter().zip(plug.scale).map(|(o, s)| o * s).collect();
+    assert_eq!(list_f32(&json["nodes"][plug_node]["translation"]), translation);
+    assert_eq!(list_f32(&json["nodes"][plug_node]["scale"]), plug.scale);
+
+    // Its character's root, with the character's scale, and its armature under it.
+    let root = node_named(json, &format!("skeletal:left:{}", fixtures::BOW_CHARACTER));
+    assert_eq!(parents.get(&root), Some(&plug_node));
+    assert_eq!(index(&skins[1]["skeleton"]), root);
+    let character = descriptor::parse(
+        &read_kind(
+            &package.resolver,
+            &fixtures::BOW_CHARACTER.parse().unwrap(),
+            AssetKind::Character,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(list_f32(&json["nodes"][root]["scale"]), character.scale);
+    let inner_joints: Vec<usize> = list(&skins[1], "joints").iter().map(index).collect();
+    let under = descendants(&gltf, root);
+    let skeleton = Skeleton::from_slice(
+        &read_kind(
+            &package.resolver,
+            &character.skeleton.parse().unwrap(),
+            AssetKind::Skeleton,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(inner_joints.len() >= skeleton.len());
+    for (joint, &node) in inner_joints.iter().enumerate().take(skeleton.len()) {
+        assert!(under.contains(&node), "inner joint {joint} is not under the plug");
+        assert!(
+            !wearer_joints.contains(&node),
+            "inner joint {joint} is a wearer joint"
+        );
+        assert_eq!(json["nodes"][node]["extras"]["cs_joint"], joint);
+        let name = skeleton.joints()[joint].name.clone().unwrap();
+        assert_eq!(json["nodes"][node]["name"], name.as_str());
+    }
+    // Nothing else under it: no plug, cloak or effect of the character's own.
+    for node in &under {
+        let name = json["nodes"][*node]["name"].as_str().unwrap();
+        assert!(
+            inner_joints.contains(node) || name.ends_with(":scale"),
+            "{name} hangs from the plug character"
+        );
+    }
+
+    // Its parts only, skinned to its own skin.
+    let mut parts: Vec<&str> = list(json, "nodes")
+        .iter()
+        .filter(|node| node.get("skin").and_then(Value::as_u64) == Some(1))
+        .map(|node| node["name"].as_str().unwrap())
+        .collect();
+    parts.sort_unstable();
+    assert_eq!(
+        parts,
+        [
+            "skeletal:left:part:head:characters/hero/head.part.glb",
+            "skeletal:left:part:lower:characters/hero/lower.part.glb",
+            "skeletal:left:part:upper:characters/hero/upper.part.glb",
+        ]
+    );
+    assert!(
+        list(json, "nodes")
+            .iter()
+            .all(|node| !node["name"].as_str().unwrap().contains("collision")),
+        "the plug character's collision part is exported"
+    );
+
+    // The map in `extras`, and the glow on the plug.
+    let extras = &json["nodes"][plug_node]["extras"];
+    assert_eq!(extras["cs_character"], fixtures::BOW_CHARACTER);
+    assert_eq!(
+        extras["cs_clip_map"],
+        serde_json::json!([
+            { "from": 0, "to": 0, "slot": "idle", "once": false },
+            { "from": 1, "to": 1, "slot": "upper_wave", "once": false },
+            { "from": 2, "to": 2, "slot": "attack", "once": true },
+            { "from": 3, "to": 4, "slot": 1, "once": false },
+        ])
+    );
+    assert_eq!(parents.get(&node_named(json, "glow:left:0")), Some(&plug_node));
+}
+
+/// The frame cs-world's animation of the plug character shows `seconds` after it started `clip` (looped, or once and
+/// held), with no blend: computed from the clip's frames, not stepped.
+fn plug_frame(table: &cs_formats::character::ClipTable, clip: usize, once: bool, seconds: f64) -> f32 {
+    let clip = table.get(clip).unwrap();
+    let (start, end, rate) = (f64::from(clip.start), f64::from(clip.end), f64::from(clip.rate));
+    let advanced = seconds * rate;
+    if once {
+        (start + advanced).min(end) as f32
+    } else {
+        (start + advanced.rem_euclid(end - start)) as f32
+    }
+}
+
+// ENG-166, CHR-035: each exported wearer clip drives the plug character's armature with the clip its map chooses (the
+// walk: `upper_wave`, looped; the attack: `attack`, once and held; the rest pose clip, which no row maps: clip 0),
+// from that clip's first frame on its own timing over the wearer clip's length: each joint's exported channels at
+// each clip frame are cs-world's samples of the plug's timeline at the frame its animation shows then. The choice is
+// in the animation's `extras`.
+#[test]
+fn eng_166_each_wearer_clip_drives_the_plug_character_with_its_mapped_clip() {
+    use cs_formats::character::timeline::{Sample, sample_channel};
+
+    let package = package_from(fixtures::skeletal);
+    let gltf = Gltf::check(&package.export(&skeletal_request(&SKELETAL_CLIPS)).unwrap());
+    let json = &gltf.json;
+    let read = |id: &str, kind| read_kind(&package.resolver, &id.parse().unwrap(), kind).unwrap();
+    let character = descriptor::parse(&read(fixtures::BOW_CHARACTER, AssetKind::Character)).unwrap();
+    let skeleton = Skeleton::from_slice(&read(&character.skeleton, AssetKind::Skeleton)).unwrap();
+    let timeline = Timeline::from_slice(&read(&character.timeline, AssetKind::Animation)).unwrap();
+    let table = clips::parse(&read(&character.clips, AssetKind::Animation)).unwrap();
+    let inner_joints: Vec<usize> = list(&json["skins"][1], "joints").iter().map(index).collect();
+    let parents = gltf.parents();
+    let wearer = clips::parse(&read(&fixtures_descriptor(&package).clips, AssetKind::Animation)).unwrap();
+
+    let mut wraps = 0;
+    for (name, clip, once) in [("walk", 3, false), ("attack", 2, true), ("pose_rest", 0, false)] {
+        assert_eq!(
+            table.get(clip).unwrap().name,
+            ["idle", "walk", "attack", "upper_wave"][clip]
+        );
+        let animation = list(json, "animations")
+            .iter()
+            .find(|animation| animation["name"] == name)
+            .unwrap();
+        assert_eq!(
+            animation["extras"]["cs_skeletal_clips"],
+            serde_json::json!([{ "slot": "left", "clip": clip, "once": once }]),
+            "{name}"
+        );
+        let length = f64::from(clip_length(wearer.get(wearer.index_of(name).unwrap()).unwrap()));
+        let inner_clip = table.get(clip).unwrap();
+        let steps = (length * f64::from(inner_clip.rate)).round() as u32;
+        let mut checked = 0;
+        for (joint, &node) in inner_joints.iter().enumerate().take(skeleton.len()) {
+            let timeline_node = skeleton.joint_node(joint).unwrap() as usize;
+            let outer = if skeleton.joints()[joint].scale_in_parent_space {
+                parents[&node]
+            } else {
+                node
+            };
+            for (path, target, key) in [
+                (ChannelPath::Translation, outer, "translation"),
+                (ChannelPath::Rotation, node, "rotation"),
+                (ChannelPath::Scale, outer, "scale"),
+            ] {
+                let Some(channel) = timeline.channel(timeline_node, path) else {
+                    continue;
+                };
+                let rest = skeleton.joints()[joint].rest;
+                let target = serde_json::json!({ "node": target, "path": key });
+                for k in 0..=steps {
+                    let seconds = f64::from(k) / f64::from(inner_clip.rate.max(1.0));
+                    let advanced = seconds * f64::from(inner_clip.rate);
+                    let span = f64::from(inner_clip.end - inner_clip.start);
+                    // A clip frame on its wrap is either end or start, by rounding: left out.
+                    if !once
+                        && span > 0.0
+                        && k > 0
+                        && (advanced / span - (advanced / span).round()).abs() < 1e-6
+                    {
+                        wraps += 1;
+                        continue;
+                    }
+                    let frame = plug_frame(&table, clip, once, seconds);
+                    let expected: Vec<f32> = match sample_channel(channel, timeline.frame_rate(), frame) {
+                        Some(Sample::Translation(value) | Sample::Scale(value)) => value.to_vec(),
+                        Some(Sample::Rotation(value)) => {
+                            Quat::from_array(value).normalize().to_array().to_vec()
+                        }
+                        None => match path {
+                            ChannelPath::Translation => rest.translation.to_vec(),
+                            ChannelPath::Rotation => {
+                                Quat::from_array(rest.rotation).normalize().to_array().to_vec()
+                            }
+                            ChannelPath::Scale => rest.scale.to_vec(),
+                        },
+                    };
+                    let exported = channel_at(&gltf, animation, &target, seconds as f32);
+                    let sign = if path == ChannelPath::Rotation
+                        && exported.iter().zip(&expected).map(|(a, b)| a * b).sum::<f32>() < 0.0
+                    {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    for (a, b) in exported.iter().zip(&expected) {
+                        assert!(
+                            (a * sign - b).abs() < 2e-3,
+                            "{name} joint {joint} {key} at {seconds} s (frame {frame}): {exported:?} against {expected:?}"
+                        );
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0, "{name}: no plug channel checked");
+    }
+    assert!(wraps > 0, "the walk's plug clip does not wrap inside it");
+}
+
+// ENG-166, CHR-035 (ITM-087): the plug's glow shades every part of its character, as it shades a plug: with the
+// weapons' steady emissive row, each of the plug character's part materials is emissive.
+#[test]
+fn eng_166_a_skeletal_plug_glow_shades_its_character_parts() {
+    fn glowing_bow(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+        fixtures::skeletal(path)?;
+        std::fs::write(
+            path.join("profile/items.toml"),
+            "variant_divisor = 10\nemissive = [\n    { when = \"category = weapon\", mode = \"steady\" },\n]\n",
+        )?;
+        Ok(())
+    }
+    let package = package_from(glowing_bow);
+    let gltf = Gltf::check(&package.export(&skeletal_request(&CLIPS)).unwrap());
+    let json = &gltf.json;
+    let parts: Vec<usize> = list(json, "nodes")
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.get("skin").and_then(Value::as_u64) == Some(1))
+        .map(|(number, _)| number)
+        .collect();
+    assert_eq!(parts.len(), 3);
+    for node in parts {
+        let mesh = index(&json["nodes"][node]["mesh"]);
+        for primitive in list(&json["meshes"][mesh], "primitives") {
+            let material = &json["materials"][index(&primitive["material"])];
+            assert_eq!(
+                material["emissiveFactor"],
+                serde_json::json!([1.0, 1.0, 1.0]),
+                "{material}"
+            );
+            assert_eq!(material["extras"]["cs_emissive"]["mode"], "steady", "{material}");
+        }
+    }
+    // The wearer's own parts are not weapons: they do not glow.
+    let upper = node_named(json, &format!("part:upper:{}", fixtures::WHOLE));
+    assert!(material_of(json, upper).get("emissiveFactor").is_none());
+}
+
+// ENG-166, CHR-035: an export with a skeletal plug is byte-identical when written twice.
+#[test]
+fn eng_166_a_skeletal_plug_export_is_byte_identical_when_written_twice() {
+    let package = package_from(fixtures::skeletal);
+    let first = package.export(&skeletal_request(&SKELETAL_CLIPS)).unwrap();
+    assert!(first == package.export(&skeletal_request(&SKELETAL_CLIPS)).unwrap());
+    let other = package_from(fixtures::skeletal);
+    assert!(first == other.export(&skeletal_request(&SKELETAL_CLIPS)).unwrap());
 }

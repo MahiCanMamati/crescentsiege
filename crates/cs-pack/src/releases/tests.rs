@@ -134,8 +134,12 @@ fn ops_030a_release_warns_when_the_shutdown_countdown_string_is_missing() {
         release(&out, 1, &["base@1.0.0"]);
         let store = BlobStore::new(&out, Limits::default());
         let resolver = super::local_resolver(&out, &store, &"live".parse().unwrap()).unwrap();
-        let (profile, _) =
-            super::load_profile(&resolver, &cs_server_data::events::EventAssets::new()).unwrap();
+        let (profile, _) = super::load_profile(
+            &resolver,
+            &cs_server_data::events::EventAssets::new(),
+            &crate::progress::Progress::default(),
+        )
+        .unwrap();
         super::validate_strings(&resolver, &profile, &Progress::default()).unwrap()
     };
     let countdown = "strings/en/server.toml: missing string server.shutdown_countdown (OPS-030A): \

@@ -5,6 +5,33 @@ Public-interface changes of the `cs-viewer` library (ENG-163). The API is versio
 
 ## Unreleased
 
+- An effect subject is framed by what it draws (ENG-160). Its load samples one loop of the effect on the loader
+  thread (the bundle's life; else its parts' latest end; a part with life 0, live until stopped, adds a fixed 2 s
+  window; at most 600 steps) and keeps the world box around everything drawn, grown by 10 %: mesh parts' placed
+  shape bounds, particle and billboard quads, ground fans. The camera frames that box after the load and in
+  `Viewport::frame_subject`, and `Viewport::bounds` now returns it for an effect (it was `None`); before, every
+  effect was framed on a fixed 2 m box at the origin, so a large or off-centre one could fall outside the view. New:
+  `Viewport::effect_visibility` (`Option<EffectVisibility>`, `None` for other subjects) and the enums
+  `EffectVisibility` (`Visible`, `NothingDrawn(NothingDrawn)`) and `NothingDrawn` (`NoParts`, `NoPartStarts`,
+  `EmptyFrames`, `NothingVisible`; `Display` gives a short reason), re-exported at the crate root. An effect that
+  draws nothing in its loop still loads (`Ready`), frames the 2 m box and gives the reason there. The effect preview
+  no longer thins particles with the camera distance (FXR-032), so a wide frame does not hide them.
+
+- Skeletal plugs (CHR-035). A dressed viewport draws a plug that carries a character, on its own clock (ENG-165), and
+  the export writes it as its own armature and skin under the plug's node, driven in each clip by the clip its map
+  chooses, with `cs_character` and `cs_clip_map` in the plug node's extras and `cs_skeletal_clips` in each
+  animation's (ENG-166). Breaking: `ChosenPlug` has a new field `skeletal` (`Option<SkeletalPlug>`: the plug
+  character and clip map, `None` for any other plug), so code that builds `ChosenPlug` with a struct literal must set
+  it.
+
+- A viewport reports its load warnings to a sink (ENG-164). Breaking: `ViewportConfig` has a new field `sink`
+  (`Option<Arc<dyn ProgressSink>>`, `None` from `ViewportConfig::new`), so code that builds `ViewportConfig` with a
+  struct literal must set it. With `Some(sink)`, the warnings of the runtime profile the viewport loads on its
+  preparation thread (a quest without a step 1, for one) go to `ProgressSink::diagnostic` as `warning: <message>`
+  and nothing to standard error; a `Viewport::reload` reads the folder again with `cs_pack::load_folder_with` and
+  that sink. `None` prints them to standard error, as before. `ViewportConfig` keeps its `Debug`, now written by
+  hand.
+
 - New library crate root with `cs_viewer::API_VERSION` and `cs_viewer::viewport` (ENG-160, ENG-161, ENG-163):
   `Viewport` draws one `Subject` of an `OpenedPackage` (folder or packed release) on the host's `GpuDevice` into a
   rectangle of the host's target view (`Viewport::render`) or into the host's own pass (`Viewport::prepare_frame`).
@@ -66,13 +93,14 @@ Public-interface changes of the `cs-viewer` library (ENG-163). The API is versio
   flipbook of up to 32 frames is one mesh per frame on `…:frame:<k>` nodes, shown in turn by `STEP` scale keys at
   the effect part's frame rate (a glow layer adding its frame offset), and a longer one shows its first frame.
   Per the follow-up readings (Q-1861): an alpha test `greater_equal` r is `MASK` with the cut-off (r − 0.5) ÷ 255
-  (plain `OPAQUE` for r = 0, which every alpha passes); part, plug and cloak materials that flip inline frames (at
-  their `texture_fps`, looping) or draw a texture sequence (at its frame rate, `loop`, `once` holding the last frame
-  or `ping-pong`) follow the same 32-frame rule, a texture sequence's frames, rate and loop mode also in the
-  material's `extras` (`cs_texture_sequence`): a plug's or cloak's frames are children of its node shown by `STEP`
-  scale keys, and a skinned part's are skinned root nodes `part:<slot>:<asset ID>:<primitive>:frame:<k>` shown by
-  `STEP` keys on their `KHR_node_visibility` (through `KHR_animation_pointer`), since glTF ignores a skinned mesh
-  node's transform;
+  (plain `OPAQUE` for r = 0, which every alpha passes); plug and cloak materials that flip inline frames (at their
+  `texture_fps`, looping) or draw a texture sequence (at its frame rate, `loop`, `once` holding the last frame or
+  `ping-pong`) follow the same 32-frame rule, a texture sequence's frames, rate and loop mode also in the material's
+  `extras` (`cs_texture_sequence`), the frames children of the plug's node shown by `STEP` scale keys. Per Q-1865, a
+  skinned part's flipbook (whose node's transform glTF ignores) is the part's one node and mesh drawing its first
+  frame, with the frame list and its timing in the material's `extras`: `cs_texture_frames` (`frames`, `fps`) for
+  inline frames, `cs_texture_sequence` (`frames`, `frame_rate`, `loop_mode`) for a texture sequence; the file no
+  longer writes per-frame part nodes or `KHR_node_visibility`;
   every glow and effect mesh material is `BLEND` with `cs_blend` in `extras`: `"add"` when the effect part blends
   with destination factor one, `"alpha"` for other factors (both with `cs_blend_factors`) and `"none"` when the
   engine draws it unblended. Other materials carry `cs_blend` (`"add"` or `"alpha"`, and the factors) only when they

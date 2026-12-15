@@ -4,6 +4,17 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Plug versions per asset (PKG-051, Q-1868): new `plug::BASE_FORMAT_VERSION` (3) and `Plug::format_version`, the
+  lowest version that expresses a plug: 4 for a skeletal plug, 3 for any other. `plug::validate` now reports it in
+  `PlugInfo::format_version` instead of `FORMAT_VERSION`, which stays 4 (the newest).
+
+- Skeletal plugs (CHR-035): plug format version 4. A plug names exactly one of `mesh`, `character` or `cloak`; a
+  `character` plug needs a `clip_map` of 1 to 64 rows `{ from, to, slot, once }` (`from <= to`, both 0 to 4095;
+  `slot` a clip index or name of the plug character; `once` optional), which other plugs may not have. Breaking:
+  `Plug` has new fields `character` (`Option<String>`) and `clip_map` (`Vec<ClipMapRow>`) and `PlugInfo` a new field
+  `skeletal`, so code that builds them with a struct literal must set them. New `ClipMapRow`, `PlugClip`,
+  `Plug::skeletal`, `Plug::is_skeletal` and `MAX_CLIP_MAP_ROWS`.
+
 - Strings (STR-005A): sources may declare a key's arguments as `{ text = "…", args = ["name", …] }` (1 to 8
   distinct placeholder names). `StringTable` gains `args`; compiled strings gain an optional trailing `ARGS`
   section, written only when a key declares, so tables without declarations keep their bytes and format

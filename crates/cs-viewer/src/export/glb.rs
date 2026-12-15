@@ -164,21 +164,6 @@ impl Glb {
         Ok(self.accessor(&bytes, view, 4 * N, FLOAT, kind, values.len(), bounds))
     }
 
-    /// A `SCALAR` unsigned-byte accessor of booleans, 0 for false and 1 for true (`KHR_animation_pointer`'s type
-    /// for a boolean's keys).
-    pub fn booleans(&mut self, values: &[bool]) -> usize {
-        let bytes: Vec<u8> = values.iter().map(|&value| u8::from(value)).collect();
-        self.accessor(
-            &bytes,
-            View::Other,
-            1,
-            UNSIGNED_BYTE,
-            "SCALAR",
-            values.len(),
-            None,
-        )
-    }
-
     /// A `VEC4` joint-index vertex accessor: unsigned bytes when every index fits, else unsigned shorts.
     pub fn joints(&mut self, values: &[[u16; 4]]) -> usize {
         let max = values.as_flattened().iter().copied().max().unwrap_or(0);

@@ -588,6 +588,106 @@ fn eng_165_a_dressed_character_runs_and_draws_its_glow_and_effect_plug() {
     assert_ne!(glowing, plain, "the glow is not drawn");
 }
 
+// ENG-165, CHR-035: a dressed character whose left-hand item's look is a skeletal plug reaches Ready and draws it: the
+// dressing result names the plug as skeletal, with its character and clip map (the other plugs are not); the shown
+// character carries the plug character, its parts only, on its own clock, which runs in `update` from clip 0 looped
+// and follows the clip map when the host picks the attack; and drawing it changes the picture.
+#[test]
+fn eng_165_a_dressed_character_draws_and_lists_its_skeletal_plug() {
+    use cs_engine::scene::character::CharacterAction;
+
+    use crate::dressing::SkeletalPlug;
+    use crate::fixtures::{
+        BOW, BOW_CHARACTER, BOW_ITEM, LEFT_HAND, bow_clip_map, equipment_with_bow, skeletal,
+    };
+
+    let folder = folder(skeletal);
+    let mut viewport = viewport(folder.path());
+    let mut dressing = dressing(None);
+    dressing.equipment = equipment_with_bow();
+    let pixels = show(&mut viewport, Subject::Dressed(dressing));
+    assert_drawn(&pixels, "a character holding a skeletal plug");
+    let result = viewport
+        .dressing()
+        .expect("a dressed subject has a dressing result")
+        .clone();
+    let left = result.plug("left").expect("the bow has no plug");
+    assert_eq!(
+        (left.asset.as_str(), left.origin, left.in_package),
+        (
+            BOW,
+            Origin::Item {
+                slot: LEFT_HAND,
+                item: BOW_ITEM
+            },
+            true
+        )
+    );
+    assert_eq!(
+        left.skeletal,
+        Some(SkeletalPlug {
+            character: BOW_CHARACTER.parse().unwrap(),
+            clip_map: bow_clip_map(),
+        })
+    );
+    assert!(
+        result
+            .plugs
+            .iter()
+            .filter(|plug| plug.slot != "left")
+            .all(|plug| plug.skeletal.is_none()),
+        "{result:#?}"
+    );
+
+    // The plug character, its parts only, on its own clock: two updates of clip 0 looped.
+    let carried = shown_character(&mut viewport).skeletal_plugs();
+    assert_eq!(carried.len(), 1, "{carried:?}");
+    let bow = &carried[0];
+    assert_eq!(
+        (bow.slot.as_str(), bow.character.as_str()),
+        ("left", BOW_CHARACTER)
+    );
+    let parts: Vec<&str> = bow.parts.iter().map(AssetId::as_str).collect();
+    assert_eq!(
+        parts,
+        [
+            "characters/hero/head.part.glb",
+            "characters/hero/lower.part.glb",
+            "characters/hero/upper.part.glb"
+        ]
+    );
+    assert_eq!((bow.clip, bow.once), (0, false));
+    assert!(
+        (bow.frame - 2.0 * STEP.as_secs_f32() * 30.0).abs() < 1e-3,
+        "{bow:?}"
+    );
+    viewport.select_clip(Some("attack")).unwrap();
+    viewport.update(STEP).unwrap();
+    let bow = shown_character(&mut viewport).skeletal_plugs().remove(0);
+    assert_eq!(
+        (bow.clip, bow.once),
+        (2, true),
+        "the attack maps to the plug's attack, once"
+    );
+
+    // Drawing it changes the picture.
+    let with_bow = draw(&mut viewport);
+    let parts = viewport.parts().unwrap();
+    let Some(Preview::Character(character)) = parts.object.map(|object| &mut object.preview) else {
+        panic!("the dressed subject is not a character");
+    };
+    character
+        .apply(
+            parts.assets,
+            CharacterAction::Plug {
+                slot: "left".into(),
+                enabled: false,
+            },
+        )
+        .unwrap();
+    assert_ne!(draw(&mut viewport), with_bow, "the skeletal plug is not drawn");
+}
+
 /// The dressed test package with the synthetic player's clip table emptied: a rigid character (ENT-056).
 fn rigid_dressed(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     dressed(path)?;
@@ -694,5 +794,135 @@ fn eng_166_a_viewport_exports_the_package_it_shows() {
         "the viewport's export ({} bytes) differs from the library's ({} bytes)",
         exported.len(),
         direct.len()
+    );
+}
+
+/// Names the test a child process of the test binary runs.
+const CHILD: &str = "CS_VIEWER_WARNING_TEST_CHILD";
+/// The profile warning [`dressed_with_a_stray_quest`] gives.
+const QUEST_WARNING: &str = "tables/quests.cstbl row 7: quest has no step 1";
+
+/// In the child process that runs `test` (given as `concat!(module_path!(), "::<test name>")`), `None`. In any other
+/// process, runs that test alone in a child process, asserts that it ran and passed, and returns its output.
+fn in_child(test: &str) -> Option<std::process::Output> {
+    let name = test.split_once("::").map_or(test, |(_, path)| path);
+    if std::env::var(CHILD).is_ok_and(|child| child == name) {
+        return None;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{name} in its own process: {output:?}"
+    );
+    Some(output)
+}
+
+/// The dressed package with a quest 7 that has a step 2 and no step 1, which its profile load warns about.
+fn dressed_with_a_stray_quest(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    dressed(path)?;
+    std::fs::write(
+        path.join("tables/quests.toml"),
+        "[[row]]\nid = 7\ntitle = 'quest.seven'\n",
+    )?;
+    std::fs::write(
+        path.join("tables/quest_steps.toml"),
+        "[[row]]\nquest = 7\nstep = 2\nvariant = 0\n",
+    )?;
+    Ok(())
+}
+
+/// Records each warning it receives, and each start.
+#[derive(Default)]
+struct Warnings(Mutex<Vec<String>>);
+
+impl ProgressSink for Warnings {
+    fn start(&self) {
+        self.0.lock().unwrap().push("start".to_owned());
+    }
+
+    fn diagnostic(&self, message: &str) {
+        self.0.lock().unwrap().push(message.to_owned());
+    }
+}
+
+/// Creates a viewport on the dressed package with a stray quest, reporting to `sink`, and shows the dressed
+/// character, as a tool that dresses a character does.
+fn dress_with(sink: Option<Arc<dyn ProgressSink>>) -> (TempDir, Viewport) {
+    let folder = folder(dressed_with_a_stray_quest);
+    let mut config = config_for(open_folder(folder.path(), Limits::default()).unwrap());
+    config.sink = sink;
+    let gpu = GpuDevice::headless().unwrap();
+    let mut viewport = Viewport::new(&gpu, config).unwrap();
+    viewport.wait_prepared(WAIT).unwrap();
+    show(&mut viewport, Subject::Dressed(dressing(None)));
+    (folder, viewport)
+}
+
+// ENG-164, ENG-160: a viewport given a sink reports the warnings of the runtime profile it loads on its preparation
+// thread (a quest without a step 1) to the sink and none to standard error, while it shows a dressed character; a
+// reload sends the reloaded folder's and profile's warnings there too.
+#[test]
+fn eng_164_a_viewport_with_a_sink_reports_profile_warnings_there() {
+    let Some(output) = in_child(concat!(
+        module_path!(),
+        "::eng_164_a_viewport_with_a_sink_reports_profile_warnings_there"
+    )) else {
+        let sink = Arc::new(Warnings::default());
+        let (folder, mut viewport) = dress_with(Some(sink.clone()));
+        assert_eq!(
+            *sink.0.lock().unwrap(),
+            [format!("warning: {QUEST_WARNING}")],
+            "the preparation's warnings"
+        );
+        sink.0.lock().unwrap().clear();
+        std::fs::write(
+            folder.path().join("tables/quests.toml"),
+            "[[row]]\nid = 7\ntitle = 'quest.seven'\n\n[[row]]\nid = 8\ntitle = 'quest.eight'\n",
+        )
+        .unwrap();
+        viewport
+            .reload(&["tables/quests.cstbl".parse().unwrap()])
+            .unwrap();
+        viewport.wait_prepared(WAIT).unwrap();
+        let reloaded = sink.0.lock().unwrap().clone();
+        assert_eq!(
+            reloaded.first().map(String::as_str),
+            Some("start"),
+            "{reloaded:#?}"
+        );
+        for line in [QUEST_WARNING, "tables/quests.cstbl row 8: quest has no step 1"] {
+            assert!(
+                reloaded.contains(&format!("warning: {line}")),
+                "{line:?} not reported on the reload: {reloaded:#?}"
+            );
+        }
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("quest has no step 1"),
+        "the viewport wrote a profile warning to standard error:\n{stderr}"
+    );
+}
+
+// ENG-164, ENG-160: a viewport without a sink prints the profile's warnings to standard error, as before.
+#[test]
+fn eng_164_a_viewport_with_no_sink_prints_profile_warnings_to_stderr() {
+    let Some(output) = in_child(concat!(
+        module_path!(),
+        "::eng_164_a_viewport_with_no_sink_prints_profile_warnings_to_stderr"
+    )) else {
+        dress_with(None);
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.lines().any(|line| line == QUEST_WARNING),
+        "{QUEST_WARNING:?} not on standard error:\n{stderr}"
     );
 }

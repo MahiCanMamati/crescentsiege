@@ -43,10 +43,11 @@ impl Phase {
 /// [`compose_release`](crate::compose_release) and [`load_folder_with`](crate::load_folder_with).
 ///
 /// Every method has an empty default, so an implementation overrides only what it shows. Calls come from the thread
-/// that runs the work, in order; warnings from parallel work are reported in input order. The library itself prints
-/// nothing: without a sink, [`build_package`](crate::build_package) and [`compose_release`](crate::compose_release)
-/// drop their warnings, while [`load_folder`](crate::load_folder) and `load_folder_with` without one print theirs to
-/// standard error.
+/// that runs the work, in order; warnings from parallel work are reported in input order. With a sink the library
+/// prints nothing: every warning comes here, the profile's own load warnings (a quest without a step 1, for one)
+/// included ([`cs_profile::collect_warnings`]). Without one, [`build_package`](crate::build_package),
+/// [`compose_release`](crate::compose_release), [`load_folder`](crate::load_folder) and `load_folder_with` print
+/// their warnings to standard error, and report no progress.
 pub trait ProgressSink: Send + Sync {
     /// The options were accepted and the work begins. Called once, before any other method.
     fn start(&self) {}
@@ -76,8 +77,8 @@ pub trait ProgressSink: Send + Sync {
 enum Output {
     /// Warnings to standard error, no progress: the default for in-process callers inside the crate.
     Stderr,
-    /// Everything to a sink, or nowhere.
-    Sink(Option<Arc<dyn ProgressSink>>),
+    /// Everything to a sink.
+    Sink(Arc<dyn ProgressSink>),
     /// Warnings held back for [`Progress::replay`], so a build that compiles outputs on several threads reports
     /// them in input order (ARCH-031).
     Held(Mutex<Vec<String>>),
@@ -96,10 +97,11 @@ impl Default for Progress {
 }
 
 impl Progress {
-    /// A progress that reports to `sink`, or nowhere.
+    /// A progress that reports to `sink`; without one, warnings go to standard error and progress nowhere, as
+    /// [`Progress::default`].
     pub(crate) fn reporting(sink: Option<Arc<dyn ProgressSink>>) -> Self {
         Self {
-            output: Output::Sink(sink),
+            output: sink.map_or(Output::Stderr, Output::Sink),
         }
     }
 
@@ -132,7 +134,7 @@ impl Progress {
 
     fn sink(&self) -> Option<&dyn ProgressSink> {
         match &self.output {
-            Output::Sink(sink) => sink.as_deref(),
+            Output::Sink(sink) => Some(sink.as_ref()),
             Output::Stderr | Output::Held(_) => None,
         }
     }
@@ -161,14 +163,28 @@ impl Progress {
         }
     }
 
+    /// Runs `load`, a profile load: with a sink (or holding), the profile's warnings go to [`Self::diagnostic`] as
+    /// the other warnings do; otherwise the profile prints them to standard error, as a profile load always does.
+    pub(crate) fn profile_load<T>(&self, load: impl FnOnce() -> T) -> T {
+        match &self.output {
+            Output::Stderr => load(),
+            Output::Sink(_) | Output::Held(_) => {
+                let (value, warnings) = cs_profile::collect_warnings(load);
+                for warning in warnings {
+                    self.diagnostic(format_args!("warning: {warning}"));
+                }
+                value
+            }
+        }
+    }
+
     pub(crate) fn diagnostic(&self, message: fmt::Arguments<'_>) {
         match &self.output {
             Output::Held(held) => held
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(message.to_string()),
-            Output::Sink(Some(sink)) => sink.diagnostic(&message.to_string()),
-            Output::Sink(None) => {}
+            Output::Sink(sink) => sink.diagnostic(&message.to_string()),
             Output::Stderr => {
                 let _ = writeln!(io::stderr().lock(), "{message}");
             }
