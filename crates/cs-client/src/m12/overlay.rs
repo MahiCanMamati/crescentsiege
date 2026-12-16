@@ -49,7 +49,7 @@ impl FrontRuntime {
         let Some((_, zone)) = self.war_map_row(map::MAP, Some(page)) else {
             return;
         };
-        let Some(war) = self.war.status.war_for_zone(&self.content.profile, zone) else {
+        let Some(war) = self.war.status.war_map_war(&self.content, zone) else {
             return;
         };
         if self.war.status.waiting.is_some() {
@@ -178,7 +178,7 @@ impl FrontRuntime {
     }
 
     fn war_map_totals(&self, zone: u16) -> MapNumbers {
-        let Some(war_id) = self.war.status.war_for_zone(&self.content.profile, zone) else {
+        let Some(war_id) = self.war.status.war_map_war(&self.content, zone) else {
             return Default::default();
         };
         let Some(war) = self.war.status.war(war_id) else {
@@ -257,7 +257,7 @@ impl FrontRuntime {
         {
             return result;
         }
-        let Some(war_id) = self.war.status.war_for_zone(&self.content.profile, zone) else {
+        let Some(war_id) = self.war.status.war_map_war(&self.content, zone) else {
             return result;
         };
         let owners = self

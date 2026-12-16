@@ -413,7 +413,7 @@ impl FrontRuntime {
         let sizes = std::sync::Arc::clone(&self.content.image_sizes);
         if let Some(node) = self.competition_node_mut(name, path) {
             // LAY-022 (Q-1942): the new picture keeps the authored `uv`'s fraction of the authored texture.
-            node.set_image_texture(asset, |id| sizes.get(id).copied());
+            node.set_image_texture(asset, |id| sizes.size_of(id));
         }
         self.competition_hidden(name, path, hidden);
     }

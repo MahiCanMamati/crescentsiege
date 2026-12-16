@@ -2813,7 +2813,7 @@ implemented = [
     "crates/cs-ui/src/tree.rs::set_image_texture", # Q-1942: a swapped texture keeps the authored uv's fraction
     "crates/cs-ui/src/tree.rs::image_quad_as", # Q-1942: drawn in place of the authored texture by the same rule
     "crates/cs-ui/src/tree.rs::kept_fraction", # Q-1942: authored uv / authored level-0 size; none without one
-    "crates/cs-client/src/front/roles.rs::load_image_sizes", # Q-1942: authored level-0 sizes from texture headers
+    "crates/cs-client/src/front/roles.rs::size_of", # Q-1942: authored level-0 sizes from texture headers, read on first swap
     "crates/cs-client/src/m10/runtime.rs::nqp_set_textures", # Q-1942: NQP-024/NQP-027 portraits and their frames
 ]
 tested = [
@@ -2823,6 +2823,9 @@ tested = [
     "cs-ui::tree::tests::q1942_lay022_image_authored_without_a_texture_uses_texels_of_the_new_one", # Q-1942
     "cs-client::front::nqp_runtime::dialogue::tests::q1942_animated_portrait_frames_keep_their_authored_fraction", # Q-1942
     "cs-client::front::roles::image_size_tests::q1942_image_sizes_come_from_the_authored_textures_headers", # Q-1942
+    "cs-client::front::roles::image_size_tests::q1942_content_load_reads_no_texture_for_its_size", # Q-1942: read lazily
+    "cs-client::front::roles::image_size_tests::q1942_a_second_lookup_does_not_read_the_texture_again", # Q-1942: cached
+    "cs-client::front::roles::image_size_tests::q1942_a_ui_reload_reads_the_texture_sizes_again", # Q-1942: reload clears
 ]
 
 [id."LAY-030"]
@@ -9786,16 +9789,19 @@ implemented = [
 ]
 tested = ["cs-profile::engine::front::tests::gst_090_scene_requires_every_slot_index"]
 
+# engine#121: the select scene dresses each slot character from its `CharSummary.equipment`.
 [id."GST-091"]
 file = "28-game-states.md"
 implemented = [
     "crates/cs-client/src/front/messages.rs",
+    "crates/cs-client/src/capture/scene.rs::tick_frame",
     "crates/cs-engine/src/front_scene/slots.rs",
     "crates/cs-engine/src/scene/character/controls.rs::in_frustum",
     "crates/cs-world/src/character_runtime/lod.rs::in_frustum",
 ]
 tested = [
     "cs-engine::front_scene::slots::tests::gst_091_slot_appearance_and_hand_joints_follow_the_summary_and_scene",
+    "cs-client::capture::scene::tests::gst_091_the_select_scene_dresses_each_character_from_its_summary_equipment",
     "cs-engine::front_scene::tests::t_gst_088_only_in_view_slot_characters_cast_shadows",
     "cs-world/tests/chr_runtime_selection.rs::gst_091_frustum_test_ignores_the_far_plane_distance",
     "cs-engine::scene::entities::tests::chr_051_gst_091_own_and_slot_lod_rules_pick_the_drawn_lod",
@@ -14865,11 +14871,12 @@ tested = ["cs-client/tests/world_session/m12_wave_a.rs::t_wkc_02_timers_follow_l
 # Q-1918: an objective without an owner record shows the row's `default_owner` picture (none without it); totals
 # count recorded owners only. Q-1919: in a listed zone the `toggle` stays shown with the layer on or off. Q-1923:
 # totals show 0 for a nation with no recorded owner, also before any record. Q-1928: the `full_view` image draws its
-# own texture and uv in the whole-zone view; the zone's `minimap` picture only when it has no texture.
+# own texture and uv in the whole-zone view; the zone's `minimap` picture only when it has no texture. Q-1944: with no
+# open or reported war in the zone, the layer's war is the first `[[war]]` listing it with `war_objectives` rows there.
 [id."WKC-021"]
 file = "2G-war-king-siege.md"
-implemented = ["crates/cs-client/src/m12/overlay.rs", "crates/cs-client/src/hud/minimap.rs::draw_minimap", "crates/cs-client/src/m12/war_status.rs::observe", "crates/cs-profile/src/engine/c6_client/profile/war.rs"]
-tested = ["cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_gate_projections_capture_flags_and_sparse_scores", "cs-client/tests/world_session/m10/helper.rs::t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_full_view_draws_its_own_image", "cs-profile/tests/c6_client.rs::wkc_130_wkc_keys_default_and_bound_as_specified"]
+implemented = ["crates/cs-client/src/m12/overlay.rs", "crates/cs-client/src/hud/minimap.rs::draw_minimap", "crates/cs-client/src/m12/war_status.rs::observe", "crates/cs-client/src/m12/war_status.rs::war_map_war", "crates/cs-profile/src/engine/c6_client/profile/war.rs"]
+tested = ["cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_gate_projections_capture_flags_and_sparse_scores", "cs-client/tests/world_session/m10/helper.rs::t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_full_view_draws_its_own_image", "cs-profile/tests/c6_client.rs::wkc_130_wkc_keys_default_and_bound_as_specified", "cs-client::m12::war_status::tests::q1944_war_map_war_is_the_first_listing_war_with_objectives_in_the_zone"]
 
 [id."WKC-022"]
 file = "2G-war-king-siege.md"
@@ -17840,10 +17847,12 @@ file = "40-server.md"
 implemented = ["crates/cs-storage/src/task.rs", "crates/cs-server/src/world/session.rs::finish_save", "crates/cs-server/src/zone/inventory/trade.rs", "crates/cs-server/src/zone/inventory/storage.rs"]
 tested = ["cs-storage/tests/storage_tests.rs::srv_011_an_exhausted_or_permanent_failure_is_reported_after_its_attempts", "cs-storage/tests/storage_tests.rs::srv_011_a_retried_write_keeps_its_place_ahead_of_its_keys_later_requests", "cs-server/tests/world/network.rs::srv_011_save_retry_keeps_the_character_online_until_storage_recovers", "cs-server/tests/world/network.rs::zone_admission_publishes_population_snapshots_and_periodic_saves", "cs-server/tests/ops/network.rs::t_srv_03_ten_clients_get_the_notice_are_saved_and_the_server_exits_zero", "cs-server/tests/zone/network.rs::t_ses_04_cross_zone_load_timeout_leaves_destination_saved", "cs-server/tests/unit_server/runtime.rs::srv_011_characters_are_saved_on_logout_on_zone_change_and_every_save_interval", "cs-server/tests/unit_server/ops_realm.rs::ops_srv_003_a_stop_with_two_players_online_warns_and_saves_both_and_a_restart_restores_them"]
 
+# engine#121: the stored equipment (the worn-area inventory rows) is what `CharSummary` sends, every worn slot as
+# `CharState` carries it (specs/32 "Which slots are sent"), in `CharacterList` and `CreateCharacterResult`.
 [id."SRV-020"]
 file = "40-server.md"
-implemented = ["crates/cs-storage/src/migrations.rs", "crates/cs-storage/src/migrations", "crates/cs-storage/src/sqlite.rs"]
-tested = ["cs-storage/tests/migrations.rs::migrations_fresh_idempotent_and_refuse_newer", "cs-storage/tests/storage_tests.rs::css_155_migration_010_upgrades_existing_schema_9_data", "cs-storage/tests/storage_tests.rs::war_130_migrations_upgrade_moderation_with_rulers_and_castles", "cs-storage/tests/storage_tests.rs::migration_016_familiars_upgrades_schema_015", "cs-storage::t_ixs_08_upgrade_013_and_check_missing_and_unlinked_seals"]
+implemented = ["crates/cs-storage/src/migrations.rs", "crates/cs-storage/src/migrations", "crates/cs-storage/src/sqlite.rs", "crates/cs-server/src/world/characters.rs::list", "crates/cs-server/src/world/characters.rs::equipment", "crates/cs-server/src/inventory/view.rs::equipment_entries"]
+tested = ["cs-server/tests/unit_server/sessions.rs::srv_020_char_summary_lists_every_worn_slot_of_the_stored_character", "cs-storage/tests/migrations.rs::migrations_fresh_idempotent_and_refuse_newer", "cs-storage/tests/storage_tests.rs::css_155_migration_010_upgrades_existing_schema_9_data", "cs-storage/tests/storage_tests.rs::war_130_migrations_upgrade_moderation_with_rulers_and_castles", "cs-storage/tests/storage_tests.rs::migration_016_familiars_upgrades_schema_015", "cs-storage::t_ixs_08_upgrade_013_and_check_missing_and_unlinked_seals"]
 
 [id."SRV-021"]
 file = "40-server.md"

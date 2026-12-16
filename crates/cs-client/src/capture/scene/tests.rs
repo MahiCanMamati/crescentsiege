@@ -197,7 +197,7 @@ impl Session {
             cs_engine::assets::manager::AssetConfig::default().with_keep(Duration::from_secs(3_600)),
         )
         .unwrap();
-        Self::start_at_select(|_| {}, |_| {}, Some(tasks), true)
+        Self::start_at_select(|_| {}, |_| {}, Some(tasks), true, CHARACTERS)
     }
 
     /// [`Self::in_world_with`], with the client's worker pool and asset manager attached to the front and the scene,
@@ -217,7 +217,7 @@ impl Session {
         tasks: Option<crate::tasks::ClientTasks>,
         released: bool,
     ) -> Self {
-        let mut session = Self::start_at_select(fixture, profile, tasks, released);
+        let mut session = Self::start_at_select(fixture, profile, tasks, released, CHARACTERS);
         session.front.queue_action(ScreenAction::SelectStart);
         session.until("the other player in the world", |front, scene| {
             front.screen() == Screen::World
@@ -229,11 +229,14 @@ impl Session {
         session
     }
 
+    /// A stub session at character selection, whose `CharacterList` holds `characters` (the stub's
+    /// `[[characters]]` rows).
     fn start_at_select(
         fixture: impl FnOnce(&std::path::Path),
         profile: impl FnOnce(&mut cs_profile::MemorySource),
         tasks: Option<crate::tasks::ClientTasks>,
         released: bool,
+        characters: &str,
     ) -> Self {
         let folder = tempfile::tempdir().unwrap();
         cs_testdata::generate_with_looks(folder.path()).unwrap();
@@ -254,7 +257,7 @@ impl Session {
         .unwrap();
 
         let script = WorldScript::new(OWN).at(0, other_player());
-        let stub = StubConfig::parse(fixture::stub(CHARACTERS, "").as_bytes())
+        let stub = StubConfig::parse(fixture::stub(characters, "").as_bytes())
             .unwrap()
             .into_port(3, "|")
             .unwrap()
@@ -2119,7 +2122,7 @@ fn eng_063_gst_160_the_select_scene_is_released_in_the_world_and_loaded_again_be
         cs_engine::assets::manager::AssetConfig::default().with_keep(Duration::from_secs(3_600)),
     )
     .unwrap();
-    let mut session = Session::start_at_select(|_| {}, |_| {}, Some(tasks), false);
+    let mut session = Session::start_at_select(|_| {}, |_| {}, Some(tasks), false, CHARACTERS);
     let session_content = session.session_content();
     session.until("the selection scene", |_, scene| scene.select.is_some());
 
@@ -2187,11 +2190,13 @@ fn scrolled_for(offsets: [[f64; 2]; 2], from: [[f64; 2]; 2]) -> f64 {
         .zip(SCROLL)
         .map(|(moved, scroll)| moved / scroll)
         .collect::<Vec<_>>();
+    assert_eq!(times.len(), SCROLL.len(), "every cloud layer scrolls");
+    let first = times.first().copied().unwrap_or_default();
     assert!(
-        times.iter().all(|time| (time - times[0]).abs() < 1e-6),
+        times.iter().all(|time| (time - first).abs() < 1e-6),
         "the offsets did not scroll together from {from:?}: {offsets:?}"
     );
-    times[0]
+    first
 }
 
 // REF-030 `[session.start]` (Q-1880): the replay sets both cloud UV offsets at its t = 0 after however many setup
@@ -2232,4 +2237,74 @@ fn q1880_replay_cloud_offsets_at_t0_do_not_depend_on_the_setup_time() {
             "scrolled for {scrolled} s in {frames} frames"
         );
     }
+}
+
+/// The front fixture's select scene, with three slots and clips the synthetic hero has.
+const SELECT_SCENE: &str = "profile/front/scenes/fixture.toml";
+
+/// Race 1 of the synthetic package, shown in the select scene by the synthetic hero with looks row 1.
+fn with_select_race(root: &std::path::Path) {
+    std::fs::write(
+        root.join("tables/races.toml"),
+        "[[row]]\nid = 1\nnation = 1\nname = 'race.one'\ndefault_class = 1\nlooks = 1\n\
+         select_character = 'characters/hero/hero.cschr'\n",
+    )
+    .unwrap();
+}
+
+fn with_select_clips(source: &mut cs_profile::MemorySource) {
+    let mut scene = String::from("clips = { waiting = 'idle', in_view = 'walk', chosen = 'attack' }\n");
+    for index in 0..3 {
+        scene.push_str(&format!(
+            "[[slots]]\nindex = {index}\nposition = [{index}, 0, 0]\nheading = 0\ncreate_heading = 0\n\
+             spot_from = [0, 1, 0]\n"
+        ));
+    }
+    source.insert(SELECT_SCENE, scene);
+}
+
+// GST-091, T-GST-10 (engine#121): the select scene builds each listed character from its `CharSummary`: one whose
+// summary lists equipment wears it (the blade of slot 0 `right_hand` in its right hand), and one whose summary lists
+// none stays in the bare default outfit.
+#[test]
+fn gst_091_the_select_scene_dresses_each_character_from_its_summary_equipment() {
+    const LISTED: &str = r#"
+[[characters]]
+slot = 0
+id = 42
+name = "Dressed"
+nation = 1
+race = 1
+class = 1
+level = 7
+zone = 1
+equipment = [[0, 1001], [1, 2001]]
+[[characters]]
+slot = 1
+id = 43
+name = "Bare"
+nation = 1
+race = 1
+class = 1
+level = 3
+zone = 1
+"#;
+    let mut session = Session::start_at_select(with_select_race, with_select_clips, None, false, LISTED);
+    session.until("both slot characters", |_, scene| {
+        scene
+            .select
+            .as_ref()
+            .is_some_and(|select| select.character(0).is_some() && select.character(1).is_some())
+    });
+    let select = session.scene.select.as_ref().unwrap();
+    let right = |slot| {
+        select
+            .character(slot)
+            .unwrap()
+            .plug_slots()
+            .find(|(name, _)| *name == "right")
+            .and_then(|(_, plug)| plug.map(|(id, _)| id.to_owned()))
+    };
+    assert_eq!(right(0).as_deref(), Some("characters/hero/sword.csplug"));
+    assert_eq!(right(1), None);
 }

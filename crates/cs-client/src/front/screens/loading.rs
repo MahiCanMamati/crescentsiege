@@ -255,7 +255,7 @@ impl FrontRuntime {
                     .find(path.split('/'))
                     .and_then(|node| ui.tree.node_mut(node))
                 {
-                    node.set_image_texture(Some(asset.clone()), |id| sizes.get(id).copied());
+                    node.set_image_texture(Some(asset.clone()), |id| sizes.size_of(id));
                 }
             }
             if let Some(node) = version_node.and_then(|node| ui.tree.node_mut(node)) {

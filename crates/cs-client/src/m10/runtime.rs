@@ -791,7 +791,7 @@ impl FrontRuntime {
             if let Some(image) = window.tree.node_mut(id) {
                 let texture = texture(image);
                 shown |= texture.is_some();
-                image.set_image_texture(texture, |id| sizes.get(id).copied());
+                image.set_image_texture(texture, |id| sizes.size_of(id));
             }
         }
         window.tree.set_hidden(node, !shown);

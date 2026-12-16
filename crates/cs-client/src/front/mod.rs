@@ -661,7 +661,8 @@ impl FrontRuntime {
         crate::m13::apply_window_layouts(&self.content.profile, &mut registry);
         self.ui.windows.reload_layouts(registry, layouts.clone());
         self.content.layouts = layouts;
-        self.content.image_sizes = Arc::new(self.content.load_image_sizes(source));
+        // LAY-022 (Q-1942): the authored textures' sizes are read again, from the content's source, on their next swap.
+        self.content.image_sizes.clear();
         self.content.world_layouts = self.content.world_window_layouts();
         self.content.front_end_layouts = self.content.front_end_window_layouts();
         self.hold_layout_sounds();

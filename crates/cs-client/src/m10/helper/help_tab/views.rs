@@ -1,7 +1,5 @@
 //! Journal page and FAQ presentation (HLP-016, HLP-017).
 
-use std::collections::BTreeMap;
-
 use super::{Controls, Topic, descendants};
 use crate::m10::{field, profile_str, service_help, town::row_int};
 use cs_formats::layout::{HorizontalAlign, NodeKind, Text, VerticalAlign};
@@ -77,17 +75,17 @@ pub(super) struct Config<'a> {
     faq_page: Option<View<'a>>,
     faq: Option<View<'a>>,
     /// The authored textures' level-0 sizes (LAY-022, Q-1942).
-    image_sizes: Option<&'a BTreeMap<String, [u32; 2]>>,
+    image_sizes: Option<&'a crate::front::roles::ImageSizes>,
 }
 
 impl<'a> Config<'a> {
-    pub(super) fn with_image_sizes(mut self, sizes: &'a BTreeMap<String, [u32; 2]>) -> Self {
+    pub(super) fn with_image_sizes(mut self, sizes: &'a crate::front::roles::ImageSizes) -> Self {
         self.image_sizes = Some(sizes);
         self
     }
 
     fn image_size(&self, id: &str) -> Option<[u32; 2]> {
-        self.image_sizes?.get(id).copied()
+        self.image_sizes?.size_of(id)
     }
 
     pub(super) fn new(profile: &'a Profile, tree: &mut UiTree) -> Self {

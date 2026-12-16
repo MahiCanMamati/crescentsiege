@@ -1,7 +1,7 @@
 //! Resolved front-end layouts, control roles and message text (GST-010 to GST-015).
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -42,9 +42,9 @@ pub struct FrontContent {
     /// The loaded layouts only front-end windows name: the front-end set's (ENG-063).
     pub(crate) front_end_layouts: BTreeSet<String>,
     pub(crate) cloak_palettes: BTreeMap<String, crate::m12::cloak_palette::Palette>,
-    /// LAY-022 (Q-1942): the level-0 size of each texture a behaviour-found image (or its frame) is authored with,
-    /// read from the texture's header, so a texture swapped in keeps the authored `uv`'s fraction of it.
-    pub(crate) image_sizes: Arc<BTreeMap<String, [u32; 2]>>,
+    /// LAY-022 (Q-1942): the level-0 size of each texture an image (or its frame) is authored with, read on its
+    /// first swap, so a texture swapped in keeps the authored `uv`'s fraction of it.
+    pub(crate) image_sizes: Arc<ImageSizes>,
     // Boxed: FrontRuntime is built on the stack, and the catalog would push it past
     // a 2 MiB test thread in debug builds.
     item_preview_catalog: Option<Box<crate::items::preview::Catalog>>,
@@ -62,6 +62,81 @@ pub enum ContentError {
     Data(Error),
     #[error("{0}")]
     Strings(Error),
+}
+
+/// The source [`ImageSizes`] reads authored textures from, shared with whoever loaded the content.
+pub type SharedSource = Arc<dyn ProfileSource + Send + Sync>;
+
+/// LAY-022 (Q-1942): the level-0 sizes of authored textures, each read from its texture on the first lookup and kept,
+/// a texture that does not read as none. Content loaded without a shared source knows no size but those it is built
+/// with: an image swapped from another texture uses `uv` as texels of the new one.
+///
+/// The cache sits behind a mutex, not a `RefCell`, so [`FrontContent`] stays `Send` and `Sync`; the lock is held over
+/// the read, so an asset is read once even when two lookups race.
+#[derive(Default)]
+pub(crate) struct ImageSizes {
+    source: Option<SharedSource>,
+    sizes: Mutex<HashMap<String, Option<[u32; 2]>>>,
+}
+
+impl ImageSizes {
+    pub(crate) fn new(source: SharedSource) -> Self {
+        Self {
+            source: Some(source),
+            sizes: Mutex::default(),
+        }
+    }
+
+    /// The level-0 size of the texture `asset`, from its header the first time it is asked for.
+    pub(crate) fn size_of(&self, asset: &str) -> Option<[u32; 2]> {
+        let mut sizes = self
+            .sizes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(&size) = sizes.get(asset) {
+            return size;
+        }
+        let size = self.source.as_deref().and_then(|source| {
+            // The source reads whole files: no header-only read is offered.
+            let bytes = source.read(asset, cs_profile::MAX_FILE_BYTES).ok()?;
+            let info = cs_formats::texture::read(&bytes).ok()?.info();
+            Some([info.width, info.height])
+        });
+        sizes.insert(asset.to_owned(), size);
+        size
+    }
+
+    /// Forgets every size read, so the next lookup of each reads its texture again (a UI reload).
+    #[cfg(feature = "dev")]
+    pub(crate) fn clear(&self) {
+        self.sizes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
+
+/// Sizes known in advance; nothing else is read.
+impl<const N: usize> From<[(String, [u32; 2]); N]> for ImageSizes {
+    fn from(sizes: [(String, [u32; 2]); N]) -> Self {
+        Self {
+            source: None,
+            sizes: Mutex::new(sizes.into_iter().map(|(id, size)| (id, Some(size))).collect()),
+        }
+    }
+}
+
+impl std::fmt::Debug for ImageSizes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let sizes = self
+            .sizes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f.debug_struct("ImageSizes")
+            .field("source", &self.source.is_some())
+            .field("sizes", &*sizes)
+            .finish()
+    }
 }
 
 /// The layout IDs of the windows the client opens, by the set that holds what the asset manager loads for them
@@ -286,42 +361,6 @@ impl FrontContent {
         Ok(layouts)
     }
 
-    /// LAY-022 (Q-1942): the level-0 sizes of the textures that the loaded layouts author on images a behaviour can
-    /// find (those with an ID, LAY-030) and on their frames, from each texture's header. A texture that does not
-    /// read has no size: an image swapped from it uses `uv` as texels of the new texture.
-    pub(super) fn load_image_sizes(&self, source: &dyn ProfileSource) -> BTreeMap<String, [u32; 2]> {
-        fn swappable<'a>(node: &'a layout::LayoutNode, found: bool, textures: &mut BTreeSet<&'a str>) {
-            let found = found || !node.id.is_empty();
-            if let layout::NodeKind::Image {
-                texture: Some(texture),
-                ..
-            } = &node.kind
-                && found
-            {
-                textures.insert(texture);
-            }
-            for child in &node.children {
-                swappable(
-                    child,
-                    found && matches!(node.kind, layout::NodeKind::Image { .. }),
-                    textures,
-                );
-            }
-        }
-        let mut textures = BTreeSet::new();
-        for layout in self.layouts.values() {
-            swappable(&layout.root, false, &mut textures);
-        }
-        textures
-            .into_iter()
-            .filter_map(|id| {
-                let bytes = source.read(id, cs_profile::MAX_FILE_BYTES).ok()?;
-                let info = cs_formats::texture::read(&bytes).ok()?.info();
-                Some((id.to_owned(), [info.width, info.height]))
-            })
-            .collect()
-    }
-
     /// All textures required by any loading window, including variant picture replacements.
     pub fn loading_texture_requests(&self) -> BTreeSet<&str> {
         let variants = LoadingWindow::variants(&self.profile);
@@ -355,6 +394,14 @@ impl FrontContent {
             layout::NodeKind::Image { texture, .. } => texture.as_deref(),
             _ => None,
         })
+    }
+
+    /// [`Self::load`], keeping `source` to read each authored texture's size from on its first swap (LAY-022,
+    /// Q-1942). Content from [`Self::load`] alone knows no authored sizes.
+    pub fn load_shared(profile: Profile, source: SharedSource) -> Result<Self, ContentError> {
+        let mut content = Self::load(profile, source.as_ref())?;
+        content.image_sizes = Arc::new(ImageSizes::new(source));
+        Ok(content)
     }
 
     pub fn load(profile: Profile, source: &dyn ProfileSource) -> Result<Self, ContentError> {
@@ -421,7 +468,6 @@ impl FrontContent {
         content.front_end_layouts = content.front_end_window_layouts();
         let registry = &content.profile.front_data().windows;
         content.cloak_palettes = crate::m12::cloak_palette::load(&content, source);
-        content.image_sizes = Arc::new(content.load_image_sizes(source));
         if registry.contains_key("preview")
             && content.tables.contains_key(cs_profile::engine::looks::LOOKS)
             && let Some(items) = &content.item_profile
@@ -887,41 +933,138 @@ mod image_size_tests {
         .unwrap()
     }
 
-    /// LAY-022 (Q-1942): the level-0 sizes come from the headers of the textures authored on images with an ID and
-    /// on their frames; an image no behaviour can find, and a texture that does not read, have none.
+    /// A source that records each asset ID read from it; its assets can change under a shared handle.
+    #[derive(Default)]
+    struct Counting {
+        assets: Mutex<MemorySource>,
+        reads: Mutex<Vec<String>>,
+    }
+
+    impl Counting {
+        fn reads_of(&self, id: &str) -> usize {
+            self.reads
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|read| *read == id)
+                .count()
+        }
+
+        fn insert(&self, id: &str, bytes: Vec<u8>) {
+            self.assets.lock().unwrap().insert(id, bytes);
+        }
+    }
+
+    impl ProfileSource for Counting {
+        fn list(&self, prefix: &str) -> Result<Vec<String>, cs_profile::SourceError> {
+            self.assets.lock().unwrap().list(prefix)
+        }
+
+        fn read(&self, id: &str, max_bytes: usize) -> Result<Vec<u8>, cs_profile::SourceError> {
+            self.reads.lock().unwrap().push(id.to_owned());
+            self.assets.lock().unwrap().read(id, max_bytes)
+        }
+    }
+
+    /// The `loading` window, whose layout authors `tex/found.ktx2` (32 × 16) on the image `img_found`.
+    fn one_window() -> Arc<Counting> {
+        let assets = MemorySource::new()
+            .with(
+                MANIFEST_ID,
+                "name='test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=[]",
+            )
+            .with(layout::registry::ASSET_ID, "[loading]\nlayout='ui/one.cslayout'")
+            .with(
+                "ui/one.cslayout",
+                "format=1\ndesign_size=[800,600]\n[root]\nid='root'\nkind='window'\nrect=[0,0,400,300]\n\
+                 [[root.children]]\nid='img_found'\nkind='image'\nrect=[0,0,32,16]\ntexture='tex/found.ktx2'\n",
+            )
+            .with("tex/found.ktx2", ktx2([32, 16]));
+        Arc::new(Counting {
+            assets: Mutex::new(assets),
+            reads: Mutex::default(),
+        })
+    }
+
+    fn profile(source: &Counting) -> Profile {
+        Profile::load(source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()
+    }
+
+    fn content(source: &Arc<Counting>) -> FrontContent {
+        FrontContent::load_shared(profile(source), Arc::clone(source) as _).unwrap()
+    }
+
+    /// LAY-022 (Q-1942): an authored texture's level-0 size comes from its header; a texture that is missing or does
+    /// not read has none.
     #[test]
     fn q1942_image_sizes_come_from_the_authored_textures_headers() {
-        let mut source = MemorySource::new().with(
-            MANIFEST_ID,
-            "name='test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=[]",
-        );
-        for (id, size) in [
-            ("tex/found.ktx2", [32, 16]),
-            ("tex/frame.ktx2", [8, 4]),
-            ("tex/plain.ktx2", [2, 2]),
-        ] {
-            source.insert(id, ktx2(size));
-        }
+        let source = one_window();
+        source.insert("tex/frame.ktx2", ktx2([8, 4]));
         source.insert("tex/broken.ktx2", b"not a texture".to_vec());
-        let profile = Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();
-        let mut content = FrontContent::empty(profile).unwrap();
-        let layout = "format=1\ndesign_size=[800,600]\n[root]\nid='root'\nkind='window'\nrect=[0,0,400,300]\n\
-            [[root.children]]\nid='img_found'\nkind='image'\nrect=[0,0,32,16]\ntexture='tex/found.ktx2'\n\
-            [[root.children]]\nid='img_frames'\nkind='image'\nrect=[0,0,8,4]\nanimated=true\nfps=1\n\
-            [[root.children.children]]\nkind='image'\nrect=[0,0,8,4]\ntexture='tex/frame.ktx2'\n\
-            [[root.children.children]]\nkind='image'\nrect=[0,0,8,4]\ntexture='tex/missing.ktx2'\n\
-            [[root.children]]\nid='img_broken'\nkind='image'\nrect=[0,0,8,4]\ntexture='tex/broken.ktx2'\n\
-            [[root.children]]\nkind='image'\nrect=[0,0,2,2]\ntexture='tex/plain.ktx2'\n";
-        content
-            .layouts
-            .insert("ui/one.cslayout".into(), layout::read(layout.as_bytes()).unwrap());
+        let content = content(&source);
+        for (id, size) in [
+            ("tex/found.ktx2", Some([32, 16])),
+            ("tex/frame.ktx2", Some([8, 4])),
+            ("tex/missing.ktx2", None),
+            ("tex/broken.ktx2", None),
+        ] {
+            assert_eq!(content.image_sizes.size_of(id), size, "{id}");
+        }
+    }
+
+    /// LAY-022 (Q-1942): loading the content reads no texture for its size; the layout naming it is read.
+    #[test]
+    fn q1942_content_load_reads_no_texture_for_its_size() {
+        let source = one_window();
+        let content = content(&source);
+        assert!(content.layouts.contains_key("ui/one.cslayout"));
+        assert_eq!(source.reads_of("tex/found.ktx2"), 0);
+    }
+
+    /// LAY-022 (Q-1942): a texture is read for its size once; a second lookup, of a size or of a miss, is answered
+    /// from what the first read.
+    #[test]
+    fn q1942_a_second_lookup_does_not_read_the_texture_again() {
+        let source = one_window();
+        let content = content(&source);
+        for id in ["tex/found.ktx2", "tex/missing.ktx2"] {
+            let first = content.image_sizes.size_of(id);
+            assert_eq!(content.image_sizes.size_of(id), first, "{id}");
+            assert_eq!(source.reads_of(id), 1, "{id}");
+        }
+        assert_eq!(content.image_sizes.size_of("tex/found.ktx2"), Some([32, 16]));
+    }
+
+    /// LAY-022 (Q-1942): a UI reload forgets the sizes read, so a texture changed since is read again on its next swap.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn q1942_a_ui_reload_reads_the_texture_sizes_again() {
+        use crate::front::{FrontOptions, FrontRuntime, stub::StubConfig};
+
+        let source = one_window();
+        let profile = profile(&source);
+        let mut front = FrontRuntime::new(
+            FrontOptions::default(),
+            profile,
+            Ok(content(&source)),
+            Box::new(StubConfig::default().into_port(4, "|").unwrap()),
+        )
+        .unwrap();
         assert_eq!(
-            content.load_image_sizes(&source),
-            BTreeMap::from([
-                ("tex/found.ktx2".to_owned(), [32, 16]),
-                ("tex/frame.ktx2".to_owned(), [8, 4]),
-            ])
+            front.content.image_sizes.size_of("tex/found.ktx2"),
+            Some([32, 16])
         );
+        source.insert("tex/found.ktx2", ktx2([64, 128]));
+        assert_eq!(
+            front.content.image_sizes.size_of("tex/found.ktx2"),
+            Some([32, 16])
+        );
+        front.reload_folder_ui(source.as_ref()).unwrap();
+        assert_eq!(
+            front.content.image_sizes.size_of("tex/found.ktx2"),
+            Some([64, 128])
+        );
+        assert_eq!(source.reads_of("tex/found.ktx2"), 2);
     }
 }
 

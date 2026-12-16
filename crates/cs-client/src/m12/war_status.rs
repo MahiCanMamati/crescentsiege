@@ -135,16 +135,41 @@ impl Status {
     }
 
     pub fn war_for_zone(&self, profile: &Profile, zone: u16) -> Option<u16> {
+        self.reported_war(zone)
+            .or_else(|| self.profile_wars(profile, zone).next())
+    }
+
+    /// WKC-021 (Q-1944): the war layer's war for `zone`: the open or reported war in the zone; with none, the first
+    /// `[[war]]` listing the zone that has `war_objectives` rows in it. When no listing war has any there, the first
+    /// listing war, as [`Self::war_for_zone`] (Q-1944 leaves that case as it was).
+    pub fn war_map_war(&self, content: &FrontContent, zone: u16) -> Option<u16> {
+        self.reported_war(zone).or_else(|| {
+            self.profile_wars(&content.profile, zone)
+                .find(|&war| {
+                    objectives(content, war).any(|row| map::number(row.get("zone")) == Some(zone.into()))
+                })
+                .or_else(|| self.profile_wars(&content.profile, zone).next())
+        })
+    }
+
+    /// The war whose last `WarState.zones` holds `zone`, an open one first.
+    fn reported_war(&self, zone: u16) -> Option<u16> {
         self.wars
             .iter()
             .filter(|(_, war)| war.zones.as_ref().is_some_and(|zones| zones.contains(&zone)))
             .min_by_key(|(_, war)| war.phase == WarPhase::Closed)
             .map(|(&id, _)| id)
-            .or_else(|| {
-                profile.list("war.definitions")?.iter().find_map(|row| {
-                    let id = u16::try_from(integer(row, "id")?).ok()?;
-                    (self.reported_zones(id).is_none() && profile_war_zone(row, zone)).then_some(id)
-                })
+    }
+
+    /// Profile wars, in list order, whose `[[war]].zones` hold `zone` and that have no reported zones.
+    fn profile_wars<'a>(&'a self, profile: &'a Profile, zone: u16) -> impl Iterator<Item = u16> + 'a {
+        profile
+            .list("war.definitions")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(move |row| {
+                let id = u16::try_from(integer(row, "id")?).ok()?;
+                (self.reported_zones(id).is_none() && profile_war_zone(row, zone)).then_some(id)
             })
     }
 
@@ -481,6 +506,70 @@ mod tests {
         status.observe(&state(vec![], WarPhase::Closed), 0.0, &content);
         assert_eq!(status.war_for_zone(profile, 11), None);
         assert!(!status.war_has_zone(profile, 1, 11));
+    }
+
+    // WKC-021 (Q-1944): with no open or reported war in the zone, the war layer's war is the first `[[war]]` listing
+    // the zone that has `war_objectives` rows in that zone, so its objectives (and their `default_owner` pictures)
+    // are drawn; objectives of a listed war in another zone don't count. A reported war still wins, and
+    // `war_for_zone` (timers, loading screen, flags) keeps the first listing war.
+    #[test]
+    fn q1944_war_map_war_is_the_first_listing_war_with_objectives_in_the_zone() {
+        use cs_formats::table::{KeyRef, Lookup, Table, source};
+        let schema = engine::profile_schema().unwrap();
+        let tables = engine::engine_tables().unwrap();
+        let source = MemorySource::new()
+            .with(
+                "profile/profile.toml",
+                "name='fixture'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['war']",
+            )
+            .with(
+                "profile/war.toml",
+                "[[war]]\nid=1\nname='war.one'\nzones=[30,31]\n[[war]]\nid=2\nname='war.two'\nzones=[30]",
+            );
+        let profile = Profile::load(&source, &schema, &tables).unwrap();
+        let mut content = FrontContent::empty(profile).unwrap();
+        let table = tables.get("war_objectives").unwrap();
+        let rows = "[[row]]\nid=1\nwar=1\nindex=0\nkind='flag'\nzone=31\npoints=5\n\
+                    [[row]]\nid=2\nwar=2\nindex=0\nkind='flag'\nzone=30\npoints=6\n\
+                    [[row]]\nid=3\nwar=2\nindex=1\nkind='flag'\nzone=30\npoints=4\n";
+        let compiled = source::compile_with_schema(
+            table,
+            "tables/war_objectives.toml",
+            rows.as_bytes(),
+            &|_: &str, _: KeyRef<'_>| Lookup::Found,
+            &Default::default(),
+        )
+        .unwrap();
+        content.tables.insert(
+            "war_objectives".into(),
+            Table::from_bytes_expecting(&compiled.bytes, table).unwrap(),
+        );
+        let zone_objectives = |war| {
+            objectives(&content, war)
+                .filter(|row| map::number(row.get("zone")) == Some(30))
+                .filter_map(|row| map::number(row.get("index")))
+                .collect::<Vec<_>>()
+        };
+        let mut status = Status::default();
+        assert_eq!(status.war_map_war(&content, 30), Some(2));
+        assert_eq!(zone_objectives(2), [0, 1]);
+        assert_eq!(status.war_map_war(&content, 31), Some(1));
+        assert_eq!(status.war_map_war(&content, 32), None);
+        assert_eq!(status.war_for_zone(&content.profile, 30), Some(1));
+
+        status.observe(
+            &ServerMessage::WarState {
+                war: 1,
+                state: WarPhase::Closed,
+                zones: vec![30],
+                seconds: None,
+                winner: None,
+                last_winner: None,
+            },
+            0.0,
+            &content,
+        );
+        assert_eq!(status.war_map_war(&content, 30), Some(1));
     }
 
     // WKC-025: a flag row sets its slot to the known owner's texture, an owner without a row hides the slot, and

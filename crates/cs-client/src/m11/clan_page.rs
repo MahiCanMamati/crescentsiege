@@ -405,7 +405,7 @@ impl FrontRuntime {
         {
             node.hidden = asset.is_none();
             // LAY-022 (Q-1942): the new picture keeps the authored `uv`'s fraction of the authored texture.
-            node.set_image_texture(asset, |id| sizes.get(id).copied());
+            node.set_image_texture(asset, |id| sizes.size_of(id));
         }
     }
 

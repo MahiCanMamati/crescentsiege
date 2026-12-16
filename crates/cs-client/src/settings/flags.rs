@@ -469,7 +469,7 @@ impl PreparedSettings {
             return Err(ContentError::Data(error.clone().into()));
         }
         let profile = self.profile.clone().unwrap_or_else(|| fallback.clone());
-        FrontContent::load(profile, self.source.as_ref())
+        FrontContent::load_shared(profile, Arc::clone(&self.source) as _)
     }
 
     /// ENG-130's start-up loading context for the settings, once the window exists: [`Self::load_content`] (GST-020

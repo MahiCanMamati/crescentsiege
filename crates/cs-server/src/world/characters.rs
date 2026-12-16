@@ -14,6 +14,7 @@ use cs_storage::{
 };
 
 use crate::content::ContentBundle;
+use crate::inventory::InventoryProfile;
 use crate::login::now;
 
 use super::WorldData;
@@ -39,6 +40,8 @@ pub(crate) struct Characters {
     filter: NameFilter,
     creation: CreationTables,
     stat_ids: Vec<u16>,
+    /// The worn slots a `CharSummary` lists (SRV-020, ITM-032).
+    items: std::sync::Arc<InventoryProfile>,
 }
 
 impl std::fmt::Debug for Characters {
@@ -80,6 +83,7 @@ impl Characters {
             filter: content.name_filter(),
             creation,
             stat_ids: stats.into_iter().map(|(_, id)| id).collect(),
+            items: content.inventory.clone(),
         }
     }
 
@@ -93,10 +97,19 @@ impl Characters {
         let mut slots = vec![None; usize::from(self.slots)];
         for character in characters {
             if let Some(slot) = slots.get_mut(usize::from(character.slot)) {
-                *slot = Some(summary(character));
+                // SRV-020: the stored equipment, the worn-area rows of `inventory`, is what the summary sends.
+                let worn = storage.load_character(character.id)?.await?;
+                let equipment = worn.map_or_else(Vec::new, |worn| self.equipment(&worn.state.inventory));
+                *slot = Some(summary(character, equipment));
             }
         }
         Ok(CharacterList { slots })
+    }
+
+    /// ITM-032 and specs/32 "Which slots are sent": a `CharSummary` goes to the character's own player and carries
+    /// every worn slot, as `CharState` does, not only the `shown` ones.
+    fn equipment(&self, inventory: &[cs_storage::InventorySlot]) -> Vec<cs_proto::EquipmentEntry> {
+        self.items.equipment_entries(inventory, false)
     }
 
     pub(crate) async fn listed(
@@ -316,7 +329,9 @@ impl Characters {
         match storage.create_character(character)?.await {
             Ok(created) => Ok(CreateCharacterResult {
                 result: Reason::Ok,
-                summary: created.summary().map(summary),
+                summary: created
+                    .summary()
+                    .map(|listed| summary(listed, self.equipment(&created.state.inventory))),
             }),
             Err(ReplyError::Storage(StorageError::SlotOccupied { .. })) => fail(Reason::SlotUsed),
             Err(ReplyError::Storage(
@@ -367,7 +382,7 @@ impl Characters {
     }
 }
 
-fn summary(character: CharacterSummary) -> CharSummary {
+fn summary(character: CharacterSummary, equipment: Vec<cs_proto::EquipmentEntry>) -> CharSummary {
     CharSummary {
         id: character.id.0,
         name: character.name,
@@ -377,7 +392,7 @@ fn summary(character: CharacterSummary) -> CharSummary {
         level: character.level,
         zone: character.zone,
         appearance: character.appearance,
-        equipment: Vec::new(),
+        equipment,
     }
 }
 

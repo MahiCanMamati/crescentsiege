@@ -1,23 +1,23 @@
 //! The login and character-select flow: the announced release (ARCH-020), writes before replies
 //! (ARCH-091), registration (SES-004, ACC-005A), password hashes (ACC-002), bans (ACC-006), the
 //! character list and creation checks (SES-011, SES-012, CHA-006), starting equipment (ITM-033),
-//! deletion (SES-013), selection of another account's character (SES-014), the load timeout
-//! (SES-021), the ticket address binding through a listed forwarder (SES-006, NET-005), and the
-//! strikes of pre-login timeouts against the forwarded source (LIM-003, LIM-004), and the strikes
-//! of oversized and undecodable frames (LIM-004, LIM-010).
+//! the summaries' worn equipment (SRV-020), deletion (SES-013), selection of another account's
+//! character (SES-014), the load timeout (SES-021), the ticket address binding through a listed
+//! forwarder (SES-006, NET-005), and the strikes of pre-login timeouts against the forwarded source
+//! (LIM-003, LIM-004), and the strikes of oversized and undecodable frames (LIM-004, LIM-010).
 
 use std::net::SocketAddr;
 
 use cs_bot::proto::{
-    CreateAccountReason, CreateCharacter, CreateCharacterReason, CreationStat, DisconnectReason,
+    CharSummary, CreateAccountReason, CreateCharacter, CreateCharacterReason, CreationStat, DisconnectReason,
     LoginFailReason, MoveInput, MoveMode, Role, ServerMessage,
 };
 use cs_bot::{Bot, LeaveAnswer};
 use cs_storage::{CharId, GmLevel};
 
 use super::{
-    Content, PASSWORD, Seed, Timed, WATCHDOG, WORLD, World, closed, hello, message, session_barrier,
-    zone_barrier,
+    Content, PASSWORD, Seed, Timed, WATCHDOG, WORLD, World, closed, hello, instance, message,
+    session_barrier, zone_barrier,
 };
 
 /// Three nations, a race for each, two classes and the creation rows that pair them.
@@ -945,6 +945,60 @@ async fn itm_033_start_equipment_none_wears_nothing() {
         assert_eq!(created_wearing(&world, &mut bot, 0, (1, 1, 1)).await, []);
         world.end().await;
     }
+}
+
+/// SRV-020, ITM-032 (engine#121): `CharSummary.equipment` is the stored character's worn-area rows as (slot, item)
+/// in slot order, every worn slot (`legs` here is not `shown`, ITM-032) and no carried item; a character wearing
+/// nothing lists none. `CharacterList` and a created character's `CreateCharacterResult` both carry it.
+#[tokio::test]
+async fn srv_020_char_summary_lists_every_worn_slot_of_the_stored_character() {
+    let _timed = Timed::start("srv_020_summary");
+    let content = start_equipment("slots = 3\n", "").file(
+        "tables/equipment_slots.toml",
+        "[[row]]\nid = 0\nkey = 'right_hand'\nrole = 'right_hand'\n\
+         [[row]]\nid = 1\nkey = 'left_hand'\nrole = 'left_hand'\n\
+         [[row]]\nid = 2\nkey = 'chest'\nrole = 'body'\npart_slot = 'upper'\n\
+         [[row]]\nid = 3\nkey = 'legs'\nrole = 'body'\npart_slot = 'lower'\nshown = false\n\
+         [[row]]\nid = 4\nkey = 'boots'\nrole = 'body'\npart_slot = 'feet'\n",
+    );
+    let world = World::start(content).await;
+    let account = world.account("Owner", GmLevel::Player).await;
+    // Worn legs and right hand, and a coat carried in area 1.
+    let dressed = Seed::new("Dressed").items(vec![
+        instance(0, 3, 11, 2002, 1),
+        instance(0, 0, 12, 1001, 1),
+        instance(1, 0, 13, 2001, 1),
+    ]);
+    world.character(account, dressed).await;
+    let mut bare = Seed::new("Bare").items(vec![instance(1, 0, 14, 1002, 1)]);
+    bare.slot = 1;
+    world.character(account, bare).await;
+    let worn = |summary: &CharSummary| {
+        summary
+            .equipment
+            .iter()
+            .map(|entry| (entry.slot, entry.item))
+            .collect::<Vec<_>>()
+    };
+
+    let (mut bot, list) = world.world_session("Owner").await;
+    assert_eq!(worn(list.slots[0].as_ref().unwrap()), [(0, 1001), (3, 2002)]);
+    assert_eq!(worn(list.slots[1].as_ref().unwrap()), []);
+    // A new character's summary lists the creation row's items it wears (ITM-033).
+    let result = bot
+        .create_character(request(2, "Starter", (1, 1, 1)))
+        .await
+        .unwrap();
+    assert_eq!(result.result, CreateCharacterReason::Ok);
+    let starting = [(0, 1001), (1, 1002), (2, 2001), (3, 2002)];
+    assert_eq!(worn(result.summary.as_ref().unwrap()), starting);
+    drop(bot);
+    world.released("Owner").await;
+    let (_bot, list) = world.world_session("Owner").await;
+    assert_eq!(worn(list.slots[0].as_ref().unwrap()), [(0, 1001), (3, 2002)]);
+    assert_eq!(worn(list.slots[1].as_ref().unwrap()), []);
+    assert_eq!(worn(list.slots[2].as_ref().unwrap()), starting);
+    world.end().await;
 }
 
 /// SES-021: while its zone loads the character is in no zone and is sent no entity updates;

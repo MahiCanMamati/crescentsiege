@@ -564,12 +564,41 @@ struct Setup<'a> {
     opaque: Vec<Rect>,
 }
 
+/// [`ReleaseProfile`] over a shared resolver, so the content keeps it for reads after loading (LAY-022, Q-1942).
+struct SharedRelease(Arc<cs_pack_core::Resolver>);
+
+impl cs_profile::ProfileSource for SharedRelease {
+    fn is_complete(&self) -> bool {
+        ReleaseProfile(&self.0).is_complete()
+    }
+
+    fn includes_client_assets(&self) -> bool {
+        ReleaseProfile(&self.0).includes_client_assets()
+    }
+
+    fn is_excluded(&self, id: &str) -> bool {
+        ReleaseProfile(&self.0).is_excluded(id)
+    }
+
+    fn asset_kind(&self, id: &str) -> Option<cs_pack_core::AssetKind> {
+        ReleaseProfile(&self.0).asset_kind(id)
+    }
+
+    fn list(&self, prefix: &str) -> std::result::Result<Vec<String>, SourceError> {
+        ReleaseProfile(&self.0).list(prefix)
+    }
+
+    fn read(&self, id: &str, max_bytes: usize) -> std::result::Result<Vec<u8>, SourceError> {
+        ReleaseProfile(&self.0).read(id, max_bytes)
+    }
+}
+
 impl Setup<'_> {
     fn runtime(&self, appearance: &BTreeMap<u8, [u16; 2]>) -> Result<FrontRuntime> {
         let mut content = if let Some(assets) = &self.options_assets {
-            FrontContent::load(self.profile.clone(), &ReleaseProfile(assets))?
+            FrontContent::load_shared(self.profile.clone(), Arc::new(SharedRelease(Arc::clone(assets))))?
         } else {
-            FrontContent::load(self.profile.clone(), self.content.as_ref())?
+            FrontContent::load_shared(self.profile.clone(), Arc::clone(&self.content) as _)?
         };
         if let Some(font_override) = &self.font_override {
             font_override.apply(&mut content);

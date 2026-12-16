@@ -146,7 +146,7 @@ impl<'a> Live<'a> {
     ) -> Result<Self> {
         let server = target.endpoint();
         let profile = source.profile()?;
-        let mut content = FrontContent::load(profile.clone(), source.as_ref())?;
+        let mut content = FrontContent::load_shared(profile.clone(), Arc::clone(&source) as _)?;
         if let Some(recording) = recording
             && let Some(font) = FontOverride::load(font_root, recording.manifest.text_face.as_ref())?
         {

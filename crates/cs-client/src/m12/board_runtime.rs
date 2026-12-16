@@ -116,7 +116,7 @@ impl FrontRuntime {
                     match &mut node.kind {
                         // LAY-022 (Q-1942): the symbol keeps the authored `uv`'s fraction of the authored texture.
                         NodeKind::Image { .. } if mark => {
-                            node.set_image_texture(symbol, |id| sizes.get(id).copied())
+                            node.set_image_texture(symbol, |id| sizes.size_of(id))
                         }
                         NodeKind::Text(_) if !mark => node.text = Some(text),
                         _ => {}

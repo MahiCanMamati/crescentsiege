@@ -55,7 +55,7 @@ impl EndScreen {
                 LoadState::Ready => {
                     if let Some(node) = window.tree.node_mut(*node) {
                         // LAY-022 (Q-1942): the picture keeps the authored `uv`'s fraction of the authored texture.
-                        node.set_image_texture(Some(asset.clone()), |id| sizes.get(id).copied());
+                        node.set_image_texture(Some(asset.clone()), |id| sizes.size_of(id));
                         if let NodeKind::Image { animated, .. } = &mut node.kind {
                             *animated = false;
                         }
