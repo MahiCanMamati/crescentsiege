@@ -16,7 +16,7 @@ use cs_ui::{
     windows::WindowManager,
 };
 
-use super::model::{Action, DragButton, pointer_ticks};
+use super::model::{Action, DragButton, StepMenu, pointer_ticks};
 
 /// A key's event from its name, with the logical key it gives on the default (US) layout with no modifier held. A
 /// W3C `code` name such as `KeyQ`, `Digit1` or `ShiftLeft` gives its physical key and that logical key, as a keyboard
@@ -425,12 +425,23 @@ impl Gestures {
             }
         };
         match action {
+            // REF-030 (Q-1931): a `click` with `menu = "server"` stands for a menu or window opened by command: the
+            // pointer moves to its point and presses nothing, so the click selects nothing.
+            Action::Click {
+                x,
+                y,
+                control,
+                entity,
+                menu: Some(StepMenu::Server),
+                ..
+            } => emit(0, InputEvent::CursorMoved(resolve(*x, *y, control, entity)?)),
             Action::Click {
                 x,
                 y,
                 control,
                 entity,
                 hold,
+                ..
             }
             | Action::Dclick {
                 x,

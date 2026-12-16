@@ -100,9 +100,27 @@ pub(crate) fn quest_updates_after_load(
     previous: &[cs_storage::InventorySlot],
     old_money: u64,
 ) -> Vec<cs_proto::QuestUpdate> {
-    events::quests::inventory_readiness(
+    quest_updates_with(
         &simulation.data,
         &simulation.inventory,
+        state,
+        previous,
+        old_money,
+    )
+}
+
+/// [`quest_updates_after_load`] on the content's data and inventory rules, for callers without a
+/// running simulation.
+pub(crate) fn quest_updates_with(
+    data: &crate::data::ServerData,
+    inventory: &crate::inventory::InventoryProfile,
+    state: &mut CharacterState,
+    previous: &[cs_storage::InventorySlot],
+    old_money: u64,
+) -> Vec<cs_proto::QuestUpdate> {
+    events::quests::inventory_readiness(
+        data,
+        inventory,
         previous,
         old_money,
         &crate::inventory::from_slots(&state.inventory),

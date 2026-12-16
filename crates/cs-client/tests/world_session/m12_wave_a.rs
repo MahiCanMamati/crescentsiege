@@ -723,6 +723,120 @@ fn uis_052_focused_box_leaves_the_war_board_its_clicks_but_not_escape() {
     assert_eq!(closes(&recording), 2);
 }
 
+// Q-1930 (WKC-041): in a section without `value_text` the work field keeps its layout text, shown as authored,
+// whether its row is filled, sent without a value or missing; a section with `value_text` still fills its work
+// field with the value and hides it without one.
+#[test]
+fn t_wkc_041_work_field_without_value_text_keeps_its_layout_text() {
+    let layout = format!(
+        "{BOARD}{}",
+        r#"
+[[root.children]]
+kind='window'
+id='heroes'
+rect=[0,60,270,85]
+[[root.children.children]]
+kind='text'
+id='hero_id_00'
+rect=[24,0,120,18]
+font={role='ui',size=12}
+[[root.children.children]]
+kind='text'
+id='hero_work_00'
+rect=[200,0,260,18]
+font={role='ui',size=12}
+text={literal='Authored title'}
+"#
+    );
+    let fixture = fixture(
+        "[wkc.windows.vote_board]\nnumber='02'\n",
+        &[("vote_board", [0, 0, 280, 90], layout.as_str())],
+        "\"war_test.work\"=\"Work {value}\"\n",
+    );
+    let row = |name: &str, value| BoardRow {
+        row: 0,
+        name: name.into(),
+        clan: None,
+        value,
+    };
+    let board = |ranked, heroes| S::Board {
+        npc: OTHER,
+        sections: vec![
+            BoardSection {
+                section: 3,
+                rows: ranked,
+            },
+            BoardSection {
+                section: 4,
+                rows: heroes,
+            },
+        ],
+    };
+    let script = WorldScript::new(OWN)
+        .on_send(
+            World::Emote { action: 1 },
+            [(
+                0,
+                board(vec![row("Practice captain", Some(6))], vec![row("Hero", Some(8))]),
+            )],
+        )
+        .on_send(
+            World::Emote { action: 2 },
+            [(0, board(vec![row("Practice captain", None)], Vec::new()))],
+        );
+    let (mut front, mut clock, _recording) = movement_session_from(script, &fixture, |content| {
+        table(
+            content,
+            "board_sections",
+            "[[row]]\nsection=3\ngroup='ranked'\nprefix='row_'\nrows=1\nvalue_text='war_test.work'\n\
+             [[row]]\nsection=4\ngroup='heroes'\nprefix='hero_'\nrows=1",
+        );
+    });
+    clock.run(&mut front);
+    // The work field shows its layout text: no text of the board's own over it, the authored literal kept, shown.
+    let authored = |front: &FrontRuntime| {
+        let work = node(window(front, "vote_board"), "heroes/hero_work_00");
+        let layout = match &work.kind {
+            layout::NodeKind::Text(spec) => spec.text.clone(),
+            _ => None,
+        };
+        (work.text.clone(), layout, work.hidden)
+    };
+    let initial = (
+        None,
+        Some(layout::TextValue::Literal("Authored title".into())),
+        false,
+    );
+
+    request(&mut front, &mut clock, 1);
+    let board = window(&front, "vote_board");
+    assert!(board.visible());
+    assert_eq!(node(board, "heroes/hero_id_00").text.as_deref(), Some("Hero"));
+    assert_eq!(
+        authored(&front),
+        initial,
+        "a filled row leaves the work field as authored"
+    );
+    let work = node(board, "ranked/row_work_00");
+    assert_eq!((work.text.as_deref(), work.hidden), (Some("Work 6"), false));
+
+    request(&mut front, &mut clock, 2);
+    let board = window(&front, "vote_board");
+    assert!(
+        node(board, "heroes/hero_id_00").hidden,
+        "the missing row's name is cleared"
+    );
+    assert_eq!(
+        authored(&front),
+        initial,
+        "a missing row leaves the work field as authored"
+    );
+    assert!(
+        node(board, "ranked/row_work_00").hidden,
+        "with `value_text` and no value the work field hides"
+    );
+}
+
 #[test]
 fn t_wkc_01_event_join_results_use_entry_other_and_unknown() {
     use cs_client::session::scenes::WkcCode;

@@ -51,6 +51,7 @@ pub(super) fn monster<'a>(
     live: &mut Live<'_>,
     server: &'a Embedded,
     qualifying_only: bool,
+    checks: &mut DamageChecks,
     chosen: &mut Option<MonsterSpawn>,
     prepared: &mut Vec<CommandResult>,
 ) -> Result<(EntityId, f32, Qualifies<'a>)> {
@@ -77,7 +78,9 @@ pub(super) fn monster<'a>(
         .hosted_zones
         .get(&zone)
         .ok_or("player zone is not hosted")?;
-    let failed_templates = failed_damage_checks(&server.check_content()?)?;
+    let failed_templates = checks
+        .get_or_check(|| while_stepping(live, || failed_damage_checks(&server.check_content()?)))?
+        .clone();
     let qualifies = move |id| {
         !failed_templates.contains(&id)
             && content
@@ -152,6 +155,45 @@ pub(super) fn monster<'a>(
     let (target, distance) =
         nearest_monster(&live.front, &qualifies)?.ok_or("spawned monster unavailable")?;
     Ok((target, distance, Box::new(qualifies)))
+}
+
+/// The monster templates that failed TST-041's damage checks, found once per smoke run: the check opens and checks
+/// the whole release again, which can take long on a full one.
+#[derive(Default)]
+pub(super) struct DamageChecks(Option<BTreeSet<u32>>);
+
+impl DamageChecks {
+    /// The cached templates, or those `check` finds; a failed check is not cached.
+    fn get_or_check(&mut self, check: impl FnOnce() -> Result<BTreeSet<u32>>) -> Result<&BTreeSet<u32>> {
+        let failed = match self.0.take() {
+            Some(failed) => failed,
+            None => check()?,
+        };
+        Ok(self.0.insert(failed))
+    }
+}
+
+/// Runs `work` on its own thread while `live` steps paced frames, so the client keeps receiving and the world keeps
+/// moving as it would for a player, rather than leaving the server's messages queued until `work` returns.
+fn while_stepping<T: Send>(live: &mut Live<'_>, work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    step_while(work, || paced_frame(live))
+}
+
+/// Runs `work` on a scoped thread and calls `frame` until it finishes. A failed frame ends the wait with its error
+/// once `work` has finished.
+fn step_while<T: Send>(
+    work: impl FnOnce() -> Result<T> + Send,
+    mut frame: impl FnMut() -> Result<()>,
+) -> Result<T> {
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(work);
+        while !worker.is_finished() {
+            frame()?;
+        }
+        worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 fn spawn_centre(spawn: &Spawn) -> Option<[f32; 2]> {
@@ -362,5 +404,64 @@ fn record(prepared: &mut Vec<CommandResult>, command: String, result: Result<(bo
     match error {
         Some(error) => Err(error.into()),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// TST-042 (#106): the attack step's content check runs while the client steps frames, so the server's messages
+    /// are received as they arrive rather than queued until the check returns.
+    #[test]
+    fn tst_042_frames_advance_while_the_content_check_runs() -> Result<()> {
+        let frames = AtomicUsize::new(0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let seen = step_while(
+            || {
+                // The check finishes only once the client has stepped three frames meanwhile.
+                while frames.load(Ordering::SeqCst) < 3 {
+                    if Instant::now() >= deadline {
+                        return Err("no frame stepped while the check ran".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(frames.load(Ordering::SeqCst))
+            },
+            || {
+                frames.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1));
+                Ok(())
+            },
+        )?;
+        assert!(seen >= 3, "{seen} frames");
+        Ok(())
+    }
+
+    /// TST-042 (#106): a smoke run checks the release's content once; later attempts reuse the failed templates, and
+    /// a failed check is tried again.
+    #[test]
+    fn tst_042_damage_checks_run_once_per_smoke_run() -> Result<()> {
+        let mut checks = DamageChecks::default();
+        let mut runs = 0;
+        assert!(
+            checks
+                .get_or_check(|| {
+                    runs += 1;
+                    Err("synthetic check failure".into())
+                })
+                .is_err()
+        );
+        for _ in 0..2 {
+            let failed = checks.get_or_check(|| {
+                runs += 1;
+                Ok(BTreeSet::from([7]))
+            })?;
+            assert_eq!(failed, &BTreeSet::from([7]));
+        }
+        assert_eq!(runs, 2, "the failed check and one successful check");
+        Ok(())
     }
 }

@@ -30,8 +30,8 @@ use cs_world::items::{ItemValue, ItemView, resolve_rows};
 
 use super::{Windows, tooltip::DrawnCell};
 use crate::session::messages::{
-    ClientMessage, EntityId, ItemCode, ItemDetail, ItemInst, LootEntry, NpcWindow, Pos, ServerMessage,
-    TradeEntry, TradePhase, TradeSide,
+    ClientMessage, EntityId, InventoryReason, ItemCode, ItemDetail, ItemInst, LootEntry, NpcWindow, Pos,
+    ServerMessage, TradeEntry, TradePhase, TradeSide,
 };
 
 pub type Place = (u8, u16);
@@ -403,12 +403,12 @@ impl Core {
                 self.copy.capacity = *capacity;
             }
             ServerMessage::InventoryUpdate {
+                reason,
                 changes,
                 money,
                 weight,
                 areas,
                 notice,
-                ..
             } => {
                 let changes: Changes = changes
                     .iter()
@@ -435,6 +435,9 @@ impl Core {
                 }
                 apply(&mut self.copy.slots, changes);
                 if let Some(money) = money {
+                    if self.copy.money_known {
+                        self.money_line(data, *reason, self.copy.money, *money);
+                    }
                     self.copy.money = *money;
                     self.copy.money_known = true;
                 }
@@ -590,6 +593,33 @@ impl Core {
     pub fn line(&mut self, data: &Data<'_>, id: &str, colour: u32) {
         if let Some(text) = data.text(id, &[]) {
             self.notices.push(Notice { text, colour });
+        }
+    }
+
+    /// IWN-097 (Q-1932): a change of the carried money from `old` to `new` by an `InventoryUpdate` whose `reason`
+    /// `iwn.money_lines.reasons` lists prints `items.money.gained` or `items.money.lost` with the absolute change as
+    /// `{amount}`, in `iwn.money_lines.gain_colour` or `.loss_colour`; no change prints nothing.
+    fn money_line(&mut self, data: &Data<'_>, reason: InventoryReason, old: u64, new: u64) {
+        let listed = reason.name().is_some_and(|name| {
+            data.options
+                .money_line_reasons
+                .iter()
+                .any(|listed| listed == name)
+        });
+        if !listed || old == new {
+            return;
+        }
+        let (id, colour_key) = if new > old {
+            ("items.money.gained", "iwn.money_lines.gain_colour")
+        } else {
+            ("items.money.lost", "iwn.money_lines.loss_colour")
+        };
+        let amount = new.abs_diff(old);
+        if let Some(text) = data.text(id, &[("amount", Format::UInt(amount))]) {
+            self.notices.push(Notice {
+                text,
+                colour: data.integer(colour_key, u32::MAX),
+            });
         }
     }
 
@@ -1638,5 +1668,87 @@ mod tests {
                 .collect();
             assert_eq!(lines, [("Shield wore out", fail), ("Shield broke", fail)]);
         }
+    }
+
+    // IWN-097 (Q-1932): an `InventoryUpdate` that changes the carried money with a reason `iwn.money_lines.reasons`
+    // lists prints one line, `items.money.gained` in the gain colour or `items.money.lost` in the loss colour, with
+    // the absolute change as `{amount}`. An unlisted reason, no change, no money field, a money total not yet known
+    // or the default (no reasons) print nothing.
+    #[test]
+    fn q1932_iwn_097_listed_money_changes_print_one_gain_or_loss_line() {
+        use crate::session::messages::InventoryReason;
+        let source =
+            "items.money.gained = 'Gained {amount} coins.'\nitems.money.lost = 'Lost {amount} coins.'";
+        let table = strings::parse_source("en", "items", source.as_bytes()).unwrap();
+        let mut catalog = Catalog::new("en").unwrap();
+        catalog
+            .insert("strings/en/items.csstr", strings::write(&table).unwrap())
+            .unwrap();
+        let registry = cs_formats::layout::registry::read(b"").unwrap();
+        let mut ui = WindowManager::new(registry, [100, 100], Default::default()).unwrap();
+        let update = |reason, money| ServerMessage::InventoryUpdate {
+            reason,
+            changes: Vec::new(),
+            money,
+            weight: None,
+            areas: None,
+            notice: None,
+        };
+        let mut lines = |items: &str, known: bool, steps: &[(InventoryReason, Option<u64>)]| {
+            let profile = profile(items);
+            let rows = Rows::from_profile(&profile);
+            let options = Options::from_profile(&profile);
+            let data = Data {
+                profile: &profile,
+                item_profile: None,
+                tables: &BTreeMap::new(),
+                catalog: &catalog,
+                language: "en",
+                player: &Player::default(),
+                rows: &rows,
+                options: &options,
+            };
+            let mut core = Core::default();
+            core.copy.money = 1_000;
+            core.copy.money_known = known;
+            for &(reason, money) in steps {
+                core.observe(&mut ui, &data, &update(reason, money), None);
+            }
+            core.notices
+                .iter()
+                .map(|notice| (notice.text.clone(), notice.colour))
+                .collect::<Vec<_>>()
+        };
+        let listed = "[iwn.money_lines]\nreasons = ['seal', 'fee']\ngain_colour = 0xff6565ff\nloss_colour = 0xffff3b3b";
+        assert_eq!(
+            lines(
+                listed,
+                true,
+                &[
+                    (InventoryReason::Seal, Some(0)),
+                    (InventoryReason::Fee, Some(250)),
+                    (InventoryReason::Buy, Some(100)),
+                    (InventoryReason::Seal, Some(100)),
+                    (InventoryReason::Fee, None),
+                    (InventoryReason::Unknown(200), Some(7)),
+                ],
+            ),
+            [
+                ("Lost 1000 coins.".to_owned(), 0xffff_3b3b),
+                ("Gained 250 coins.".to_owned(), 0xff65_65ff),
+            ]
+        );
+        // A money total the client does not know yet has no change to print.
+        assert!(lines(listed, false, &[(InventoryReason::Seal, Some(0))]).is_empty());
+        // The default lists no reasons; a listed reason prints in white by default.
+        assert!(lines("", true, &[(InventoryReason::Seal, Some(0))]).is_empty());
+        assert_eq!(
+            lines(
+                "[iwn.money_lines]\nreasons = ['quest']",
+                true,
+                &[(InventoryReason::Quest, Some(1_500))]
+            ),
+            [("Gained 500 coins.".to_owned(), 0xffff_ffff)]
+        );
     }
 }

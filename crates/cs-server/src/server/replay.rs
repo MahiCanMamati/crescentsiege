@@ -1,7 +1,12 @@
+use std::collections::BTreeMap;
+
 use cs_proto::{EntityId, ServerMessage};
-use cs_storage::{CharId, WorldId, ZoneId};
+use cs_storage::{CharId, CharacterState, WorldId, ZoneId};
 
 use super::Server;
+use crate::content::ContentBundle;
+use crate::data::ServerData;
+use crate::inventory::InventoryProfile;
 use crate::zone::{
     Placement, ZoneError, ZoneHandle,
     replay::{CharacterAction, NpcAction, Spawn},
@@ -428,6 +433,46 @@ impl Server {
             .await?)
     }
 
+    /// REF-020A (Q-1926): a capture setup's `warmap_flags` and `warmap_score` also set the replay
+    /// server's war state for `war`, so its answer to a later `WarInfoRequest` carries the same
+    /// owners and score, whether or not the war is open.
+    ///
+    /// `Some(owners)` replaces the replayed objective owners with these `(index, owner)` pairs (a
+    /// `warmap_flags` list gives index = list position); `Some(scores)` sets the replayed score of
+    /// each listed nation (a `warmap_score` gives nations 1 and 2) and keeps the others. `None`
+    /// leaves that part as it is. The war's score recalculation keeps the replayed scores; nations
+    /// not replayed keep the war's own. The state stays for the server's life.
+    ///
+    /// Nothing is sent: the replay sends its own message for the event. Fails with
+    /// [`ReplayHookErrorKind::ZoneUnavailable`] for an unknown world or a server without a running
+    /// simulation.
+    pub fn set_replay_war_state_for_test(
+        &self,
+        world: WorldId,
+        war: u16,
+        owners: Option<Vec<(u8, u8)>>,
+        scores: Option<BTreeMap<u8, i32>>,
+    ) -> Result<(), ReplayHookError> {
+        let simulation = self.simulation.as_ref().ok_or(ZoneError::Closed)?;
+        Ok(simulation.wars.set_replay_war_state(world, war, owners, scores)?)
+    }
+
+    /// REF-020A (Q-1926): a capture setup's `warmap_flag_change`: objective `index` of `war` now
+    /// belongs to `owner` in the replay server's war state, as
+    /// [`Self::set_replay_war_state_for_test`] describes. The other owners stay: the replayed
+    /// owners, or, before any were set, the open or stored war instance's. Nothing is sent; the
+    /// failures are those of `set_replay_war_state_for_test`.
+    pub fn set_replay_war_owner_for_test(
+        &self,
+        world: WorldId,
+        war: u16,
+        index: u8,
+        owner: u8,
+    ) -> Result<(), ReplayHookError> {
+        let simulation = self.simulation.as_ref().ok_or(ZoneError::Closed)?;
+        Ok(simulation.wars.set_replay_war_owner(world, war, index, owner)?)
+    }
+
     /// REF-020A (Q-1824): the mailbox capacity (1 – 200) the character's `MailList` and `MailNotify` show, in place
     /// of the `mail_capacity` rule; `None` restores the rule. It may be set before the character logs in.
     pub fn set_mail_capacity_for_test(
@@ -459,6 +504,21 @@ impl Server {
             .set_replay_commander(simulation, world, character)
             .await?)
     }
+
+    /// REF (Q-1934): after a capture setup seeds the character's `quests` and bag, the replay runs
+    /// quest readiness once on `state`, as an inventory change would. Every seeded item and the
+    /// seeded money count as arrived (from an empty bag and no money), so an `auto_ready` step at
+    /// `active` whose needs the seeded bag and money meet becomes `ready`; other records stay as
+    /// seeded. Call it on the seeded state before it is stored. Needs no running server; nothing
+    /// is sent.
+    pub fn run_quest_readiness_for_test(content: &ContentBundle, state: &mut CharacterState) {
+        readiness_after_seeding(&content.server_data, &content.inventory, state);
+    }
+}
+
+/// Q-1934: quest readiness as an inventory change from an empty bag and no money to `state`'s.
+fn readiness_after_seeding(data: &ServerData, inventory: &InventoryProfile, state: &mut CharacterState) {
+    crate::zone::quest_updates_with(data, inventory, state, &[], 0);
 }
 
 #[cfg(test)]
@@ -489,6 +549,171 @@ mod tests {
         assert_eq!(
             ReplayHookError::from(ZoneError::ReplayEntity).to_string(),
             "no live entity for this replay command in the zone"
+        );
+    }
+
+    /// The synthetic inventory rules of the readiness test: a worn area and an 8-place bag, and
+    /// item 501 stacking to 10.
+    fn inventory_rules() -> InventoryProfile {
+        use std::sync::Arc;
+
+        use cs_formats::table::{NoResolver, SourceFormat, source};
+        use cs_profile::{
+            MemorySource,
+            engine::{engine_tables, profile_schema},
+        };
+        use cs_world::items::{ItemAudience, ItemCatalog, ItemProfile};
+
+        let mut assets = MemorySource::new().with(
+            cs_profile::MANIFEST_ID,
+            "name = 'readiness-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+        );
+        let profile =
+            ItemProfile::load(&assets, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();
+        for (name, text) in [
+            (
+                "items",
+                "[[row]]\nid = 501\nname = 'item.token'\nstack_max = 10\n",
+            ),
+            (
+                "inventory_areas",
+                "[[row]]\nid = 0\nkey = 'worn'\nkind = 'worn'\n\
+                 [[row]]\nid = 1\nkey = 'bag'\nkind = 'bag'\nsize = 8\n",
+            ),
+        ] {
+            let schema = profile.profile().tables().schema(name).unwrap();
+            let compiled = source::compile_format(
+                schema,
+                name,
+                text.as_bytes(),
+                SourceFormat::Toml,
+                &NoResolver,
+                &source::SourceOptions {
+                    table_name: Some(name.to_owned()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assets.insert(cs_profile::compiled_table_id(name), compiled.bytes);
+        }
+        let areas = profile
+            .profile()
+            .tables()
+            .open_from(&assets, "inventory_areas")
+            .unwrap();
+        let catalog = ItemCatalog::open(profile, &assets, ItemAudience::Server).unwrap();
+        InventoryProfile::load(
+            catalog,
+            &BTreeMap::from([("inventory_areas".into(), Arc::new(areas))]),
+        )
+        .unwrap()
+    }
+
+    /// A one-step quest whose step needs `count` of item 501 and is `auto_ready` or not.
+    fn quest(auto_ready: bool, count: u64) -> crate::data::quests::Quest {
+        use crate::data::quests::{Auto, Filters, Need, Offer, Quest, Repeat, Scripts, Step};
+        let step = Step {
+            filters: Filters::default(),
+            npc: None,
+            offer: None,
+            active: None,
+            ready: None,
+            done: None,
+            portrait: 0,
+            auto_ready,
+            needs: vec![Need {
+                item: Some(501),
+                count,
+                consume: true,
+            }],
+            kills: Vec::new(),
+            rewards: Vec::new(),
+        };
+        Quest {
+            filters: Filters::default(),
+            givers: Vec::new(),
+            list_order: 0,
+            requires: Vec::new(),
+            start_anywhere: false,
+            hidden: false,
+            level_min: 1,
+            level_max: 0,
+            experience_min: 0,
+            abandon: true,
+            repeat: Repeat::Once,
+            max_completions: 0,
+            offer: Offer {
+                mode: Auto::None,
+                priority: 0,
+                order: 0,
+                text: None,
+                close: None,
+                sound: 0,
+            },
+            portrait: 0,
+            title: "test.quest".into(),
+            summary: None,
+            scripts: Scripts::default(),
+            steps: BTreeMap::from([(1, BTreeMap::from([(0, step)]))]),
+        }
+    }
+
+    /// REF (Q-1934): readiness after seeding counts the seeded bag as arrived, so an `auto_ready`
+    /// step at `active` whose item need the bag meets becomes `ready`; a step without
+    /// `auto_ready` (its need also met) and an `auto_ready` step whose need the bag does not meet
+    /// stay `active`.
+    #[test]
+    fn q1934_readiness_after_seeding_readies_only_met_auto_ready_steps() {
+        use cs_storage::{InventorySlot, ItemInstance, ItemPlace, QuestRecord, QuestStatus};
+
+        let mut data = ServerData::default();
+        for (id, auto_ready, count) in [(71, true, 5), (72, false, 5), (73, true, 6)] {
+            data.quests.entries.insert(id, quest(auto_ready, count));
+        }
+        let mut state = CharacterState {
+            inventory: vec![InventorySlot {
+                place: ItemPlace { area: 1, index: 0 },
+                item: ItemInstance {
+                    serial: 1,
+                    item: 501,
+                    count: 5,
+                    durability: 0,
+                    state: 0,
+                    expires: None,
+                    props: Vec::new(),
+                },
+            }]
+            .into(),
+            ..CharacterState::default()
+        };
+        for id in [71, 72, 73] {
+            state.events.quests.insert(
+                id,
+                QuestRecord {
+                    status: QuestStatus::Active,
+                    step: 1,
+                    variant: 0,
+                    counters: [0; 4],
+                    completions: 0,
+                    started_at: None,
+                    completed_at: None,
+                },
+            );
+        }
+        readiness_after_seeding(&data, &inventory_rules(), &mut state);
+        let statuses: Vec<_> = state
+            .events
+            .quests
+            .iter()
+            .map(|(&id, record)| (id, record.status))
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                (71, QuestStatus::Ready),
+                (72, QuestStatus::Active),
+                (73, QuestStatus::Active)
+            ]
         );
     }
 }

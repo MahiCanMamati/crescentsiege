@@ -4,6 +4,11 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Declare `iwn.money_lines` in `profile/ui/items.toml` (IWN-097, Q-1932): `reasons` (a list of at most 16
+  `InventoryUpdate` reason names, `items_ui::INVENTORY_REASONS`, default `[]`), `gain_colour` and `loss_colour` (u32,
+  default 0xFFFFFFFF), and the optional strings `items.money.gained` and `items.money.lost` (`{amount}`). New
+  `Options::money_line_reasons`, `Settings::money_line_gain_colour` and `Settings::money_line_loss_colour`.
+
 - The engine columns of `items` and `item_variants` gain `effect_plug_left` (nullable asset, kind `effect`, a
   `.csfxplug`; ITM-081, Q-1878): the effect plug an item uses instead of `effect_plug` while worn in a slot that is or
   covers the left hand. The item table checks refuse a value that is not a `.csfxplug`, as for `effect_plug`. A

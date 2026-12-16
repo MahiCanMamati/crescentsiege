@@ -95,7 +95,7 @@ impl Wars {
             return Ok(Ok(()));
         }
         set_crossing_owner(&mut row, index, nation);
-        let scores = self.calculate_scores(war, &row, time).await;
+        let scores = self.calculate_scores(world, war, &row, time).await;
         let score_changed = scores != row.progress.scores;
         row.progress.scores = scores;
         self.write_instance(ctx, &row, None).await?;
@@ -408,6 +408,11 @@ impl Wars {
 
     pub(super) async fn calculate_scores(
         &self,
+        #[cfg_attr(
+            not(feature = "test-hooks"),
+            expect(unused_variables, reason = "only a replay's war state is read from the world")
+        )]
+        world: &super::World,
         war: &Definition,
         instance: &WarInstance,
         time: i64,
@@ -424,6 +429,9 @@ impl Wars {
             let score = scores.entry(nation).or_default();
             *score = score.saturating_add(extra);
         }
+        // Q-1926 (REF-020A): a replay's war state keeps its scores through the recalculation.
+        #[cfg(feature = "test-hooks")]
+        world.state().keep_replay_scores(war.id, &mut scores);
         scores
     }
 }

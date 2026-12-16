@@ -1393,6 +1393,62 @@ fn q1800_a_quest_listed_as_none_has_no_record() {
     );
 }
 
+/// Q-1934 (REF): after the start's quests and bag are seeded, the replay runs the server's quest readiness once, as an
+/// inventory change would: a quest at state 1 whose `auto_ready` step needs the 5 items the seeded bag holds starts
+/// `ready`, while one whose step is not `auto_ready` (its needs also met) stays `active`.
+#[test]
+fn q1934_seeded_auto_ready_quest_with_its_needs_in_the_bag_starts_ready() {
+    const READY: u32 = 92;
+    const MANUAL: u32 = 93;
+    let temp = tempfile::tempdir().unwrap();
+    let start = format!(
+        "[session.start]\ncompare = 'ui'\n{CHARACTER}inventory = [{{ slot = 0, item = 501, count = 5 }}]\n\
+         quests = [{{ id = {READY}, state = 1 }}, {{ id = {MANUAL}, state = 1 }}]\n"
+    );
+    let quests = format!(
+        "[[row]]\nid = {INTRO}\ntitle = 'test.quest'\nauto_offer = 'start'\n\
+         [[row]]\nid = {READY}\ntitle = 'test.quest'\n[[row]]\nid = {MANUAL}\ntitle = 'test.quest'\n"
+    );
+    let steps = format!(
+        "[[row]]\nquest = {INTRO}\nstep = 1\nvariant = 0\n\
+         [[row]]\nquest = {READY}\nstep = 1\nvariant = 0\nneeds = [{{ kind = 'item', item = 501, count = 5 }}]\n\
+         [[row]]\nquest = {MANUAL}\nstep = 1\nvariant = 0\nauto_ready = false\n\
+         needs = [{{ kind = 'item', item = 501, count = 5 }}]\n"
+    );
+    let files = [
+        (
+            "tables/items.toml",
+            "[[row]]\nid = 501\nname = 'item.token'\nstack_max = 10\n\
+             [[row]]\nid = 1001\nname = 'item.synthetic_blade'\ncategory = 'weapon'\nmodel = 1\nslots = [0]\n",
+        ),
+        ("tables/quests.toml", quests.as_str()),
+        ("tables/quest_steps.toml", steps.as_str()),
+    ];
+    let local = replay_files(temp.path(), &start, (None, "per_level"), &files).unwrap();
+    let (id, _) = local.replay.unwrap();
+    let character = local
+        .runtime
+        .block_on(local.server.storage().load_character(id).unwrap())
+        .unwrap()
+        .unwrap();
+    let status = |quest| {
+        character
+            .state
+            .events
+            .quests
+            .get(&quest)
+            .map(|record| record.status)
+    };
+    assert_eq!(
+        (status(READY), status(MANUAL)),
+        (
+            Some(cs_storage::QuestStatus::Ready),
+            Some(cs_storage::QuestStatus::Active)
+        )
+    );
+    local.shutdown().unwrap();
+}
+
 /// Q-1802 (REF-020A): the replay's server runs with the fixed `world.simulation_seed`, which the run's notes name, so
 /// its rolls (zone weather among them) repeat; the smoke server keeps the default drawn seed.
 #[test]
@@ -4039,4 +4095,123 @@ fn ref_020a_king_start_issues_a_royal_order() {
         assert_eq!(royal_order(&local), code, "{start}");
         local.shutdown().unwrap();
     }
+}
+
+/// War 5, an event war over zone 2: a start in zone 1 needs no war, and may open it.
+const EVENT_WAR: [(&str, &str); 1] = [(
+    "profile/war.toml",
+    "[[war]]\nid = 5\nname = 'war.event'\nkind = 'event'\nzones = [2]\n",
+)];
+
+/// The `(index, owner)` and `(nation, score)` pairs of a `WarInfoRequest` answer.
+type WarAnswer = (Vec<(u8, u8)>, Vec<(u8, i32)>);
+
+impl Own {
+    /// Reads what the character's client gets until nothing more arrives for 300 ms.
+    fn settle(&mut self, local: &Embedded) {
+        local.runtime.block_on(async {
+            while let Ok(message) = tokio::time::timeout(Duration::from_millis(300), self.bot.recv()).await {
+                message.unwrap();
+            }
+        });
+    }
+
+    /// The character's client's `WarInfoRequest` for `war`, as the world map sends it, and the server's answer: the
+    /// `(index, owner)` and `(nation, score)` pairs.
+    fn war_info(&mut self, local: &Embedded, war: u16) -> WarAnswer {
+        self.settle(local);
+        self.send(cs_proto::ClientMessage::WarInfoRequest(
+            cs_proto::WarInfoRequest { war },
+        ));
+        let owners = self.receives(local, "the WarObjectives answer", |message| match message {
+            ServerMessage::WarObjectives(answer) if answer.war == war => {
+                Some(answer.owners.iter().map(|row| (row.index, row.owner)).collect())
+            }
+            _ => None,
+        });
+        let scores = self.receives(local, "the WarScore answer", |message| match message {
+            ServerMessage::WarScore(answer) if answer.war == war => {
+                Some(answer.scores.iter().map(|row| (row.nation, row.score)).collect())
+            }
+            _ => None,
+        });
+        (owners, scores)
+    }
+}
+
+/// A setup's `warmap_flags` owners [1, 2, 1] and `warmap_score` 40 to 15 for `war`.
+fn warmap_setup(war: Option<u16>) -> [Event; 2] {
+    [
+        Event::WarmapFlags {
+            war,
+            owners: vec![1, 2, 1],
+        },
+        Event::WarmapScore {
+            war,
+            nation1: 40,
+            nation2: 15,
+        },
+    ]
+}
+
+/// Q-1926 (REF-020A): with no war open, the server's answer to the character's own `WarInfoRequest` after a setup's
+/// `warmap_flags` and `warmap_score` carries their owners and score, and after a `warmap_flag_change` the changed
+/// owner; each event still sends its own message.
+#[test]
+fn q1926_warmap_events_set_the_war_info_answer_with_no_war_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = replay_files(temp.path(), &war_start(""), (None, "per_level"), &EVENT_WAR).unwrap();
+    assert_eq!(war_phase(&local, 5), "Closed");
+    let mut own = Own::enter(&local);
+    for event in warmap_setup(Some(5)) {
+        own.fire(&local, event).unwrap();
+    }
+    own.receives(&local, "the warmap_score message", |message| {
+        matches!(message, ServerMessage::WarScore(score) if score.war == 5).then_some(())
+    });
+    assert_eq!(
+        own.war_info(&local, 5),
+        (vec![(0, 1), (1, 2), (2, 1)], vec![(1, 40), (2, 15)])
+    );
+    own.fire(
+        &local,
+        Event::WarmapFlagChange {
+            war: Some(5),
+            flag: 1,
+            owner: 1,
+        },
+    )
+    .unwrap();
+    // The server answers one `WarInfoRequest` per connection every 2 s.
+    std::thread::sleep(Duration::from_millis(2100));
+    assert_eq!(
+        own.war_info(&local, 5),
+        (vec![(0, 1), (1, 1), (2, 1)], vec![(1, 40), (2, 15)])
+    );
+    local.shutdown().unwrap();
+}
+
+/// Q-1926 (REF-020A): with the start's war open, the answer to the character's own `WarInfoRequest` after a setup's
+/// `warmap_flags` and `warmap_score` (without `war`: the start's war, Q-1733) carries their owners and score in place
+/// of the open war's own.
+#[test]
+fn q1926_warmap_events_set_the_war_info_answer_with_the_war_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = replay_files(
+        temp.path(),
+        &war_start("war = 5\n"),
+        (None, "per_level"),
+        &EVENT_WAR,
+    )
+    .unwrap();
+    assert_eq!(war_phase(&local, 5), "Open");
+    let mut own = Own::enter(&local);
+    for event in warmap_setup(None) {
+        own.fire(&local, event).unwrap();
+    }
+    assert_eq!(
+        own.war_info(&local, 5),
+        (vec![(0, 1), (1, 2), (2, 1)], vec![(1, 40), (2, 15)])
+    );
+    local.shutdown().unwrap();
 }

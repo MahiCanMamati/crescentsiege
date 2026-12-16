@@ -83,6 +83,11 @@ notice_colour = 0xFFFFFFFF
 notice_item_colour = false
 offset = [-12, 25]
 
+[iwn.money_lines]
+reasons = []
+gain_colour = 0xFFFFFFFF
+loss_colour = 0xFFFFFFFF
+
 [iwn.repair]
 price_colour = 0xFFFFFF00
 short_colour = 0xFFDD0000

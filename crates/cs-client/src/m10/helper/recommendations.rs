@@ -97,7 +97,7 @@ impl FrontRuntime {
                 self.raise_helper_bonus("hlp.events.experience_bonus", *times);
             }
             ServerMessage::InventoryUpdate { reason, changes, .. } => {
-                let Some(reason) = inventory_reason(*reason) else {
+                let Some(reason) = reason.name() else {
                     return;
                 };
                 let mut events = Vec::new();
@@ -157,37 +157,4 @@ impl FrontRuntime {
             self.enqueue_helper_event(&event, key);
         }
     }
-}
-
-fn inventory_reason(reason: crate::session::messages::InventoryReason) -> Option<&'static str> {
-    use crate::session::messages::InventoryReason::*;
-    Some(match reason {
-        Move => "move",
-        PickUp => "pick_up",
-        Buy => "buy",
-        Sell => "sell",
-        Use => "use",
-        Wear => "wear",
-        Repair => "repair",
-        Service => "service",
-        Trade => "trade",
-        Storage => "storage",
-        Script => "script",
-        Gm => "gm",
-        Expire => "expire",
-        Destroy => "destroy",
-        Drop => "drop",
-        Other => "other",
-        Mail => "mail",
-        Clan => "clan",
-        War => "war",
-        Quest => "quest",
-        Skill => "skill",
-        Fee => "fee",
-        Companion => "companion",
-        Stall => "stall",
-        Mall => "mall",
-        Seal => "seal",
-        Unknown(_) => return None,
-    })
 }

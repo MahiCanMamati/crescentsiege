@@ -344,16 +344,20 @@ impl Hud {
             && heading.is_finite()
         {
             let alpha = self.minimap_opacity();
-            list.quads.push(paint::picture(
-                asset,
-                view.rect,
-                view.uv,
-                alpha,
-                tree.scale().filter(),
-            ));
-            if let Some(quad) =
-                background.and_then(|id| tree.image_quad(id, u32::from_be_bytes([alpha, 255, 255, 255])))
-            {
+            let tint = u32::from_be_bytes([alpha, 255, 255, 255]);
+            // WKC-021 (Q-1928): the whole-zone view's image draws its own texture and uv as any layout
+            // image; the zone's picture fills it only when it has no texture.
+            let whole = self
+                .minimap
+                .full_view
+                .filter(|&id| tree.is_visible(id))
+                .and_then(|id| tree.image_quad(id, tint));
+            list.quads.push(
+                whole.unwrap_or_else(|| {
+                    paint::picture(asset, view.rect, view.uv, alpha, tree.scale().filter())
+                }),
+            );
+            if let Some(quad) = background.and_then(|id| tree.image_quad(id, tint)) {
                 list.quads.push(quad);
             }
             scene

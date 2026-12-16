@@ -219,6 +219,42 @@ pub enum InventoryReason {
     Unknown(u8),
 }
 
+impl InventoryReason {
+    /// The reason's name as the server writes it (specs/32), as profile lists name reasons; `None` for an unknown
+    /// value.
+    pub const fn name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Move => "move",
+            Self::PickUp => "pick_up",
+            Self::Buy => "buy",
+            Self::Sell => "sell",
+            Self::Use => "use",
+            Self::Wear => "wear",
+            Self::Repair => "repair",
+            Self::Service => "service",
+            Self::Trade => "trade",
+            Self::Storage => "storage",
+            Self::Script => "script",
+            Self::Gm => "gm",
+            Self::Expire => "expire",
+            Self::Destroy => "destroy",
+            Self::Drop => "drop",
+            Self::Other => "other",
+            Self::Mail => "mail",
+            Self::Clan => "clan",
+            Self::War => "war",
+            Self::Quest => "quest",
+            Self::Skill => "skill",
+            Self::Fee => "fee",
+            Self::Companion => "companion",
+            Self::Stall => "stall",
+            Self::Mall => "mall",
+            Self::Seal => "seal",
+            Self::Unknown(_) => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MoneyPlace {

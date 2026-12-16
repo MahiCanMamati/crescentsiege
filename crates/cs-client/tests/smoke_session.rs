@@ -175,6 +175,53 @@ fn tst_042_speed_run_turns_away_from_ground_the_player_cannot_climb() {
     });
 }
 
+/// TST-042 (#106): an IWN-033 status warning row with `box` opens an OK box (UIS-051) when the speed step's
+/// preparation raises the level, and a focused box keeps the keys (Q-1842). The step closes it with a click on its
+/// OK control, as a player does, before its first input, names it in `dismissed_boxes`, and the cast goes out.
+#[test]
+fn tst_042_speed_step_closes_an_open_ok_box_before_its_input() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        // The skill needs level 2, which the step's preparation grants with a level change.
+        let skill = input.join(smoke::SPEED_SKILL);
+        let text = fs::read_to_string(&skill).unwrap();
+        let gated = text.replace("page=3\nrequired=1", "page=0\nrequired=2");
+        assert_ne!(gated, text, "the synthetic skill names its page and requirement");
+        fs::write(skill, gated).unwrap();
+        let strings = input.join("strings/en/playtest.toml");
+        let text = fs::read_to_string(&strings).unwrap();
+        fs::write(
+            strings,
+            format!("{text}\n'playtest.box_warning'='Practice warning'\n"),
+        )
+        .unwrap();
+        let items = input.join(smoke::ICON_SETTINGS);
+        let text = fs::read_to_string(&items).unwrap();
+        fs::write(
+            items,
+            format!(
+                "{text}iwn.status.warnings=[{{ when='level >= 2', text='playtest.box_warning', box=true }}]\n"
+            ),
+        )
+        .unwrap();
+
+        let report = run_case(gpu, &input, &temp);
+        let speed = &report.steps[3];
+        assert!(speed.passed, "{speed:#?}");
+        let measured = &speed.measured;
+        assert_eq!(prepared(measured, 1)["command"], json!("level 2"), "{measured:#}");
+        assert_eq!(
+            measured["dismissed_boxes"],
+            json!(["Practice warning"]),
+            "{measured:#}"
+        );
+        assert_eq!(measured["skill_confirmed"], true, "{measured:#}");
+        assert!(report.passed(), "{report:#?}");
+    });
+}
+
 fn assert_only_failed_step(report: &cs_client::capture::SmokeReport, step: usize) {
     assert!(!report.passed());
     assert!(report.session_error.is_none(), "{report:#?}");

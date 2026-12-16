@@ -20,9 +20,11 @@ use cs_profile::{
         hud::{self, Action, ActionArgument},
         items_ui::Options,
         skills_ui::Window,
+        ui_bindings::hud::message_box_paths,
     },
 };
 use cs_ui::{
+    BoxAnswer,
     controls::ControlState,
     draw::{UiDrawList, UiQuad},
     placement::contains,
@@ -925,6 +927,55 @@ pub(super) struct SkillAssignment {
     window_under_cursor: Option<String>,
     hotkey_bar: Option<HotkeyBar>,
     ui_actions: Vec<Json>,
+    /// The text of each message box the step closed with its OK control before its first input, in order; step 4
+    /// reports it as its own `dismissed_boxes`.
+    #[serde(skip)]
+    pub(super) dismissed_boxes: Vec<String>,
+}
+
+/// The most message boxes [`close_message_boxes`] closes in one call.
+const MAX_DISMISSED_BOXES: usize = 8;
+
+/// Closes every open message box as a player does: a left click on the front box's OK control, until none is open.
+/// A focused box keeps the keys (UIS-051, Q-1842), such as an IWN-033 status warning box a level change opened, so
+/// step 4 closes them before its first input. Each closed box's text is added to `dismissed`. Fails when the front
+/// box shows no OK control, when a click leaves it open, or when boxes are still open after
+/// [`MAX_DISMISSED_BOXES`] clicks.
+pub(super) fn close_message_boxes(live: &mut Live<'_>, dismissed: &mut Vec<String>) -> Result<()> {
+    let [_, _, _, ok, ..] = message_box_paths(&live.front.content.profile);
+    for _ in 0..MAX_DISMISSED_BOXES {
+        let Some(message) = live.front.ui.messages.focused() else {
+            return Ok(());
+        };
+        let text = message.request().text.clone();
+        let rect = (!ok.is_empty() && message.has_answer(BoxAnswer::Ok))
+            .then(|| message.tree.find(ok.split('/')))
+            .flatten()
+            .filter(|&node| message.tree.is_visible(node))
+            .and_then(|node| message.tree.node(node))
+            .map(|node| node.rect)
+            .ok_or_else(|| format!("message box {text:?} shows no OK control to close it with"))?;
+        let point = input::centre("message box OK", rect)?;
+        click(live, point, MouseButton::Left)?;
+        if live
+            .front
+            .ui
+            .messages
+            .visible()
+            .any(|message| message.request().text == text)
+        {
+            return Err(format!("message box {text:?} stayed open after a click on its OK control").into());
+        }
+        dismissed.push(text);
+    }
+    match live.front.ui.messages.focused() {
+        None => Ok(()),
+        Some(message) => Err(format!(
+            "message box {:?} is still open after closing {MAX_DISMISSED_BOXES} boxes",
+            message.request().text
+        )
+        .into()),
+    }
 }
 
 #[derive(Serialize)]

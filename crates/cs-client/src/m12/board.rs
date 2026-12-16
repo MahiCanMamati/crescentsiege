@@ -26,6 +26,8 @@ impl Board {
             else {
                 continue;
             };
+            // Q-1930: a section without `value_text` leaves its work field as authored, so it gets no cell.
+            let value_text = crate::m10::map::column(section.get("value_text"));
             let data = self
                 .sections
                 .iter()
@@ -38,6 +40,9 @@ impl Board {
                 };
                 let row = data.and_then(|entry| entry.rows.iter().find(|row| u64::from(row.row) == index));
                 for role in ["id", "clan", "work", "mark"] {
+                    if role == "work" && value_text.is_none() {
+                        continue;
+                    }
                     let path = format!("{group}/{prefix}{role}{suffix}");
                     let text = match role {
                         "id" => row.map(|row| row.name.clone()),
@@ -61,8 +66,7 @@ impl Board {
                         value: (role == "work")
                             .then(|| {
                                 let value = row?.value.filter(|value| *value != 0)?;
-                                let text = crate::m10::map::column(section.get("value_text"))?;
-                                Some((text, value))
+                                Some((value_text?, value))
                             })
                             .flatten(),
                     });
@@ -110,8 +114,8 @@ mod tests {
 
     // WKC-041: rows match by section and zero-based row (not arrival order), `{suffix}` is `_{n}` only for
     // numbered sections, empty and unfilled cells are blank, the symbol needs a non-zero clan and version, the work
-    // cell needs both a non-zero value and a `value_text`, and unknown sections or rows outside the layout use no
-    // controls.
+    // cell needs a non-zero value, a section without `value_text` has no work cell at all (its layout text stands,
+    // Q-1930), and unknown sections or rows outside the layout use no controls.
     #[test]
     fn t_wkc_041_cells_match_rows_by_index_and_hide_empty_values() {
         let table = sections();
@@ -158,7 +162,6 @@ mod tests {
                 cell("left/a_mark_1", "", true, true, None),
                 cell("right/id", "Solo", false, false, None),
                 cell("right/clan", "", false, false, None),
-                cell("right/work", "", false, false, None),
                 cell("right/mark", "", true, false, None),
             ]
         );

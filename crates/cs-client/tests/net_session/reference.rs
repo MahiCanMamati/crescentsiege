@@ -3222,13 +3222,18 @@ template = 7
 
 /// The `npc_menu` window of [`object_npc_replay`]: a centred window with a close button, given an opaque backdrop.
 fn npc_menu_window(files: &mut BTreeMap<String, Vec<u8>>) {
-    const LAYOUT: &str = "ui/hud/npc_menu.cslayout";
+    centred_window(files, "npc_menu");
+}
+
+/// A centred window `name` with a close button, given an opaque backdrop.
+fn centred_window(files: &mut BTreeMap<String, Vec<u8>>, name: &str) {
+    let asset = format!("ui/hud/{name}.cslayout");
     let raw = files.get_mut(layout::registry::ASSET_ID).unwrap();
     let mut registry = toml::from_slice::<toml::Table>(raw).unwrap();
     registry.insert(
-        "npc_menu".into(),
+        name.into(),
         toml::Value::Table(toml::Table::from_iter([
-            ("layout".into(), LAYOUT.into()),
+            ("layout".into(), asset.clone().into()),
             ("place".into(), "centre".into()),
         ])),
     );
@@ -3236,7 +3241,7 @@ fn npc_menu_window(files: &mut BTreeMap<String, Vec<u8>>) {
     let text = "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = 'window'\nrect = [0, 0, 240, 140]\n\
                 [[root.children]]\nid = 'btn_close'\nrect = [207, 5, 230, 25]\nkind = 'button'\n";
     files.insert(
-        LAYOUT.into(),
+        asset,
         layout::write(&layout::read(text.as_bytes()).unwrap())
             .unwrap()
             .into_bytes(),
@@ -3473,11 +3478,14 @@ async fn ixc_050_replay_right_click_on_the_start_sealed_item_shows_its_informati
     assert_eq!(info[..2], [0, 0], "{summary}");
 }
 
-/// Replays two sessions in one run, each right-pressing the `sage` placement: an npc placement of template 7, which
-/// has a look, cannot be attacked and opens menu 1, shown in an `npc_menu` window, when it is talked to (INP-065). It
-/// stands about 2.7 m ahead of the character and to its side, within talking range and clear of the windows. `server-menu`'s `rclick` gives `menu = "server"` (Q-1903); `selected-menu`'s gives none, so the
-/// replay plays its selecting click first (Q-1766). Returns the run's output and the two summaries, in that order.
-async fn server_menu_replay() -> (Output, [serde_json::Value; 2]) {
+/// Replays two sessions in one run, each pressing the `sage` placement with an `action` step (`rclick` or `click`): an
+/// npc placement of template 7, which has a look, cannot be attacked and opens menu 1, shown in an `npc_menu` window,
+/// when it is talked to (INP-065). It stands about 2.7 m ahead of the character and to its side, within talking range
+/// and clear of the windows. `server-menu`'s step gives `menu = "server"` (Q-1903, Q-1931); `selected-menu`'s gives
+/// none, so an `rclick` gets its selecting click first (Q-1766). With `quests`, the NPC opens no menu: talking to it
+/// answers with its quest list of two quests (NQS-005), shown in an `npc_dialogue_menu` window. Returns the run's
+/// output and the two summaries, in that order.
+async fn server_menu_replay(action: &str, quests: bool) -> (Output, [serde_json::Value; 2]) {
     let fixture = tempfile::tempdir().unwrap();
     let content = fixture.path().join("content");
     fixture::release_with_roles(
@@ -3491,7 +3499,11 @@ async fn server_menu_replay() -> (Output, [serde_json::Value; 2]) {
                 ),
                 (
                     "tables/npc_combat.toml",
-                    "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\nmenu = 1\n",
+                    if quests {
+                        "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\ntalk = 'quests'\n"
+                    } else {
+                        "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\nmenu = 1\n"
+                    },
                 ),
                 (
                     "tables/npc_menus.toml",
@@ -3505,6 +3517,23 @@ async fn server_menu_replay() -> (Output, [serde_json::Value; 2]) {
                 files.insert(path.into(), text.as_bytes().to_vec());
             }
             npc_menu_window(files);
+            if quests {
+                for (path, text) in [
+                    (
+                        "tables/quests.toml",
+                        "[[row]]\nid = 42\ntitle = 'test.quest'\ngiver = [{ template = 7 }]\n\
+                         [[row]]\nid = 43\ntitle = 'test.quest'\ngiver = [{ template = 7 }]\n",
+                    ),
+                    (
+                        "tables/quest_steps.toml",
+                        "[[row]]\nquest = 42\nstep = 1\nvariant = 0\ntext_offer = 'test.quest'\n\
+                         [[row]]\nquest = 43\nstep = 1\nvariant = 0\ntext_offer = 'test.quest'\n",
+                    ),
+                ] {
+                    files.insert(path.into(), text.as_bytes().to_vec());
+                }
+                centred_window(files, "npc_dialogue_menu");
+            }
         },
         &BTreeMap::new(),
     );
@@ -3542,7 +3571,7 @@ heading = 90
         fs::write(
             folder.join("steps.toml"),
             format!(
-                "[[step]]\nt = 1.0\naction = 'rclick'\nx = 0\ny = 0\nentity = 'sage'{menu}\n\
+                "[[step]]\nt = 1.0\naction = '{action}'\nx = 0\ny = 0\nentity = 'sage'{menu}\n\
                  [[step]]\nt = 1.8\naction = 'mark'\nname = 'image'\n"
             ),
         )
@@ -3593,7 +3622,7 @@ fn still_windows(summary: &serde_json::Value) -> Vec<String> {
 /// right press talks to it, so its menu is shown too.
 #[tokio::test]
 async fn q1903_server_menu_step_opens_the_npc_menu_without_a_selection() {
-    let (output, [server, selected]) = server_menu_replay().await;
+    let (output, [server, selected]) = server_menu_replay("rclick", false).await;
     assert!(
         output.status.success(),
         "{}\n{server}\n{selected}",
@@ -3622,4 +3651,84 @@ async fn q1903_server_menu_step_opens_the_npc_menu_without_a_selection() {
         !selected["setup_notes"].to_string().contains("Q-1903"),
         "{selected}"
     );
+}
+
+/// REF-030, REF-033 (Q-1931): a `click` step with `menu = "server"` on an npc placement stands for a menu opened by
+/// command, as an `rclick` with it does (Q-1903). The replay adds no selecting click and the click presses nothing, so
+/// it selects nothing; the replay's server sends the NPC's menu as talking to it does. At the still the menu is shown,
+/// the character has no target and the target bar is hidden. The same `click` without `menu` selects the NPC: its
+/// target bar is shown, and no menu is asked for.
+#[tokio::test]
+async fn q1931_server_menu_click_step_opens_the_npc_menu_without_a_selection() {
+    let (output, [server, selected]) = server_menu_replay("click", false).await;
+    assert!(
+        output.status.success(),
+        "{}\n{server}\n{selected}",
+        describe(&output)
+    );
+    let windows = still_windows(&server);
+    assert!(windows.iter().any(|name| name == "npc_menu"), "{server}");
+    assert!(!windows.iter().any(|name| name == "target_bar"), "{server}");
+    let notes: Vec<_> = server["setup_notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|note| note.contains("Q-1931"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{server}");
+    assert!(
+        notes[0].starts_with("steps.toml step 1 (click, menu = \"server\"")
+            && notes[0].contains("placement \"sage\"")
+            && notes[0].ends_with("the character's target after the click: none"),
+        "{server}"
+    );
+    let windows = still_windows(&selected);
+    assert!(windows.iter().any(|name| name == "target_bar"), "{selected}");
+    assert!(
+        !selected["setup_notes"].to_string().contains("Q-1931"),
+        "{selected}"
+    );
+}
+
+/// REF-030, REF-033 (Q-1903, Q-1931): talking to an NPC may answer with something other than its menu. For a `click` or
+/// `rclick` step with `menu = "server"` on a quest giver that has no menu, the replay's server sends what talking to it
+/// sends, its quest list, and the step completes on it: at the still the list's window is shown and the target bar is
+/// hidden, and the step's note names the quest list as what the server sent.
+#[tokio::test]
+async fn q1931_server_menu_step_completes_on_the_quest_list_talking_sends() {
+    for (action, question) in [("rclick", "Q-1903"), ("click", "Q-1931")] {
+        let (output, [server, selected]) = server_menu_replay(action, true).await;
+        assert!(
+            output.status.success(),
+            "{action}: {}\n{server}\n{selected}",
+            describe(&output)
+        );
+        let windows = still_windows(&server);
+        assert!(
+            windows.iter().any(|name| name == "npc_dialogue_menu"),
+            "{action}: {server}"
+        );
+        assert!(
+            !windows.iter().any(|name| name == "target_bar"),
+            "{action}: {server}"
+        );
+        let notes: Vec<_> = server["setup_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|note| note.contains(question))
+            .collect();
+        assert_eq!(notes.len(), 1, "{action}: {server}");
+        assert!(
+            notes[0].contains("the server sent placement \"sage\"'s quest list;")
+                && notes[0].ends_with("the character's target after the click: none"),
+            "{action}: {server}"
+        );
+        assert!(
+            still_windows(&selected).iter().any(|name| name == "target_bar"),
+            "{action}: {selected}"
+        );
+    }
 }

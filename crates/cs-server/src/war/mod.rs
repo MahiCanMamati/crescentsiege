@@ -323,6 +323,8 @@ struct State {
     info_readers: BTreeMap<(u16, CharId), Instant>,
     #[cfg(feature = "test-hooks")]
     replay_rulers: BTreeMap<u8, CharId>,
+    #[cfg(feature = "test-hooks")]
+    replay_wars: BTreeMap<u16, replay_hooks::ReplayWar>,
     board_dirty: bool,
     commander_deaths: BTreeMap<CharId, watch::Receiver<bool>>,
     pending_home: BTreeMap<CharId, crate::zone::Placement>,

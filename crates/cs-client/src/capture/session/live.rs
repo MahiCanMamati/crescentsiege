@@ -1202,6 +1202,8 @@ impl<'a> Live<'a> {
             let portrait = portrait.filter(|_| *npc == 0);
             self.front.set_replay_list_portrait(portrait);
         }
+        // An external server has no way in for any server event, `warmap_flags`, `warmap_score` and
+        // `warmap_flag_change` included: their war state (Q-1926) is set only on the embedded server.
         let Target::Embedded(server) = self.target else {
             return Err("server_events require embedded replay".into());
         };
@@ -1536,11 +1538,15 @@ impl<'a> Live<'a> {
                 }
                 Ok(())
             })?;
-            // REF-030 (Q-1903): the menus of the due `rclick` steps with `menu = "server"`, sent once their clicks play.
+            // REF-030 (Q-1903, Q-1931): the menus of the due `rclick` and `click` steps with `menu = "server"`, sent
+            // once their clicks play.
             let menus: Vec<_> = due
                 .iter()
                 .filter_map(|due| match *due {
-                    Due::Step(index, step) => step.action.server_menu().map(|entity| (index, entity)),
+                    Due::Step(index, step) => step
+                        .action
+                        .server_menu()
+                        .map(|entity| (index, &step.action, entity)),
                     Due::Select(_) => None,
                 })
                 .collect();
@@ -1556,8 +1562,8 @@ impl<'a> Live<'a> {
                 |session| session.play_input(due, &mut gestures, &mut reported, tick),
             )?;
             self.notes.append(&mut reported);
-            for (index, entity) in menus {
-                self.server_menu(index, entity)?;
+            for (index, action, entity) in menus {
+                self.server_menu(index, action, entity)?;
             }
             self.link.borrow().check_connection()?;
             let arrived = setup_on_arrival && world_ready(&mut self.front);
@@ -1775,16 +1781,21 @@ impl<'a> Live<'a> {
         host.result
     }
 
-    /// REF-030 (Q-1903): the `rclick` step `index` with `menu = "server"` has played its click on the npc placement
-    /// `entity`, which selected nothing (51i §3.5: a right press interacts only with the current target). The replay
-    /// asks the server to interact with the NPC, as talking to it does, so the server sends what talking sends and
-    /// keeps the menu open on its side, and waits for the NPC's menu. It notes the step with the character's target
-    /// after the click. An NPC that already was the target was talked to by the right press itself, as a plain
+    /// REF-030 (Q-1903, Q-1931): the `rclick` or `click` step `index` (`action`) with `menu = "server"` has played
+    /// its click on the npc placement `entity`, which selected nothing: a right press interacts only with the current
+    /// target (51i §3.5), and such a `click` presses nothing (it only moves the pointer there). The replay asks the
+    /// server to interact with the NPC, as talking to it does, so the server sends what talking sends and keeps the
+    /// menu open on its side, and waits for what talking answers: the NPC's menu, an event dialogue or its quest list.
+    /// It notes the step with the character's target after the
+    /// click. An NPC that already was the target was talked to by an `rclick`'s right press itself, as a plain
     /// `rclick` is: the replay then asks for nothing and notes that.
-    fn server_menu(&mut self, index: usize, entity: &str) -> Result<()> {
+    fn server_menu(&mut self, index: usize, action: &Action, entity: &str) -> Result<()> {
+        let right = matches!(action, Action::Rclick { .. });
         let label = format!(
-            "steps.toml step {} (rclick, menu = \"server\", Q-1903)",
-            index + 1
+            "steps.toml step {} ({}, menu = \"server\", {})",
+            index + 1,
+            if right { "rclick" } else { "click" },
+            if right { "Q-1903" } else { "Q-1903, Q-1931" }
         );
         let npc = self
             .placed
@@ -1804,7 +1815,7 @@ impl<'a> Live<'a> {
                 ),
             Some(Selection::Object(id)) => format!("object {id}"),
         };
-        if !selecting_plays(target, Some(npc)) {
+        if right && !selecting_plays(target, Some(npc)) {
             self.notes.push(format!(
                 "{label}: placement {entity:?} was the character's target, so the right press talked to it; the \
                  replay asked for no menu"
@@ -1814,24 +1825,30 @@ impl<'a> Live<'a> {
         self.front
             .send_world(ClientMessage::Interact { target: npc })
             .map_err(|error| format!("{label}: {error}"))?;
-        let mut menu = None;
+        // What talking sends: the NPC's menu, an event dialogue or its quest list.
+        let mut sent = None;
         self.link.borrow_mut().wait_for_world(
             &format!("{label}: placement {entity:?}'s menu"),
             |message| {
-                if let ServerMessage::NpcMenu {
-                    npc: id, menu: row, ..
-                } = message
-                    && *id == npc
-                {
-                    menu = Some(*row);
-                }
-                Ok(menu.is_some())
+                sent = match message {
+                    ServerMessage::NpcMenu {
+                        npc: id, menu: row, ..
+                    } if *id == npc => Some(format!("menu {row}")),
+                    ServerMessage::NpcDialog { npc: Some(id), .. } if *id == npc => {
+                        Some("dialogue".to_owned())
+                    }
+                    ServerMessage::NpcQuestList { npc: id, .. } if *id == npc => {
+                        Some("quest list".to_owned())
+                    }
+                    _ => None,
+                };
+                Ok(sent.is_some())
             },
         )?;
         self.notes.push(format!(
-            "{label}: no selecting click; the server sent placement {entity:?}'s menu {}; the character's target \
-             after the click: {named}",
-            menu.unwrap_or_default()
+            "{label}: no selecting click; the server sent placement {entity:?}'s {}; the character's target after \
+             the click: {named}",
+            sent.unwrap_or_default()
         ));
         Ok(())
     }
@@ -2214,7 +2231,8 @@ fn selecting_clicks(steps: &[model::Step], placements: &[setup::Placement]) -> V
     let mut previous = 0.0_f64;
     let mut clicks = Vec::new();
     for (index, step) in steps.iter().enumerate() {
-        // Q-1903: an `rclick` with `menu = "server"` stands for a menu opened by command, and gets none.
+        // Q-1903: an `rclick` with `menu = "server"` stands for a menu opened by command, and gets none (as does a
+        // `click` with it, which is not an `rclick`, Q-1931).
         if let Action::Rclick {
             x,
             y,
@@ -2235,6 +2253,7 @@ fn selecting_clicks(steps: &[model::Step], placements: &[setup::Placement]) -> V
                     control: None,
                     entity: Some(entity.clone()),
                     hold: *hold,
+                    menu: None,
                 },
             });
         }
@@ -2387,11 +2406,15 @@ fn clear_weather(
         .ok_or_else(|| "clear weather (Q-1802): the zone's environment has no base weather preset".into())
 }
 
-/// REF-033: whether playing `action` presses a pointer button, a press that may pick a character in the world.
+/// REF-033: whether playing `action` presses a pointer button, a press that may pick a character in the world. A
+/// `click` with `menu = "server"` presses none (Q-1931).
 fn press_needs_frame(action: &Action) -> bool {
     matches!(
         action,
-        Action::Click { .. } | Action::Dclick { .. } | Action::Rclick { .. } | Action::Drag { .. }
+        Action::Click { menu: None, .. }
+            | Action::Dclick { .. }
+            | Action::Rclick { .. }
+            | Action::Drag { .. }
     )
 }
 
@@ -2901,14 +2924,17 @@ mod tests {
         assert!((clicks[0].t - 4.7).abs() < 1e-9, "{}", clicks[0].t);
         assert!(matches!(
             &clicks[0].action,
-            Action::Click { x: 100, y: 200, control: None, entity: Some(entity), hold: Some(hold) }
+            Action::Click {
+                x: 100, y: 200, control: None, entity: Some(entity), hold: Some(hold), menu: None
+            }
                 if entity == "guard" && *hold == 0.1
         ));
         // After the arrive step at 12 s, the click plays at the arrival's time, with the default hold.
         assert_eq!((clicks[1].step, clicks[1].t), (8, 12.0));
         assert!(matches!(
             &clicks[1].action,
-            Action::Click { x: 5, y: 6, control: None, entity: Some(entity), hold: None } if entity == "guard"
+            Action::Click { x: 5, y: 6, control: None, entity: Some(entity), hold: None, menu: None }
+                if entity == "guard"
         ));
 
         // The click presses the left button where the `rclick` presses the right one, from 0.3 s earlier.
@@ -2966,6 +2992,62 @@ mod tests {
         assert_eq!(clicks.len(), 1, "{clicks:?}");
         assert_eq!((clicks[0].step, clicks[0].entity.as_str()), (1, "guard"));
         assert!((clicks[0].t - 3.7).abs() < 1e-9, "{}", clicks[0].t);
+    }
+
+    /// REF-030 (Q-1931): a `click` with `menu = "server"` on an npc placement gets no selecting click and presses no
+    /// button, so it selects nothing: it only moves the pointer to its point, and its tick needs no frame drawn for a
+    /// press. The same `click` without `menu` presses the left button there.
+    #[test]
+    fn q1931_server_menu_click_presses_nothing() -> Result<()> {
+        let steps = script(
+            "[[step]]\nt = 2.0\naction = 'click'\nx = 1\ny = 1\nentity = 'guard'\nmenu = 'server'\n\
+             [[step]]\nt = 4.0\naction = 'click'\nx = 1\ny = 1\nentity = 'guard'\n",
+        );
+        assert_eq!(steps[0].action.server_menu(), Some("guard"));
+        assert_eq!(steps[1].action.server_menu(), None);
+        assert!(selecting_clicks(&steps, &placements()).is_empty());
+        assert!(!press_needs_frame(&steps[0].action));
+        assert!(press_needs_frame(&steps[1].action));
+
+        let windows = cs_ui::windows::WindowManager::new(
+            cs_formats::layout::registry::read(b"")?,
+            model::VIEWPORT,
+            UiScale::default(),
+        )?;
+        let messages = cs_ui::message_box::MessageBoxes::default();
+        let controls = || input::Controls {
+            windows: &windows,
+            messages: &messages,
+            ids: None,
+        };
+        let point = cs_platform::input::CursorPosition { x: 140.0, y: 220.0 };
+        let resolve = |name: &str| -> Result<cs_platform::input::CursorPosition> {
+            assert_eq!(name, "guard");
+            Ok(point)
+        };
+        let mut gestures = input::Gestures::default();
+        gestures.schedule(&steps[0].action, controls(), resolve, 40, 20.0)?;
+        gestures.schedule(&steps[1].action, controls(), resolve, 80, 20.0)?;
+        assert!(!gestures.presses_at(40));
+        let server: Vec<_> = (40..80).flat_map(|tick| gestures.take(tick, None)).collect();
+        assert!(
+            matches!(
+                server.as_slice(),
+                [cs_platform::input::InputEvent::CursorMoved(position)] if *position == point
+            ),
+            "{server:?}"
+        );
+        assert!(gestures.presses_at(80));
+        let plain = gestures.take(80, None);
+        assert!(plain.iter().any(|event| matches!(
+            event,
+            cs_platform::input::InputEvent::MouseButton {
+                button: cs_platform::input::MouseButton::Left,
+                state: cs_platform::input::ButtonState::Pressed,
+                ..
+            }
+        )));
+        Ok(())
     }
 
     /// REF-030 (Q-1766): the selecting click is skipped while the NPC is already the character's target, and plays

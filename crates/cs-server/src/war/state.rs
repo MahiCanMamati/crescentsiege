@@ -494,7 +494,7 @@ impl Wars {
             }
         }
         instance.progress.first_zone = vote.map(|(zone, _)| zone);
-        instance.progress.scores = self.calculate_scores(war, &instance, time).await;
+        instance.progress.scores = self.calculate_scores(world, war, &instance, time).await;
         self.persist(ctx, world, &instance, None).await?;
         for player in ctx.simulation.world_sessions(ctx.world) {
             if let Some(zone) = player.resident_zone().filter(|zone| war.zones.contains(zone)) {
@@ -780,7 +780,7 @@ impl Wars {
                 }
             }
             Action::Decide if mode != StepMode::Recovery && instance.winner.is_none() => {
-                instance.progress.scores = self.calculate_scores(war, instance, time).await;
+                instance.progress.scores = self.calculate_scores(world, war, instance, time).await;
                 let last = world.state().wars.last_winners.get(&war.id).copied().flatten();
                 if let Some((winner, kind)) =
                     self.decide(war, instance, super::victory::Trigger::Decide(last))
@@ -902,21 +902,28 @@ impl Wars {
             state.info_readers.insert((war, reader), self.instant());
         }
         let instance = state.as_ref().and_then(|state| state.instance(war));
+        // Q-1926 (REF-020A): a replay's war state answers, whether or not the war is open.
+        #[cfg(feature = "test-hooks")]
+        if let Some(replay) = state.as_ref().and_then(|state| state.replay_war(war)) {
+            let (owners, scores) = replay.answer(instance, self.scores(instance));
+            return [
+                ServerMessage::WarObjectives(proto::WarObjectives {
+                    war,
+                    owners: owners
+                        .into_iter()
+                        .map(|(index, owner)| proto::ObjectiveOwner { index, owner })
+                        .collect(),
+                }),
+                score_message(war, scores),
+            ];
+        }
         self.info_messages(war, instance)
     }
 
     fn info_messages(&self, war: u16, instance: Option<&WarInstance>) -> [ServerMessage; 2] {
         [
             objectives(war, instance),
-            ServerMessage::WarScore(proto::WarScore {
-                war,
-                scores: self
-                    .scores(instance)
-                    .into_iter()
-                    .take(8)
-                    .map(|(nation, score)| proto::NationScore { nation, score })
-                    .collect(),
-            }),
+            score_message(war, self.scores(instance)),
         ]
     }
 
@@ -1279,7 +1286,7 @@ impl Wars {
             };
             let war = self.active_definition(war, &row);
             if dirty || inspect_scores {
-                let scores = self.calculate_scores(war, &row, time).await;
+                let scores = self.calculate_scores(world, war, &row, time).await;
                 let score_changed = scores != row.progress.scores;
                 row.progress.scores = scores;
                 if dirty || score_changed {
@@ -1621,6 +1628,17 @@ fn clear_timer(war: &Definition) -> Option<ServerMessage> {
         seconds: None,
         value: None,
     }))
+}
+
+fn score_message(war: u16, scores: BTreeMap<u8, i32>) -> ServerMessage {
+    ServerMessage::WarScore(proto::WarScore {
+        war,
+        scores: scores
+            .into_iter()
+            .take(8)
+            .map(|(nation, score)| proto::NationScore { nation, score })
+            .collect(),
+    })
 }
 
 fn objectives(war: u16, row: Option<&WarInstance>) -> ServerMessage {

@@ -183,6 +183,74 @@ fn q1912_iwn_096_loot_notice_item_colour_defaults_to_false_and_parses() {
     );
 }
 
+// IWN-097 (Q-1932): `iwn.money_lines` takes a list of at most 16 `InventoryUpdate` reason names (default empty) and
+// two colours (default white); an unknown reason name, a 17th entry or a colour that is not a u32 is refused.
+#[test]
+fn q1932_iwn_097_money_lines_default_parse_and_validate() {
+    let profile = load(&source("")).unwrap();
+    let settings = Settings::from_profile(&profile);
+    assert!(Options::from_profile(&profile).money_line_reasons.is_empty());
+    assert_eq!(
+        (settings.money_line_gain_colour, settings.money_line_loss_colour),
+        (0xffff_ffff, 0xffff_ffff)
+    );
+    let profile = load(&source(
+        "[iwn.money_lines]\nreasons = ['seal', 'fee', 'script', 'quest']\ngain_colour = 0xFF6565FF\nloss_colour = 0xFFFF3B3B",
+    ))
+    .unwrap();
+    let settings = Settings::from_profile(&profile);
+    assert_eq!(
+        Options::from_profile(&profile).money_line_reasons,
+        ["seal", "fee", "script", "quest"]
+    );
+    assert_eq!(
+        (settings.money_line_gain_colour, settings.money_line_loss_colour),
+        (0xff65_65ff, 0xffff_3b3b)
+    );
+    let every = items_ui::INVENTORY_REASONS
+        .iter()
+        .take(16)
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>();
+    assert!(
+        load(&source(&format!(
+            "[iwn.money_lines]\nreasons = [{}]",
+            every.join(", ")
+        )))
+        .is_ok()
+    );
+    let seventeen = items_ui::INVENTORY_REASONS
+        .iter()
+        .take(17)
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>();
+    for (values, key) in [
+        ("reasons = ['seal', 'gold']", "iwn.money_lines.reasons"),
+        (
+            &format!("reasons = [{}]", seventeen.join(", ")) as &str,
+            "iwn.money_lines.reasons",
+        ),
+        ("gain_colour = -1", "iwn.money_lines.gain_colour"),
+        ("loss_colour = 'red'", "iwn.money_lines.loss_colour"),
+    ] {
+        let error = load(&source(&format!("[iwn.money_lines]\n{values}"))).unwrap_err();
+        assert!(
+            error.problems.iter().any(|p| p.key.as_deref() == Some(key)),
+            "{values}: {error}"
+        );
+    }
+    for (string, id) in [
+        (ItemString::MoneyGained, "items.money.gained"),
+        (ItemString::MoneyLost, "items.money.lost"),
+    ] {
+        let descriptor = string.descriptor();
+        assert_eq!(
+            (descriptor.id, descriptor.placeholders, descriptor.optional),
+            (id, &["amount"][..], true)
+        );
+    }
+}
+
 #[test]
 fn iwn_023_preview_defaults_overrides_and_limits() {
     let profile = load(&source("")).unwrap();

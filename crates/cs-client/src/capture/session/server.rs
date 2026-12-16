@@ -969,6 +969,7 @@ impl Embedded {
                     Event::NoticeTop { from: Some(from), .. } => self.sender(from),
                     _ => None,
                 };
+                self.replay_war_state(event, player_zone)?;
                 let message = presentation(
                     event,
                     &server.content().profile,
@@ -981,6 +982,37 @@ impl Embedded {
             }
         }
         Ok(None)
+    }
+
+    /// Q-1926 (REF-020A): `warmap_flags`, `warmap_score` and `warmap_flag_change` also set the server's war state for
+    /// the event's war, so its answers to later requests (the world map's own `WarInfoRequest`) carry the same owners
+    /// and score. The event's own message is still sent; other events change nothing here.
+    fn replay_war_state(&self, event: &Event, zone: u16) -> Result<()> {
+        let war = |id: Option<u16>| event_war(&self.content().profile, zone, id, self.war);
+        match event {
+            Event::WarmapFlags { war: id, owners } => self.server.set_replay_war_state_for_test(
+                self.world,
+                war(*id)?,
+                Some((0..=u8::MAX).zip(owners.iter().copied()).collect()),
+                None,
+            )?,
+            Event::WarmapScore {
+                war: id,
+                nation1,
+                nation2,
+            } => self.server.set_replay_war_state_for_test(
+                self.world,
+                war(*id)?,
+                None,
+                Some(BTreeMap::from([(1, *nation1), (2, *nation2)])),
+            )?,
+            Event::WarmapFlagChange { war: id, flag, owner } => {
+                self.server
+                    .set_replay_war_owner_for_test(self.world, war(*id)?, *flag, *owner)?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// A placed player in the world, by its placement ID.
@@ -1466,6 +1498,16 @@ fn radians(degrees: f32) -> f32 {
     degrees.rem_euclid(360.0).to_radians()
 }
 
+/// Q-1733: the war of an event in `zone` that names `id`, else the start's war (`started`) where it holds the zone,
+/// else the profile's war for the zone, else the start's war.
+fn event_war(profile: &cs_profile::Profile, zone: u16, id: Option<u16>, started: Option<u16>) -> Result<u16> {
+    let holds_zone = |war: u16| profile_wars(profile).any(|row| row.id == war && row.zones.contains(&zone));
+    id.or(started.filter(|&war| holds_zone(war)))
+        .or_else(|| crate::m12::war_status::Status::default().war_for_zone(profile, zone))
+        .or(started)
+        .ok_or_else(|| format!("no profile war for replay zone {zone}").into())
+}
+
 /// The message a presentation event sends. `sender` is a `notice_top` sender's name; `opened` the war a `war_open`
 /// without `war` opens (Q-1731); `started` the start's `war` (Q-1733).
 fn presentation(
@@ -1476,16 +1518,7 @@ fn presentation(
 ) -> Result<ServerMessage> {
     use cs_profile::engine::hud::{self, NoticeShow};
     use cs_proto::*;
-    let war_for_zone = || crate::m12::war_status::Status::default().war_for_zone(profile, zone);
-    let holds_zone = |war: u16| profile_wars(profile).any(|row| row.id == war && row.zones.contains(&zone));
-    // Q-1733: an event without `war` takes the start's war where it holds the replay zone, else the profile's war
-    // for the zone, else the start's war.
-    let war_id = |id: Option<u16>| -> Result<u16> {
-        id.or(started.filter(|&war| holds_zone(war)))
-            .or_else(war_for_zone)
-            .or(started)
-            .ok_or_else(|| format!("no profile war for replay zone {zone}").into())
-    };
+    let war_id = |id: Option<u16>| event_war(profile, zone, id, started);
     let notice = |kind, text: &String, from| {
         ServerMessage::Notice(Notice {
             kind,
@@ -1912,6 +1945,9 @@ fn seed(
             },
         );
     }
+    // Q-1934 (REF): with the quests and the bag seeded, the server's quest readiness runs once, as an inventory change
+    // would, so an `auto_ready` step whose needs the seeded bag meets starts `ready`.
+    Server::run_quest_readiness_for_test(content, &mut state);
 
     let language = fonts::default_language(&content.profile);
     let skills = &content.server_data.skills;

@@ -273,11 +273,12 @@ pub(super) fn attack(live: &mut Live<'_>, server: &Embedded) -> Result<Reading> 
     let mut kills = Vec::new();
     let mut no_drops = Vec::new();
     let mut result = Reading::new(false, json!({}));
+    let mut checks = prepare::DamageChecks::default();
     for attempt in 0..MAX_KILLS {
         let mut commands = Vec::new();
         let mut area = None;
         let (mut reading, died, outcome) =
-            prepare::monster(live, server, attempt > 0, &mut area, &mut commands)
+            prepare::monster(live, server, attempt > 0, &mut checks, &mut area, &mut commands)
                 .and_then(|(target, distance, qualifies)| {
                     fight(live, target, distance, &qualifies, &mut outcomes)
                 })
@@ -931,6 +932,7 @@ pub(super) fn speed_skill(
         fields.insert("skill".into(), json!(skill_id));
         fields.insert("requirements".into(), requirements);
         fields.insert("prepared".into(), json!(prepared));
+        fields.insert("dismissed_boxes".into(), json!(assignment.dismissed_boxes));
         fields.insert("hotkey_assignment".into(), json!(assignment));
         if learned {
             fields.insert("learned".into(), json!(skill_id));
@@ -945,6 +947,8 @@ fn measure_speed_skill(
     skill: SpeedSkill,
     assignment: &mut super::windows::SkillAssignment,
 ) -> Result<Reading> {
+    // A box the preparation or the attack step's level change opened keeps the keys the step's input presses.
+    super::windows::close_message_boxes(live, &mut assignment.dismissed_boxes)?;
     let stats_id = move_speed_stat(&live.front);
     let baseline_stat = live
         .front

@@ -2824,3 +2824,93 @@ fn t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone() {
         assert!(visible_control(&front, "minimap", "Btn_WarMap"));
     }
 }
+
+// WKC-021 (Q-1928): while the layer shows the whole-zone view, the `full_view` image draws its own texture and texel
+// `uv` over its rectangle (LAY-022) with HUD-153's alpha, before the background image, and the zone's `minimap`
+// picture is not drawn; an image with no texture is filled by the whole zone picture. Hiding the layer returns to
+// the zone picture over `Img_MiniMap`.
+#[test]
+fn t_wkc_03_war_map_full_view_draws_its_own_image() {
+    for textured in [true, false] {
+        let mut minimap = children(&[
+            ("Img_MiniMap", "image", [0, 0, 160, 130]),
+            ("whole", "image", [170, 0, 350, 130]),
+        ]);
+        if textured {
+            minimap += "texture='tex/war-view.ktx2'\nuv=[4,8,68,40]\n";
+        }
+        minimap += &node(
+            "root.children",
+            "Img_MiniMapBackground",
+            "image",
+            [0, 0, 350, 130],
+        );
+        minimap += "texture='tex/mini-frame.ktx2'\n";
+        let source = guide_source(&[("minimap", &minimap)], MAP_PROFILE, "", "bind=[{action='wkc.war_map',keys=['F10']}]")
+            .with(cs_profile::MANIFEST_ID, "name='war-map-fixture'\nversion='1.0.0'\nprofile_api='1.13'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
+            .with("profile/wkc.toml", "[[wkc.war_map]]\nwindow='minimap'\nzones=[14]\nfull_view='whole'\n");
+        use cs_profile::ProfileSource;
+        let hud_path = cs_profile::engine::hud::FILE;
+        let bytes = source.read(hud_path, cs_profile::MAX_FILE_BYTES).unwrap();
+        let mut hud: toml::Table = std::str::from_utf8(&bytes).unwrap().parse().unwrap();
+        hud.insert(
+            "minimap".into(),
+            toml::Value::Table("zoom=1.0\nzoom_step=4.0\nalpha_steps=2".parse().unwrap()),
+        );
+        let source = source.with(hud_path, toml::to_string(&hud).unwrap());
+        let (mut front, mut clock, _) =
+            movement_session_from(WorldScript::new(OWN), &source, map_with_minimap);
+        let mut zone = crate::linked_zone("fixture");
+        zone.header.map_min = [-100.0, -50.0];
+        zone.header.map_max = [100.0, 50.0];
+        front.update_hud_zone(14, &zone, [0.0; 3]);
+        show(&mut front, &mut clock, "minimap");
+        for _ in 0..3 {
+            clock.run(&mut front);
+        }
+        assert!(visible_control(&front, "minimap", "whole"));
+        let rect = |front: &FrontRuntime, path| kind_node(front, "minimap", path).rect.map(|v| v as f32);
+        let quads = |front: &mut FrontRuntime| {
+            let mut draw = UiDrawList::default();
+            front.draw_ui(&mut draw);
+            draw.quads
+        };
+        let find = |quads: &[cs_ui::draw::UiQuad], asset| {
+            quads
+                .iter()
+                .enumerate()
+                .filter(|(_, quad)| quad.texture.asset_id() == Some(asset))
+                .map(|(index, quad)| (index, quad.rect, quad.uv, quad.colour >> 24))
+                .collect::<Vec<_>>()
+        };
+        let whole = rect(&front, "whole");
+        let drawn = quads(&mut front);
+        let [(frame, ..)] = find(&drawn, "tex/mini-frame.ktx2")[..] else {
+            panic!("one background quad");
+        };
+        let (image, region) = (find(&drawn, "tex/war-view.ktx2"), find(&drawn, "tex/region.ktx2"));
+        if textured {
+            assert_eq!(region, []);
+            let [(index, quad_rect, uv, alpha)] = image[..] else {
+                panic!("one full view image quad, got {image:?}");
+            };
+            assert_eq!((quad_rect, uv, alpha), (whole, [4.0, 8.0, 68.0, 40.0], 127));
+            assert!(index < frame);
+        } else {
+            assert_eq!(image, []);
+            let [(index, quad_rect, uv, alpha)] = region[..] else {
+                panic!("one zone picture quad, got {region:?}");
+            };
+            assert_eq!((quad_rect, uv, alpha), (whole, [0.0, 0.0, 1.0, 1.0], 127));
+            assert!(index < frame);
+        }
+        // Hiding the layer returns to the zone picture over `Img_MiniMap`.
+        tap(&mut front, &mut clock, KeyCode::F10);
+        assert!(!visible_control(&front, "minimap", "whole"));
+        let drawn = quads(&mut front);
+        assert_eq!(find(&drawn, "tex/war-view.ktx2"), []);
+        let normal = find(&drawn, "tex/region.ktx2");
+        assert_eq!(normal.len(), 1);
+        assert_eq!(normal[0].1, rect(&front, "Img_MiniMap"));
+    }
+}

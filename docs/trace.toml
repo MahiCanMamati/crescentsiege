@@ -13066,6 +13066,13 @@ file = "2C-item-windows.md"
 implemented = ["crates/cs-client/src/items/loot.rs::observe", "crates/cs-client/src/items/tooltip.rs::loot_notice_colour", "crates/cs-client/src/items/runtime.rs::observe_items", "crates/cs-profile/src/engine/items_ui/mod.rs"]
 tested = ["cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_12_loot_from_corpse_and_bundle", "cs-client::items::loot::tests::t_iwn_12_take_and_local_notice_share_one_sound", "cs-client::items::tooltip::tests::q1912_iwn_096_item_loot_notice_takes_the_tooltip_title_colour", "cs-profile/tests/items_ui.rs::q1912_iwn_096_loot_notice_item_colour_defaults_to_false_and_parses"]
 
+[id."IWN-097"]
+file = "2C-item-windows.md"
+# Q-1932: a money change by an `InventoryUpdate` whose reason `iwn.money_lines.reasons` lists prints `items.money.gained`
+# or `.lost` with the absolute change; no change, an unlisted reason or no money field prints nothing.
+implemented = ["crates/cs-client/src/items/core.rs::money_line", "crates/cs-client/src/items/core.rs::observe", "crates/cs-client/src/session/items.rs::name", "crates/cs-profile/src/engine/items_ui/mod.rs", "crates/cs-profile/src/engine/items_ui/strings.rs"]
+tested = ["cs-client::items::core::tests::q1932_iwn_097_listed_money_changes_print_one_gain_or_loss_line", "cs-profile/tests/items_ui.rs::q1932_iwn_097_money_lines_default_parse_and_validate"]
+
 [id."IWN-100"]
 file = "2C-item-windows.md"
 implemented = [
@@ -14836,11 +14843,12 @@ tested = ["cs-client/tests/world_session/m12_wave_a.rs::t_wkc_02_timers_follow_l
 
 # Q-1918: an objective without an owner record shows the row's `default_owner` picture (none without it); totals
 # count recorded owners only. Q-1919: in a listed zone the `toggle` stays shown with the layer on or off. Q-1923:
-# totals show 0 for a nation with no recorded owner, also before any record.
+# totals show 0 for a nation with no recorded owner, also before any record. Q-1928: the `full_view` image draws its
+# own texture and uv in the whole-zone view; the zone's `minimap` picture only when it has no texture.
 [id."WKC-021"]
 file = "2G-war-king-siege.md"
-implemented = ["crates/cs-client/src/m12/overlay.rs", "crates/cs-client/src/m12/war_status.rs::observe", "crates/cs-profile/src/engine/c6_client/profile/war.rs"]
-tested = ["cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_gate_projections_capture_flags_and_sparse_scores", "cs-client/tests/world_session/m10/helper.rs::t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone", "cs-profile/tests/c6_client.rs::wkc_130_wkc_keys_default_and_bound_as_specified"]
+implemented = ["crates/cs-client/src/m12/overlay.rs", "crates/cs-client/src/hud/minimap.rs::draw_minimap", "crates/cs-client/src/m12/war_status.rs::observe", "crates/cs-profile/src/engine/c6_client/profile/war.rs"]
+tested = ["cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_gate_projections_capture_flags_and_sparse_scores", "cs-client/tests/world_session/m10/helper.rs::t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_full_view_draws_its_own_image", "cs-profile/tests/c6_client.rs::wkc_130_wkc_keys_default_and_bound_as_specified"]
 
 [id."WKC-022"]
 file = "2G-war-king-siege.md"
@@ -14902,11 +14910,13 @@ tested = [
 file = "2G-war-king-siege.md"
 implemented = [
     "crates/cs-client/src/m12/board.rs",
+    "crates/cs-client/src/m12/board.rs::cells", # Q-1930: no work cell in a section without value_text; its layout text stands
     "crates/cs-client/src/m12/board_runtime.rs",
 ]
 tested = [
-    "cs-client::m12::board::tests::t_wkc_041_cells_match_rows_by_index_and_hide_empty_values",
+    "cs-client::m12::board::tests::t_wkc_041_cells_match_rows_by_index_and_hide_empty_values", # Q-1930
     "cs-client/tests/world_session/m12_wave_a.rs::t_wkc_04_points_title_and_board_replace_cells_and_close_on_press",
+    "cs-client/tests/world_session/m12_wave_a.rs::t_wkc_041_work_field_without_value_text_keeps_its_layout_text", # Q-1930
 ]
 
 [id."WKC-042"]
@@ -21891,6 +21901,7 @@ implemented = [
     "crates/cs-client/src/capture/session/smoke/windows.rs::open",
     "crates/cs-client/src/capture/session/smoke/windows.rs::open_subbar_buttons", # #106: step 5 opens the sub task bar before each of its buttons
     "crates/cs-client/src/capture/session/smoke/windows.rs::own_origin_overhang", # Q-1844
+    "crates/cs-client/src/capture/session/smoke/windows.rs::close_message_boxes", # #106: step 4 closes open OK boxes first
     "crates/cs-client/src/capture/session/smoke/prepare.rs",
     "crates/cs-client/src/capture/session/live.rs",
     "crates/cs-client/src/world/press_point.rs",
@@ -21928,6 +21939,10 @@ tested = [
     "cs-client::front::pick::press_point::tests::tst_042_attack_adopts_the_monster_the_target_key_selects", # #83
     "cs-client/tests/smoke_session.rs::t_tst_042_subbar_buttons_press_while_the_bar_is_shown", # #106
     "cs-client/tests/smoke_session.rs::t_tst_042_window_past_an_edge_by_its_own_layout_origin_warns", # Q-1844
+    "cs-client/tests/smoke_session.rs::tst_042_speed_step_closes_an_open_ok_box_before_its_input", # #106
+    # #106: the attack step's content check runs once per run, while the client steps frames.
+    "cs-client::capture::session::smoke::prepare::tests::tst_042_frames_advance_while_the_content_check_runs",
+    "cs-client::capture::session::smoke::prepare::tests::tst_042_damage_checks_run_once_per_smoke_run",
 ]
 
 [id."TST-043"]
@@ -22267,6 +22282,9 @@ reason = "The capture mode is a run of the client binary that renders off-screen
 # entry per fitting giver entry (quest id, then entry order; not done; a record or level_min met), at most 64, past 32
 # in NpcQuestList.extra; `quest_menu.portrait` is client-side state set by the replay before the event fires.
 # A war's provisions get no hook: no provisions state or message exists, and no operator or GM command sets one.
+# Q-1926: warmap_flags, warmap_score and warmap_flag_change also set the replay server's war state for the event's war
+# (set_replay_war_state_for_test, set_replay_war_owner_for_test): its WarInfoRequest answer carries the setup's owners
+# and score, with or without a war instance, and the score recalculation keeps the replayed nations' scores.
 [id."REF-020A"]
 file = "61-reference-captures.md"
 implemented = [
@@ -22356,9 +22374,9 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::selecting_clicks", # Q-1766: a selecting click 0.3 s before an rclick on an npc placement, not before the previous step
     "crates/cs-client/src/capture/session/live.rs::selecting_plays", # Q-1766: skipped while the NPC is the character's target
     "crates/cs-client/src/capture/session/live.rs::due_inputs", # Q-1766: the click just before its rclick, with no step index or report record
-    "crates/cs-client/src/capture/session/model.rs::StepMenu", # Q-1903: an rclick's menu = "server", a menu opened by command
+    "crates/cs-client/src/capture/session/model.rs::StepMenu", # Q-1903: an rclick's menu = "server", a menu opened by command (a click's too, Q-1931)
     "crates/cs-client/src/capture/session/model.rs::server_menu", # Q-1903: the npc placement whose menu the server sends
-    "crates/cs-client/src/capture/session/model.rs::validate_entities", # Q-1903: menu only on an rclick whose entity names an npc placement
+    "crates/cs-client/src/capture/session/model.rs::validate_entities", # Q-1903: menu only on an rclick (or click, Q-1931) whose entity names an npc placement
     "crates/cs-client/src/capture/session/live.rs::server_menu", # Q-1903: after the click, the server's interaction with the NPC, its menu awaited and noted with the target
     "crates/cs-client/src/capture/session/live.rs::kill_corpse", # Q-1749: waits for the corpse in view, else notes it
     "crates/cs-client/src/capture/session/model.rs::entities", # the placements a step names
@@ -22417,6 +22435,13 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::open_runtime", # Q-1905: the client accepts the copy the replay's server runs
     "crates/cs-client/src/capture/session/server.rs::Kings::add", # character king and placement king: one king per nation (WAR-090)
     "crates/cs-client/src/capture/session/server.rs::seed_kings", # each king its nation's stored ruler, restored by the server at start
+    "crates/cs-client/src/capture/session/server.rs::replay_war_state", # Q-1926: warmap_flags, warmap_score and warmap_flag_change also set the server's war state
+    "crates/cs-client/src/capture/session/server.rs::event_war", # Q-1733: the war of a warmap event, shared by its message and its war state
+    "crates/cs-server/src/server/replay.rs::set_replay_war_state_for_test", # Q-1926: owners replaced, scores set by nation
+    "crates/cs-server/src/server/replay.rs::set_replay_war_owner_for_test", # Q-1926: one owner, from the replayed or the instance's owners
+    "crates/cs-server/src/war/replay_hooks.rs::ReplayWar", # Q-1926: the replay override in the world's war state
+    "crates/cs-server/src/war/state.rs::info", # Q-1926: WarInfoRequest answered from the override, with or without a war instance
+    "crates/cs-server/src/war/objectives.rs::calculate_scores", # Q-1926: the recalculation keeps the replayed scores
 ]
 tested = [
     "cs-client::capture::session::start::tests::q1905_server_reads_profile_values_with_their_note", # Q-1905
@@ -22599,6 +22624,11 @@ tested = [
     "cs-client::capture::session::server::setup_tests::ref_020a_placement_king_is_its_nations_ruler", # placement king
     "cs-client::capture::session::server::setup_tests::ref_020a_two_kings_of_one_nation_are_refused", # WAR-090
     "cs-client::capture::session::server::setup_tests::ref_020a_king_start_issues_a_royal_order", # WAR-093 not_ruler
+    "cs-server::war::replay_hooks::tests::q1926_war_info_answers_the_replayed_state_with_no_war_open", # Q-1926
+    "cs-server::war::replay_hooks::tests::q1926_war_info_answers_the_replayed_state_with_the_war_open", # Q-1926
+    "cs-server::war::replay_hooks::tests::q1926_score_recalculation_keeps_the_replayed_scores", # Q-1926
+    "cs-client::capture::session::server::setup_tests::q1926_warmap_events_set_the_war_info_answer_with_no_war_open", # Q-1926
+    "cs-client::capture::session::server::setup_tests::q1926_warmap_events_set_the_war_info_answer_with_the_war_open", # Q-1926
 ]
 
 [id."REF-021"]
@@ -22639,8 +22669,19 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::notices_time", # Q-1898: entry + notices_at; none for 0, sent at entry
     "crates/cs-client/src/capture/session/live.rs::due_notices", # Q-1898: due once on the clock of the steps and server events
     "crates/cs-client/src/capture/session/live.rs::send_notices", # Q-1898: the NoticeLines send, at entry or when due
+    "crates/cs-client/src/capture/session/model.rs::StepMenu", # Q-1931: menu = "server" on a click step too
+    "crates/cs-client/src/capture/session/model.rs::validate_entities", # Q-1931: a click's menu needs an entity naming an npc placement
+    "crates/cs-client/src/capture/session/input.rs::schedule", # Q-1931: a click with menu = "server" moves the pointer and presses nothing
+    "crates/cs-client/src/capture/session/live.rs::press_needs_frame", # Q-1931: such a click needs no frame drawn for a press
+    "crates/cs-client/src/capture/session/live.rs::server_menu", # Q-1931: the server sends what talking sends (menu, dialogue or quest list) after the click, noted with the target
+    "crates/cs-client/src/capture/session/server.rs::seed", # Q-1934: quest readiness runs once after the quests and the bag are seeded
+    "crates/cs-server/src/server/replay.rs::run_quest_readiness_for_test", # Q-1934: every seeded item counts as arrived (empty bag, money 0)
 ]
 tested = [
+    "cs-client::capture::session::model::tests::q1931_menu_server_is_accepted_on_a_click_naming_an_npc_placement", # Q-1931
+    "cs-client::capture::session::live::tests::q1931_server_menu_click_presses_nothing", # Q-1931
+    "cs-client/tests/net_session/reference.rs::q1931_server_menu_click_step_opens_the_npc_menu_without_a_selection", # Q-1931
+    "cs-client/tests/net_session/reference.rs::q1931_server_menu_step_completes_on_the_quest_list_talking_sends", # Q-1903, Q-1931
     "cs-client::capture::session::start::tests::q1898_notices_at_is_seconds_after_entry_given_with_notices", # Q-1898
     "cs-client::capture::session::live::tests::q1898_notices_at_sends_the_notices_once_at_entry_plus_its_seconds", # Q-1898
     "cs-client::capture::session::live::tests::q1898_notices_at_zero_sends_at_entry", # Q-1898
@@ -22666,6 +22707,8 @@ tested = [
     "cs-client::capture::session::start::tests::camera_apply::q1871_distance_sets_the_zoom_that_gives_it", # Q-1871
     "cs-client::capture::session::start::tests::camera_apply::q1871_pitch_is_clamped_to_the_views_range", # Q-1871
     "cs-client::capture::session::start::tests::camera_apply::q1871_orbit_pose_is_unchanged", # Q-1871
+    "cs-server::server::replay::tests::q1934_readiness_after_seeding_readies_only_met_auto_ready_steps", # Q-1934
+    "cs-client::capture::session::server::setup_tests::q1934_seeded_auto_ready_quest_with_its_needs_in_the_bag_starts_ready", # Q-1934
 ]
 
 [id."REF-031"]

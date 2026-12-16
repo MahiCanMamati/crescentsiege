@@ -211,6 +211,10 @@ pub(super) enum Action {
         entity: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         hold: Option<f64>,
+        /// REF-030 (Q-1931): `"server"`, a menu or window opened by command: the replay adds no selecting click, the
+        /// click presses nothing and so selects nothing, and the replay's server sends `entity`'s menu.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        menu: Option<StepMenu>,
     },
     Dclick {
         x: i32,
@@ -309,11 +313,16 @@ impl Action {
         entities.into_iter().flatten()
     }
 
-    /// REF-030 (Q-1903): the `npc` placement whose menu the replay's server sends for an `rclick` with
-    /// `menu = "server"`.
+    /// REF-030 (Q-1903, Q-1931): the `npc` placement whose menu the replay's server sends for an `rclick` or
+    /// `click` with `menu = "server"`.
     pub fn server_menu(&self) -> Option<&str> {
         match self {
             Self::Rclick {
+                entity,
+                menu: Some(StepMenu::Server),
+                ..
+            }
+            | Self::Click {
                 entity,
                 menu: Some(StepMenu::Server),
                 ..
@@ -382,8 +391,8 @@ fn mark_state(state: Option<State>, kind: Option<Kind>) -> Result<Option<Loading
     Ok(Some(loading))
 }
 
-/// REF-030 (Q-1903): who opens the menu an `rclick` step's frames show: `"server"`, the only value, for a menu opened
-/// by command rather than by the click.
+/// REF-030 (Q-1903, Q-1931): who opens the menu an `rclick` or `click` step's frames show: `"server"`, the only value,
+/// for a menu or window opened by command rather than by the click.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum StepMenu {
@@ -1025,8 +1034,14 @@ fn validate_entities(steps: &[Step], placements: &[Placement]) -> Result<()> {
         if let Some(id) = step.action.entities().find(|id| !ids.contains(id)) {
             return Err(format!("steps.toml step {} names an unknown placement {id:?}", index + 1).into());
         }
-        // REF-030 (Q-1903): `menu = "server"` names the npc placement whose menu the server sends.
+        // REF-030 (Q-1903, Q-1931): `menu = "server"` on an `rclick` or `click` names the npc placement whose menu
+        // the server sends.
         if let Action::Rclick {
+            entity,
+            menu: Some(_),
+            ..
+        }
+        | Action::Click {
             entity,
             menu: Some(_),
             ..
@@ -1034,7 +1049,8 @@ fn validate_entities(steps: &[Step], placements: &[Placement]) -> Result<()> {
         {
             let Some(id) = entity else {
                 return Err(format!(
-                    "steps.toml step {}: menu = \"server\" needs an `entity` naming an npc placement (Q-1903)",
+                    "steps.toml step {}: menu = \"server\" needs an `entity` naming an npc placement \
+                     (Q-1903, Q-1931)",
                     index + 1
                 )
                 .into());
@@ -1046,7 +1062,7 @@ fn validate_entities(steps: &[Step], placements: &[Placement]) -> Result<()> {
             if kind != Some(&PlacementKind::Npc) {
                 return Err(format!(
                     "steps.toml step {}: menu = \"server\" names placement {id:?}, which is not an npc placement \
-                     (Q-1903)",
+                     (Q-1903, Q-1931)",
                     index + 1
                 )
                 .into());
@@ -1104,6 +1120,7 @@ fn validate_steps(steps: &[Step], rate: f64) -> Result<BTreeMap<&str, Mark>> {
                     control,
                     entity,
                     hold,
+                    ..
                 }
                 | Action::Dclick {
                     x,
@@ -2330,8 +2347,9 @@ national_points = 1234
     }
 
     /// REF-030 (Q-1903): `menu = "server"` is accepted on an `rclick` whose `entity` names an npc placement, and kept
-    /// in the step's report record; it is refused on any other step, with any other value, without an `entity`, with a
-    /// `control` and with an `entity` naming a monster or a player, each with a message naming `menu`.
+    /// in the step's report record; it is refused on a `dclick` or `drag` (a `click` takes it too, Q-1931), with any
+    /// other value, without an `entity`, with a `control` and with an `entity` naming a monster or a player, each
+    /// with a message naming `menu`.
     #[test]
     fn q1903_menu_server_is_accepted_only_on_an_rclick_naming_an_npc_placement() {
         let placements: Vec<Placement> = [
@@ -2362,10 +2380,6 @@ national_points = 1234
         assert_eq!(plain[0].action.server_menu(), None);
         for (action, expected) in [
             (
-                "action = 'click'\nx = 1\ny = 2\nentity = 'sage'\nmenu = 'server'",
-                "unknown field `menu`",
-            ),
-            (
                 "action = 'dclick'\nx = 1\ny = 2\nentity = 'sage'\nmenu = 'server'",
                 "unknown field `menu`",
             ),
@@ -2395,6 +2409,74 @@ national_points = 1234
             ),
             (
                 "action = 'rclick'\nx = 1\ny = 2\nentity = 'ally'\nmenu = 'server'",
+                "names placement \"ally\", which is not an npc placement",
+            ),
+        ] {
+            let error = check(action)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(error.contains(expected), "{action}: {error:?}");
+        }
+    }
+
+    /// REF-030 (Q-1931): `menu = "server"` is accepted on a `click` whose `entity` names an npc placement, as on an
+    /// `rclick`, and kept in the step's report record; a `click` without it names no menu, and the `click` is
+    /// refused with it without an `entity`, with a `control` or with an `entity` naming a monster or a player.
+    #[test]
+    fn q1931_menu_server_is_accepted_on_a_click_naming_an_npc_placement() {
+        let placements: Vec<Placement> = [
+            ("sage", PlacementKind::Npc),
+            ("wolf", PlacementKind::Monster),
+            ("ally", PlacementKind::Player),
+        ]
+        .into_iter()
+        .map(|(id, kind)| Placement {
+            id: id.into(),
+            kind,
+            ..Placement::default()
+        })
+        .collect();
+        let check = |action: &str| -> Result<Vec<Step>> {
+            let script: Script = toml::from_str(&format!("[[step]]\nt = 1\n{action}\n"))?;
+            validate_steps(&script.steps, 30.0)?;
+            validate_entities(&script.steps, &placements)?;
+            Ok(script.steps)
+        };
+        let steps = check("action = 'click'\nx = 1\ny = 2\nentity = 'sage'\nmenu = 'server'").unwrap();
+        assert_eq!(steps[0].action.server_menu(), Some("sage"));
+        let record = serde_json::to_value(&steps[0].action).unwrap();
+        assert_eq!(
+            (&record["action"], &record["menu"]),
+            (&serde_json::json!("click"), &serde_json::json!("server"))
+        );
+        let plain = check("action = 'click'\nx = 1\ny = 2\nentity = 'sage'").unwrap();
+        assert_eq!(plain[0].action.server_menu(), None);
+        assert!(
+            serde_json::to_value(&plain[0].action)
+                .unwrap()
+                .get("menu")
+                .is_none()
+        );
+        for (action, expected) in [
+            (
+                "action = 'click'\nx = 1\ny = 2\nentity = 'sage'\nmenu = 'client'",
+                "unknown variant `client`, expected `server`",
+            ),
+            (
+                "action = 'click'\nx = 1\ny = 2\nmenu = 'server'",
+                "menu = \"server\" needs an `entity` naming an npc placement",
+            ),
+            (
+                "action = 'click'\nx = 1\ny = 2\ncontrol = 'hud.ok'\nmenu = 'server'",
+                "menu = \"server\" needs an `entity` naming an npc placement",
+            ),
+            (
+                "action = 'click'\nx = 1\ny = 2\nentity = 'wolf'\nmenu = 'server'",
+                "names placement \"wolf\", which is not an npc placement",
+            ),
+            (
+                "action = 'click'\nx = 1\ny = 2\nentity = 'ally'\nmenu = 'server'",
                 "names placement \"ally\", which is not an npc placement",
             ),
         ] {

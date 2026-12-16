@@ -56,6 +56,9 @@ strings! { ItemString {
     LootNotice, "items.loot.notice", ["taker", "receiver", "item", "count"], true;
     LootSelf, "items.loot.self", ["taker", "receiver", "item", "count"], true;
     LootNoticeMoney, "items.loot.notice_money", ["taker", "receiver", "count"], true;
+    // IWN-097
+    MoneyGained, "items.money.gained", ["amount"], true;
+    MoneyLost, "items.money.lost", ["amount"], true;
     CountAmount, "items.count.amount", [], true;
     CountQuantity, "items.count.quantity", [], false;
     ShopPage, "items.shop.page", ["page", "pages"], true;

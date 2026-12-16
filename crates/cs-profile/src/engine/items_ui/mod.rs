@@ -58,6 +58,36 @@ const I32: V = V::Int {
 const FRACTION: V = V::Float { min: 0.0, max: 1.0 };
 const CONDITION: V = V::String { max_len: 65_536 };
 
+/// The `InventoryUpdate` reason names (specs/32), as `iwn.money_lines.reasons` lists them (IWN-097).
+pub const INVENTORY_REASONS: &[&str] = &[
+    "move",
+    "pick_up",
+    "buy",
+    "sell",
+    "use",
+    "wear",
+    "repair",
+    "service",
+    "trade",
+    "storage",
+    "script",
+    "gm",
+    "expire",
+    "destroy",
+    "drop",
+    "other",
+    "mail",
+    "clan",
+    "war",
+    "quest",
+    "skill",
+    "fee",
+    "companion",
+    "stall",
+    "mall",
+    "seal",
+];
+
 fn u64_value() -> V {
     // TOML has signed integers. Decimal strings allow values above i64::MAX.
     V::OneOf(vec![V::int(0, i64::MAX), V::string(20)])
@@ -84,6 +114,8 @@ scalar_settings!(Settings, register_scalars, {
     shop_notice_colour: u32 = WHITE, "iwn.shop.notice_colour", constant(U32), "Shop notice colour.";
     loot_notice_colour: u32 = WHITE, "iwn.loot.notice_colour", constant(U32), "Party loot notice colour.";
     loot_notice_item_colour: bool = false, "iwn.loot.notice_item_colour", switch(V::Bool), "Print an item's loot notice in its tooltip's title colour.";
+    money_line_gain_colour: u32 = WHITE, "iwn.money_lines.gain_colour", constant(U32), "Colour of a money gain line.";
+    money_line_loss_colour: u32 = WHITE, "iwn.money_lines.loss_colour", constant(U32), "Colour of a money loss line.";
     bag_confirm: bool = false, "iwn.inventory.bag_confirm", switch(V::Bool), "Confirm equipping an item that expands an area.";
     tooltip_max_lines: u8 = 40, "tooltip.max_lines", constant(V::int(1, 40)), "Maximum number of drawn tooltip lines.";
     tooltip_pad_width: i32 = 42, "tooltip.pad_width", constant(I32), "Width added to measured tooltip text.";
@@ -220,6 +252,11 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
         ),
         ("iwn.trade.money_icon_item", optional(U32), ProfileValue::Unset),
         ("iwn.repair.no_money_colour", optional(U32), ProfileValue::Unset),
+        (
+            "iwn.money_lines.reasons",
+            array(V::enumeration(INVENTORY_REASONS), 16),
+            EMPTY,
+        ),
         ("iwn.inventory.blocked_by", windows(16), vec!["trade"].into()),
         (
             "iwn.inventory.close_only_with",
@@ -323,6 +360,8 @@ pub struct Options<'a> {
     pub loot_money_icon_item: Option<u32>,
     pub trade_money_icon_item: Option<u32>,
     pub repair_no_money_colour: u32,
+    /// The `InventoryUpdate` reasons whose money change prints a line (IWN-097, Q-1932).
+    pub money_line_reasons: Vec<String>,
     pub inventory_blocked_by: Vec<String>,
     pub inventory_close_only_with: Vec<String>,
     pub inventory_with_windows: Vec<String>,
@@ -360,6 +399,7 @@ impl<'a> Options<'a> {
             repair_no_money_colour: read(profile, "iwn.repair.no_money_colour")
                 .or_else(|| read(profile, "iwn.fail_colour"))
                 .unwrap_or(FAILURE),
+            money_line_reasons: read(profile, "iwn.money_lines.reasons").unwrap_or_default(),
             inventory_blocked_by: read(profile, "iwn.inventory.blocked_by")
                 .unwrap_or_else(|| vec!["trade".into()]),
             inventory_close_only_with: read(profile, "iwn.inventory.close_only_with")
