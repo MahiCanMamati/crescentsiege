@@ -13,7 +13,7 @@ use cs_ui::{placement::UiScale, text::TextEngine};
 
 use crate::{
     front::messages::CharacterState,
-    items::inventory::Inventory,
+    items::{inventory::Inventory, loot::Loot},
     session::messages::{ItemSlot, ServerMessage},
 };
 
@@ -253,6 +253,7 @@ lines = [
         carried: &carried,
         data,
         inventory: &inventory,
+        loot: &Loot::default(),
     };
     let registry = registry::read(b"[inventory]\nlayout='ui/inv'").unwrap();
     let mut ui = WindowManager::new(registry.clone(), [100, 100], UiScale::default()).unwrap();
@@ -294,7 +295,7 @@ rect=[50,0,90,40]
         ("fr-ca", CursorPosition { x: 70., y: 20. }, BAG, false, "Prime"),
     ] {
         let hovered = view
-            .hover_on_page(&windows, &ui, (id, &[]), point, &[], 0)
+            .hover_on_page(&windows, &ui, (id, &[]), point, &[], source::Pages::default())
             .unwrap();
         let mut composer = Composer {
             strings: Strings {
@@ -668,6 +669,270 @@ lines=[
         super::layout::item_position(CursorPosition { x: 10., y: 260. }, [120, 300], [800, 500], 26),
         [38, 200]
     );
+}
+
+/// A `loot` window with four loot cells, `loot_0` to `loot_3`, 20 px wide every 25 px along the top.
+fn loot_window(fixture: &Fixture) -> (Windows, WindowManager) {
+    let registry = registry_for(&["loot"]);
+    let mut ui = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
+    let mut layout = "format=1\ndesign_size=[800,600]\n[root]\nkind='window'\nrect=[0,0,100,40]\n".to_owned();
+    for index in 0..4 {
+        let left = index * 25;
+        let right = left + 20;
+        layout += &format!(
+            "[[root.children]]\nid='loot_{index}'\nkind='area'\narea_kind='loot_cells'\nrect=[{left},0,{right},20]\n"
+        );
+    }
+    ui.insert_layout("ui/loot".into(), layout::read(layout.as_bytes()).unwrap());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |name| fixture.tables.get(name)),
+        1,
+        &registry,
+    );
+    (windows, ui)
+}
+
+// IWN-095, IWN-050: with `iwn.loot.money_icon_item` and money at the opening, the money takes loot cell 0 and entry i
+// shows in cell i + 1, so a cell's tooltip is the item it shows: the money cell's is the money icon item with the
+// bundle's money as its count (one IWN-055 line when that item is a money item), and it shows none once the money is
+// taken. Without the setting, cell i shows entry i.
+#[test]
+fn t_iwn_12_loot_cell_tooltips_follow_the_money_cell_shift() {
+    use crate::{
+        items::core::{Core, Player},
+        session::messages::LootEntry,
+    };
+    // The money icon is the fixture's named item; the entries are other items.
+    const MONEY_ICON: u32 = ITEM;
+    let contents = |money| ServerMessage::LootContents {
+        bundle: 4,
+        money,
+        entries: (0..3)
+            .map(|index| LootEntry {
+                index,
+                item: ITEM + 1 + u32::from(index),
+                count: u32::from(index) + 2,
+            })
+            .collect(),
+    };
+    for icon in [Some(MONEY_ICON), None] {
+        let icon_setting = icon.map_or(String::new(), |icon| {
+            format!("[iwn.loot]\nmoney_icon_item = {icon}\n")
+        });
+        let fixture = Fixture::new(&format!(
+            "[iwn]\narea_kinds = [{{kind='loot_cells', role='loot'}}]\n{icon_setting}[tooltip]\nlines = [{{text='{{name}}'}}]\n"
+        ));
+        let (windows, mut ui) = loot_window(&fixture);
+        let id = windows.id("loot").unwrap();
+        let player = Player::default();
+        let options = Options::from_profile(fixture.profile.profile());
+        let data = item_data(&fixture, &player, &options);
+        let mut core = Core::default();
+        let mut loot = Loot::default();
+        let mut sources = source::Sources::default();
+        let mut carried = Carried::default();
+        loot.select(&mut core, &mut ui, &windows, 4);
+        let inventory = Inventory::default();
+        let status = Status::default();
+        let values = status.values(
+            &fixture.character,
+            &fixture.tables,
+            fixture.profile.profile(),
+            0,
+            0,
+            0,
+        );
+        for money in [500, 0] {
+            let message = contents(money);
+            core.observe(&mut ui, &data, &message, None);
+            loot.observe(&mut core, &mut ui, &windows, &data, &message, (None, None));
+            // The opening places the window at the cursor (IWN-095); put it back at the origin.
+            ui.move_to(id, [0, 0]);
+            sources.observe(&mut carried, &message);
+            let view = source::View {
+                sources: &sources,
+                carried: &carried,
+                data: source::Data {
+                    profile: Some(&fixture.profile),
+                    tables: &fixture.tables,
+                },
+                inventory: &inventory,
+                loot: &loot,
+            };
+            let hovered = (0..4)
+                .map(|cell| {
+                    let point = CursorPosition {
+                        x: f64::from(cell * 25 + 10),
+                        y: 10.,
+                    };
+                    view.hover_on_page(
+                        &windows,
+                        &ui,
+                        (id, &[]),
+                        point,
+                        &[MONEY_ICON],
+                        source::Pages::default(),
+                    )
+                    .map(|hovered| (hovered.kind, hovered.item.number, hovered.item.count))
+                })
+                .collect::<Vec<_>>();
+            let entry = |index: u32| Some((Kind::Loot, ITEM + 1 + index, Some(u64::from(index) + 2)));
+            let expected = match (icon, money) {
+                (Some(_), 500) => vec![
+                    Some((Kind::Loot, MONEY_ICON, Some(500))),
+                    entry(0),
+                    entry(1),
+                    entry(2),
+                ],
+                // IWN-095: the money cell empties, and stays empty, once money is 0.
+                (Some(_), _) => vec![None, entry(0), entry(1), entry(2)],
+                (None, _) => vec![entry(0), entry(1), entry(2), None],
+            };
+            assert_eq!(hovered, expected, "money icon {icon:?}, bundle money {money}");
+            if icon.is_some() && money > 0 {
+                // IWN-055: the money cell's tooltip is the money line of the icon item when it is a money item.
+                let money_cell = view
+                    .hover_on_page(
+                        &windows,
+                        &ui,
+                        (id, &[]),
+                        CursorPosition { x: 10., y: 10. },
+                        &[],
+                        source::Pages::default(),
+                    )
+                    .unwrap();
+                let mut composer = Composer {
+                    strings: Strings {
+                        text: Text {
+                            profile: fixture.profile.profile(),
+                            catalog: &fixture.catalog,
+                            language: "en",
+                        },
+                        formats: &mut BTreeMap::new(),
+                    },
+                    settings: &fixture.settings,
+                    rows: &fixture.rows,
+                    body_limit: None,
+                    money_items: &[MONEY_ICON],
+                };
+                let lines = composer.hovered(&money_cell, &view, &values, (0, None), |_, _, _| vec![]);
+                assert_eq!(
+                    lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(),
+                    ["500 Test armour"]
+                );
+            }
+        }
+    }
+}
+
+// IWN-096 (Q-1912): with `iwn.loot.notice_item_colour`, an item's loot notice prints in the colour of the first title
+// row that has a colour in the item's `loot` tooltip, else in `iwn.loot.notice_colour`; money lines and the setting
+// off or absent keep the fixed colour.
+#[test]
+fn q1912_iwn_096_item_loot_notice_takes_the_tooltip_title_colour() {
+    use crate::items::core::{Core, Player};
+    const FIXED: u32 = 0xff33_5577;
+    const TITLE: u32 = 0xff00_ff00;
+    let coloured = "lines = [
+    {text='Body', colours=[{when='default', colour=0xff111111}]},
+    {text='{name}', style='title', when='ctx = inventory', colours=[{when='default', colour=0xff222222}]},
+    {text='{name}', style='title'},
+    {text='{name}', style='title', colours=[{when='ctx = loot', colour=0xff00ff00}, {when='default', colour=0xff0000ff}]},
+]";
+    let uncoloured = "lines = [
+    {text='Body', colours=[{when='default', colour=0xff111111}]},
+    {text='{name}', style='title'},
+]";
+    let mut catalog = Catalog::new("en").unwrap();
+    let table = strings::parse_source(
+        "en",
+        "items",
+        b"'items.test_name'='Test armour'\n'items.loot.notice'='{taker} took {item}'\n'items.loot.notice_money'='{taker} took {count}'\n",
+    )
+    .unwrap();
+    catalog
+        .insert(
+            &strings::asset_path("en", "items").unwrap(),
+            strings::write(&table).unwrap(),
+        )
+        .unwrap();
+    for (case, setting, rows, item, expected) in [
+        (
+            "on, a coloured title row",
+            "notice_item_colour = true\n",
+            coloured,
+            ITEM,
+            TITLE,
+        ),
+        ("off", "notice_item_colour = false\n", coloured, ITEM, FIXED),
+        ("absent", "", coloured, ITEM, FIXED),
+        (
+            "on, no coloured title row",
+            "notice_item_colour = true\n",
+            uncoloured,
+            ITEM,
+            FIXED,
+        ),
+        ("on, money", "notice_item_colour = true\n", coloured, 0, FIXED),
+    ] {
+        let fixture = Fixture::new(&format!(
+            "[iwn.loot]\nnotice_colour = {FIXED}\n{setting}[tooltip]\n{rows}\n"
+        ));
+        let profile = fixture.profile.profile();
+        let tooltip = Tooltip::new(profile);
+        let status = Status::default();
+        let values = status.values(&fixture.character, &fixture.tables, profile, 0, 0, 0);
+        // The runtime asks only for an item's colour; a money line ignores one it is given.
+        let title_colour = tooltip.loot_notice_colour(
+            (&fixture.rows, &fixture.settings, profile),
+            source::Data {
+                profile: Some(&fixture.profile),
+                tables: &fixture.tables,
+            },
+            &values,
+            (ITEM, 3),
+        );
+        let player = Player::default();
+        let options = Options::from_profile(profile);
+        let data = crate::items::core::Data {
+            catalog: &catalog,
+            ..item_data(&fixture, &player, &options)
+        };
+        let mut ui = WindowManager::new(Default::default(), [800, 600], UiScale::default()).unwrap();
+        let mut core = Core::default();
+        // Money notices print only for the local receiver (IWN-096).
+        let own_name = (item == 0).then_some("Player");
+        Loot::default().observe(
+            &mut core,
+            &mut ui,
+            &Windows::default(),
+            &data,
+            &ServerMessage::LootNotice {
+                taker: "Ally".into(),
+                receiver: "Player".into(),
+                item,
+                count: 3,
+            },
+            (own_name, title_colour),
+        );
+        assert_eq!(
+            core.notices
+                .iter()
+                .map(|notice| (notice.text.as_str(), notice.colour))
+                .collect::<Vec<_>>(),
+            [(
+                if item == 0 {
+                    "Ally took 3"
+                } else {
+                    "Ally took Test armour"
+                },
+                expected
+            )],
+            "{case}"
+        );
+    }
 }
 
 // IWN-101: release microbenchmark for a full rebuild, including live layout updates.
@@ -1219,18 +1484,42 @@ fn present_lines(
     (x, y): (f64, f64),
     rules: Option<&Mutex<ScriptHost>>,
 ) -> Vec<(String, u32)> {
-    present_with_empty_cells(tooltip, (windows, ui), fixture, inventory, (x, y), rules, None)
+    present_drawn(
+        tooltip,
+        (windows, ui),
+        fixture,
+        inventory,
+        (x, y),
+        rules,
+        Drawn::default(),
+    )
 }
 
-/// [present_lines] with the item windows' empty cells of the window under the cursor (IWN-001).
-fn present_with_empty_cells(
+/// What the item windows draw this frame, as the tooltip reads it.
+#[derive(Default)]
+struct Drawn {
+    /// The window under the cursor and the units its cells draw, none where they show no item (IWN-001, Q-1909).
+    cells: Option<(WindowId, Vec<DrawnCell>)>,
+    /// The pages the paged windows show (IWN-062, IWN-070).
+    pages: source::Pages,
+    /// Whether the right button was pressed or released this frame (IWN-050, Q-1908).
+    right_click: bool,
+}
+
+/// [present_lines] with what the item windows draw: the cells of the window under the cursor (IWN-001, Q-1909) and
+/// the pages shown.
+fn present_drawn(
     tooltip: &mut Tooltip,
     (windows, ui): (&Windows, &mut WindowManager),
     fixture: &Fixture,
     inventory: &Inventory,
     (x, y): (f64, f64),
     rules: Option<&Mutex<ScriptHost>>,
-    empty_cells: Option<(WindowId, Vec<NodeId>)>,
+    Drawn {
+        cells,
+        pages,
+        right_click,
+    }: Drawn,
 ) -> Vec<(String, u32)> {
     let profile = fixture.profile.profile();
     let status = Status::default();
@@ -1260,11 +1549,13 @@ fn present_with_empty_cells(
             cursor: Some(CursorPosition { x, y }),
             view_items: [None, None],
             merchant: None,
-            shop_page: 0,
+            pages,
             seals: &HashMap::new(),
             inventory,
+            loot: &Loot::default(),
             rules,
-            empty_cells,
+            drawn_cells: cells,
+            right_click,
         },
     );
     let Some(window) = ui.window(info).filter(|window| window.visible()) else {
@@ -1377,10 +1668,130 @@ lines = [{{text='{{ctx}} {{name}}'}}]
     }
 }
 
-// IWN-050 (Q-1804): after an item drag ends, no tooltip shows while the cursor stays still; once
-// it moves the tooltip shows at once, as before the drag.
+// IWN-050 (Q-1804, Q-1909): while an icon is held, its emptied source cell shows no tooltip and another filled cell
+// still shows its own; after the drag ends, no tooltip shows while the cursor stays still; once it moves the tooltip
+// shows at once, as before the drag.
 #[test]
 fn iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves() {
+    use crate::{
+        items::core::{Core, Hand, Source},
+        session::messages::AreaSize,
+    };
+    let fixture = Fixture::new(
+        r#"
+[iwn]
+area_kinds = [{kind='bag_cells', role='inv', area=1, window='inventory'}]
+[tooltip]
+lines = [{text='{name} {count:int}'}]
+"#,
+    );
+    let mut other = entry(
+        Pos {
+            area: BAG.area,
+            index: 1,
+        },
+        20,
+    );
+    other.inst.count = 4;
+    let message = ServerMessage::Inventory {
+        money: 0,
+        weight: 0,
+        capacity: 0,
+        areas: vec![AreaSize {
+            area: BAG.area,
+            size: 4,
+        }],
+        slots: vec![entry(BAG, 19), other],
+    };
+    let mut tooltip = Tooltip::new(fixture.profile.profile());
+    tooltip.observe(&message);
+    let registry = registry_for(&["inventory", "item_info"]);
+    let mut ui = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
+    ui.insert_layout(
+        "ui/inventory".into(),
+        layout::read(
+            b"format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,100,100]\n\
+              [[root.children]]\nid='cell_0'\nkind='area'\narea_kind='bag_cells'\nrect=[0,0,40,40]\n\
+              [[root.children]]\nid='cell_1'\nkind='area'\narea_kind='bag_cells'\nrect=[50,0,90,40]\n",
+        )
+        .unwrap(),
+    );
+    ui.insert_layout("ui/item_info".into(), item_info_layout());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |name| fixture.tables.get(name)),
+        1,
+        &registry,
+    );
+    let window = windows.id("inventory").unwrap();
+    ui.show(window, true);
+    let player = crate::items::core::Player::default();
+    let options = Options::from_profile(fixture.profile.profile());
+    let data = item_data(&fixture, &player, &options);
+    let mut core = Core::default();
+    core.observe(&mut ui, &data, &message, None);
+    let inventory = Inventory::default();
+    let source = inventory
+        .cells(&ui, &windows, &data, &core)
+        .into_iter()
+        .find(|cell| cell.source == Source::Place((BAG.area, BAG.index)))
+        .expect("the bag cell");
+    // One client frame: the hand as the inventory left it, then the tooltip over what the inventory draws.
+    let mut frame = |held: bool, (x, y): (f64, f64)| {
+        core.hand = held.then(|| Hand {
+            cell: source.clone(),
+            item: entry(BAG, 19).inst,
+            size: [40, 40],
+        });
+        tooltip.track_drag(core.hand.is_some(), Some(CursorPosition { x, y }));
+        let drawn = core.drawn_counts(&inventory.cells(&ui, &windows, &data, &core));
+        present_drawn(
+            &mut tooltip,
+            (&windows, &mut ui),
+            &fixture,
+            &inventory,
+            (x, y),
+            None,
+            Drawn {
+                cells: Some((window, drawn)),
+                ..Drawn::default()
+            },
+        )
+        .into_iter()
+        .next()
+        .map(|(text, _)| text)
+    };
+    let shown = Some("Test armour 1");
+    let other = Some("Test armour 4");
+    for (step, held, point, expected) in [
+        ("hovering the bag item", false, (20., 20.), shown),
+        (
+            "its icon held, over its emptied source cell",
+            true,
+            (20., 20.),
+            None,
+        ),
+        ("another filled cell during the hold", true, (70., 20.), other),
+        ("back over the source cell", true, (20., 20.), None),
+        ("the drop frame", false, (20., 20.), None),
+        ("the cursor stays still", false, (20., 20.), None),
+        ("the cursor moved", false, (21., 20.), shown),
+        ("and stays", false, (21., 20.), shown),
+        // A drop with the cursor elsewhere shows it again when the cursor returns over the item.
+        ("held away from the cells", true, (60., 60.), None),
+        ("dropped there", false, (60., 60.), None),
+        ("back over the item", false, (20., 20.), shown),
+    ] {
+        assert_eq!(frame(held, point).as_deref(), expected, "{step}");
+    }
+}
+
+// IWN-050 (Q-1908): after a right click on an icon, as after a drop, no tooltip shows while the cursor stays still,
+// also once the window locked by the click's request unlocks; when the cursor moves one pixel it shows at once.
+#[test]
+fn iwn_050_no_tooltip_after_a_right_click_on_an_icon_until_the_cursor_moves() {
+    use cs_ui::input::MouseButtonState;
     let fixture = Fixture::new(
         r#"
 [iwn]
@@ -1415,43 +1826,64 @@ lines = [{text='{name}'}]
         1,
         &registry,
     );
-    ui.show(windows.id("inventory").unwrap(), true);
+    let window = windows.id("inventory").unwrap();
+    ui.show(window, true);
     let inventory = Inventory::default();
-    let frame = |tooltip: &mut Tooltip, ui: &mut WindowManager, held: bool, (x, y): (f64, f64)| {
-        tooltip.track_drag(held, Some(CursorPosition { x, y }));
-        present_first_line(tooltip, (&windows, ui), &fixture, &inventory, (x, y))
+    let press = MouseButtonState {
+        press: true,
+        held: true,
+        ..MouseButtonState::default()
     };
+    let release = MouseButtonState {
+        release: true,
+        ..MouseButtonState::default()
+    };
+    let idle = MouseButtonState::default();
     let shown = Some("Test armour");
-    assert_eq!(frame(&mut tooltip, &mut ui, false, (20., 20.)).as_deref(), shown);
-    assert_eq!(
-        frame(&mut tooltip, &mut ui, true, (20., 20.)).as_deref(),
-        shown,
-        "while held"
-    );
-    assert_eq!(
-        frame(&mut tooltip, &mut ui, false, (20., 20.)),
-        None,
-        "the drop frame"
-    );
-    assert_eq!(
-        frame(&mut tooltip, &mut ui, false, (20., 20.)),
-        None,
-        "the cursor stays still"
-    );
-    assert_eq!(
-        frame(&mut tooltip, &mut ui, false, (21., 20.)).as_deref(),
-        shown,
-        "the cursor moved"
-    );
-    assert_eq!(
-        frame(&mut tooltip, &mut ui, false, (21., 20.)).as_deref(),
-        shown,
-        "and stays"
-    );
-    // A drop with the cursor elsewhere shows it again when the cursor returns over the item.
-    assert_eq!(frame(&mut tooltip, &mut ui, true, (60., 60.)), None);
-    assert_eq!(frame(&mut tooltip, &mut ui, false, (60., 60.)), None);
-    assert_eq!(frame(&mut tooltip, &mut ui, false, (20., 20.)).as_deref(), shown);
+    // `locked`: whether the inventory is locked by the click's request on that frame.
+    for (step, (x, y), right, locked, expected) in [
+        ("hovering the bag item", (20., 20.), idle, false, shown),
+        ("the right press", (20., 20.), press, false, None),
+        (
+            "the right release sends a request",
+            (20., 20.),
+            release,
+            true,
+            None,
+        ),
+        ("the request is pending", (20., 20.), idle, true, None),
+        (
+            "the request ends and the window unlocks",
+            (20., 20.),
+            idle,
+            false,
+            None,
+        ),
+        ("the cursor stays still", (20., 20.), idle, false, None),
+        ("and still", (20., 20.), idle, false, None),
+        ("the cursor moves one pixel", (21., 20.), idle, false, shown),
+        ("and stays", (21., 20.), idle, false, shown),
+    ] {
+        ui.set_locked(window, locked);
+        tooltip.track_drag(false, Some(CursorPosition { x, y }));
+        let lines = present_drawn(
+            &mut tooltip,
+            (&windows, &mut ui),
+            &fixture,
+            &inventory,
+            (x, y),
+            None,
+            Drawn {
+                right_click: right.press || right.release,
+                ..Drawn::default()
+            },
+        );
+        assert_eq!(
+            lines.first().map(|(text, _)| text.as_str()),
+            expected,
+            "{step}: {lines:?}"
+        );
+    }
 }
 
 // T-IWN-06 (Q-1579, IWN-002, MAP-403): a cell in the inventory's extra panel shows the
@@ -1803,6 +2235,15 @@ inputs = [{ role = 0, key = "target", slots = 1, required = 1, accept = "true" }
 outcomes = [{ id = 1, key = "done", animation = "none" }]
 "#;
 
+/// The cells of `drawn` that show no item.
+fn empty_nodes(drawn: &[DrawnCell]) -> Vec<NodeId> {
+    drawn
+        .iter()
+        .filter(|(_, count)| count.is_none())
+        .map(|&(node, _)| node)
+        .collect()
+}
+
 /// The client data the item windows read, over `fixture`.
 fn item_data<'a>(
     fixture: &'a Fixture,
@@ -1933,15 +2374,19 @@ lines = [{text='{ctx} {name}'}]
             (0.0, &mut Mono, &mut random),
         );
         tooltip.track_drag(core.hand.is_some(), frame.input.cursor);
-        let empty = service.empty_cells(&core, &ui, &windows, &data);
-        let lines = present_with_empty_cells(
+        let drawn = service.drawn_cells(&core, &ui, &windows, &data);
+        let empty = empty_nodes(&drawn);
+        let lines = present_drawn(
             &mut tooltip,
             (&windows, &mut ui),
             &fixture,
             &inventory,
             still,
             None,
-            Some((window, empty.clone())),
+            Drawn {
+                cells: Some((window, drawn)),
+                ..Drawn::default()
+            },
         );
         assert_eq!(
             lines.first().map(|(text, _)| text.as_str()),
@@ -2036,15 +2481,19 @@ lines = [{text='{ctx} {name}'}]
     ] {
         tooltip.observe(&message);
         core.observe(&mut ui, &data, &message, None);
-        let empty = core.empty_nodes(&Trade::cells(&ui, &windows, &data, &core));
-        let lines = present_with_empty_cells(
+        let drawn = core.drawn_counts(&Trade::cells(&ui, &windows, &data, &core));
+        let empty = empty_nodes(&drawn);
+        let lines = present_drawn(
             &mut tooltip,
             (&windows, &mut ui),
             &fixture,
             &inventory,
             (20., 20.),
             None,
-            Some((window, empty.clone())),
+            Drawn {
+                cells: Some((window, drawn)),
+                ..Drawn::default()
+            },
         );
         assert_eq!(
             lines.first().map(|(text, _)| text.as_str()),
@@ -2059,6 +2508,353 @@ lines = [{text='{ctx} {name}'}]
                 Vec::new()
             },
             "{step}"
+        );
+    }
+}
+
+// IWN-050, IWN-070: a storage cell shows the place `page × cells per page + cell number`, and the tooltip names the
+// item drawn there. On the second page, cell 3 names the page-2 item, never the page-1 item at the same cell, and an
+// empty page-2 cell shows no tooltip though its page-1 counterpart holds an item; with or without the window's empty
+// cells (IWN-001).
+#[test]
+fn iwn_050_a_storage_cell_on_a_later_page_names_the_item_drawn_there() {
+    use crate::items::{core::Core, storage::Storage};
+    let fixture = Fixture::new(
+        r#"
+[iwn]
+area_kinds = [{kind='storage_cells', role='storage', window='storage'}]
+[tooltip]
+lines = [{text='{ctx} {name} {count:int}'}]
+"#,
+    );
+    let registry = registry_for(&["storage", "item_info"]);
+    let mut ui = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
+    let mut storage_layout =
+        "format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,200,100]\n".to_owned();
+    for cell in 0..4 {
+        let left = cell * 50;
+        storage_layout += &format!(
+            "[[root.children]]\nid='cell_{cell}'\nkind='area'\narea_kind='storage_cells'\nrect=[{left},0,{},40]\n",
+            left + 40
+        );
+    }
+    ui.insert_layout(
+        "ui/storage".into(),
+        layout::read(storage_layout.as_bytes()).unwrap(),
+    );
+    ui.insert_layout("ui/item_info".into(), item_info_layout());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |name| fixture.tables.get(name)),
+        1,
+        &registry,
+    );
+    let player = crate::items::core::Player::default();
+    let options = Options::from_profile(fixture.profile.profile());
+    let data = item_data(&fixture, &player, &options);
+    // Two pages of four cells: page 1 holds places 0 to 3, page 2 places 4 to 7.
+    const AREA: u8 = 2;
+    let stored = |index: u16, count: u32| {
+        let mut slot = entry(Pos { area: AREA, index }, u64::from(index) + 100);
+        slot.inst.count = count;
+        slot
+    };
+    let open = ServerMessage::StorageOpen {
+        npc: 41,
+        area: AREA,
+        size: 8,
+        pages: 2,
+        money: 0,
+        slots: vec![stored(2, 2), stored(3, 3), stored(7, 7)],
+    };
+    let mut tooltip = Tooltip::new(fixture.profile.profile());
+    let mut core = Core::default();
+    let mut storage = Storage::default();
+    tooltip.observe(&open);
+    core.observe(&mut ui, &data, &open, None);
+    storage.observe(&mut core, &mut ui, &windows, &data, &open);
+    let window = windows.id("storage").unwrap();
+    assert!(
+        ui.window(window).is_some_and(|window| window.visible()),
+        "the storage window opens"
+    );
+    let inventory = Inventory::default();
+    let cell = |number: f64| (number * 50. + 20., 20.);
+    let mut shown: i16 = 1;
+    for (page, hovered, expected) in [
+        (1, 3., Some("storage Test armour 3")),
+        (1, 2., Some("storage Test armour 2")),
+        (2, 3., Some("storage Test armour 7")),
+        (2, 2., None),
+    ] {
+        if page != shown {
+            storage.step_page(&mut core, window, page - shown);
+            shown = page;
+        }
+        let pages = source::Pages {
+            storage: storage.page_view(&core).map(|(_, view)| view),
+            ..source::Pages::default()
+        };
+        let drawn = core.drawn_counts(&storage.cells(&ui, &windows, &data, &core));
+        for cells in [Some((window, drawn)), None] {
+            let with_empty = cells.is_some();
+            let lines = present_drawn(
+                &mut tooltip,
+                (&windows, &mut ui),
+                &fixture,
+                &inventory,
+                cell(hovered),
+                None,
+                Drawn {
+                    cells,
+                    pages,
+                    ..Drawn::default()
+                },
+            );
+            assert_eq!(
+                lines.first().map(|(text, _)| text.as_str()),
+                expected,
+                "page {page}, cell {hovered}, window's empty cells given: {with_empty}: {lines:?}"
+            );
+        }
+    }
+}
+
+/// A service whose single input takes two units of a stack.
+const PAIR_SERVICE: &str = r#"
+[[row]]
+id = 1
+key = "fixture_pair"
+inputs = [{ role = 0, key = "target", slots = 1, required = 1, accept = "true", one_per_place = false, count = 2 }]
+outcomes = [{ id = 1, key = "done", animation = "none" }]
+"#;
+
+// IWN-050 (Q-1909), IWN-087: a stack of 5 with 2 units staged by a right click draws 3 in its copy cell, and the
+// tooltip's `{count}` is that 3, not the bag's 5; after the click it shows once the cursor moves (Q-1908).
+#[test]
+fn iwn_050_a_partly_staged_copy_cell_tooltip_counts_the_units_the_cell_draws() {
+    use crate::items::{core::Core, service::Service};
+    use cs_ui::input::MouseButtonState;
+    let fixture = Fixture::with_services(
+        r#"
+[iwn]
+area_kinds = [{kind='service_copy', role='copy', window='item_service'}]
+[iwn.services.fixture_pair]
+cells = [{role=0, controls=['area_upgrade']}]
+[tooltip]
+lines = [{text='{ctx} {name} {count:int}'}]
+"#,
+        PAIR_SERVICE,
+    );
+    let registry = registry_for(&["item_service", "item_info"]);
+    let mut ui = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
+    ui.insert_layout(
+        "ui/item_service".into(),
+        layout::read(
+            b"format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,100,100]\n\
+              [[root.children]]\nid='a_slot_0'\nkind='area'\narea_kind='service_copy'\nrect=[0,0,40,40]\n\
+              [[root.children]]\nid='area_upgrade'\nkind='area'\narea_kind='service_input'\nrect=[50,0,90,40]\n",
+        )
+        .unwrap(),
+    );
+    ui.insert_layout("ui/item_info".into(), item_info_layout());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |name| fixture.tables.get(name)),
+        1,
+        &registry,
+    );
+    let player = crate::items::core::Player {
+        hp: 1,
+        ..Default::default()
+    };
+    let options = Options::from_profile(fixture.profile.profile());
+    let data = item_data(&fixture, &player, &options);
+    let mut stack = entry(BAG, 19);
+    stack.inst.count = 5;
+    let inventory_message = ServerMessage::Inventory {
+        money: 0,
+        weight: 0,
+        capacity: 0,
+        areas: vec![crate::session::messages::AreaSize {
+            area: BAG.area,
+            size: 4,
+        }],
+        slots: vec![stack],
+    };
+    let mut tooltip = Tooltip::new(fixture.profile.profile());
+    tooltip.observe(&inventory_message);
+    let mut core = Core::default();
+    core.observe(&mut ui, &data, &inventory_message, None);
+    let mut service = Service::default();
+    service.observe(
+        &mut core,
+        &mut ui,
+        &windows,
+        &data,
+        &ServerMessage::ServiceOpen { npc: 41, service: 1 },
+        0.0,
+    );
+    let window = service.window().expect("the service window opens");
+    let inventory = Inventory::default();
+    let mut random = cs_world::effects::random::Pcg32::new(7, 1);
+    let press = MouseButtonState {
+        press: true,
+        held: true,
+        ..MouseButtonState::default()
+    };
+    let release = MouseButtonState {
+        release: true,
+        ..MouseButtonState::default()
+    };
+    let idle = MouseButtonState::default();
+    for (step, point, right, expected) in [
+        ("the whole stack", (20., 20.), idle, Some("service Test armour 5")),
+        ("the right press", (20., 20.), press, None),
+        ("the right release stages two units", (20., 20.), release, None),
+        (
+            "the cursor moves",
+            (21., 20.),
+            idle,
+            Some("service Test armour 3"),
+        ),
+    ] {
+        // One client frame as the world runtime runs it: the service window's input, then the tooltip.
+        let frame = ui_frame(point, right);
+        service.refresh(&core, &mut ui, &windows, &data);
+        service.input(
+            &mut core,
+            &mut ui,
+            &windows,
+            &data,
+            &frame,
+            (0.0, &mut Mono, &mut random),
+        );
+        tooltip.track_drag(core.hand.is_some(), frame.input.cursor);
+        let drawn = service.drawn_cells(&core, &ui, &windows, &data);
+        let lines = present_drawn(
+            &mut tooltip,
+            (&windows, &mut ui),
+            &fixture,
+            &inventory,
+            point,
+            None,
+            Drawn {
+                cells: Some((window, drawn)),
+                right_click: right.press || right.release,
+                ..Drawn::default()
+            },
+        );
+        assert_eq!(
+            lines.first().map(|(text, _)| text.as_str()),
+            expected,
+            "{step}: {lines:?}"
+        );
+    }
+    assert_eq!(
+        tooltip.carried.get(BAG).map(|item| item.count),
+        Some(5),
+        "staging changes only the window, never the copy"
+    );
+}
+
+// IWN-050 (Q-1909): a trade bag stack of 5 with 2 units offered draws 3, and the tooltip's `{count}` is that 3, not
+// the bag's 5; it is 5 again once the offer is withdrawn.
+#[test]
+fn iwn_050_a_partly_offered_trade_bag_cell_tooltip_counts_the_units_the_cell_draws() {
+    use crate::{
+        items::{core::Core, trade::Trade},
+        session::messages::{TradeEntry, TradeSide},
+    };
+    let fixture = Fixture::new(
+        r#"
+[iwn]
+area_kinds = [{kind='bag_copy', role='inv', area=1, window='trade'}]
+[tooltip]
+lines = [{text='{ctx} {name} {count:int}'}]
+"#,
+    );
+    let registry = registry_for(&["trade", "item_info"]);
+    let mut ui = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
+    ui.insert_layout(
+        "ui/trade".into(),
+        layout::read(
+            b"format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,100,100]\n\
+              [[root.children]]\nid='cell_0'\nkind='area'\narea_kind='bag_copy'\nrect=[0,0,40,40]\n",
+        )
+        .unwrap(),
+    );
+    ui.insert_layout("ui/item_info".into(), item_info_layout());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |name| fixture.tables.get(name)),
+        1,
+        &registry,
+    );
+    let window = windows.id("trade").unwrap();
+    ui.show(window, true);
+    let player = crate::items::core::Player::default();
+    let options = Options::from_profile(fixture.profile.profile());
+    let data = item_data(&fixture, &player, &options);
+    let mut tooltip = Tooltip::new(fixture.profile.profile());
+    let mut core = Core::default();
+    let mut stack = entry(BAG, 19);
+    stack.inst.count = 5;
+    let mut offered = stack.inst.clone();
+    offered.count = 2;
+    let offers = |items: Vec<TradeEntry>| ServerMessage::TradeOffers {
+        side: TradeSide::Own,
+        items,
+        money: 0,
+    };
+    let inventory = Inventory::default();
+    for (step, message, expected) in [
+        (
+            "the whole stack",
+            ServerMessage::Inventory {
+                money: 0,
+                weight: 0,
+                capacity: 0,
+                areas: vec![crate::session::messages::AreaSize {
+                    area: BAG.area,
+                    size: 4,
+                }],
+                slots: vec![stack.clone()],
+            },
+            "trade Test armour 5",
+        ),
+        (
+            "two units offered",
+            offers(vec![TradeEntry {
+                index: 0,
+                inst: offered.clone(),
+            }]),
+            "trade Test armour 3",
+        ),
+        ("the offer withdrawn", offers(Vec::new()), "trade Test armour 5"),
+    ] {
+        tooltip.observe(&message);
+        core.observe(&mut ui, &data, &message, None);
+        let drawn = core.drawn_counts(&Trade::cells(&ui, &windows, &data, &core));
+        let lines = present_drawn(
+            &mut tooltip,
+            (&windows, &mut ui),
+            &fixture,
+            &inventory,
+            (20., 20.),
+            None,
+            Drawn {
+                cells: Some((window, drawn)),
+                ..Drawn::default()
+            },
+        );
+        assert_eq!(
+            lines.first().map(|(text, _)| text.as_str()),
+            Some(expected),
+            "{step}: {lines:?}"
         );
     }
 }

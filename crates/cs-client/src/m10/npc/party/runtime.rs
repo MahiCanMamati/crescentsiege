@@ -624,6 +624,20 @@ impl FrontRuntime {
             .collect()
     }
 
+    /// Q-1906 (REF-020A): the HP, maximum HP, MP and maximum MP the party row of the member named `name` draws.
+    #[cfg(feature = "dev")]
+    pub(crate) fn replay_party_vitals(&self, name: &str) -> Option<[u32; 4]> {
+        self.nqp
+            .party
+            .members
+            .iter()
+            .find(|row| row.member.name == name)
+            .map(|row| {
+                let member = &row.member;
+                [member.hp, member.hp_max, member.mp, member.mp_max]
+            })
+    }
+
     pub(crate) fn party_invite_name(&mut self, name: String) {
         self.party_send_invite(name, None, true, true);
     }

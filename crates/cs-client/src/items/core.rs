@@ -28,7 +28,7 @@ use cs_ui::{
 };
 use cs_world::items::{ItemValue, ItemView, resolve_rows};
 
-use super::Windows;
+use super::{Windows, tooltip::DrawnCell};
 use crate::session::messages::{
     ClientMessage, EntityId, ItemCode, ItemDetail, ItemInst, LootEntry, NpcWindow, Pos, ServerMessage,
     TradeEntry, TradePhase, TradeSide,
@@ -684,17 +684,21 @@ impl Core {
         self.hand.as_ref().is_some_and(|hand| hand.cell.node == node)
     }
 
-    /// IWN-001, IWN-050: the bag and storage cells of `cells` that show no item as their window draws them (a trade
-    /// bag cell less its offer included), so no tooltip shows over them. A cell whose icon is in the hand still
-    /// holds its item.
-    pub(crate) fn empty_nodes(&self, cells: &[Cell]) -> Vec<NodeId> {
+    /// IWN-001, IWN-050 (Q-1909): the units each bag and storage cell of `cells` draws (a trade bag cell less its
+    /// offer), none for a cell that shows no item, so no tooltip shows over it and a tooltip's `{count}` is the
+    /// cell's. The source cell of a held icon shows no item, whatever its source.
+    pub(crate) fn drawn_counts(&self, cells: &[Cell]) -> Vec<DrawnCell> {
         cells
             .iter()
             .filter(|cell| {
-                matches!(cell.source, Source::Place(_) | Source::TradeBag(_))
-                    && self.item(cell.source).is_none()
+                matches!(cell.source, Source::Place(_) | Source::TradeBag(_)) || self.icon_held(cell.node)
             })
-            .map(|cell| cell.node)
+            .map(|cell| {
+                let item = (!self.icon_held(cell.node))
+                    .then(|| self.item(cell.source))
+                    .flatten();
+                (cell.node, item.map(|item| item.count))
+            })
             .collect()
     }
 

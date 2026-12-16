@@ -80,6 +80,7 @@ swap = false
 client_range = 0.0
 money_icon_item = 123
 notice_colour = 0xFFFFFFFF
+notice_item_colour = false
 offset = [-12, 25]
 
 [iwn.repair]

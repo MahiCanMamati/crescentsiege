@@ -11095,8 +11095,18 @@ tested = [
 
 [id."HUD-150"]
 file = "29-hud.md"
-implemented = ["crates/cs-client/src/hud/mod.rs::place", "crates/cs-client/src/hud/minimap.rs::reset"]
-tested = ["cs-client/tests/hud_core.rs::t_hud_15_scripted_minimap_visibility_controls_relations_and_draw_order"]
+implemented = [
+    "crates/cs-client/src/hud/mod.rs::place",
+    "crates/cs-client/src/hud/mod.rs::enter",
+    "crates/cs-client/src/hud/mod.rs::show_minimap",
+    "crates/cs-client/src/hud/minimap.rs::reset",
+    "crates/cs-profile/src/engine/hud.rs",
+]
+tested = [
+    "cs-client/tests/hud_core.rs::t_hud_15_scripted_minimap_visibility_controls_relations_and_draw_order",
+    "cs-client::front::hud_runtime::presentation_tests::hud_150_start_visible_shows_the_minimap_at_world_entry_only",
+    "cs-profile/tests/m6_client_profile.rs::hud_150_minimap_start_visible_defaults_false_and_parses",
+]
 
 [id."HUD-151"]
 file = "29-hud.md"
@@ -11175,8 +11185,18 @@ tested = ["cs-client/tests/hud_core.rs::t_hud_17_level_changes_exp_notifications
 
 [id."HUD-181"]
 file = "29-hud.md"
-implemented = ["crates/cs-client/src/hud/exp.rs::level_change", "crates/cs-client/src/hud/mod.rs::render_identity"]
-tested = ["cs-client/tests/hud_core.rs::t_hud_17_level_changes_exp_notifications_and_effects"]
+implemented = [
+    "crates/cs-client/src/hud/exp.rs::level_change",
+    "crates/cs-client/src/hud/exp.rs::change",
+    "crates/cs-client/src/hud/mod.rs::render_identity",
+]
+tested = [
+    "cs-client/tests/hud_core.rs::t_hud_17_level_changes_exp_notifications_and_effects",
+    "cs-client/tests/hud_core.rs::hud_181_cumulative_level_change_prints_the_difference_of_the_totals",
+    "cs-client/tests/hud_core.rs::hud_181_per_level_one_level_change_counts_the_old_and_new_levels",
+    "cs-client/tests/hud_core.rs::hud_181_per_level_two_level_change_adds_the_middle_row",
+    "cs-client/tests/hud_core.rs::hud_181_per_level_level_without_a_row_counts_zero",
+]
 
 [id."HUD-182"]
 file = "29-hud.md"
@@ -11195,8 +11215,8 @@ tested = ["cs-client/tests/hud_core.rs::t_hud_17_level_changes_exp_notifications
 
 [id."HUD-190"]
 file = "29-hud.md"
-implemented = ["crates/cs-client/src/hud/minimap.rs::step", "crates/cs-client/src/hud/chat/mod.rs::observe", "crates/cs-client/src/hud/task_bar.rs::clear_pending", "crates/cs-ui/src/windows.rs"]
-tested = ["cs-client/tests/hud_core.rs::t_hud_15_scripted_minimap_visibility_controls_relations_and_draw_order", "cs-client/tests/world_session/m10/helper.rs::t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view"]
+implemented = ["crates/cs-client/src/hud/minimap.rs::step", "crates/cs-client/src/hud/chat/mod.rs::observe", "crates/cs-client/src/hud/task_bar.rs::clear_pending", "crates/cs-ui/src/windows.rs", "crates/cs-client/src/hud/exp.rs::change"]
+tested = ["cs-client/tests/hud_core.rs::t_hud_15_scripted_minimap_visibility_controls_relations_and_draw_order", "cs-client/tests/world_session/m10/helper.rs::t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view", "cs-client/tests/hud_core.rs::hud_181_per_level_two_level_change_adds_the_middle_row"]
 
 [id."HUD-191"]
 file = "29-hud.md"
@@ -12510,7 +12530,7 @@ side = "client"
 [id."IWN-001"]
 file = "2C-item-windows.md"
 # An empty cell has no tooltip: the tooltip skips the cells its window draws empty.
-implemented = ["crates/cs-client/src/items/mod.rs::rebind", "crates/cs-profile/src/engine/items_ui/layouts.rs", "crates/cs-client/src/items/tooltip/source.rs::hover_on_page", "crates/cs-client/src/items/service.rs::empty_cells", "crates/cs-client/src/items/core.rs::empty_nodes"]
+implemented = ["crates/cs-client/src/items/mod.rs::rebind", "crates/cs-profile/src/engine/items_ui/layouts.rs", "crates/cs-client/src/items/tooltip/source.rs::hover_on_page", "crates/cs-client/src/items/service.rs::drawn_cells", "crates/cs-client/src/items/core.rs::drawn_counts"]
 tested = [
     "cs-client::items::tests::t_iwn_01_item_bindings_and_missing_controls",
     "cs-client::items::tooltip::tests::iwn_050_a_copy_cell_emptied_by_right_click_staging_shows_no_tooltip",
@@ -12775,11 +12795,15 @@ tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_05_status_tabs_pa
 
 [id."IWN-050"]
 file = "2C-item-windows.md"
-# Q-1804: after an item drag ends, no tooltip shows until the cursor next moves; then it shows at once.
+# Q-1804, Q-1908: after an item drag ends, and after a right click on an icon, no tooltip shows until the cursor next
+# moves; then it shows at once.
+# Q-1909: while an icon is held its source cell draws nothing and shows no tooltip; `{count}` is the count the cell
+# draws (a partly staged service copy cell, a partly offered trade bag cell), read from the item windows each frame.
 # The icon under the cursor is read every frame from what its window draws, so a cell emptied under a still
 # cursor (a unit staged in a service window, an item offered in trade) loses its tooltip at once.
-implemented = ["crates/cs-client/src/items/tooltip.rs::present", "crates/cs-client/src/items/tooltip.rs::hovered", "crates/cs-client/src/items/tooltip.rs::track_drag", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info", "crates/cs-client/src/items/tooltip/source.rs::hover_on_page", "crates/cs-client/src/items/runtime.rs::empty_item_cells", "crates/cs-client/src/items/service.rs::empty_cells", "crates/cs-client/src/items/core.rs::empty_nodes"]
-tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_a_copy_cell_emptied_by_right_click_staging_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_trade_bag_cell_emptied_by_an_offer_shows_no_tooltip"]
+# A storage cell names the place its window draws on the current page (IWN-070), through the window's own map.
+implemented = ["crates/cs-client/src/items/tooltip.rs::present", "crates/cs-client/src/items/tooltip.rs::hovered", "crates/cs-client/src/items/tooltip.rs::track_drag", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info", "crates/cs-client/src/items/tooltip/source.rs::hover_on_page", "crates/cs-client/src/items/runtime.rs::drawn_item_cells", "crates/cs-client/src/items/service.rs::drawn_cells", "crates/cs-client/src/items/core.rs::drawn_counts", "crates/cs-client/src/items/storage.rs::page_view", "crates/cs-client/src/items/loot.rs::cell_source"]
+tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_right_click_on_an_icon_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_a_copy_cell_emptied_by_right_click_staging_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_trade_bag_cell_emptied_by_an_offer_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_storage_cell_on_a_later_page_names_the_item_drawn_there", "cs-client::items::tooltip::tests::iwn_050_a_partly_staged_copy_cell_tooltip_counts_the_units_the_cell_draws", "cs-client::items::tooltip::tests::iwn_050_a_partly_offered_trade_bag_cell_tooltip_counts_the_units_the_cell_draws", "cs-client::items::tooltip::tests::t_iwn_12_loot_cell_tooltips_follow_the_money_cell_shift"]
 
 [id."IWN-051"]
 file = "2C-item-windows.md"
@@ -12891,6 +12915,7 @@ file = "2C-item-windows.md"
 implemented = [
     "crates/cs-client/src/items/storage.rs::observe",
     "crates/cs-client/src/items/storage.rs::cells",
+    "crates/cs-client/src/items/storage.rs::page_view",
     "crates/cs-client/src/items/storage.rs::buttons",
     "crates/cs-client/src/items/npc/interaction.rs::npc_item_key",
     "crates/cs-client/src/items/npc/interaction.rs::page_wheel",
@@ -12898,6 +12923,7 @@ implemented = [
 tested = [
     "cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_storage_moves_and_money",
     "cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_storage_right_click_and_occupied_drop_policy",
+    "cs-client::items::tooltip::tests::iwn_050_a_storage_cell_on_a_later_page_names_the_item_drawn_there",
 ]
 
 [id."IWN-071"]
@@ -13019,6 +13045,8 @@ implemented = [
     "crates/cs-client/src/items/loot.rs::observe",
     "crates/cs-client/src/items/loot.rs::input",
     "crates/cs-client/src/items/loot.rs::take",
+    "crates/cs-client/src/items/loot.rs::cell_source",
+    "crates/cs-client/src/items/tooltip/source.rs::hover_on_page",
     "crates/cs-client/src/items/npc/interaction.rs::npc_item_key",
     "crates/cs-ui/src/windows.rs::stop_escape",
     "crates/cs-profile/src/engine/items_ui/mod.rs",
@@ -13029,12 +13057,14 @@ tested = [
     "cs-profile::engine::ui_bindings::tests::loot_allows_layouts_without_close_take_all_or_money_text",
     "cs-client::items::loot::tests::t_iwn_12_take_sound_waits_for_ok_even_when_bundle_closes_first",
     "cs-client::front::pick::audit_tests::q_1608_a_corpse_beyond_the_client_range_is_walked_to",
+    "cs-client::items::tooltip::tests::t_iwn_12_loot_cell_tooltips_follow_the_money_cell_shift",
 ]
 
 [id."IWN-096"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-client/src/items/loot.rs::observe"]
-tested = ["cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_12_loot_from_corpse_and_bundle", "cs-client::items::loot::tests::t_iwn_12_take_and_local_notice_share_one_sound"]
+# Q-1912: with `iwn.loot.notice_item_colour` an item's line takes its loot tooltip's first coloured title row colour.
+implemented = ["crates/cs-client/src/items/loot.rs::observe", "crates/cs-client/src/items/tooltip.rs::loot_notice_colour", "crates/cs-client/src/items/runtime.rs::observe_items", "crates/cs-profile/src/engine/items_ui/mod.rs"]
+tested = ["cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_12_loot_from_corpse_and_bundle", "cs-client::items::loot::tests::t_iwn_12_take_and_local_notice_share_one_sound", "cs-client::items::tooltip::tests::q1912_iwn_096_item_loot_notice_takes_the_tooltip_title_colour", "cs-profile/tests/items_ui.rs::q1912_iwn_096_loot_notice_item_colour_defaults_to_false_and_parses"]
 
 [id."IWN-100"]
 file = "2C-item-windows.md"
@@ -14804,11 +14834,13 @@ file = "2G-war-king-siege.md"
 implemented = ["crates/cs-client/src/m12/war_status.rs"]
 tested = ["cs-client/tests/world_session/m12_wave_a.rs::t_wkc_02_timers_follow_live_clock_inventory_and_visibility", "cs-client::m12::war_status::tests::wkc_020_timer_text_fills_typed_slots"]
 
+# Q-1918: an objective without an owner record shows the row's `default_owner` picture (none without it); totals
+# count recorded owners only. Q-1919: in a listed zone the `toggle` stays shown with the layer on or off. Q-1923:
+# totals show 0 for a nation with no recorded owner, also before any record.
 [id."WKC-021"]
 file = "2G-war-king-siege.md"
-implemented = ["crates/cs-client/src/m12/overlay.rs", "crates/cs-client/src/m12/war_status.rs::observe"]
-tested = ["cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_gate_projections_capture_flags_and_sparse_scores", "cs-client/tests/world_session/m10/helper.rs::t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view"]
-source = "auto"
+implemented = ["crates/cs-client/src/m12/overlay.rs", "crates/cs-client/src/m12/war_status.rs::observe", "crates/cs-profile/src/engine/c6_client/profile/war.rs"]
+tested = ["cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_gate_projections_capture_flags_and_sparse_scores", "cs-client/tests/world_session/m10/helper.rs::t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone", "cs-profile/tests/c6_client.rs::wkc_130_wkc_keys_default_and_bound_as_specified"]
 
 [id."WKC-022"]
 file = "2G-war-king-siege.md"
@@ -14900,8 +14932,9 @@ tested = ["cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_order_pan
 
 [id."WKC-052"]
 file = "2G-war-king-siege.md"
-implemented = ["crates/cs-client/src/m10/scenes/event_strip.rs"]
-tested = ["cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_order_panel_fold_join_and_quest_ownership"]
+# Q-1914: `fold_min` defaults to 2; three items, two of them foldable, show the carrier's fold button.
+implemented = ["crates/cs-client/src/m10/scenes/event_strip.rs", "crates/cs-profile/src/engine/c6_client/profile/war.rs"]
+tested = ["cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_order_panel_fold_join_and_quest_ownership", "cs-profile/tests/c6_client.rs::wkc_130_wkc_keys_default_and_bound_as_specified"]
 source = "auto"
 
 [id."WKC-053"]
@@ -22124,11 +22157,25 @@ tested = [
 
 [id."REF-014"]
 file = "61-reference-captures.md"
-implemented = ["crates/cs-engine/src/capture/model.rs", "crates/cs-client/src/capture/timeline.rs", "crates/cs-viewer/src/capture/timing.rs"]
+implemented = [
+    "crates/cs-engine/src/capture/model.rs",
+    "crates/cs-client/src/capture/timeline.rs",
+    "crates/cs-viewer/src/capture/timing.rs",
+    # Q-1920: a session mark's held `loading` state.
+    "crates/cs-engine/src/capture/front.rs",
+    "crates/cs-client/src/capture/render.rs",
+    "crates/cs-client/src/capture/session/model.rs",
+    "crates/cs-client/src/capture/session/live.rs",
+    "crates/cs-client/src/capture/session/report.rs",
+]
 tested = [
     "cs-client/tests/fidelity_ui.rs::t_ref_01_synthetic_screenshot_and_uneven_sequence",
     "cs-engine::capture::model::tests::ref_014_parse_fixed_and_uneven_sequences_and_timing",
     "cs-client::capture::timeline::tests::t_ref_01_t_gst_16_action_alignment_includes_the_wait_box",
+    "cs-client::capture::session::model::tests::q1920_session_mark_holds_a_loading_state_in_both_forms",
+    "cs-client::capture::session::model::tests::q1920_session_mark_refuses_front_end_states_and_invalid_loading",
+    "cs-client::capture::session::live::tests::q1920_loading_mark_holds_from_the_latest_step_zone_change_or_checkpoint",
+    "cs-client/tests/net_session/reference.rs::q1920_session_mark_compares_the_zone_changes_loading_screen_held_at_its_state",
 ]
 
 [id."REF-016"]
@@ -22283,6 +22330,8 @@ implemented = [
     "crates/cs-server/src/zone/familiars/mod.rs::new_record", # Q-1735: shared with hatching and familiarmake
     "crates/cs-server/src/zone/familiars/progress.rs::companion_stats", # Q-1735: the zone's stat path
     "crates/cs-client/src/capture/session/bots.rs", # placed players' requests: trade, party, alliance and chat-room events
+    "crates/cs-client/src/capture/session/bots.rs::set_bars", # Q-1906: a placed player's hp_fraction and mp_fraction
+    "crates/cs-client/src/capture/session/live.rs::bars_note", # Q-1906: the HP and MP the client's party row has
     "crates/cs-client/src/capture/session/server.rs::request",
     "crates/cs-client/src/capture/session/server.rs::seed_chief", # a placed chief an alliance event names leads its own clan
     "crates/cs-client/src/capture/session/server.rs::alliance_tier",
@@ -22366,6 +22415,8 @@ implemented = [
     "crates/cs-client/src/capture/session/server.rs::server_profile", # Q-1905: the server loads a copy of the release holding the start's values
     "crates/cs-client/src/capture/session/server.rs::check_server_profile", # Q-1905: the copy differs in the start's values alone
     "crates/cs-client/src/capture/session/live.rs::open_runtime", # Q-1905: the client accepts the copy the replay's server runs
+    "crates/cs-client/src/capture/session/server.rs::Kings::add", # character king and placement king: one king per nation (WAR-090)
+    "crates/cs-client/src/capture/session/server.rs::seed_kings", # each king its nation's stored ruler, restored by the server at start
 ]
 tested = [
     "cs-client::capture::session::start::tests::q1905_server_reads_profile_values_with_their_note", # Q-1905
@@ -22386,6 +22437,10 @@ tested = [
     "cs-client::capture::session::server::setup_tests::q1836_explicit_free_stat_points_win_over_the_level_points", # Q-1836
     "cs-client::capture::session::server::setup_tests::q1836_start_with_stats_is_seeded_as_recorded", # Q-1836
     "cs-client::capture::session::server::setup_tests::q1836_placed_party_members_get_the_creation_base_hp_and_mp", # Q-1836
+    "cs-client::capture::session::setup::tests::q1906_player_placements_take_hp_and_mp_fractions_from_0_to_1", # Q-1906
+    "cs-client::capture::session::setup::tests::q1906_fractions_are_refused_on_npcs_monsters_dead_and_offline_players", # Q-1906
+    "cs-client::capture::session::server::setup_tests::q1906_placed_party_member_fractions_set_its_hp_and_mp", # Q-1906
+    "cs-client/tests/net_session/reference.rs::q1906_party_row_of_a_placed_member_shows_its_fractions", # Q-1906
     "cs-client::capture::session::server::setup_tests::q1823_start_letters_are_sent_in_list_order", # Q-1823
     "cs-client::capture::session::server::setup_tests::q1824_start_letters_expire_as_posted", # Q-1824
     "cs-client::capture::session::start::tests::q1824_mail_capacity_is_an_optional_capacity_of_1_to_200", # Q-1824
@@ -22540,6 +22595,10 @@ tested = [
     "cs-client::capture::session::server::setup_tests::ref_020a_typed_zone_spawn_reaches_the_client_with_its_npc_type", # Q-1749: typed adoption
     "cs-client::capture::session::server::setup_tests::ref_020a_party_status_that_changes_nothing_is_skipped_with_a_note", # Q-1749 (3), (4)
     "cs-client/tests/net_session/reference.rs::ref_020a_typed_npc_hooks_reach_the_character_client_npc_type", # Q-1749
+    "cs-client::capture::session::server::setup_tests::ref_020a_start_king_is_its_nations_ruler", # character king
+    "cs-client::capture::session::server::setup_tests::ref_020a_placement_king_is_its_nations_ruler", # placement king
+    "cs-client::capture::session::server::setup_tests::ref_020a_two_kings_of_one_nation_are_refused", # WAR-090
+    "cs-client::capture::session::server::setup_tests::ref_020a_king_start_issues_a_royal_order", # WAR-093 not_ruler
 ]
 
 [id."REF-021"]
@@ -22654,12 +22713,16 @@ implemented = [
     "crates/cs-client/src/capture/session/server.rs::released_home", # Q-1888: a start the server sends home at login (WAR-022)
     "crates/cs-client/src/capture/session/server.rs::releases_home", # Q-1888: with the start's war, the one open at entry
     "crates/cs-client/src/capture/session/live.rs::reach_start_zone", # Q-1888: the GM move to the start, its wait and note
+    "crates/cs-client/src/capture/session/live.rs::turn_to_start_heading", # Q-1924: the turn in place to the start heading after the GM move
+    "crates/cs-client/src/capture/session/traffic.rs::sent_heading", # Q-1924: the heading the client last reported to the server
 ]
 tested = [
     "cs-client::front::screens::world::entity_point_tests::ref_033_a_tall_entity_is_pressed_on_its_visible_part",
     "cs-client::capture::session::server::setup_tests::q1888_a_start_in_a_war_zone_with_no_war_open_is_sent_home",
     "cs-client/tests/net_session/reference.rs::q1888_closed_war_zone_start_is_reached_by_a_gm_move",
     "cs-client/tests/net_session/reference.rs::q1888_unreachable_war_zone_start_is_a_setup_error",
+    "cs-client/tests/net_session/reference.rs::q1924_closed_war_zone_start_turns_to_the_start_heading_after_the_gm_move", # Q-1924: the client shows the start heading
+    "cs-client/tests/net_session/reference.rs::q1924_start_heading_turn_reaches_the_server", # Q-1924: the server saves the start heading
     "cs-client/tests/net_session/reference.rs::ref_033_entity_click_selects_an_npc_drawn_through_its_zone_object", # REF-020A anvil
     "cs-client/tests/net_session/reference.rs::ref_033_entity_click_presses_the_zone_object_of_an_npc_out_of_view", # REF-020A anvil
     "cs-client/tests/net_session/reference.rs::t_ref_02_records_and_replays_a_live_session_with_named_windows",

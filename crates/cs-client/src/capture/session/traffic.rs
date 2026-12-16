@@ -32,6 +32,9 @@ pub(super) struct Link {
     connection_error: Option<SessionError>,
     world_sample: Option<Vec<crate::session::messages::ServerMessage>>,
     sent_attacks: usize,
+    /// The heading of the last `MoveInput` the client sent: what the server holds for the character once it accepts
+    /// it (REF-033, Q-1924).
+    sent_heading: Option<f32>,
     pub suppress_item_spawns: bool,
 }
 
@@ -47,6 +50,7 @@ impl Link {
             connection_error: None,
             world_sample: None,
             sent_attacks: 0,
+            sent_heading: None,
             suppress_item_spawns: false,
         }))
     }
@@ -156,6 +160,11 @@ impl Link {
         self.sent_attacks
     }
 
+    /// The heading the client last reported to the server in a `MoveInput`, if it sent one.
+    pub fn sent_heading(&self) -> Option<f32> {
+        self.sent_heading
+    }
+
     fn receive(&mut self) -> Option<SessionEvent> {
         let event = self.port.poll()?;
         match &event {
@@ -252,7 +261,14 @@ impl SessionPort for Port {
         let mut link = self.0.borrow_mut();
         link.observe(Direction::Out, &message);
         let attack = matches!(message, WorldRequest::AttackStart { .. });
+        let heading = match &message {
+            WorldRequest::MoveInput { heading, .. } => Some(*heading),
+            _ => None,
+        };
         link.port.send_world(message)?;
+        if heading.is_some() {
+            link.sent_heading = heading;
+        }
         if attack && link.world_sample.is_some() {
             link.sent_attacks += 1;
         }

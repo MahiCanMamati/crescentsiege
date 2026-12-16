@@ -42,7 +42,7 @@ impl NpcWindows {
         windows: &Windows,
         data: &Data<'_>,
         message: &ServerMessage,
-        (own, own_name): (Option<EntityId>, Option<&str>),
+        (own, own_name, loot_colour): (Option<EntityId>, Option<&str>, Option<u32>),
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
         match message {
@@ -85,7 +85,8 @@ impl NpcWindows {
         }
         effects.extend(self.npc.shop.observe(core, ui, windows, data, message));
         self.storage.observe(core, ui, windows, data, message);
-        self.loot.observe(core, ui, windows, data, message, own_name);
+        self.loot
+            .observe(core, ui, windows, data, message, (own_name, loot_colour));
         effects
     }
 

@@ -219,6 +219,31 @@ impl FrontRuntime {
                 .inventory
                 .end_repair(&mut hud.items.core, &mut self.ui.windows, &hud.item_windows);
         }
+        // IWN-096 (Q-1912): an item's loot notice line may take the title colour of its loot tooltip.
+        let loot_colour = match (message, &self.player) {
+            (ServerMessage::LootNotice { item, count, .. }, Some(player)) if *item != 0 => {
+                let info = &hud.item_info;
+                let carried = &info.tooltip.carried;
+                let values = info.status.values(
+                    &player.character,
+                    &self.content.tables,
+                    &self.content.profile,
+                    carried.money,
+                    carried.weight,
+                    carried.capacity,
+                );
+                info.tooltip.loot_notice_colour(
+                    (&info.rows, &info.settings, &self.content.profile),
+                    crate::items::tooltip::source::Data {
+                        profile: self.content.item_profile.as_ref(),
+                        tables: &self.content.tables,
+                    },
+                    &values,
+                    (*item, *count),
+                )
+            }
+            _ => None,
+        };
         effects.extend(
             hud.items.npc_windows.observe_npc_items(
                 &mut hud.items.core,
@@ -231,6 +256,7 @@ impl FrontRuntime {
                     self.player
                         .as_ref()
                         .map(|player| player.character.summary.name.as_str()),
+                    loot_colour,
                 ),
             ),
         );
@@ -662,12 +688,13 @@ impl FrontRuntime {
         true
     }
 
-    /// IWN-001, IWN-050: the item window under `point` and its cells that show no item as that window draws them,
-    /// read every frame so a cell emptied under a still cursor loses its tooltip at once.
-    pub(crate) fn empty_item_cells(
+    /// IWN-001, IWN-050 (Q-1909): the item window under `point` and the units each of its bag, storage and copy
+    /// cells draws, none where it shows no item, read every frame so a cell emptied under a still cursor loses its
+    /// tooltip at once and a tooltip's `{count}` is the cell's.
+    pub(crate) fn drawn_item_cells(
         &self,
         point: cs_ui::input::CursorPosition,
-    ) -> Option<(cs_ui::windows::WindowId, Vec<cs_ui::NodeId>)> {
+    ) -> Option<(cs_ui::windows::WindowId, Vec<crate::items::tooltip::DrawnCell>)> {
         let ui = &self.ui.windows;
         let window = crate::items::core::window_at(ui, point, |_| true)?;
         let hud = self.hud.as_ref()?;
@@ -682,18 +709,18 @@ impl FrontRuntime {
             &options,
         );
         let name = ui.window(window)?.name();
-        let empty = match name {
-            inventory::NAME => core.empty_nodes(&hud.items.inventory.cells(ui, windows, &data, core)),
-            trade::NAME => core.empty_nodes(&trade::Trade::cells(ui, windows, &data, core)),
+        let drawn = match name {
+            inventory::NAME => core.drawn_counts(&hud.items.inventory.cells(ui, windows, &data, core)),
+            trade::NAME => core.drawn_counts(&trade::Trade::cells(ui, windows, &data, core)),
             "shop" | "storage" => {
-                core.empty_nodes(&hud.items.npc_windows.npc_cells(core, ui, windows, &data, name))
+                core.drawn_counts(&hud.items.npc_windows.npc_cells(core, ui, windows, &data, name))
             }
             _ if hud.items.service.window() == Some(window) => {
-                hud.items.service.empty_cells(core, ui, windows, &data)
+                hud.items.service.drawn_cells(core, ui, windows, &data)
             }
             _ => return None,
         };
-        Some((window, empty))
+        Some((window, drawn))
     }
 
     pub(crate) fn inventory_toggle(&mut self, toggle: bool) {

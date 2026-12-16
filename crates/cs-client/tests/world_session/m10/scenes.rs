@@ -899,6 +899,17 @@ btn_item='entry'
             )],
         )
         .on_send(
+            trigger(5),
+            [(
+                0,
+                ServerMessage::StripItems {
+                    op: StripOp::Remove,
+                    keys: vec!["Second".into()],
+                    items: vec![],
+                },
+            )],
+        )
+        .on_send(
             trigger(3),
             [(
                 0,
@@ -1013,7 +1024,17 @@ btn_item='entry'
     front.send_world(trigger(2)).unwrap();
     tick(&mut front, &mut clock, 1);
     assert!(!visible(&front, "event_content"));
-    assert!(strip_rows(&front).iter().all(|row| !row.2 && !row.3));
+    // Q-1914: three items, two of them foldable, show the carrier's fold button (`fold_min` 2).
+    let rows = strip_rows(&front);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[0].1, "Field work");
+    assert!(rows[0].2 && !rows[0].3, "{rows:?}");
+    assert!(rows[1..].iter().all(|row| !row.2 && !row.3), "{rows:?}");
+    front.send_world(trigger(5)).unwrap();
+    tick(&mut front, &mut clock, 1);
+    let rows = strip_rows(&front);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.iter().all(|row| !row.2 && !row.3), "{rows:?}");
     front.send_world(trigger(3)).unwrap();
     tick(&mut front, &mut clock, 1);
     assert_eq!(strip_rows(&front), vec![(0, "Field work".into(), false, false)]);

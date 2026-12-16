@@ -186,6 +186,11 @@ pub(super) struct Placement {
     pub heading: Option<f32>,
     #[serde(default)]
     pub hold: bool,
+    /// Q-1906 (REF-020A): the share, from 0 to 1, of a placed player's derived maximum HP it has; 1 when left out.
+    /// For bars a frame shows part-full.
+    pub hp_fraction: Option<f64>,
+    /// Q-1906 (REF-020A): as `hp_fraction`, for MP.
+    pub mp_fraction: Option<f64>,
 }
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
@@ -255,6 +260,12 @@ impl Placement {
                 .into());
             }
         }))
+    }
+
+    /// Q-1906: the player's `hp_fraction` and `mp_fraction`, each 1 when left out; `None` when it gives neither.
+    pub fn fractions(&self) -> Option<[f64; 2]> {
+        (self.hp_fraction.is_some() || self.mp_fraction.is_some())
+            .then(|| [self.hp_fraction.unwrap_or(1.0), self.mp_fraction.unwrap_or(1.0)])
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -344,6 +355,27 @@ impl Placement {
             for entry in &self.equipment {
                 entry.validate()?;
             }
+            // Q-1906: each share is a number from 0 to 1 of a living player's maximum, which only a player in the
+            // world has.
+            for (key, fraction) in [
+                ("hp_fraction", self.hp_fraction),
+                ("mp_fraction", self.mp_fraction),
+            ] {
+                if let Some(fraction) = fraction.filter(|fraction| !(0.0..=1.0).contains(fraction)) {
+                    return Err(format!(
+                        "placement {:?}: {key} {fraction} is not a number from 0 to 1 (Q-1906)",
+                        self.id
+                    )
+                    .into());
+                }
+            }
+            if self.fractions().is_some() && (self.dead || self.online == Some(false)) {
+                return Err(format!(
+                    "placement {:?}: hp_fraction and mp_fraction need a living player in the world (Q-1906)",
+                    self.id
+                )
+                .into());
+            }
         } else if self.party
             || self.friend
             || self.clan_member
@@ -357,6 +389,7 @@ impl Placement {
             || self.class.is_some()
             || self.level.is_some()
             || !self.equipment.is_empty()
+            || self.fractions().is_some()
         {
             return Err(format!(
                 "{} placement {:?} takes only NPC fields",
@@ -1275,6 +1308,77 @@ entity = "guard"
             message.contains("npc placement \"guard\" needs a positive template"),
             "{message}"
         );
+    }
+
+    /// Q-1906 (REF-020A): a player placement takes `hp_fraction` and `mp_fraction`, each from 0 to 1 (both ends
+    /// included) and 1 when left out; a value outside that range, an infinite one and NaN are refused.
+    #[test]
+    fn q1906_player_placements_take_hp_and_mp_fractions_from_0_to_1() {
+        let player =
+            |fields: &str| SCENARIO.replace("command_rank = 2\n", &format!("command_rank = 2\n{fields}"));
+        let fractions = |fields: &str| {
+            let start = parse(&player(fields)).unwrap();
+            let friend = start
+                .placements
+                .iter()
+                .find(|placement| placement.id == "friend")
+                .unwrap();
+            friend.fractions()
+        };
+        assert_eq!(fractions(""), None);
+        assert_eq!(
+            fractions("hp_fraction = 0.75\nmp_fraction = 0.25\n"),
+            Some([0.75, 0.25])
+        );
+        assert_eq!(fractions("hp_fraction = 0.5\n"), Some([0.5, 1.0]));
+        assert_eq!(fractions("mp_fraction = 0\n"), Some([1.0, 0.0]));
+        assert_eq!(fractions("hp_fraction = 0\nmp_fraction = 1\n"), Some([0.0, 1.0]));
+        for (fields, shown) in [
+            ("hp_fraction = 1.5\n", "hp_fraction 1.5"),
+            ("hp_fraction = -0.25\n", "hp_fraction -0.25"),
+            ("mp_fraction = 2\n", "mp_fraction 2"),
+            ("hp_fraction = nan\n", "hp_fraction NaN"),
+            ("mp_fraction = inf\n", "mp_fraction inf"),
+        ] {
+            let message = refusal(&player(fields));
+            assert!(
+                message.contains(&format!(
+                    "placement \"friend\": {shown} is not a number from 0 to 1"
+                )),
+                "{fields}: {message}"
+            );
+        }
+    }
+
+    /// Q-1906 (REF-020A): the fractions are shares of a player's maximums, so an npc or monster placement may not
+    /// take them, nor a `dead` player or one kept offline.
+    #[test]
+    fn q1906_fractions_are_refused_on_npcs_monsters_dead_and_offline_players() {
+        for (anchor, kind, id) in [
+            ("hold = true\n", "npc", "guard"),
+            ("within = 2\n", "monster", "mob"),
+        ] {
+            for field in ["hp_fraction = 0.5\n", "mp_fraction = 0.5\n"] {
+                let message = refusal(&SCENARIO.replace(anchor, &format!("{anchor}{field}")));
+                assert!(
+                    message.contains(&format!("{kind} placement \"{id}\" takes only NPC fields")),
+                    "{field}: {message}"
+                );
+            }
+        }
+        for state in ["dead = true\n", "online = false\nparty = false\n"] {
+            let scenario = SCENARIO.replace("party = true\n", "").replace(
+                "command_rank = 2\n",
+                &format!("command_rank = 2\n{state}hp_fraction = 0.5\n"),
+            );
+            let message = refusal(&scenario);
+            assert!(
+                message.contains(
+                    "placement \"friend\": hp_fraction and mp_fraction need a living player in the world"
+                ),
+                "{state}: {message}"
+            );
+        }
     }
 
     /// Q-1731: a monster placement needs a template, and (as before) a position.

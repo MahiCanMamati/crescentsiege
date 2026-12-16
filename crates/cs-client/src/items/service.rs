@@ -24,6 +24,7 @@ use super::{
     inventory::{self, Effect},
     moves::AreaKind,
     npc::controls,
+    tooltip::DrawnCell,
 };
 use crate::m10::service_help::{Help, HelpAction};
 
@@ -1208,26 +1209,31 @@ impl Service {
         cells
     }
 
-    /// IWN-001, IWN-050: the copy cells that show no item, their units staged or performed, so no tooltip shows
-    /// over them. Staging changes only the window (IWN-087), so the bag copy still holds these items.
-    pub(crate) fn empty_cells(
+    /// IWN-001, IWN-050 (Q-1909): the units each copy cell draws, less those staged; none for a cell that shows no
+    /// item (all its units staged or performed, or its icon held), so no tooltip shows over it and a tooltip's
+    /// `{count}` is the cell's. Staging changes only the window (IWN-087), so the bag copy still holds these items.
+    pub(crate) fn drawn_cells(
         &self,
         core: &Core,
         ui: &WindowManager,
         windows: &Windows,
         data: &Data<'_>,
-    ) -> Vec<NodeId> {
+    ) -> Vec<DrawnCell> {
         let Some(session) = &self.session else {
             return Vec::new();
         };
         session
             .copy_cells(ui, windows, core, data)
             .into_iter()
-            .filter(|cell| match cell.source {
-                Source::Place(at) => session.copy_item(core, at).is_none(),
-                _ => false,
+            .filter_map(|cell| {
+                let Source::Place(at) = cell.source else {
+                    return None;
+                };
+                let item = (!core.icon_held(cell.node))
+                    .then(|| session.copy_item(core, at))
+                    .flatten();
+                Some((cell.node, item.map(|item| item.count)))
             })
-            .map(|cell| cell.node)
             .collect()
     }
 

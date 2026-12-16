@@ -471,6 +471,10 @@ pub(super) struct Line {
     pub align: Align,
 }
 
+/// A bag, storage or copy cell of an item window and the units its icon draws; none when it shows no item (an empty
+/// cell, all its units staged or offered, or its icon held).
+pub(crate) type DrawnCell = (NodeId, Option<u32>);
+
 pub(crate) struct HoverFrame<'a> {
     pub data: source::Data<'a>,
     pub player: &'a PlayerValues<'a>,
@@ -478,14 +482,18 @@ pub(crate) struct HoverFrame<'a> {
     pub cursor: Option<CursorPosition>,
     pub view_items: [Option<(WindowId, &'a ItemInst)>; 2],
     pub merchant: Option<(WindowId, &'a crate::m13::merchant_ui::Hovered)>,
-    pub shop_page: u8,
+    /// The pages the shop and storage windows show (IWN-062, IWN-070).
+    pub pages: source::Pages,
     pub seals: &'a HashMap<u64, SealRecord>,
     pub inventory: &'a super::inventory::Inventory,
+    pub loot: &'a super::loot::Loot,
     /// The client rule host whose `tooltip_extra` fills `rule = true` rows (IWN-051).
     pub rules: Option<&'a Mutex<ScriptHost>>,
-    /// The item window under the cursor and its bag, storage and copy cells that show no item as that window
-    /// draws them (IWN-001: an empty cell has no tooltip), when the item windows know its cells.
-    pub empty_cells: Option<(WindowId, Vec<NodeId>)>,
+    /// The item window under the cursor and the units its bag, storage and copy cells draw, when the item windows
+    /// know its cells (IWN-001: an empty cell has no tooltip; Q-1909: `{count}` is the cell's).
+    pub drawn_cells: Option<(WindowId, Vec<DrawnCell>)>,
+    /// Whether the right mouse button was pressed or released this frame (IWN-050, Q-1908).
+    pub right_click: bool,
 }
 
 #[derive(Debug)]
@@ -500,7 +508,8 @@ pub struct Tooltip {
     extra: ExtraCache,
     /// Whether an item was held in the hand at the last [Self::track_drag].
     held: bool,
-    /// Where the cursor was when the last item drag ended; no tooltip shows while it stays there (IWN-050).
+    /// Where the cursor was when the last item drag ended or an icon was last right-clicked; no tooltip shows
+    /// while it stays there (IWN-050, Q-1804, Q-1908).
     drop_point: Option<CursorPosition>,
 }
 
@@ -546,13 +555,45 @@ impl Tooltip {
         self.sources.observe(&mut self.carried, message);
     }
 
+    /// IWN-096 (Q-1912): with `iwn.loot.notice_item_colour`, the colour of the first title row (IWN-051) that has a
+    /// colour in the item's tooltip in the `loot` context. None when the setting is off, when the item shows no
+    /// rows (no tooltip, or a money item's single line, IWN-055) or when no title row has a colour.
+    pub(crate) fn loot_notice_colour(
+        &self,
+        (rows, settings, profile): (&Rows, &Settings, &Profile),
+        data: source::Data<'_>,
+        player: &PlayerValues<'_>,
+        (number, count): (u32, u64),
+    ) -> Option<u32> {
+        if !settings.loot_notice_item_colour || self.money_items.contains(&number) {
+            return None;
+        }
+        let item = data.listing(number, Some(count));
+        item.view?;
+        let window = WindowFields::default();
+        // A listed item has no instance, so no row reads the time.
+        let ctx = ItemContext {
+            item,
+            kind: Kind::Loot,
+            window: &window,
+            player,
+            now: 0,
+        };
+        let applies = |condition: &str| holds(profile, condition, &ctx);
+        rows.tooltip_lines
+            .iter()
+            .filter(|row| !row.rule && row.style == "title" && applies(&row.when))
+            .find_map(|row| row_colour(row, applies))
+    }
+
     /// Whether the inventory copy (IWN-003) has arrived, so that [Self::carried] is the own player's.
     pub(crate) fn inventory_received(&self) -> bool {
         self.sources.inventory_received()
     }
 
     /// Notes each frame whether an item is held in the hand and where the cursor is (IWN-050, Q-1804).
-    /// When a drag ends, no tooltip shows until the cursor next moves; after that it shows at once.
+    /// When a drag ends, no tooltip shows until the cursor next moves; after that it shows at once. A right click on an
+    /// icon sets the same point in [Self::present] (Q-1908).
     pub(crate) fn track_drag(&mut self, held: bool, cursor: Option<CursorPosition>) {
         if std::mem::replace(&mut self.held, held) && !held {
             self.drop_point = cursor;
@@ -585,11 +626,13 @@ impl Tooltip {
             cursor,
             view_items,
             merchant,
-            shop_page,
+            pages,
             seals,
             inventory,
+            loot,
             rules,
-            empty_cells,
+            drawn_cells,
+            right_click,
         } = hover;
         use cs_formats::layout::WindowStyle;
         let Some(point) = cursor.filter(|_| ui.dragged_window().is_none() && self.drop_point.is_none())
@@ -631,6 +674,7 @@ impl Tooltip {
                 carried: &self.carried,
                 data,
                 inventory,
+                loot,
             };
             let view = view_items
                 .into_iter()
@@ -644,14 +688,20 @@ impl Tooltip {
                 hovered
             });
             let Some(mut hover) = merchant.or(view).or_else(|| {
-                let empty = empty_cells
+                let drawn = drawn_cells
                     .as_ref()
                     .filter(|(window, _)| *window == owner)
-                    .map_or(&[][..], |(_, nodes)| nodes.as_slice());
-                source.hover_on_page(windows, ui, (owner, empty), point, &self.money_items, shop_page)
+                    .map_or(&[][..], |(_, cells)| cells.as_slice());
+                source.hover_on_page(windows, ui, (owner, drawn), point, &self.money_items, pages)
             }) else {
                 return Self::hide(windows, ui);
             };
+            // IWN-050 (Q-1908): after a right click on an icon, as after a drop, no tooltip shows until the cursor
+            // next moves. The press frame finds the icon before the click's release acts or locks the window.
+            if right_click {
+                self.drop_point = Some(point);
+                return Self::hide(windows, ui);
+            }
             if hover.item.view.is_none() && !self.money_items.contains(&hover.item.number) {
                 return Self::hide(windows, ui);
             }
@@ -1094,6 +1144,16 @@ fn seal_tooltip_rows(profile: &Profile) -> Vec<TooltipLine> {
         .collect()
 }
 
+/// IWN-051: a row's colour, from its first `colours` rule whose condition holds, else its `default` rule; none when
+/// neither applies.
+fn row_colour(row: &TooltipLine, applies: impl Fn(&str) -> bool) -> Option<u32> {
+    row.colours
+        .iter()
+        .find(|rule| rule.when != "default" && applies(&rule.when))
+        .or_else(|| row.colours.iter().find(|rule| rule.when == "default"))
+        .map(|rule| rule.colour)
+}
+
 struct Composer<'a, 'b> {
     strings: Strings<'a, 'b>,
     settings: &'a Settings,
@@ -1284,12 +1344,7 @@ impl Composer<'_, '_> {
                 }
                 item_text.argument(ctx, field)
             });
-            let colour = row
-                .colours
-                .iter()
-                .find(|rule| rule.when != "default" && applies(&rule.when))
-                .or_else(|| row.colours.iter().find(|rule| rule.when == "default"))
-                .map_or(WHITE, |rule| rule.colour);
+            let colour = row_colour(row, applies).unwrap_or(WHITE);
             let add = |text: &str| {
                 target.push((
                     index,

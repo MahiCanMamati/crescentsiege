@@ -8,7 +8,10 @@ use crate::{
     hud::Text,
     items::{
         status::{Presentation, Status, Warning},
-        tooltip::{HoverFrame, source::Data},
+        tooltip::{
+            HoverFrame,
+            source::{Data, Pages},
+        },
     },
     session::messages::ClientMessage,
 };
@@ -66,9 +69,9 @@ impl FrontRuntime {
                     .unwrap_or_default()
                     .contains(&i64::from(rule).into())
             });
-        let empty_cells = frame
+        let drawn_cells = frame
             .and_then(|frame| frame.input.cursor)
-            .and_then(|point| self.empty_item_cells(point));
+            .and_then(|point| self.drawn_item_cells(point));
         let (Some(player), Some(hud)) = (&self.player, &mut self.hud) else {
             return;
         };
@@ -162,11 +165,21 @@ impl FrontRuntime {
                     view_items: [mail.as_ref(), quest.as_ref()]
                         .map(|entry| entry.map(|(window, item)| (*window, item))),
                     merchant: merchant.as_ref().map(|(window, item)| (*window, item)),
-                    shop_page: hud.items.npc_windows.npc.shop.page,
+                    pages: Pages {
+                        shop: hud.items.npc_windows.npc.shop.page,
+                        storage: hud
+                            .items
+                            .npc_windows
+                            .storage
+                            .page_view(&hud.items.core)
+                            .map(|(_, view)| view),
+                    },
                     seals: hud.items.merchants.seal_records(),
                     inventory: &hud.items.inventory,
+                    loot: &hud.items.npc_windows.loot,
                     rules: self.content.rules.as_deref(),
-                    empty_cells,
+                    drawn_cells,
+                    right_click: frame.input.right.press || frame.input.right.release,
                 },
             );
         } else {

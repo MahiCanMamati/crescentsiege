@@ -834,7 +834,8 @@ fn t_hud_17_level_changes_exp_notifications_and_effects() {
             ServerMessage::ExperienceBonus { id: 999, times: 2 },
         ],
     );
-    let mut session = Session::new(&fixture::source(fixture::HUD, false).unwrap(), script);
+    // Per-level experience, as the level steps below are written (HUD-181, Q-1921).
+    let mut session = Session::new(&level_source("per_level", &[]), script);
     session.trigger(20);
     near(session.value("task_bar", &["base_task01", "xp_fill"]), 500.0);
     assert_eq!(session.node("hp_bar", &["text_level"]).text.as_deref(), Some("8"));
@@ -891,6 +892,86 @@ fn t_hud_17_level_changes_exp_notifications_and_effects() {
             .node("task_bar", &["base_task01", "base_right", "btn_00"])
             .button_visual,
         ButtonVisual::Blinking
+    );
+}
+
+/// The HUD fixture with WLD-094's `level.experience_mode` and the `levels` rows `rows` (level, experience).
+fn level_source(mode: &str, rows: &[(u32, u64)]) -> MemorySource {
+    let tables = engine::engine_tables().unwrap();
+    let mut levels = cs_formats::table::TableBuilder::new(tables.get("levels").unwrap());
+    for &(level, experience) in rows {
+        levels.push_row(
+            cs_formats::table::RowInput::new(())
+                .with("level", level)
+                .with("experience", experience),
+        );
+    }
+    fixture::source(fixture::HUD, false)
+        .unwrap()
+        .with(
+            cs_profile::MANIFEST_ID,
+            "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '1.2'\n[parts]\nvalues = ['hud', 'effects', 'level']\n",
+        )
+        .with("profile/level.toml", format!("experience_mode = '{mode}'\n"))
+        .with(
+            "tables/levels.cstbl",
+            levels.finish(&cs_formats::table::NoResolver).unwrap().bytes(),
+        )
+}
+
+/// The lines printed by own level changes from level 7, each step as (level, experience, experience_next). The
+/// first step only sets the starting experience; its line is left out.
+fn level_lines(source: &MemorySource, steps: &[(u16, u64, u64)]) -> Vec<String> {
+    let mut script = WorldScript::new(OWN).at(0, spawn());
+    for (action, &(to, experience, next)) in (60..).zip(steps) {
+        script = reply(script, action, vec![level(OWN, to, Some((experience, next)))]);
+    }
+    let mut session = Session::new(source, script);
+    for action in (60..).take(steps.len()) {
+        session.trigger(action);
+    }
+    let lines: Vec<_> = session.lines().iter().map(|line| line.text.clone()).collect();
+    assert_eq!(lines.len(), steps.len(), "{lines:?}");
+    lines.into_iter().skip(1).collect()
+}
+
+#[test]
+fn hud_181_cumulative_level_change_prints_the_difference_of_the_totals() {
+    let source = level_source("cumulative", &[(6, 36), (7, 100)]);
+    // 0 → 36 across one level is 36, not the per-level 36 + 36; down, 36 → 20 is 16.
+    assert_eq!(
+        level_lines(&source, &[(6, 0, 36), (7, 36, 100), (6, 20, 36)]),
+        ["+36 XP", "-16 XP"]
+    );
+}
+
+#[test]
+fn hud_181_per_level_one_level_change_counts_the_old_and_new_levels() {
+    let source = level_source("per_level", &[(6, 36), (7, 50)]);
+    // Up: (36 − 0) + 5. Down: 5 + (36 − 30).
+    assert_eq!(
+        level_lines(&source, &[(6, 0, 36), (7, 5, 50), (6, 30, 36)]),
+        ["+41 XP", "-11 XP"]
+    );
+}
+
+#[test]
+fn hud_181_per_level_two_level_change_adds_the_middle_row() {
+    let source = level_source("per_level", &[(5, 20), (6, 36), (7, 50), (8, 80)]);
+    // Up 6 → 8: (36 − 10) + 5 + row 7 (50). Down 8 → 6: 5 + (36 − 30) + row 7 (50).
+    assert_eq!(
+        level_lines(&source, &[(6, 10, 36), (8, 5, 80), (6, 30, 36)]),
+        ["+81 XP", "-61 XP"]
+    );
+}
+
+#[test]
+fn hud_181_per_level_level_without_a_row_counts_zero() {
+    let source = level_source("per_level", &[(6, 36), (8, 80)]);
+    // Up 5 → 8: (25 − 10) + 5 + row 6 (36) + row 7 (none, 0). Down 8 → 5: 5 + (25 − 20) + 36 + 0.
+    assert_eq!(
+        level_lines(&source, &[(5, 10, 25), (8, 5, 80), (5, 20, 25)]),
+        ["+56 XP", "-46 XP"]
     );
 }
 

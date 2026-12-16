@@ -446,7 +446,7 @@ fn wkc_130_wkc_keys_default_and_bound_as_specified() {
     let defaults = Profile::defaults(&schema, &tables);
     for (key, value) in [
         ("wkc.timer.slots", 5),
-        ("wkc.strip.fold_min", 3),
+        ("wkc.strip.fold_min", 2),
         ("wkc.report.max_bytes", 30),
         ("wkc.election.name_max", 20),
         ("wkc.election.board_spacing", 6),
@@ -514,6 +514,22 @@ fn wkc_130_wkc_keys_default_and_bound_as_specified() {
     .unwrap();
     assert_eq!(loaded.int("wkc.timer.slots"), Some(8));
     assert_eq!(loaded.float("wkc.wait_timeout"), Some(3600.0));
+    // WKC-021 (Q-1918): `default_owner` is an optional owner (u8) on a war map row.
+    let war_map = |extra: &str| format!("[[wkc.war_map]]\nwindow = 'minimap'\nzones = [14]\n{extra}");
+    let loaded = load(war_map("default_owner = 255")).unwrap();
+    let row = &loaded.list("wkc.war_map").unwrap()[0];
+    let cs_profile::ProfileValue::Record(fields) = row else {
+        panic!("{row:?}")
+    };
+    assert_eq!(
+        fields.get("default_owner"),
+        Some(&cs_profile::ProfileValue::Int(255))
+    );
+    let loaded = load(war_map("")).unwrap();
+    let cs_profile::ProfileValue::Record(fields) = &loaded.list("wkc.war_map").unwrap()[0] else {
+        panic!()
+    };
+    assert!(!fields.contains_key("default_owner"));
     let title = |n: usize| -> String {
         (0..n)
             .map(|title| format!("{{title = {title}, text = 'fixture.title'}}"))
@@ -535,6 +551,8 @@ fn wkc_130_wkc_keys_default_and_bound_as_specified() {
         format!("[wkc]\ntitles = [{}]", title(65)),
         "[wkc]\nobjective_flags = [{war = 1, index = 0, slot = 0, textures = []}]".into(),
         "[wkc]\nobjective_sound = [{war = 0, owner = 'enemy', sound = 1}]".into(),
+        war_map("default_owner = 256"),
+        war_map("default_owner = -1"),
     ] {
         assert!(load(invalid.clone()).is_err(), "{invalid}");
     }

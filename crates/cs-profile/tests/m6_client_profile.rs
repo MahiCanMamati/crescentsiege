@@ -264,6 +264,25 @@ fn t_hud_01_t_ent_14_every_key_loads_defaults_and_rejects_wrong_type() {
     assert_eq!(hud::TextStyleRole::Banner.style(&bare).size, 33.0);
 }
 
+/// HUD-150 (Q-1910): `hud.minimap.start_visible` is an optional bool that is false when absent.
+#[test]
+fn hud_150_minimap_start_visible_defaults_false_and_parses() {
+    let key = "hud.minimap.start_visible";
+    let bare = load(&source("", "")).unwrap();
+    assert_eq!(bare.bool(key), Some(false));
+    assert_eq!(bare.origin(key), Some(&Origin::Default));
+    for (value, expected) in [("true", true), ("false", false)] {
+        let profile = load(&source("hud", &format!("minimap.start_visible = {value}"))).unwrap();
+        assert_eq!(profile.bool(key), Some(expected), "{value}");
+        assert_eq!(
+            profile.origin(key),
+            Some(&Origin::File(cs_profile::value_file("hud")))
+        );
+    }
+    let wrong = load(&source("hud", "minimap.start_visible = 1")).unwrap_err();
+    assert_problem(wrong, &cs_profile::value_file("hud"), "minimap.start_visible");
+}
+
 fn check_bounds(ty: &ValueType, key: &str) {
     let accepted = |value: ProfileValue| assert!(ty.accept(value.clone()).is_ok(), "{key}: {value}");
     let rejected = |value: ProfileValue| assert!(ty.accept(value.clone()).is_err(), "{key}: {value}");

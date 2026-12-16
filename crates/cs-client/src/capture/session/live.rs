@@ -3,13 +3,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use cs_engine::{
     assets::{PrerequisiteMissing, Result},
-    capture::model::Rect,
+    capture::{
+        front::{Loading, State},
+        model::Rect,
+    },
     clock::{FrameClock, FrameTime},
     frame::{FrameHost, FrameLoop, FrameStep},
 };
@@ -32,8 +36,8 @@ use toml::Value;
 
 use crate::{
     front::{
-        FrontOptions, FrontRuntime, Screen, ScreenAction, messages::Credential, roles::FrontContent,
-        session::SessionPort, stub::find_zone,
+        FrontOptions, FrontRuntime, LoadingOverride, Screen, ScreenAction, messages::Credential,
+        roles::FrontContent, session::SessionPort, stub::find_zone,
     },
     items::hotkey::ReplayKey,
     net::{NetSessionPort, realm_tls},
@@ -52,7 +56,7 @@ use super::{
     super::{
         Content,
         fonts::FontOverride,
-        render::{Renderer, ReportPasses},
+        render::{Renderer, ReportPasses, loading_override},
         scene::Scene,
     },
     Recorder, Target, arrive,
@@ -574,6 +578,7 @@ impl<'a> Live<'a> {
         };
         if released {
             self.reach_start_zone(zone, character.position)?;
+            self.turn_to_start_heading(character.heading)?;
         }
         if matches!(self.target, Target::External(_)) {
             self.setup_external(recording, zone)?;
@@ -753,6 +758,7 @@ impl<'a> Live<'a> {
                             party_rows(&rows)
                         ));
                     }
+                    self.bars_note(server, &start.placements);
                 }
                 // REF-020A (Q-1764): a `dead` placement is killed as late as it can be, so the client's own corpse
                 // time (`entities.corpse.remain`) has not removed it by the first step that names it.
@@ -822,6 +828,30 @@ impl<'a> Live<'a> {
             &start.window_order,
         ));
         Ok(())
+    }
+
+    /// Q-1906 (REF-020A): for each placed party member given `hp_fraction` or `mp_fraction`, a note with the HP and MP
+    /// the client's party row for it has, so the report shows the part-full bars the capture is compared with.
+    fn bars_note(&mut self, server: &Embedded, placements: &[setup::Placement]) {
+        for placement in placements
+            .iter()
+            .filter(|placement| placement.fractions().is_some())
+        {
+            let Some(bot) = server.players.get(&placement.id).filter(|bot| bot.party) else {
+                continue;
+            };
+            let note = match self.front.replay_party_vitals(&bot.name) {
+                Some([hp, hp_max, mp, mp_max]) => format!(
+                    "placement {:?}: the client's party row has HP {hp}/{hp_max} and MP {mp}/{mp_max} (Q-1906)",
+                    placement.id
+                ),
+                None => format!(
+                    "placement {:?}: the client lists no party row for it (Q-1906)",
+                    placement.id
+                ),
+            };
+            self.notes.push(note);
+        }
     }
 
     /// Q-1890 (REF-020A): forms the start's party with a placed member leading, as its players would: the leader
@@ -1030,6 +1060,43 @@ impl<'a> Live<'a> {
             "start zone {zone}: the server sent the character home to zone {from} at login (a war zone with no war \
              open, WAR-022); reached by the GM move `{line}` before the first step (Q-1888)"
         ));
+        Ok(())
+    }
+
+    /// REF-033 (Q-1924): after the GM zone move ([`Self::reach_start_zone`]), which keeps the heading the character had
+    /// at home, turns the character in place to the start's `heading` (degrees clockwise) as a player turns: the
+    /// client's own controls face it there and report the heading to the server in their `MoveInput`, so the server,
+    /// and every other client, learns it. Waits until the client shows the heading and has reported it, then notes the
+    /// turn. A turn that does not get there within the setup's wait is noted instead, and the setup's own heading
+    /// check reports where the character stands.
+    fn turn_to_start_heading(&mut self, degrees: f32) -> Result<()> {
+        let heading = clockwise_radians(degrees);
+        let controls = self
+            .front
+            .world_controls
+            .as_mut()
+            .ok_or("the start heading turn needs world controls")?;
+        controls.face(controls.mover.position + cs_world::movement::facing(heading));
+        let link = Rc::clone(&self.link);
+        let close = |angle: f32| cs_world::movement::angle_delta(angle, heading).abs() <= 0.01;
+        let turned = self.until(
+            &format!("the start heading {degrees}° after the GM move"),
+            |front| {
+                front
+                    .world_entities()
+                    .and_then(|store| store.own_entity())
+                    .is_some_and(|own| close(own.motion.displayed.heading))
+                    && link.borrow().sent_heading().is_some_and(close)
+            },
+        );
+        self.link.borrow().check_connection()?;
+        self.notes.push(match turned {
+            Ok(()) => format!(
+                "start heading {degrees}°: the replay turned the character in place to it after the GM move, with the \
+                 client's own heading update (Q-1924)"
+            ),
+            Err(error) => format!("start heading {degrees}°: the turn after the GM move failed (Q-1924): {error}"),
+        });
         Ok(())
     }
 
@@ -1370,6 +1437,14 @@ impl<'a> Live<'a> {
         if in_world {
             self.settle(&mut clock, report.as_deref_mut(), ArrivalKind::World, 0)?;
         }
+        // REF-014 (Q-1920): the marks compared held at a loading state, in time order; the first is armed (its loading
+        // screen held) once its opening time has played.
+        let mut loading_marks = if report.is_some() {
+            loading_marks(recording)?
+        } else {
+            Vec::new()
+        };
+        let mut armed = false;
         let frame_duration = Duration::from_secs_f64(1.0 / self.rate);
         self.link.borrow_mut().start();
         for tick in 0..=u64::from(cs_engine::capture::model::MAX_TICKS) {
@@ -1436,6 +1511,15 @@ impl<'a> Live<'a> {
                         .map_err(|error| format!("session.start.notices at t={t}: {error}"))?;
                 }
             }
+            // REF-014: from its opening time, any loading screen the run shows is held at the mark's state (the loader
+            // advances no phase and sends no `ZoneReady`), so the screen is still up when the mark is taken.
+            if let Some(mark) = loading_marks.first()
+                && !armed
+                && clock.tick(mark.open).is_some_and(|due| due <= tick)
+            {
+                self.front.set_loading_override(Some(mark.state));
+                armed = true;
+            }
             // Network responses are applied at F4, before gesture targets are resolved at F5.
             let due = due_inputs(&mut steps, &mut selecting, &clock, tick, |index, step| {
                 while let Some(row) = traffic.next_if(|row| row.t < step.t) {
@@ -1497,6 +1581,29 @@ impl<'a> Live<'a> {
                 self.fix_start_clouds();
             }
             while self.front.poll_world().is_some() {}
+            // REF-014 (Q-1920): the armed mark is taken on the run's first frame of its held loading screen, whatever
+            // its `t`; a run that shows none within the world bound after the mark's time fails at the mark.
+            let mut held = None;
+            if armed && let Some(mark) = loading_marks.first() {
+                if self.front.screen() == Screen::Loading {
+                    if let Some(report) = report.as_mut() {
+                        report.hold_loading(mark.checkpoint, tick);
+                    }
+                    held = Some(loading_marks.remove(0));
+                } else if let Some(due) = clock.tick(mark.t)
+                    && tick > due.saturating_add((WORLD_HOLD.as_secs_f64() * self.rate).ceil() as u64)
+                {
+                    return Err(format!(
+                        "mark {:?} (t = {}) holds a loading state (REF-014), but the run showed no loading screen \
+                         from t = {} to {} s after the mark",
+                        mark.name,
+                        mark.t,
+                        mark.open,
+                        WORLD_HOLD.as_secs()
+                    )
+                    .into());
+                }
+            }
             let mut windows = layout_windows(&self.front);
             let compare = report
                 .as_mut()
@@ -1519,6 +1626,7 @@ impl<'a> Live<'a> {
                 }
                 let rendered = self.image(
                     tick,
+                    report.held_loading(),
                     ReportPasses {
                         world_categories: report.wants_categories(),
                         ui_coverage: report.wants_ui_coverage(),
@@ -1542,8 +1650,24 @@ impl<'a> Live<'a> {
                     },
                 )?;
             }
+            if let Some(mark) = held {
+                // The mark is taken: the loading screen goes on from where the loader stood.
+                self.front.set_loading_override(None);
+                armed = false;
+                self.notes.push(format!(
+                    "mark {:?} (REF-014): compared held at its loading state on the run's loading screen at {} s; \
+                     its t = {} is informative only",
+                    mark.name,
+                    tick as f64 / self.rate,
+                    mark.t
+                ));
+            }
             if let Some(recorder) = recorder.as_mut().filter(|writer| writer.wants(tick)) {
-                recorder.frame(tick, self.image(tick, ReportPasses::default())?.image, &windows)?;
+                recorder.frame(
+                    tick,
+                    self.image(tick, None, ReportPasses::default())?.image,
+                    &windows,
+                )?;
             }
             let weather_tail = weather_end.and_then(|t| clock.tick(t)).unwrap_or_default();
             if clock
@@ -1551,6 +1675,7 @@ impl<'a> Live<'a> {
                 .is_some_and(|end| tick >= ((end * self.rate).ceil() as u64).max(weather_tail))
                 && steps.peek().is_none()
                 && server_events.peek().is_none()
+                && loading_marks.is_empty()
                 && self.corpses.is_empty()
                 && self.notices_due.is_none()
                 && gestures.is_empty()
@@ -1780,8 +1905,22 @@ impl<'a> Live<'a> {
         Ok(())
     }
 
-    fn image(&mut self, tick: u64, passes: ReportPasses) -> Result<super::super::render::Rendered> {
-        self.render(tick as f64 / self.rate, passes)
+    /// The frame at `tick`; with `held`, the loading screen drawn held at that state (REF-014).
+    fn image(
+        &mut self,
+        tick: u64,
+        held: Option<Loading>,
+        passes: ReportPasses,
+    ) -> Result<super::super::render::Rendered> {
+        let time = tick as f64 / self.rate;
+        self.renderer.frame_with_categories(
+            &mut self.front,
+            held.map(State::Loading),
+            time,
+            (time, 0.0),
+            false,
+            passes,
+        )
     }
 
     fn render(&mut self, time: f64, passes: ReportPasses) -> Result<super::super::render::Rendered> {
@@ -2276,6 +2415,66 @@ fn on_displayed_frame<S: ?Sized>(
     input(session)
 }
 
+/// REF-014 (Q-1920): a mark compared held at a loading state.
+struct LoadingMark<'r> {
+    checkpoint: usize,
+    name: &'r str,
+    /// The mark's recorded time, informative only.
+    t: f64,
+    /// The recorded time from which the run's loading screen is held for the mark: the latest of the input steps
+    /// before it in the script, the `zone_change` server events at or before its `t` and the other checkpoints before
+    /// its `t`, else the session's start.
+    open: f64,
+    state: LoadingOverride,
+}
+
+/// The marks of `recording` that hold a loading state, in checkpoint (time) order.
+fn loading_marks(recording: &Recording) -> Result<Vec<LoadingMark<'_>>> {
+    let mut marks = Vec::new();
+    for (index, checkpoint) in recording.checkpoints.iter().enumerate() {
+        let Some(state) = checkpoint.state else {
+            continue;
+        };
+        let step = recording
+            .steps
+            .iter()
+            .position(|step| matches!(&step.action, Action::Mark { name, .. } if *name == checkpoint.name))
+            .ok_or_else(|| format!("checkpoint {:?} has no mark", checkpoint.name))?;
+        let steps = recording
+            .steps
+            .iter()
+            .take(step)
+            .filter(|step| {
+                !matches!(
+                    step.action,
+                    Action::Mark { .. } | Action::Wait {} | Action::Arrive { .. }
+                )
+            })
+            .map(|step| step.t);
+        let zone_changes = recording
+            .manifest
+            .session
+            .start
+            .server_events
+            .iter()
+            .filter(|timed| matches!(timed.event, Event::ZoneChange { .. }) && timed.t <= checkpoint.t)
+            .map(|timed| timed.t);
+        let checkpoints = recording
+            .checkpoints
+            .iter()
+            .filter(|other| other.t < checkpoint.t)
+            .map(|other| other.t);
+        marks.push(LoadingMark {
+            checkpoint: index,
+            name: &checkpoint.name,
+            t: checkpoint.t,
+            open: steps.chain(zone_changes).chain(checkpoints).fold(0.0, f64::max),
+            state: loading_override(state)?,
+        });
+    }
+    Ok(marks)
+}
+
 fn first_world_checkpoint(checkpoints: &[model::Checkpoint], arrival: f64) -> Option<f64> {
     checkpoints
         .iter()
@@ -2322,6 +2521,7 @@ mod tests {
             draw_rate: 30.0,
             cause: None,
             image: None,
+            state: None,
         });
         assert_eq!(first_world_checkpoint(&checkpoints, 0.0), Some(0.5));
         assert_eq!(first_world_checkpoint(&checkpoints, 2.0), Some(4.0));
@@ -2341,6 +2541,7 @@ mod tests {
             draw_rate: 10.0,
             cause: None,
             image: None,
+            state: None,
         };
         assert_eq!(checkpoint_end(&checkpoint, 20.0), 2.0);
         checkpoint.kind = model::Kind::Motion;
@@ -2466,6 +2667,72 @@ mod tests {
             step: Vec<model::Step>,
         }
         toml::from_str::<Script>(steps).unwrap().step
+    }
+
+    /// REF-014 (Q-1920): a mark holding a loading state holds the run's loading screen from the latest input step
+    /// before it, `zone_change` server event at or before its `t` or earlier checkpoint (other server events start no
+    /// loading screen), and draws it at the mark's state.
+    #[test]
+    fn q1920_loading_mark_holds_from_the_latest_step_zone_change_or_checkpoint() -> Result<()> {
+        use cs_engine::loading::LoadingPhase;
+
+        let folder = tempfile::tempdir()?;
+        std::fs::write(
+            folder.path().join("start.toml"),
+            "character = { race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }\n\
+             [[server_events]]\nt = 1.0\nevent = 'zone_change'\nzone = 2\nposition = [15, 0, 15]\nheading = 180\n\
+             [[server_events]]\nt = 1.1\nevent = 'notice_top'\ntext = 'Synthetic notice'\n",
+        )?;
+        std::fs::write(
+            folder.path().join("steps.toml"),
+            "[[step]]\nt = 0.2\naction = 'key'\nname = 'W'\n\
+             [[step]]\nt = 0.5\naction = 'mark'\nname = 'before'\n\
+             [[step]]\nt = 1.25\naction = 'mark'\nname = 'image'\n\
+             state = { loading = { phase = 'objects', percent = 56 } }\n\
+             [[step]]\nt = 2.0\naction = 'mark'\nname = 'late'\n\
+             state = { loading = { phase = 'world_data', page = 1, count = 3 } }\n",
+        )?;
+        let capture: cs_engine::capture::model::Capture = toml::from_str(
+            "kind = 'sequence'\nviewport = { width = 1024, height = 768 }\n\
+             [[frames]]\nfile = 'before.png'\n[[frames]]\nfile = 'image.png'\n[[frames]]\nfile = 'late.png'\n",
+        )?;
+        let recording = Recording::read_sidecars(folder.path(), capture, "setup".into(), None, vec![])?;
+        let marks = loading_marks(&recording)?;
+        let found: Vec<_> = marks
+            .iter()
+            .map(|mark| {
+                (
+                    recording.checkpoints[mark.checkpoint].name.as_str(),
+                    mark.name,
+                    mark.t,
+                    mark.open,
+                    mark.state,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "image",
+                    "image",
+                    1.25,
+                    1.0,
+                    LoadingOverride::Progress {
+                        phase: LoadingPhase::Objects,
+                        percent: 56
+                    }
+                ),
+                (
+                    "late",
+                    "late",
+                    2.0,
+                    1.25,
+                    LoadingOverride::WorldData { page: 1, count: 3 }
+                ),
+            ]
+        );
+        Ok(())
     }
 
     /// REF-020A (Q-1764): with no step naming the placement, it is killed at setup.

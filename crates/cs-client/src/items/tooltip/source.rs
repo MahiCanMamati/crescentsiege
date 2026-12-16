@@ -8,7 +8,6 @@ use cs_profile::engine::{
     items_ui::{CellRole, layouts::matches_inventory_area},
 };
 use cs_ui::{
-    NodeId,
     input::CursorPosition,
     windows::{WindowId, WindowManager},
 };
@@ -21,7 +20,10 @@ use crate::session::messages::{
 use super::{Item, Kind, WindowFields, sell_price};
 use crate::items::{
     Windows,
+    core::Source,
     inventory::{self, Inventory},
+    loot::Loot,
+    storage::PageView,
 };
 
 #[derive(Debug, Default)]
@@ -237,7 +239,7 @@ impl<'a> Data<'a> {
         }
     }
 
-    fn listing(self, number: u32, count: Option<u64>) -> Item<'a> {
+    pub(super) fn listing(self, number: u32, count: Option<u64>) -> Item<'a> {
         Item {
             number,
             view: self.view(number),
@@ -317,6 +319,15 @@ fn area_id(value: Column<'_>) -> Option<u8> {
     u8::try_from(id).ok()
 }
 
+/// The pages the paged item windows show this frame, so a hovered cell names the entry its window draws there.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Pages {
+    /// The shop window's page (IWN-062).
+    pub shop: u8,
+    /// The open storage window's page (IWN-070); none while no storage is open.
+    pub storage: Option<PageView>,
+}
+
 pub(super) struct Hovered<'a> {
     pub kind: Kind,
     pub item: Item<'a>,
@@ -345,6 +356,8 @@ pub(super) struct View<'a> {
     pub data: Data<'a>,
     /// Which area each inventory cell shows, including the selected extra bag (MAP-403).
     pub inventory: &'a Inventory,
+    /// Which entry, or the money, each loot cell shows (IWN-095).
+    pub loot: &'a Loot,
 }
 
 impl<'a> View<'a> {
@@ -376,10 +389,10 @@ impl<'a> View<'a> {
         &self,
         windows: &Windows,
         ui: &WindowManager,
-        (id, empty): (WindowId, &[NodeId]),
+        (id, drawn): (WindowId, &[super::DrawnCell]),
         point: CursorPosition,
         money_items: &[u32],
-        shop_page: u8,
+        pages: Pages,
     ) -> Option<Hovered<'a>> {
         let window = ui.window(id)?;
         let name = window.name();
@@ -394,10 +407,13 @@ impl<'a> View<'a> {
             .then_some((cell, node))
         });
         // IWN-001: an empty cell has no tooltip, also while the bag copy still holds the item it showed (a unit
-        // staged in a service window, an item offered in trade).
-        if hit.is_some_and(|(_, node)| empty.contains(&node)) {
-            return None;
-        }
+        // staged in a service window, an item offered in trade, an icon held in the hand; Q-1909).
+        let drawn = hit.and_then(|(_, node)| drawn.iter().find(|(cell, _)| *cell == node));
+        let drawn_count = match drawn {
+            Some((_, None)) => return None,
+            Some(&(_, Some(count))) => Some(count),
+            None => None,
+        };
         let cell = hit.map(|(cell, _)| cell);
         if cell.is_none() && name == "loot" && self.sources.money_loot > 0 {
             let node = windows.control(ui, name, "text_money")?;
@@ -411,7 +427,7 @@ impl<'a> View<'a> {
         }
         let cell = cell?;
         let index = cell.index;
-        match cell.role {
+        let mut hovered = match cell.role {
             CellRole::Inv | CellRole::Copy => {
                 let area = if name == inventory::NAME {
                     self.inventory.cell_area(ui, windows, cell)?
@@ -421,7 +437,8 @@ impl<'a> View<'a> {
                 self.carried_item(name, area, index, cell.role)
             }
             CellRole::Storage => {
-                let inst = self.sources.storage_items.get(&index)?;
+                // IWN-070: the cell shows the storage place of the current page, as the storage window maps it.
+                let inst = self.sources.storage_items.get(&pages.storage?.index(index)?)?;
                 Some(Hovered::new(Kind::Storage, self.data.item(inst)))
             }
             CellRole::TradeOwn | CellRole::TradePartner => {
@@ -433,23 +450,28 @@ impl<'a> View<'a> {
                 let entry = offers.iter().find(|entry| u16::from(entry.index) == index)?;
                 Some(Hovered::new(Kind::Trade, self.data.item(&entry.inst)))
             }
-            CellRole::Loot => {
-                let entry = self
-                    .sources
-                    .loot
-                    .iter()
-                    .find(|entry| u16::from(entry.index) == index)?;
-                Some(Hovered::new(
+            // IWN-095: the cell shows what the loot window put there: with money as a cell, the money in cell 0 and
+            // entry i in cell i + 1.
+            CellRole::Loot => match self.loot.cell_source(index)? {
+                Source::Loot(index) => {
+                    let entry = self.sources.loot.iter().find(|entry| entry.index == index)?;
+                    Some(Hovered::new(
+                        Kind::Loot,
+                        self.data.listing(entry.item, Some(entry.count.into())),
+                    ))
+                }
+                Source::LootMoney(icon) if self.sources.money_loot > 0 => Some(Hovered::new(
                     Kind::Loot,
-                    self.data.listing(entry.item, Some(entry.count.into())),
-                ))
-            }
+                    self.data.listing(icon, Some(self.sources.money_loot)),
+                )),
+                _ => None,
+            },
             CellRole::Shop => {
                 let shop = self.sources.shop.as_ref()?;
                 let entry = shop
                     .entries
                     .iter()
-                    .find(|entry| entry.page == shop_page && u16::from(entry.place) == index)?;
+                    .find(|entry| entry.page == pages.shop && u16::from(entry.place) == index)?;
                 let item = shop.granted.get(&(entry.page, entry.place)).map_or_else(
                     || self.data.listing(entry.item, Some(1)),
                     |inst| self.data.item(inst),
@@ -466,7 +488,12 @@ impl<'a> View<'a> {
                 Some(hovered)
             }
             _ => None,
+        }?;
+        // Q-1909: `{count}` is the count the cell draws: a partly staged or offered stack shows its remaining units.
+        if let Some(count) = drawn_count {
+            hovered.item.count = Some(count.into());
         }
+        Some(hovered)
     }
 
     fn carried_item(&self, window: &str, area: &str, index: u16, role: CellRole) -> Option<Hovered<'a>> {

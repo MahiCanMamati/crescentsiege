@@ -37,7 +37,7 @@ use cs_profile::{
     Profile,
     engine::{
         hud::{self, ChatRoute, HudSettings, HudString, MpSet, NoticeQueue, TaskbarButton, WindowRole},
-        npcs::NPC_TEMPLATES,
+        npcs::{LEVELS, NPC_TEMPLATES},
     },
 };
 use cs_render::hud::world_text::{Label, View};
@@ -63,7 +63,7 @@ use balloons::Balloons;
 use bars::Update;
 pub(crate) use combat::subject_visible;
 use combat::{Combat, CombatFrame};
-use exp::Experience;
+use exp::{Experience, LevelRows};
 use hp_bar::{Vital, VitalLine};
 pub(crate) use plates::{PartyPlate, PlatePose};
 use plates::{PlateFrame, PlateMarks, Plates};
@@ -275,6 +275,8 @@ pub struct Hud {
     saved_names: Option<bool>,
     pub(crate) zone: u16,
     pub(crate) confirmation: Option<Confirmation>,
+    /// HUD-150 (Q-1910, Q-1911): `hud.minimap.start_visible`, until this HUD's first [Self::enter] (world entry).
+    start_minimap: bool,
 }
 
 impl Hud {
@@ -304,6 +306,7 @@ impl Hud {
     /// `seed` is the presentation random source's seed (ENG-100, [`crate::front::FrontRuntime::presentation_seed`]).
     pub(crate) fn new(profile: &Profile, initial: &CharState, zone: u16, seed: u64) -> Self {
         let settings = HudSettings::from_profile(profile);
+        let start_minimap = settings.minimap_start_visible;
         Self {
             windows: Windows::default(),
             item_windows: crate::items::Windows::default(),
@@ -348,6 +351,7 @@ impl Hud {
             saved_names: None,
             zone,
             confirmation: None,
+            start_minimap,
         }
     }
 
@@ -502,6 +506,10 @@ impl Hud {
             .filter(|_| self.windows.has_layout(ui, WindowRole::Minimap) && show_map)
         {
             ui.show_silently(id);
+        }
+        // HUD-150 (Q-1911): at world entry only, so later zone changes keep HUD-151's rule.
+        if std::mem::take(&mut self.start_minimap) && self.has_map(tables.get("zones")) {
+            self.show_minimap(ui, tables.get("zones"), true);
         }
         self.placement.reset_layout();
         self.buffs.layer_targets.clear();
@@ -724,10 +732,14 @@ impl Hud {
                 }
                 let up = player.level > previous;
                 if Some(*id) == entities.own() {
-                    if let Some(line) = self
-                        .experience
-                        .level_change(up, *own, text, self.settings.exp_colour)
-                    {
+                    let rows = LevelRows::new(text.profile, tables.get(LEVELS));
+                    if let Some(line) = self.experience.level_change(
+                        (previous, player.level),
+                        *own,
+                        rows,
+                        text,
+                        self.settings.exp_colour,
+                    ) {
                         self.information(ui, text, line);
                     }
                     self.render_identity(ui, text, &player.name, player.level);
@@ -1418,6 +1430,13 @@ impl Hud {
         }
     }
 
+    /// The minimap's show path (HUD-150): shows it when `show` is set and the zone has a map (HUD-151), else hides it.
+    /// The next [Self::place_windows] makes `hp_bar`'s location group follow (HUD-026).
+    fn show_minimap(&self, ui: &mut WindowManager, zones: Option<&Table>, show: bool) {
+        let show = show && self.has_map(zones);
+        self.windows.show(ui, WindowRole::Minimap, show);
+    }
+
     #[allow(clippy::too_many_arguments, reason = "one frame of routed world UI input")]
     pub(crate) fn after_input(
         &mut self,
@@ -1447,8 +1466,7 @@ impl Hud {
         let maximize = click(HpBar, "btn_maximize");
         let world_map = click(Minimap, "btn_globalmap") || toggled("hud.world_map");
         if minimize || maximize || toggled("hud.minimap") {
-            let show = !minimize && (maximize || !map_shown) && self.has_map(zones);
-            self.windows.show(ui, Minimap, show);
+            self.show_minimap(ui, zones, !minimize && (maximize || !map_shown));
         }
         self.minimap_input(ui, text, frame, now);
         if world_map {

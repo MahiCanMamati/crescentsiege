@@ -10,7 +10,7 @@ use std::{
 use cs_engine::{
     assets::Result,
     capture::{
-        front::{At, Vary},
+        front::{At, Loading, State, Vary},
         model::{
             Capture, FilePattern, FrameMask, MAX_CAPTURE_BYTES, MAX_TICKS, MaskRect, Milestone, Rect,
             TextFace, Tolerance,
@@ -276,6 +276,14 @@ pub(super) enum Action {
         kind: Option<Kind>,
         #[serde(skip_serializing_if = "Option::is_none")]
         settle: Option<f64>,
+        /// REF-014 (Q-1920): a frame showing a state the recorded frame rate paced: the run is compared held at that
+        /// state, and the mark's `t` is informative only. A session mark holds `loading` only.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            serialize_with = "serialize_state"
+        )]
+        state: Option<State>,
     },
     /// REF-030 (Q-1746): `t` is the recording's first frame of the world after a world login, or of the new zone
     /// after a zone change's loading; REF-033 aligns the replay on the run's own.
@@ -313,6 +321,65 @@ impl Action {
             _ => None,
         }
     }
+}
+
+/// The report's form of a mark's held state (REF-014): `{ loading = { phase, percent } }` or
+/// `{ loading = { phase, page, count } }`.
+pub(super) fn serialize_state<S: serde::Serializer>(
+    state: &Option<State>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    let value = match state {
+        Some(State::Loading(loading)) => {
+            let mut fields = serde_json::Map::new();
+            fields.insert("phase".into(), loading.phase.name().into());
+            if let Some(percent) = loading.percent {
+                fields.insert("percent".into(), percent.into());
+            }
+            if let Some(page) = loading.page {
+                fields.insert("page".into(), page.into());
+            }
+            if let Some(count) = loading.count {
+                fields.insert("count".into(), count.into());
+            }
+            serde_json::json!({ "loading": fields })
+        }
+        Some(other) => serde_json::json!(state_kind(other)),
+        None => serde_json::Value::Null,
+    };
+    value.serialize(serializer)
+}
+
+/// The key a REF-014 `state` table names.
+fn state_kind(state: &State) -> &'static str {
+    match state {
+        State::Splash { .. } => "splash",
+        State::CreateSlide { .. } => "create_slide",
+        State::Loading(_) => "loading",
+        State::Intro { .. } => "intro",
+    }
+}
+
+/// REF-014 (Q-1920): the loading state a session mark holds. A session mark may hold only `loading` (the front-end
+/// states have no screen in a session), valid as GST-153 gives it, on a `still`: a held state is one frame.
+fn mark_state(state: Option<State>, kind: Option<Kind>) -> Result<Option<Loading>> {
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    let State::Loading(loading) = state else {
+        return Err(format!(
+            "mark `state` may hold only `loading` in a session (REF-014); `{}` is a front-end state",
+            state_kind(&state)
+        )
+        .into());
+    };
+    state
+        .validate()
+        .map_err(|error| format!("mark `state`: {error}"))?;
+    if kind == Some(Kind::Motion) {
+        return Err("mark `state` holds one frame: its kind must be `still`".into());
+    }
+    Ok(Some(loading))
 }
 
 /// REF-030 (Q-1903): who opens the menu an `rclick` step's frames show: `"server"`, the only value, for a menu opened
@@ -378,6 +445,8 @@ struct Mark {
     cause: Option<usize>,
     kind: Option<Kind>,
     settle: Option<f64>,
+    /// REF-014: the loading state the mark's frame is compared held at.
+    state: Option<Loading>,
 }
 
 impl Mark {
@@ -400,6 +469,13 @@ impl Mark {
             )
             .into());
         }
+        if self.state.is_some() && kind != Kind::Still {
+            return Err(format!(
+                "mark {name:?} holds a loading state, but its checkpoint kind is {}",
+                kind.name()
+            )
+            .into());
+        }
         Ok(())
     }
 }
@@ -413,6 +489,8 @@ pub(super) struct Checkpoint {
     pub cause: Option<usize>,
     /// Sidecar captures pair stills by filename, including simultaneous marks.
     pub image: Option<usize>,
+    /// REF-014 (Q-1920): the loading state this still is compared held at; its `t` is then informative only.
+    pub state: Option<Loading>,
 }
 
 pub(super) struct Frame {
@@ -654,6 +732,7 @@ impl Recording {
                 cause,
                 kind,
                 settle,
+                state,
             } = mark;
             let (kind, settle) = (kind.unwrap_or(Kind::Still), settle.unwrap_or(0.0));
             checkpoints.push(Checkpoint {
@@ -664,6 +743,7 @@ impl Recording {
                 settle,
                 draw_rate: RATE,
                 image: Some(frames.len()),
+                state,
             });
             frames.push(Frame {
                 file,
@@ -1086,7 +1166,12 @@ fn validate_steps(steps: &[Step], rate: f64) -> Result<BTreeMap<&str, Mark>> {
                 Action::Type { text } if text.is_empty() || text.chars().any(char::is_control) => {
                     return Err("typed text must be nonempty and contain no control characters".into());
                 }
-                Action::Mark { name, .. } => identifier(name, "checkpoint name")?,
+                Action::Mark {
+                    name, kind, state, ..
+                } => {
+                    identifier(name, "checkpoint name")?;
+                    mark_state(*state, *kind)?;
+                }
                 _ => {}
             }
             Ok(())
@@ -1094,12 +1179,18 @@ fn validate_steps(steps: &[Step], rate: f64) -> Result<BTreeMap<&str, Mark>> {
         validate().map_err(|error| format!("steps.toml step {}: {error}", index + 1))?;
         previous = step.t;
         match &step.action {
-            Action::Mark { name, kind, settle } => {
+            Action::Mark {
+                name,
+                kind,
+                settle,
+                state,
+            } => {
                 let mark = Mark {
                     t: step.t,
                     cause,
                     kind: *kind,
                     settle: *settle,
+                    state: mark_state(*state, *kind)?,
                 };
                 if marks.insert(name.as_str(), mark).is_some() {
                     return Err(format!("duplicate mark {name:?}").into());
@@ -1193,6 +1284,7 @@ fn read_checkpoints(
                 draw_rate,
                 cause: mark.cause,
                 image: None,
+                state: mark.state,
             })
         },
     )?;
@@ -1540,6 +1632,7 @@ mod tests {
             draw_rate: 10.0,
             cause: None,
             image: None,
+            state: None,
         };
         for (t, count) in [(14.0, 1), (15.0, 2), (104.0, 2), (105.0, 1)] {
             let frame = Frame {
@@ -1571,6 +1664,7 @@ mod tests {
             draw_rate: 1.11,
             cause: None,
             image: None,
+            state: None,
         };
         assert_eq!(
             reference_frames(&frames, &checkpoint).unwrap()[0].file,
@@ -1615,6 +1709,7 @@ mod tests {
             draw_rate: 1.0,
             cause: None,
             image: None,
+            state: None,
         };
         let reference = reference_frames(&recording.frames, &checkpoint).unwrap();
         assert_eq!(
@@ -1841,6 +1936,156 @@ national_points = 1234
         );
     }
 
+    /// Reads a one-image setup (REF-020A) whose `steps.toml` is `steps`: its checkpoints, or the setup error.
+    fn q1920_setup(steps: &str) -> Result<Vec<Checkpoint>> {
+        let folder = tempfile::tempdir().unwrap();
+        let start = format!("[session.start]\n[session.start.character]\n{Q1726_CHARACTER}");
+        std::fs::write(folder.path().join("start.toml"), start).unwrap();
+        std::fs::write(folder.path().join("steps.toml"), steps).unwrap();
+        let capture: Capture =
+            toml::from_str("kind = 'screenshot'\nviewport = { width = 1024, height = 768 }").unwrap();
+        Recording::read_sidecars(
+            folder.path(),
+            capture,
+            "setup".into(),
+            Some("image.png".into()),
+            vec![],
+        )
+        .map(|recording| recording.checkpoints)
+    }
+
+    fn q1920_mark(state: &str) -> String {
+        format!(
+            "[[step]]\nt = 40.25\naction = 'mark'\nname = 'image'\nkind = 'still'\nsettle = 0.0\nstate = {state}\n"
+        )
+    }
+
+    /// REF-014 (Q-1920): a session mark may carry `state = { loading = { phase, percent } }` or the `world_data` form
+    /// `{ phase = "world_data", page, count }` (GST-153); its checkpoint is a still held at that state, and the report
+    /// gives the state with the step.
+    #[test]
+    fn q1920_session_mark_holds_a_loading_state_in_both_forms() {
+        use cs_engine::loading::LoadingPhase;
+
+        let progress = q1920_setup(&q1920_mark("{ loading = { phase = 'objects', percent = 56 } }")).unwrap();
+        let [checkpoint] = &progress[..] else {
+            panic!("one checkpoint")
+        };
+        assert_eq!((checkpoint.kind, checkpoint.t), (Kind::Still, 40.25));
+        let state = checkpoint.state.expect("held state");
+        assert_eq!(
+            (state.phase, state.percent, state.page, state.count),
+            (LoadingPhase::Objects, Some(56), None, None)
+        );
+        let world_data = q1920_setup(&q1920_mark(
+            "{ loading = { phase = 'world_data', page = 2, count = 21 } }",
+        ))
+        .unwrap();
+        let state = world_data[0].state.expect("held state");
+        assert_eq!(
+            (state.phase, state.percent, state.page, state.count),
+            (LoadingPhase::WorldData, None, Some(2), Some(21))
+        );
+        // A mark without `state` holds nothing.
+        let plain = q1920_setup("[[step]]\nt = 2.0\naction = 'mark'\nname = 'image'\n").unwrap();
+        assert!(plain[0].state.is_none());
+        let decoded: Script =
+            toml::from_str(&q1920_mark("{ loading = { phase = 'objects', percent = 56 } }")).unwrap();
+        assert_eq!(
+            serde_json::to_value(&decoded.steps[0].action).unwrap()["state"],
+            serde_json::json!({ "loading": { "phase": "objects", "percent": 56 } })
+        );
+    }
+
+    /// REF-014 (Q-1920): a session mark holds only `loading` (the front-end states `splash`, `create_slide` and `intro`
+    /// are setup errors naming the field), a valid GST-153 state (a percent for a progress phase, a page and count
+    /// for `world_data`), and only on a still.
+    #[test]
+    fn q1920_session_mark_refuses_front_end_states_and_invalid_loading() {
+        for (state, kind) in [
+            ("{ splash = { group = 1, opacity = 0.5 } }", "splash"),
+            ("{ create_slide = { lead_x = 10 } }", "create_slide"),
+            ("{ intro = { chars = 4 } }", "intro"),
+        ] {
+            let error = q1920_setup(&q1920_mark(state)).err().unwrap().to_string();
+            assert!(
+                error.starts_with("steps.toml step 1: ")
+                    && error.contains("mark `state` may hold only `loading`")
+                    && error.contains(&format!("`{kind}`")),
+                "{error}"
+            );
+        }
+        for state in [
+            "{ loading = { phase = 'objects', page = 1, count = 5 } }",
+            "{ loading = { phase = 'objects', percent = 56, page = 1 } }",
+            "{ loading = { phase = 'objects' } }",
+            "{ loading = { phase = 'objects', percent = 101 } }",
+            "{ loading = { phase = 'world_data', percent = 56 } }",
+            "{ loading = { phase = 'world_data', page = 0, count = 5 } }",
+            "{ loading = { phase = 'world_data', page = 1, count = 0 } }",
+            "{ loading = { phase = 'world_data', page = 1 } }",
+        ] {
+            let error = q1920_setup(&q1920_mark(state)).err().unwrap().to_string();
+            assert!(
+                error.starts_with("steps.toml step 1: mark `state`: loading state needs"),
+                "{state}: {error}"
+            );
+        }
+        for state in [
+            "{ loading = { phase = 'unknown', percent = 5 } }",
+            "{ loading = { phase = 'objects', percent = 5, extra = 1 } }",
+            "{ loading = { phase = 'objects', percent = 5 }, intro = { chars = 1 } }",
+        ] {
+            assert!(q1920_setup(&q1920_mark(state)).is_err(), "accepted {state}");
+        }
+        let motion = q1920_setup(
+            "[[step]]\nt = 1.0\naction = 'mark'\nname = 'image'\nkind = 'motion'\n\
+             state = { loading = { phase = 'objects', percent = 56 } }\n",
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            motion.contains("mark `state` holds one frame: its kind must be `still`"),
+            "{motion}"
+        );
+        // A recorded session's checkpoint row may not make a held mark a motion either.
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        std::fs::write(
+            dir.join("capture.toml"),
+            "id = 'synthetic'\nkind = 'session'\n[session]\nrate = 20\nsteps = 'steps.toml'\n\
+             video = 'frames/frame-%05d.png'\n[session.start]\n\
+             character = { race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("steps.toml"),
+            "[[step]]\nt = 0.2\naction = 'mark'\nname = 'sample'\n\
+             state = { loading = { phase = 'objects', percent = 56 } }\n",
+        )
+        .unwrap();
+        for (row, expected) in [
+            (
+                "sample,0.2,4,motion,0.1,20",
+                Some("mark \"sample\" holds a loading state"),
+            ),
+            ("sample,0.2,4,still,0,20", None),
+        ] {
+            std::fs::write(
+                dir.join("checkpoints.csv"),
+                format!("name,t,frame,kind,settle,draw_rate\n{row}\n"),
+            )
+            .unwrap();
+            match (Recording::read(dir, true), expected) {
+                (Err(error), Some(expected)) => assert!(error.to_string().contains(expected), "{error}"),
+                (Ok(recording), None) => assert!(recording.checkpoints[0].state.is_some()),
+                (Err(error), None) => panic!("{error}"),
+                (Ok(_), Some(expected)) => panic!("accepted a motion row: {expected}"),
+            }
+        }
+    }
+
     /// REF-034 (Q-1771): a session's or a setup's `capture.toml` may list the registry windows all its frames show;
     /// the list is optional and an empty name is refused.
     #[test]
@@ -2056,6 +2301,7 @@ national_points = 1234
             draw_rate: 10.0,
             cause: None,
             image: None,
+            state: None,
         };
         assert_eq!(
             reference_frames(&frames, &checkpoint).unwrap()[0].file,
@@ -2224,6 +2470,7 @@ national_points = 1234
             cause: None,
             kind: None,
             settle: None,
+            state: None,
         };
         let marks = BTreeMap::from([("idle", mark(1.0)), ("run", mark(2.0))]);
         let write = |rows: &str| {

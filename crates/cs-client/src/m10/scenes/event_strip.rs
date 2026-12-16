@@ -306,7 +306,7 @@ impl FrontRuntime {
             .iter()
             .find_map(|(index, style, _)| listed("wkc.strip.foldable", style).then_some(*index));
         let show_fold = first_foldable.is_some()
-            && visible_entries.len() > profile.int("wkc.strip.fold_min").unwrap_or(3) as usize;
+            && visible_entries.len() > profile.int("wkc.strip.fold_min").unwrap_or(2) as usize;
         self.nqp.notices.folded &= show_fold;
         let folded = self.nqp.notices.folded;
         let hidden_by_fold =

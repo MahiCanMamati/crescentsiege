@@ -104,7 +104,7 @@ impl Loot {
         windows: &Windows,
         data: &Data<'_>,
         message: &ServerMessage,
-        own_name: Option<&str>,
+        (own_name, title_colour): (Option<&str>, Option<u32>),
     ) {
         match message {
             ServerMessage::LootContents {
@@ -205,7 +205,10 @@ impl Loot {
                     .then(|| data.text("items.loot.self", &args))
                     .flatten()
                     .or_else(|| data.text(text, &args));
-                controls::notice(core, line, data.integer("iwn.loot.notice_colour", u32::MAX));
+                // Q-1912: an item's line may take its tooltip's title colour; money keeps the fixed colour.
+                let fixed = data.integer("iwn.loot.notice_colour", u32::MAX);
+                let colour = title_colour.filter(|_| *item != 0).unwrap_or(fixed);
+                controls::notice(core, line, colour);
                 if local {
                     let matching = self
                         .pending
@@ -265,6 +268,12 @@ impl Loot {
         None
     }
 
+    /// IWN-095: what loot cell `cell` shows in this opening: the money in cell 0 when it took a cell (empty once the
+    /// money is taken), otherwise the entry of its index, shifted by one after a money cell.
+    pub(crate) fn cell_source(&self, cell: u16) -> Option<Source> {
+        self.money_layout.source(cell)
+    }
+
     pub(super) fn cells(&self, ui: &WindowManager, windows: &Windows) -> Vec<Cell> {
         let Some(window) = windows.id(NAME) else {
             return Vec::new();
@@ -284,7 +293,7 @@ impl Loot {
                     node: windows.node(ui, NAME, &cell.control)?,
                     count: cell.count.as_ref().and_then(|path| windows.node(ui, NAME, path)),
                     role: cell.role,
-                    source: self.money_layout.source(cell.index).unwrap_or(Source::EmptyLoot),
+                    source: self.cell_source(cell.index).unwrap_or(Source::EmptyLoot),
                 })
             })
             .collect()
@@ -566,7 +575,7 @@ mod tests {
                     .collect(),
             };
             core.observe(&mut ui, &data, &contents, None);
-            loot.observe(&mut core, &mut ui, &windows, &data, &contents, None);
+            loot.observe(&mut core, &mut ui, &windows, &data, &contents, (None, None));
             assert!(controls::showing(&ui, id));
             loot.take_all = true;
             let Some(Effect::WindowRequest {
@@ -582,7 +591,7 @@ mod tests {
             if let Some(reason) = reason {
                 let close = ServerMessage::LootClosed { bundle: 4, reason };
                 core.observe(&mut ui, &data, &close, None);
-                loot.observe(&mut core, &mut ui, &windows, &data, &close, None);
+                loot.observe(&mut core, &mut ui, &windows, &data, &close, (None, None));
                 assert!(!controls::showing(&ui, id));
                 assert!(core.copy.loot.is_none());
                 assert!(!loot.take_all);
@@ -599,7 +608,14 @@ mod tests {
                 detail: None,
             };
             core.observe(&mut ui, &data, &reply, None);
-            loot.observe(&mut core, &mut ui, &windows, &data, &reply, Some("Player"));
+            loot.observe(
+                &mut core,
+                &mut ui,
+                &windows,
+                &data,
+                &reply,
+                (Some("Player"), None),
+            );
             assert!(!core.locked(id));
             assert!(core.sounds.iter().map(String::as_str).eq(expected));
             if code == ItemCode::Ok {
@@ -614,7 +630,7 @@ mod tests {
                         item,
                         count: 1,
                     },
-                    Some("Player"),
+                    (Some("Player"), None),
                 );
                 assert!(core.sounds.iter().map(String::as_str).eq(expected));
             }
@@ -670,7 +686,14 @@ mod tests {
                 };
                 let mut core = Core::default();
                 for message in messages {
-                    loot.observe(&mut core, &mut ui, &windows, &data, message, Some("Player"));
+                    loot.observe(
+                        &mut core,
+                        &mut ui,
+                        &windows,
+                        &data,
+                        message,
+                        (Some("Player"), None),
+                    );
                 }
                 assert_eq!(core.sounds, [asset]);
             }

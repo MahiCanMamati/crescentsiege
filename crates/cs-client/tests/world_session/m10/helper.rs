@@ -2391,6 +2391,7 @@ fn t_wkc_03_war_map_gate_projections_capture_flags_and_sparse_scores() {
         ("toggle", "button", [0, 290, 48, 318]),
         ("total", "text", [50, 290, 112, 318]),
         ("score", "text", [115, 290, 170, 318]),
+        ("total2", "text", [175, 290, 230, 318]),
     ]);
     let map = format!("{MAP}{controls}");
     let mut base_minimap = children(&[
@@ -2420,7 +2421,7 @@ window='world_map'
 zones=[14]
 page=2
 group='local'
-totals={'1'='total'}
+totals={'1'='total','2'='total2'}
 scores={'1'='score'}
 toggle='toggle'
 labels={style='ui',colour=4294902015}
@@ -2544,6 +2545,16 @@ area=[-150.0,-20.0,12.5,10.0]
         show(&mut front, &mut clock, "world_map");
         ui_click_dynamic(&mut front, &mut clock, "world_map", "toggle");
         assert!(!kind_node(&front, "world_map", "score").hidden);
+        let totals = |front: &FrontRuntime| {
+            ["total", "total2"].map(|path| {
+                kind_node(front, "world_map", path)
+                    .text
+                    .clone()
+                    .unwrap_or_default()
+            })
+        };
+        // Q-1923: before any objective record (the reply is still on its way) both nations' totals show 0.
+        assert_eq!(totals(&front), ["0", "0"]);
         for _ in 0..6 {
             clock.run(&mut front);
         }
@@ -2554,6 +2565,7 @@ area=[-150.0,-20.0,12.5,10.0]
                 .unwrap_or_default(),
             ""
         );
+        assert_eq!(totals(&front), ["0", "6"]);
         let [map_left, _, _, _] = kind_node(&front, "world_map", "local/area").rect;
         assert_eq!(map_marker(&mut front, "tex/blue.ktx2")[0][0], map_left as f32);
         front.send_world(action(2)).unwrap();
@@ -2565,6 +2577,7 @@ area=[-150.0,-20.0,12.5,10.0]
                 .unwrap_or_default(),
             "6"
         );
+        assert_eq!(totals(&front), ["6", "0"]);
         assert_eq!(
             kind_node(&front, "world_map", "score")
                 .text
@@ -2678,5 +2691,136 @@ area=[-150.0,-20.0,12.5,10.0]
                 .unwrap_or_default(),
             ""
         );
+    }
+}
+
+// WKC-021 (Q-1918, Q-1919, Q-1923): before an objective's first owner record the row's `default_owner` picture shows on
+// every objective with an area (nothing without `default_owner`); a record replaces it for that objective only.
+// `totals` count recorded owners only: 0 for both nations before any record, the owner's points after one. The
+// `toggle`, listed in `show`, stays shown in a listed zone with the layer off and turns it back on; in a window that
+// shows no listed zone it stays hidden like the other `show` controls.
+#[test]
+fn t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone() {
+    use cs_client::session::war::WarPhase;
+
+    let mut minimap = children(&[
+        ("Img_MiniMap", "image", [0, 0, 160, 130]),
+        ("whole", "image", [170, 0, 350, 130]),
+        ("a00", "area", [200, 25, 220, 40]),
+        ("a01", "area", [240, 60, 260, 75]),
+        ("Btn_WarMap", "button", [0, 132, 30, 154]),
+        ("total1", "text", [32, 132, 62, 154]),
+        ("total2", "text", [64, 132, 94, 154]),
+    ]);
+    minimap += &node(
+        "root.children",
+        "Img_MiniMapBackground",
+        "image",
+        [0, 0, 350, 130],
+    );
+    for (zones, default_owner) in [("[14]", true), ("[14]", false), ("[15]", true)] {
+        let listed = zones == "[14]";
+        let mut profile = format!(
+            "[[wkc.war_map]]\nwindow='minimap'\nzones={zones}\nfull_view='whole'\ntoggle='Btn_WarMap'\n\
+             show=['Btn_WarMap']\ntotals={{'1'='total1','2'='total2'}}\npictures=[{{owner=1,texture='tex/mini-red.ktx2',uv=[0,0,16,16]}},\
+             {{owner=2,texture='tex/mini-blue.ktx2',uv=[0,0,16,16]}}]\n"
+        );
+        if default_owner {
+            profile += "default_owner=2\n";
+        }
+        let source = guide_source(&[("minimap", &minimap)], MAP_PROFILE, "", "bind=[{action='wkc.war_map',keys=['F10']}]")
+            .with(cs_profile::MANIFEST_ID, "name='war-map-fixture'\nversion='1.0.0'\nprofile_api='1.13'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
+            .with("profile/wkc.toml", profile);
+        use cs_profile::ProfileSource;
+        let hud_path = cs_profile::engine::hud::FILE;
+        let bytes = source.read(hud_path, cs_profile::MAX_FILE_BYTES).unwrap();
+        let mut hud: toml::Table = std::str::from_utf8(&bytes).unwrap().parse().unwrap();
+        hud.insert(
+            "minimap".into(),
+            toml::Value::Table("zoom=1.0\nzoom_step=4.0".parse().unwrap()),
+        );
+        let source = source.with(hud_path, toml::to_string(&hud).unwrap());
+        let change = ClientMessage::Emote { action: 2 };
+        let script = WorldScript::new(OWN)
+            .at(
+                0,
+                ServerMessage::WarState {
+                    war: 8,
+                    state: WarPhase::Open,
+                    zones: vec![14, 15],
+                    seconds: None,
+                    winner: None,
+                    last_winner: None,
+                },
+            )
+            .on_send(
+                change.clone(),
+                [(
+                    0,
+                    ServerMessage::WarObjectiveChange {
+                        war: 8,
+                        index: 0,
+                        owner: 1,
+                    },
+                )],
+            );
+        let (mut front, mut clock, _) = movement_session_from(script, &source, |content| {
+            map_with_minimap(content);
+            add_quest_table(
+                content,
+                "war_objectives",
+                "[[row]]\nid=5\nwar=8\nindex=0\nkind='flag'\nzone=14\npoints=6\n\
+                 [[row]]\nid=6\nwar=8\nindex=1\nkind='flag'\nzone=14\npoints=4\n\
+                 [[row]]\nid=7\nwar=8\nindex=2\nkind='flag'\nzone=14\npoints=3\n",
+            );
+        });
+        let mut zone = crate::linked_zone("fixture");
+        zone.header.map_min = [-100.0, -50.0];
+        zone.header.map_max = [100.0, 50.0];
+        front.update_hud_zone(14, &zone, [0.0; 3]);
+        show(&mut front, &mut clock, "minimap");
+        for _ in 0..3 {
+            clock.run(&mut front);
+        }
+        let area = |front: &FrontRuntime, path| kind_node(front, "minimap", path).rect.map(|v| v as f32);
+        let [a00, a01] = [area(&front, "a00"), area(&front, "a01")];
+        let blue = |front: &mut FrontRuntime| map_marker(front, "tex/mini-blue.ktx2");
+        let red = |front: &mut FrontRuntime| map_marker(front, "tex/mini-red.ktx2");
+        let totals = |front: &FrontRuntime| {
+            ["total1", "total2"]
+                .map(|path| kind_node(front, "minimap", path).text.clone().unwrap_or_default())
+        };
+        if !listed {
+            // Outside a listed zone the toggle follows `show`: hidden, and the layer draws nothing.
+            assert!(!visible_control(&front, "minimap", "Btn_WarMap"));
+            tap(&mut front, &mut clock, KeyCode::F10);
+            assert!(!visible_control(&front, "minimap", "Btn_WarMap"));
+            assert!(blue(&mut front).is_empty());
+            continue;
+        }
+        // Before any owner record: the default owner on both objectives with an area, none on the third.
+        assert_eq!(
+            blue(&mut front),
+            if default_owner { vec![a00, a01] } else { vec![] }
+        );
+        assert!(red(&mut front).is_empty());
+        // Q-1923: with no owner record both totals show 0; `default_owner` does not count.
+        assert_eq!(totals(&front), ["0", "0"]);
+        front.send_world(change).unwrap();
+        for _ in 0..3 {
+            clock.run(&mut front);
+        }
+        assert_eq!(red(&mut front), [a00]);
+        assert_eq!(blue(&mut front), if default_owner { vec![a01] } else { vec![] });
+        assert_eq!(totals(&front), ["6", "0"]);
+        // The toggle stays shown with the layer off, and turns it back on.
+        assert!(visible_control(&front, "minimap", "Btn_WarMap"));
+        ui_click_dynamic(&mut front, &mut clock, "minimap", "Btn_WarMap");
+        assert!(red(&mut front).is_empty());
+        assert!(!visible_control(&front, "minimap", "whole"));
+        assert!(visible_control(&front, "minimap", "Btn_WarMap"));
+        ui_click_dynamic(&mut front, &mut clock, "minimap", "Btn_WarMap");
+        assert_eq!(red(&mut front), [a00]);
+        assert!(visible_control(&front, "minimap", "Btn_WarMap"));
     }
 }

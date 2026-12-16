@@ -20,7 +20,11 @@ use cs_platform::input::{
 };
 use cs_profile::{
     MANIFEST_ID, MemorySource,
-    engine::{controls::CONTROLS_FILE, engine_tables, npcs::NPC_TEMPLATES},
+    engine::{
+        controls::CONTROLS_FILE,
+        engine_tables,
+        npcs::{LEVELS, NPC_TEMPLATES},
+    },
 };
 use cs_render::{hud::world_text::View, shading::Camera};
 use cs_storage::GmLevel;
@@ -154,6 +158,17 @@ fn fight_client_source() -> MemorySource {
         &SourceOptions::default(),
     )
     .unwrap();
+    // The server package's level part and rows (fixture::add_exit_fight), as a release gives both programs: HUD-181
+    // reads `level.experience_mode` and the `levels` rows.
+    let levels = compile_format(
+        tables.get(LEVELS).unwrap(),
+        "tables/levels.toml",
+        b"[[row]]\nlevel = 1\nexperience = 100\n[[row]]\nlevel = 2\nexperience = 200\n",
+        SourceFormat::Toml,
+        &NoResolver,
+        &SourceOptions::default(),
+    )
+    .unwrap();
     client_source(
         &format!(
             "target.hp_poll = 0.5
@@ -174,9 +189,11 @@ balloon.range = 12.0
 version = '1.0.0'
 profile_api = '1.2'
 [parts]
-values = ['hud', 'effects', 'entities', 'combat']",
+values = ['hud', 'effects', 'entities', 'combat', 'level']",
     )
     .with("tables/npc_templates.cstbl", table.bytes)
+    .with("tables/levels.cstbl", levels.bytes)
+    .with("profile/level.toml", "experience_mode = 'per_level'\n")
     .with("profile/combat.toml", M6_FIGHT_COMBAT)
     .with(
         CONTROLS_FILE,

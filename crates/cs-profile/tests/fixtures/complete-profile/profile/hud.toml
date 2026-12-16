@@ -96,6 +96,7 @@ minimap.dot = 2.0
 minimap.dot_border = 4.0
 minimap.hide_hidden_zones = [3]
 minimap.repeat = 0.1
+minimap.start_visible = true
 minimap.zoom = 6.0
 minimap.zoom_by_class = [{ classes = [1, 3], zoom = 3.0 }]
 minimap.zoom_max = 6.0

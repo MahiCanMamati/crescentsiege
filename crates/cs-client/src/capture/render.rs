@@ -4,7 +4,11 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use cs_engine::{
     assets::{LOAD_TIMEOUT, PrerequisiteMissing, Result},
-    capture::{front::State, images::WorldBounds, model::Rect},
+    capture::{
+        front::{Loading, State},
+        images::WorldBounds,
+        model::Rect,
+    },
 };
 use cs_platform::window::PixelSize;
 use cs_profile::{ProfileSource, engine::front::SPLASH_FILE};
@@ -25,6 +29,18 @@ use crate::{
 };
 
 use super::{content::Content, scene::Scene};
+
+/// REF-014 (GST-153): the loading window state a capture's `loading` state holds.
+pub(super) fn loading_override(state: Loading) -> Result<LoadingOverride> {
+    match (state.percent, state.page, state.count) {
+        (Some(percent), None, None) => Ok(LoadingOverride::Progress {
+            phase: state.phase,
+            percent,
+        }),
+        (None, Some(page), Some(count)) => Ok(LoadingOverride::WorldData { page, count }),
+        _ => Err("invalid loading state".into()),
+    }
+}
 
 pub(super) struct Rendered {
     pub image: RgbaImage,
@@ -182,15 +198,7 @@ impl Renderer {
                 if front.screen() != Screen::Loading {
                     return Err("loading state needs the loading screen".into());
                 }
-                let state = match (state.percent, state.page, state.count) {
-                    (Some(percent), None, None) => LoadingOverride::Progress {
-                        phase: state.phase,
-                        percent,
-                    },
-                    (None, Some(page), Some(count)) => LoadingOverride::WorldData { page, count },
-                    _ => return Err("invalid loading state".into()),
-                };
-                front.draw_held_loading(state, &mut draw, ready);
+                front.draw_held_loading(loading_override(state)?, &mut draw, ready);
             }
             None => front.draw_ui_with_loading_textures(&mut draw, ready),
             Some(State::Splash { .. }) => return Err("invalid splash state".into()),

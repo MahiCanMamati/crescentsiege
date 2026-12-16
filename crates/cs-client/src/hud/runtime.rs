@@ -1259,6 +1259,215 @@ mod presentation_tests {
         [hud.random.next(), hud.random.next(), hud.random.next()]
     }
 
+    /// A runtime entering the world (`EnterWorld`, then the world screen) in `zone`, with `profile/hud.toml` holding
+    /// `values` when given. Zone 14 has a map and zone 15 has none; `hp_bar` holds the location group.
+    fn minimap_front(values: Option<&str>, zone: u16) -> FrontRuntime {
+        use cs_formats::table::{KeyRef, Lookup, Table, source};
+        use cs_profile::{MANIFEST_ID, MemorySource};
+
+        use crate::{
+            front::{
+                messages::{CharacterState, CharacterSummary},
+                screens::world::WorldPlayer,
+            },
+            world::entities::WorldEntities,
+        };
+
+        let schemas = engine_tables().unwrap();
+        let mut files = MemorySource::new()
+            .with(
+                MANIFEST_ID,
+                format!(
+                    "name='minimap-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=[{}]",
+                    if values.is_some() { "'hud'" } else { "" }
+                ),
+            )
+            .with(
+                cs_formats::layout::registry::ASSET_ID,
+                "[hp_bar]\nlayout='ui/hp_bar.cslayout'\n[minimap]\nlayout='ui/minimap.cslayout'\n",
+            );
+        if let Some(values) = values {
+            files = files.with("profile/hud.toml", values);
+        }
+        let profile = Profile::load(&files, &profile_schema().unwrap(), &schemas).unwrap();
+        let mut content = FrontContent::empty(profile.clone()).unwrap();
+        for (name, children) in [
+            (
+                "hp_bar",
+                "[[root.children]]\nid='group_minimap'\nkind='window'\nrect=[0,40,200,60]\n",
+            ),
+            ("minimap", ""),
+        ] {
+            let layout = format!(
+                "format=1\ndesign_size=[800,600]\n[root]\nid='root'\nkind='window'\nrect=[0,0,200,{}]\n{children}",
+                if name == "hp_bar" { 60 } else { 200 }
+            );
+            content.layouts.insert(
+                format!("ui/{name}.cslayout"),
+                cs_formats::layout::read(layout.as_bytes()).unwrap(),
+            );
+        }
+        let zones = schemas.get(ZONES).unwrap();
+        let compiled = source::compile_with_schema(
+            zones,
+            "tables/zones.toml",
+            b"[[row]]\nid=14\nname='zone.mapped'\nlabel='zone.mapped'\nzone='zones/mapped.cszone'\n\
+              environment='env/mapped.csenv'\nminimap='tex/mapped.ktx2'\n\
+              [[row]]\nid=15\nname='zone.unmapped'\nlabel='zone.unmapped'\nzone='zones/unmapped.cszone'\n\
+              environment='env/unmapped.csenv'\n",
+            &|_: &str, _: KeyRef<'_>| Lookup::Found,
+            &Default::default(),
+        )
+        .unwrap();
+        content.tables.insert(
+            ZONES.to_owned(),
+            Table::from_bytes_expecting(&compiled.bytes, zones).unwrap(),
+        );
+        let port = StubConfig::default().into_port(3, "|").unwrap();
+        let mut front =
+            FrontRuntime::new(FrontOptions::default(), profile, Ok(content), Box::new(port)).unwrap();
+        let state = CharacterState {
+            summary: CharacterSummary {
+                id: 1,
+                name: "Fixture".into(),
+                nation: 1,
+                race: 1,
+                class: 1,
+                level: 1,
+                zone,
+                appearance: vec![],
+                equipment: vec![],
+            },
+            hp: 1,
+            hp_max: 1,
+            mp: 0,
+            mp_max: 0,
+            stats: vec![],
+            experience: 0,
+            experience_next: 1,
+            flags: 0,
+            social: None,
+        };
+        front.screen = Screen::World;
+        front.player = Some(WorldPlayer {
+            zone,
+            position: [0.0; 3],
+            heading: 0.0,
+            time_of_day: 12.0,
+            tick: 0,
+            tick_rate: 20,
+            character: Box::new(state),
+        });
+        let mut entities = WorldEntities::new(&front.content.profile, zone);
+        let enter = ServerMessage::EnterWorld {
+            zone,
+            position: [0.0; 3],
+            heading: 0.0,
+            character: Box::new(character()),
+            tick: 0,
+            tick_rate: 20,
+            time_of_day: 12.0,
+            entity: 1,
+        };
+        entities.observe(&enter, &front.content, 0.0);
+        entities.observe(&ServerMessage::ZoneEntered { zone }, &front.content, 0.0);
+        front.world_entities = Some(entities);
+        front.observe_hud(&enter, None);
+        front.enter_hud();
+        front
+    }
+
+    /// (minimap shown, `hp_bar`'s location group shown).
+    fn minimap_state(front: &FrontRuntime) -> (bool, bool) {
+        let hud = front.hud.as_ref().unwrap();
+        let tree = hud
+            .windows
+            .tree(&front.ui.windows, hud::WindowRole::HpBar)
+            .unwrap();
+        let group = tree.find(["group_minimap"]).unwrap();
+        (
+            hud.windows.visible(&front.ui.windows, hud::WindowRole::Minimap),
+            !tree.node(group).unwrap().hidden,
+        )
+    }
+
+    /// One frame's `hud.minimap` action, through the HUD's input pass.
+    fn toggle_minimap(front: &mut FrontRuntime) {
+        front.input.frame.actions = vec!["hud.minimap".to_owned()];
+        front.hud_after_input(&mut UiFrame::default(), &mut crate::front::HeadlessPlatform);
+        front.input.frame.actions.clear();
+    }
+
+    /// A zone change as the client makes it: the HUD sees `ZoneChange`, the loading screen drops the world screen's
+    /// windows, and the world screen enters the HUD again.
+    fn change_zone(front: &mut FrontRuntime, zone: u16) {
+        front.observe_hud(
+            &ServerMessage::ZoneChange {
+                zone,
+                position: [0.0; 3],
+                heading: 0.0,
+            },
+            None,
+        );
+        for id in std::mem::take(&mut front.windows) {
+            front.ui.windows.drop_window(id);
+        }
+        front.player.as_mut().unwrap().zone = zone;
+        front.enter_hud();
+    }
+
+    /// HUD-150 (Q-1910, Q-1911): with `hud.minimap.start_visible`, world entry into a zone with a map shows the minimap
+    /// through its show path, so `hp_bar`'s location group hides (HUD-026); it stays hidden when the value is false or
+    /// absent, or the zone has no map. Only world entry applies it: later zone changes follow HUD-151.
+    #[test]
+    fn hud_150_start_visible_shows_the_minimap_at_world_entry_only() {
+        let on = Some("minimap.start_visible = true");
+        let mut front = minimap_front(on, 14);
+        assert_eq!(minimap_state(&front), (true, false), "true, zone with a map");
+        for values in [Some("minimap.start_visible = false"), None] {
+            assert_eq!(
+                minimap_state(&minimap_front(values, 14)),
+                (false, true),
+                "{values:?}"
+            );
+        }
+        assert_eq!(
+            minimap_state(&minimap_front(on, 15)),
+            (false, true),
+            "true, zone without a map"
+        );
+
+        // The player closes it; a zone change into a zone with a map keeps it closed (HUD-151).
+        toggle_minimap(&mut front);
+        assert_eq!(minimap_state(&front), (false, true), "closed by the player");
+        change_zone(&mut front, 14);
+        assert_eq!(
+            minimap_state(&front),
+            (false, true),
+            "a zone change keeps it closed"
+        );
+        // Opened again, a zone change keeps it shown (HUD-151).
+        toggle_minimap(&mut front);
+        assert_eq!(minimap_state(&front), (true, false), "opened by the player");
+        change_zone(&mut front, 14);
+        assert_eq!(
+            minimap_state(&front),
+            (true, false),
+            "a zone change keeps it shown"
+        );
+
+        // A mapless entry zone leaves it hidden in the next zone with a map, until the player opens it.
+        let mut front = minimap_front(on, 15);
+        change_zone(&mut front, 14);
+        assert_eq!(
+            minimap_state(&front),
+            (false, true),
+            "mapless entry, then a zone with a map"
+        );
+        toggle_minimap(&mut front);
+        assert_eq!(minimap_state(&front), (true, false), "the player opens it");
+    }
+
     /// T-ENG-03 (ENG-100): the HUD made at `EnterWorld` draws its choices from the HUD stream (2⁶³ + 2) seeded with
     /// the front end's presentation seed, not from the server's tick: the same seed gives the same choices.
     #[test]

@@ -83,6 +83,7 @@ scalar_settings!(Settings, register_scalars, {
     page_wheel: bool = false, "iwn.page_wheel", switch(V::Bool), "Page the focused shop or storage with the wheel.";
     shop_notice_colour: u32 = WHITE, "iwn.shop.notice_colour", constant(U32), "Shop notice colour.";
     loot_notice_colour: u32 = WHITE, "iwn.loot.notice_colour", constant(U32), "Party loot notice colour.";
+    loot_notice_item_colour: bool = false, "iwn.loot.notice_item_colour", switch(V::Bool), "Print an item's loot notice in its tooltip's title colour.";
     bag_confirm: bool = false, "iwn.inventory.bag_confirm", switch(V::Bool), "Confirm equipping an item that expands an area.";
     tooltip_max_lines: u8 = 40, "tooltip.max_lines", constant(V::int(1, 40)), "Maximum number of drawn tooltip lines.";
     tooltip_pad_width: i32 = 42, "tooltip.pad_width", constant(I32), "Width added to measured tooltip text.";

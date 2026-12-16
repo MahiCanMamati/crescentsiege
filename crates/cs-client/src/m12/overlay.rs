@@ -16,7 +16,7 @@ use crate::{
     session::m10::ClientMessage,
 };
 
-type MapNumbers = (BTreeMap<u8, u32>, BTreeMap<u8, i32>, bool);
+type MapNumbers = (BTreeMap<u8, u32>, BTreeMap<u8, i32>);
 
 fn start_shown(row: &ProfileValue) -> bool {
     field(row, "start_shown") != Some(&ProfileValue::Bool(false))
@@ -143,6 +143,14 @@ impl FrontRuntime {
                         tree.set_hidden(node, true);
                     }
                 }
+                // WKC-021 (Q-1919): in a listed zone the toggle stays shown with the layer on or off, even when
+                // `show` lists it; elsewhere it follows `show` like the other layer controls.
+                if let Some((row, _)) = &selected
+                    && let Some(node) = control(tree, row, "toggle")
+                    && layer_controls(tree, row, window == "minimap").contains(&node)
+                {
+                    tree.set_hidden(node, false);
+                }
                 if show && let Some((row, _)) = &selected {
                     for node in layer_controls(tree, row, window == "minimap") {
                         tree.set_hidden(node, false);
@@ -153,8 +161,10 @@ impl FrontRuntime {
                                 .is_some_and(|node| matches!(node.kind, NodeKind::Image { .. }))
                         });
                     }
-                    if let Some((totals, scores, known)) = totals {
-                        set_numbers(tree, row, "totals", &totals, if known { "0" } else { "" });
+                    if let Some((totals, scores)) = totals {
+                        // WKC-021 (Q-1923): totals count recorded owners only; a nation with none shows 0, also
+                        // before any objective record. A missing score stays blank.
+                        set_numbers(tree, row, "totals", &totals, "0");
                         set_numbers(tree, row, "scores", &scores, "");
                     }
                 }
@@ -182,7 +192,7 @@ impl FrontRuntime {
                 }
             }
         }
-        (totals, war.scores.clone(), war.objectives.is_some())
+        (totals, war.scores.clone())
     }
 
     /// Owners for the objective markers in the current minimap presentation.
@@ -255,6 +265,7 @@ impl FrontRuntime {
             .status
             .war(war_id)
             .and_then(|war| war.objectives.as_ref());
+        let default_owner = integer(binding, "default_owner").and_then(|owner| u8::try_from(owner).ok());
         let pattern = field(binding, "area").and_then(profile_str).unwrap_or("a{n:02}");
         let group = field(binding, "group")
             .and_then(profile_str)
@@ -289,10 +300,14 @@ impl FrontRuntime {
             let Some((cut, _)) = clip_picture(area, bounds, [0.0, 0.0, 1.0, 1.0]) else {
                 continue;
             };
-            if let Some(owner) = owners.and_then(|owners| owners.get(&index))
+            // WKC-021 (Q-1918): an objective without an owner record shows `default_owner`'s picture, if set.
+            if let Some(owner) = owners
+                .and_then(|owners| owners.get(&index))
+                .copied()
+                .or(default_owner)
                 && let Some(picture) = list(binding, "pictures")
                     .iter()
-                    .find(|pic| integer(pic, "owner") == Some(i64::from(*owner)))
+                    .find(|pic| integer(pic, "owner") == Some(i64::from(owner)))
                 && let Some(asset) = field(picture, "texture").and_then(profile_str)
                 && let [
                     ProfileValue::Float(u),
@@ -304,7 +319,7 @@ impl FrontRuntime {
                     clip_picture(area, bounds, [*u as f32, *v as f32, *u1 as f32, *v1 as f32])
             {
                 #[cfg(feature = "dev")]
-                result.owners.insert(index, *owner);
+                result.owners.insert(index, owner);
                 result.quads.push(cs_ui::draw::UiQuad {
                     texture: cs_ui::draw::UiTexture::Asset(asset.into()),
                     rect,

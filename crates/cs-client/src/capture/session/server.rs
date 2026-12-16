@@ -278,8 +278,9 @@ impl Embedded {
             let terrain = needs_terrain
                 .then(|| terrain(&content, source, zone))
                 .transpose()?;
+            let mut kings = Kings::default();
             if start.character.king == Some(true) || start.king == Some(true) {
-                notes.push("character.king needs the ruler state from a later war wave".into());
+                kings.add(character.nation, "character.king".into(), character.id)?;
             }
             let seeded = seed_players(
                 &storage,
@@ -288,8 +289,9 @@ impl Embedded {
                 source,
                 &character,
                 (&hash, terrain.as_ref(), clan.as_ref()),
-                &mut notes,
+                (&mut notes, &mut kings),
             )?;
+            seed_kings(&storage, &content, character.world, &kings, clock.now_unix_secs())?;
             if let Some(mark) = start.character.rank_mark {
                 super::rankings::seed(
                     &storage,
@@ -400,8 +402,13 @@ impl Embedded {
                 let mut players = BTreeMap::new();
                 for seed in seeded {
                     let id = seed.placement.clone();
+                    // Q-1906: a placement's hp_fraction and mp_fraction are set as its player enters.
+                    let bars = start
+                        .and_then(|start| start.placements.iter().find(|placement| placement.id == id))
+                        .and_then(Placement::fractions)
+                        .map(|fractions| (fractions, server.storage()));
                     let bot = login
-                        .enter(seed)
+                        .enter_with_bars(seed, bars)
                         .await
                         .map_err(|error| format!("bot {id:?}: {error}"))?;
                     players.insert(id, bot);
@@ -2442,7 +2449,7 @@ fn seed_players(
         Option<&cs_world::terrain::Terrain>,
         Option<&cs_storage::clans::Clan>,
     ),
-    notes: &mut Vec<String>,
+    (notes, kings): (&mut Vec<String>, &mut Kings),
 ) -> Result<Vec<SeededBot>> {
     let start = &recording.manifest.session.start;
     let placements = start
@@ -2601,10 +2608,11 @@ fn seed_players(
             )?;
         }
         if placement.king {
-            notes.push(format!(
-                "placement {:?}.king needs the ruler state from a later war wave",
-                placement.id
-            ));
+            kings.add(
+                character.nation,
+                format!("placement {:?}.king", placement.id),
+                character.id,
+            )?;
         }
         if placement.command_rank.is_some() {
             notes.push(format!(
@@ -2644,6 +2652,65 @@ fn seed_players(
         });
     }
     Ok(seeded)
+}
+
+/// REF-020A: the kings a start makes (the character's `king` and each placement's), by nation, each with the start
+/// field that names it. A nation has at most one ruler (WAR-090), so a second king of a nation is refused.
+#[derive(Default)]
+struct Kings(BTreeMap<u8, (String, CharId)>);
+
+impl Kings {
+    fn add(&mut self, nation: u8, field: String, character: CharId) -> Result<()> {
+        if let Some((earlier, _)) = self.0.get(&nation) {
+            return Err(format!(
+                "{earlier} and {field} both make a king of nation {nation}; a nation has one ruler (WAR-090)"
+            )
+            .into());
+        }
+        self.0.insert(nation, (field, character));
+        Ok(())
+    }
+}
+
+/// REF-020A: each king becomes its nation's ruler in the stored ruler state (WAR-090, WAR-130), which the server
+/// restores when it starts, so its ruler checks (WAR-093's `not_ruler`) and the ruler's title (WAR-073) take the
+/// character as king. The nation's other values are a new nation's: `ruler.tax_default`, an empty treasury and fund,
+/// and a term starting now.
+fn seed_kings(
+    storage: &SqliteStorage,
+    content: &ContentBundle,
+    world: u16,
+    kings: &Kings,
+    now: i64,
+) -> Result<()> {
+    use cs_storage::{
+        rulers,
+        world::{WorldRequest, WorldResponse},
+    };
+    let rate = u8::try_from(content.profile.int("ruler.tax_default").unwrap_or_default())?;
+    for (&nation, &(_, ruler)) in &kings.0 {
+        let rows = rulers::NationRows {
+            nation: rulers::Nation {
+                ruler: Some(ruler),
+                rate,
+                term_started: now,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let change = rulers::Change {
+            nation: Some((nation, rows)),
+            ..Default::default()
+        };
+        let reply = storage.world_request(&WorldRequest::Rulers(rulers::Request::Commit(
+            world,
+            Box::new(change),
+        )))?;
+        if !matches!(reply, WorldResponse::Done) {
+            return Err(format!("king setup for nation {nation} refused: {reply:?}").into());
+        }
+    }
+    Ok(())
 }
 
 /// A placed player an alliance event names as a clan's chief (`alliance_invite`'s `from`, `alliance_join`'s `clan` and

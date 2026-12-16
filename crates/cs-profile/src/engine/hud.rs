@@ -144,6 +144,7 @@ scalar_settings!(HudSettings, register_scalars, {
     banner_arrival_on_enter: bool = true, "hud.banner.arrival_on_enter", switch(V::Bool), "Show the zone arrival banner on world entry.";
     notice_y: f32 = 10.0, "hud.notice.y", constant(V::float(-16_384.0, 16_384.0)), "Server notice window top, in pixels.";
     minimap_attached: bool = true, "hud.minimap.attached", switch(V::Bool), "Move the minimap with the HP bar.";
+    minimap_start_visible: bool = false, "hud.minimap.start_visible", switch(V::Bool), "Show the minimap on world entry into a zone that has a map.";
     minimap_zoom: f32 = 6.0, "hud.minimap.zoom", constant(V::float(1.0, 256.0)), "Initial minimap zoom.";
     minimap_zoom_step: f32 = 0.2, "hud.minimap.zoom_step", constant(V::float(POSITIVE, 256.0)), "Minimap zoom change per step.";
     minimap_zoom_min: f32 = 1.0, "hud.minimap.zoom_min", constant(V::float(1.0, 256.0)), "Minimum minimap zoom.";

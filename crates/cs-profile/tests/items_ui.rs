@@ -167,6 +167,22 @@ fn iwn_100_defaults_and_typed_overrides() {
     assert_eq!(items_ui::money_colour(&colours, i64::MAX as u64), 24);
 }
 
+// IWN-096 (Q-1912): `iwn.loot.notice_item_colour` is a bool, false when absent.
+#[test]
+fn q1912_iwn_096_loot_notice_item_colour_defaults_to_false_and_parses() {
+    let read = |values: &str| Settings::from_profile(&load(&source(values)).unwrap()).loot_notice_item_colour;
+    assert!(!read(""));
+    assert!(read("[iwn.loot]\nnotice_item_colour = true"));
+    assert!(!read("[iwn.loot]\nnotice_item_colour = false"));
+    assert!(
+        load(&source("[iwn.loot]\nnotice_item_colour = 1"))
+            .unwrap_err()
+            .problems
+            .iter()
+            .any(|p| p.key.as_deref() == Some("iwn.loot.notice_item_colour"))
+    );
+}
+
 #[test]
 fn iwn_023_preview_defaults_overrides_and_limits() {
     let profile = load(&source("")).unwrap();

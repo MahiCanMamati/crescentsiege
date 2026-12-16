@@ -9,13 +9,13 @@ use std::{
     time::Duration,
 };
 
-use cs_bot::{Bot, BotTls};
+use cs_bot::{Bot, BotError, BotTls};
 use cs_engine::assets::Result;
 use cs_proto::{
-    AllianceAnswer, ClientMessage, EnterWorld, ItemCode, PartyAnswer, Platform, Role, ServerMessage,
-    SocialCode, TradePhase,
+    AllianceAnswer, ClientMessage, EnterWorld, ItemCode, PartyAnswer, Platform, ReturnToCharacterSelect,
+    Role, ServerMessage, SocialCode, TradePhase,
 };
-use cs_storage::CharId;
+use cs_storage::{CharId, StorageHandle};
 use tokio::sync::mpsc;
 
 /// How long the replay waits for the server's answer to a placed player's request.
@@ -145,6 +145,63 @@ fn refusal(message: &ServerMessage) -> Option<String> {
     }
 }
 
+/// Q-1906 (REF-020A): a placed player's `hp_fraction` and `mp_fraction` are shares of maximums the server derives from
+/// the release's rules, which only the server knows. The player's bot has selected its character (`enter`, whose own
+/// state carries the maximums) and not yet entered a zone; it returns to the character list, which the server sends
+/// once the character's final save is written, so the character is out of the world. The replay then stores the
+/// shares as its current HP and MP through the server's storage, and the bot selects the character again, entering
+/// with them.
+async fn set_bars(
+    bot: &mut Bot,
+    character: CharId,
+    enter: &EnterWorld,
+    [hp_fraction, mp_fraction]: [f64; 2],
+    storage: &StorageHandle,
+) -> Result<EnterWorld> {
+    let own = &enter.self_state;
+    let hp = bar(own.hp_max, hp_fraction).max(u32::from(hp_fraction > 0.0));
+    let mp = bar(own.mp_max, mp_fraction);
+    // The server may still be sending what entering a world sends (a realm with castles sends their owners), so
+    // everything before the answer to the return is skipped.
+    bot.send(ClientMessage::ReturnToCharacterSelect(ReturnToCharacterSelect {}))?;
+    loop {
+        match bot.recv().await {
+            Ok(ServerMessage::CharacterList(_)) => break,
+            Ok(ServerMessage::LogoutCountdown(_)) => {
+                return Err("placed player's return to the character list counted down".into());
+            }
+            Err(BotError::Disconnected(reason)) => {
+                return Err(format!("placed player left returning to the character list: {reason:?}").into());
+            }
+            Ok(_) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let mut record = storage
+        .load_character(character)?
+        .await?
+        .ok_or("placed player's character is not stored")?;
+    record.state.hp = hp;
+    record.state.mp = mp;
+    storage.save_character_state(character, record.state)?.await?;
+    let enter = bot.select_character(character.0).await?;
+    let own = &enter.self_state;
+    if (own.hp, own.mp) != (hp, mp) {
+        return Err(format!(
+            "placed player entered with HP {} and MP {}, not the stored {hp} and {mp}",
+            own.hp, own.mp
+        )
+        .into());
+    }
+    Ok(enter)
+}
+
+/// `fraction` of `max`, rounded down as the server rounds its own percentages of a maximum (a respawn's
+/// `hp_percent`); the tolerance keeps a share such as 0.29 of 100 from landing just below 29 in floating point.
+fn bar(max: u32, fraction: f64) -> u32 {
+    ((f64::from(max) * fraction + 1e-9).floor() as u32).min(max)
+}
+
 pub(super) struct Login<'a> {
     pub addr: SocketAddr,
     pub world_addr: SocketAddr,
@@ -158,11 +215,23 @@ pub(super) struct Login<'a> {
 }
 
 impl Login<'_> {
+    /// [`Self::enter_with_bars`] without bars: the start character's own login in tests.
+    #[cfg(test)]
     pub async fn enter(&self, seed: SeededBot) -> Result<PlayerBot> {
-        tokio::time::timeout(Duration::from_secs(20), self.connect(seed)).await?
+        self.enter_with_bars(seed, None).await
     }
 
-    async fn connect(&self, seed: SeededBot) -> Result<PlayerBot> {
+    /// As [`Self::enter`]; with `bars`, the placement's `hp_fraction` and `mp_fraction` and the server's storage, the
+    /// placed player enters with those shares of its maximum HP and MP ([`set_bars`], Q-1906).
+    pub async fn enter_with_bars(
+        &self,
+        seed: SeededBot,
+        bars: Option<([f64; 2], &StorageHandle)>,
+    ) -> Result<PlayerBot> {
+        tokio::time::timeout(Duration::from_secs(20), self.connect(seed, bars)).await?
+    }
+
+    async fn connect(&self, seed: SeededBot, bars: Option<([f64; 2], &StorageHandle)>) -> Result<PlayerBot> {
         let mut login = Bot::connect(self.addr, "127.0.0.1", self.tls.clone()).await?;
         login
             .hello(Bot::hello_request(
@@ -188,7 +257,10 @@ impl Login<'_> {
         .await?
         .map_err(|error| format!("bot world hello refused: {error:?}"))?;
         bot.ticket(&ticket.ticket).await?;
-        let enter = bot.select_character(seed.character.0).await?;
+        let mut enter = bot.select_character(seed.character.0).await?;
+        if let Some((fractions, storage)) = bars {
+            enter = set_bars(&mut bot, seed.character, &enter, fractions, storage).await?;
+        }
         bot.zone_ready(enter.zone).await?;
         let (requests, mut pending) = mpsc::channel(32);
         let (answered, answers) = mpsc::unbounded_channel();

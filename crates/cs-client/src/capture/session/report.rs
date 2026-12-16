@@ -11,7 +11,7 @@ use std::{
 use cs_engine::{
     assets::Result,
     capture::{
-        front::{At, Event},
+        front::{At, Event, Loading, State},
         images,
         model::{MAX_CAPTURE_BYTES, MAX_TICKS, Rect, Tolerance},
     },
@@ -667,6 +667,12 @@ struct CheckpointReport<'a> {
     reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<Waiting>,
+    /// REF-014 (Q-1920): the loading state the checkpoint's frame is compared held at.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "model::serialize_state"
+    )]
+    state: Option<State>,
 }
 
 #[derive(Serialize)]
@@ -806,6 +812,7 @@ impl<'a> Report<'a> {
                 status: "pending",
                 reason: None,
                 waiting: None,
+                state: checkpoint.state.map(State::Loading),
             });
             for frame in model::reference_frames(&recording.frames, checkpoint)? {
                 if let Some(milestone) = recording
@@ -820,6 +827,14 @@ impl<'a> Report<'a> {
                     continue;
                 }
                 let align = recording.alignment(checkpoint, &frame.file);
+                // REF-014: a held state takes the place of a frame's alignment.
+                if checkpoint.state.is_some() && align.is_some() {
+                    return Err(format!(
+                        "checkpoint {:?} holds a loading state, so its frame may not carry an align",
+                        checkpoint.name
+                    )
+                    .into());
+                }
                 let (anchor, waiting) = if align.is_none_or(|align| align.event == Event::Action) {
                     arrival_clock(recording, checkpoint, frame)
                 } else {
@@ -862,8 +877,9 @@ impl<'a> Report<'a> {
             .filter_map(|&id| {
                 let sample = self.samples.get(id)?;
                 let checkpoint = self.recording.checkpoints.get(sample.checkpoint)?;
-                // Q-1746: a frame waiting for an arrival is compared when the run arrives.
-                if sample.waiting.is_some() {
+                // Q-1746: a frame waiting for an arrival is compared when the run arrives; REF-014: a held loading
+                // state, on the run's loading screen ([`Self::hold_loading`]).
+                if sample.waiting.is_some() || checkpoint.state.is_some() {
                     return None;
                 }
                 let origin = match sample.align.map(|align| &align.event) {
@@ -1028,12 +1044,43 @@ impl<'a> Report<'a> {
         Ok(())
     }
 
+    /// REF-014 (Q-1920): the run shows the loading screen the mark of `checkpoint` holds its state on: its frames
+    /// are compared at `tick`, whatever the mark's `t`.
+    pub fn hold_loading(&mut self, checkpoint: usize, tick: u64) {
+        let ids: Vec<_> = self
+            .pending
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.samples
+                    .get(id)
+                    .is_some_and(|sample| sample.checkpoint == checkpoint)
+            })
+            .collect();
+        for id in ids {
+            self.pending.remove(&id);
+            if let Some(sample) = self.samples.get_mut(id) {
+                sample.range = Some(tick..=tick);
+            }
+            self.due.entry(tick).or_default().push(id);
+        }
+    }
+
+    /// REF-014: the loading state a frame compared at this tick (after [`Self::observe`]) holds the run at.
+    pub fn held_loading(&self) -> Option<Loading> {
+        self.active.iter().find_map(|&id| {
+            let sample = self.samples.get(id)?;
+            self.recording.checkpoints.get(sample.checkpoint)?.state
+        })
+    }
+
     pub fn has_scheduled_frames(&self) -> bool {
         !self.due.is_empty() || !self.active.is_empty()
     }
 
     /// Whether a frame compared at this tick (after [`Self::observe`]) is a `still` sampled on the session's own
-    /// clock: the UI and world at rest (REF-030). A frame with its own `align` follows its event instead (REF-014).
+    /// clock: the UI and world at rest (REF-030). A frame with its own `align` follows its event instead (REF-014),
+    /// and one holding a loading state is the run's loading screen (REF-014).
     pub fn compares_timed_still(&self) -> bool {
         self.active.iter().any(|&id| {
             self.samples.get(id).is_some_and(|sample| {
@@ -1042,7 +1089,9 @@ impl<'a> Report<'a> {
                         .recording
                         .checkpoints
                         .get(sample.checkpoint)
-                        .is_some_and(|checkpoint| checkpoint.kind == Kind::Still)
+                        .is_some_and(|checkpoint| {
+                            checkpoint.kind == Kind::Still && checkpoint.state.is_none()
+                        })
             })
         })
     }
@@ -1516,6 +1565,7 @@ mod tests {
             draw_rate: 10.0,
             cause: Some(0),
             image: None,
+            state: None,
         };
         let frame = Frame {
             t: 2.05,

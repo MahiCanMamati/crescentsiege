@@ -223,6 +223,7 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
                     ("toggle", ValueType::string(256)),
                     ("full_view", ValueType::string(256)),
                     ("start_shown", ValueType::Bool),
+                    ("default_owner", uint(255)),
                 ],
             ),
             8,
@@ -302,7 +303,7 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
     schema.register(binding(
         "wkc.strip.fold_min",
         uint(255),
-        3_i64.into(),
+        2_i64.into(),
         "Strip fold min.",
     ))?;
     schema.register(binding(

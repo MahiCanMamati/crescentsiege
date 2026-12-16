@@ -25,6 +25,21 @@ pub struct Storage {
     pending: Option<Transfer>,
 }
 
+/// Which storage place each `storage` cell shows on the current page (IWN-070: index = page × cells per page + cell
+/// number). The storage window draws its cells and the item tooltip finds the hovered item through this one map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageView {
+    page: u8,
+    per_page: u16,
+}
+
+impl PageView {
+    /// The storage index that cell number `cell` shows on this page; none for a cell past the page's places.
+    pub(crate) fn index(self, cell: u16) -> Option<u16> {
+        (cell < self.per_page).then(|| u16::from(self.page) * self.per_page + cell)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Transfer {
     Item { from: Place, to: Place, serial: u64 },
@@ -114,6 +129,18 @@ impl Storage {
         None
     }
 
+    /// The storage area and the page the open storage window shows; none while no storage is open.
+    pub(crate) fn page_view(&self, core: &Core) -> Option<(u8, PageView)> {
+        let storage = core.copy.storage.as_ref().filter(|_| self.session.is_some())?;
+        Some((
+            storage.area,
+            PageView {
+                page: self.page,
+                per_page: storage.size / u16::from(storage.pages.max(1)),
+            },
+        ))
+    }
+
     pub(super) fn cells(
         &self,
         ui: &WindowManager,
@@ -121,13 +148,14 @@ impl Storage {
         data: &Data<'_>,
         core: &Core,
     ) -> Vec<Cell> {
-        let Some(storage) = core.copy.storage.as_ref().filter(|_| self.session.is_some()) else {
+        let Some((area, view)) = self.page_view(core) else {
             return Vec::new();
         };
-        let per_page = storage.size / u16::from(storage.pages.max(1));
         controls::cells(ui, windows, data, core, NAME, |cell| {
-            (cell.role == CellRole::Storage && cell.index < per_page)
-                .then(|| Source::Place((storage.area, u16::from(self.page) * per_page + cell.index)))
+            (cell.role == CellRole::Storage)
+                .then(|| view.index(cell.index))
+                .flatten()
+                .map(|index| Source::Place((area, index)))
         })
     }
 

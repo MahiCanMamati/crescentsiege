@@ -108,7 +108,9 @@ fn phase<'de, D: serde::Deserializer<'de>>(de: D) -> Result<crate::loading::Load
 }
 
 impl State {
-    pub(super) fn validate(self) -> Result<(), String> {
+    /// REF-014: the held state's own fields are consistent (a splash group from 1 and an opacity in 0..=1; a loading
+    /// percent, or a `world_data` page and count).
+    pub fn validate(self) -> Result<(), String> {
         use crate::loading::LoadingPhase::WorldData;
         match self {
             Self::Splash { group, opacity } if group == 0 || !(0.0..=1.0).contains(&opacity) => {

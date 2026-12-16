@@ -312,6 +312,18 @@ async fn run(input: &Path, output: &Path, record: bool, moved: bool, coords: &st
         GmLevel::GameMaster,
     )
     .await;
+    run_against(&server, temp.path(), input, output, record).await
+}
+
+/// Runs the session at `input` against the test's own `server`, whose files are under `server_root`, as
+/// [`fixture::server_with_files`] wrote them.
+async fn run_against(
+    server: &cs_server::server::Server,
+    server_root: &Path,
+    input: &Path,
+    output: &Path,
+    record: bool,
+) -> Output {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cs-client"));
     command
         .arg("--dev")
@@ -320,7 +332,7 @@ async fn run(input: &Path, output: &Path, record: bool, moved: bool, coords: &st
         .arg("--server")
         .arg(server.login_addr().unwrap().to_string())
         .arg("--content")
-        .arg(temp.path().join("content/channels/live.release"))
+        .arg(server_root.join("content/channels/live.release"))
         .arg("--report")
         .arg(output);
     if record {
@@ -1405,6 +1417,80 @@ reason = "Check that the setup's party forms before the capture"
         assert_eq!(checkpoints.len(), 1, "{summary}");
         assert_eq!(checkpoints[0]["status"], "passed", "{summary}");
     }
+}
+
+/// Q-1906 (REF-020A, NQP-060): a placed party member's `hp_fraction` and `mp_fraction` reach the party window: the
+/// client's party row for it has those shares of its maximums, rounded down, so its bars are part-full, and the report
+/// says what the row has. A member that leaves both out gets no note.
+#[tokio::test]
+async fn q1906_party_row_of_a_placed_member_shows_its_fractions() {
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(&content, |files| fixture_files(files, false), &BTreeMap::new());
+    let root = fixture.path().join("reference");
+    let folder = root.join("hud/party-bars");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("capture.toml"),
+        "kind = 'screenshot'\nviewport = { width = 1024, height = 768 }\n[tolerance]\nchannel = 255\n\
+         within = 1\nmean = 255\nreason = 'The party rows are checked through the setup notes'\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("start.toml"),
+        "[session.start]\ncompare = \"ui\"\n[session.start.character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\n\
+         position = [12, 0, 12]\nheading = 0\n[session.start.party]\nsize = 3\n\
+         [[session.start.placements]]\nid = \"mate\"\nkind = \"player\"\nname = \"Mate\"\nlevel = 1\n\
+         equipment = []\nparty = true\nwithin = 10.0\nhp_fraction = 0.75\nmp_fraction = 0.25\n\
+         [[session.start.placements]]\nid = \"other\"\nkind = \"player\"\nname = \"Other\"\nlevel = 1\n\
+         equipment = []\nparty = true\nwithin = 10.0\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("steps.toml"),
+        "[[step]]\nt = 0.1\naction = \"mark\"\nname = \"image\"\n",
+    )
+    .unwrap();
+    image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+        .save(folder.join("image.png"))
+        .unwrap();
+    let report = fixture.path().join("report");
+    let output = capture_cli(
+        "--run-captures",
+        &root,
+        &content.join("channels/live.release"),
+        &report,
+        &[],
+    )
+    .await;
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(report.join("party-bars/summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["checkpoints"][0]["status"], "passed", "{summary}");
+    let notes: Vec<_> = summary["setup_notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|note| note.contains("Q-1906"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{summary}");
+    let numbers: Vec<u32> = notes[0]
+        .strip_prefix("placement \"mate\": the client's party row has HP ")
+        .and_then(|rest| rest.strip_suffix(" (Q-1906)"))
+        .unwrap_or_else(|| panic!("{}", notes[0]))
+        .split([' ', '/'])
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    let [hp, hp_max, mp, mp_max] = numbers[..] else {
+        panic!("{}", notes[0]);
+    };
+    // Part-full: the member enters at three quarters of the maximum HP and a quarter of the maximum MP, each rounded
+    // down. The realm's rules may regenerate both between the party forming and the note, so the row holds at least
+    // those values and stays below full.
+    assert!(hp_max >= 4 && mp_max >= 4, "{}", notes[0]);
+    assert!((hp_max * 3 / 4..hp_max).contains(&hp), "{}", notes[0]);
+    assert!((mp_max / 4..mp_max).contains(&mp), "{}", notes[0]);
 }
 
 /// Q-1890 (REF-020A, NQP-065, NQP-066): a start whose `party.leader` names a placed member forms the party with that
@@ -2636,6 +2722,143 @@ async fn q1746_zone_arrive_aligns_on_the_runs_first_frame_of_the_new_zone() {
     assert_eq!(zoned["status"], "passed", "{zoned}");
 }
 
+/// The fill colour of the synthetic loading window's progress bar.
+const LOADING_FILL: [u8; 4] = [200, 40, 40, 255];
+/// The synthetic loading window's size: all progress bar, centred in the 1024 × 768 viewport (GST-150).
+const LOADING_WINDOW: [u32; 2] = [400, 40];
+
+/// The reference fixture with GST-150's default loading window, `loading`: a progress bar (`progress`, GST-150's
+/// role) over the whole window, its fill an opaque colour, so a frame shows the bar's value as a run of filled pixels.
+fn loading_window_files(files: &mut BTreeMap<String, Vec<u8>>) {
+    use cs_formats::texture::{
+        self, ColorSpace, Payload, PixelFormat, Supercompression, TextureInfo, TextureShape, WriteTexture,
+    };
+
+    fixture_files(files, false);
+    let fill = texture::write(&WriteTexture {
+        info: TextureInfo {
+            width: 1,
+            height: 1,
+            shape: TextureShape::D2,
+            payload: Payload::Native(PixelFormat::Rgba8),
+            color_space: ColorSpace::Srgb,
+            color_primaries: 1,
+            premultiplied_alpha: false,
+            metadata: Default::default(),
+        },
+        supercompression: Supercompression::None,
+        levels: &[&LOADING_FILL],
+        global_data: &[],
+    })
+    .unwrap();
+    files.insert("ui/loading-fill.ktx2".into(), fill);
+    let [width, height] = LOADING_WINDOW;
+    files.insert(
+        "ui/loading.cslayout".into(),
+        format!(
+            "format = 1\ndesign_size = [1024, 768]\n[root]\nkind = 'window'\nrect = [0, 0, {width}, {height}]\n\
+             [[root.children]]\nkind = 'progress'\nid = 'progress'\nrect = [0, 0, {width}, {height}]\n\
+             direction = 'right'\n[[root.children.children]]\nkind = 'image'\nid = 'fill'\nrole = 1\n\
+             rect = [0, 0, {width}, {height}]\ntexture = 'ui/loading-fill.ktx2'\nuv = [0, 0, 1, 1]\n"
+        )
+        .into_bytes(),
+    );
+    files
+        .get_mut(layout::registry::ASSET_ID)
+        .unwrap()
+        .extend(b"\n[loading]\nlayout = 'ui/loading.cslayout'\n");
+}
+
+/// REF-014 (Q-1920): a session mark with `state = { loading = { phase, percent } }`, timed just after a `zone_change`
+/// server event, is compared with the run's loading screen of that zone change held at the state: the frame shows the
+/// loading bar at the mark's percent, not the loader's own value and not the new zone after loading. The loading then
+/// goes on, and the `arrive` step after it finds the new zone.
+#[tokio::test]
+async fn q1920_session_mark_compares_the_zone_changes_loading_screen_held_at_its_state() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("reference");
+    arrive_session(
+        &root,
+        "loading-mark",
+        "character = { name = 'ReplayWalker', race = 1, class = 1, level = 1, zone = 1, position = [12, 0, 12], heading = 0 }\n\
+         [[session.start.server_events]]\nt = 0.5\nevent = 'zone_change'\nzone = 2\nposition = [15, 0, 15]\nheading = 180",
+        "[[step]]\nt = 0.75\naction = 'mark'\nname = 'image'\nkind = 'still'\nsettle = 0.0\n\
+         state = { loading = { phase = 'objects', percent = 56 } }\n\
+         [[step]]\nt = 3.0\naction = 'arrive'\nwhat = 'zone'\n\
+         [[step]]\nt = 3.5\naction = 'mark'\nname = 'zoned'\n",
+        "image,0.75,15,still,0,20\nzoned,3.5,70,still,0,20\n",
+        &[0.75, 3.5],
+    );
+    let output = arrive_replay(fixture.path(), &root, loading_window_files).await;
+    assert!(output.status.success(), "{}", describe(&output));
+    let report = fixture.path().join("report/loading-mark");
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(report.join("summary.json")).unwrap()).unwrap();
+    let held = &summary["checkpoints"][0];
+    assert_eq!(held["name"], "image", "{summary}");
+    assert_eq!(
+        held["state"],
+        serde_json::json!({ "loading": { "phase": "objects", "percent": 56 } }),
+        "{held}"
+    );
+    // The run's first frame of the zone change's loading screen, at or after the event, whatever the mark's `t`.
+    let [(recorded, run)] = compared_times(held)[..] else {
+        panic!("{held}")
+    };
+    assert!((recorded - 0.75).abs() < 1e-6, "{held}");
+    assert!((0.5..=0.75).contains(&run), "{held}");
+    let arrival = run_arrival(
+        &summary,
+        "arrive step 2 (zone): the run drew its first zone frame at ",
+    );
+    assert!(arrival > run, "{summary}");
+    assert!(
+        summary["setup_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().is_some_and(
+                |note| note.starts_with("mark \"image\" (REF-014): compared held at its loading state")
+            )),
+        "{summary}"
+    );
+    // The frame is the loading window alone on black (GST-152), its bar filled to 56 % of its width.
+    let actual = image::open(report.join("image/actual.png")).unwrap().to_rgba8();
+    let [width, height] = LOADING_WINDOW;
+    let [left, top] = [(1024 - width) / 2, (768 - height) / 2];
+    let filled = |y: u32| {
+        (0..1024)
+            .filter(|&x| {
+                let [r, g, b, _] = actual.get_pixel(x, y).0;
+                r > 100 && g < 100 && b < 100
+            })
+            .collect::<Vec<_>>()
+    };
+    let row = filled(top + height / 2);
+    let expected = width * 56 / 100;
+    assert!(
+        row.first() == Some(&left) && row.len().abs_diff(expected as usize) <= 1,
+        "bar row {:?}..{:?} ({} pixels), expected {expected} from x = {left}",
+        row.first(),
+        row.last(),
+        row.len()
+    );
+    assert!(filled(top - 2).is_empty() && filled(top + height + 2).is_empty());
+    // Outside the window, black but for the cursor at most.
+    let outside = actual
+        .enumerate_pixels()
+        .filter(|&(x, y, pixel)| {
+            !((left..left + width).contains(&x) && (top..top + height).contains(&y))
+                && pixel.0[..3] != [0, 0, 0]
+        })
+        .count();
+    assert!(
+        outside <= 64 * 64,
+        "{outside} lit pixels outside the loading window"
+    );
+    assert_eq!(summary["checkpoints"][1]["status"], "passed", "{summary}");
+}
+
 /// The reference fixture with war 3 holding zone 2, and zone 1 the home of nation 1 (the replay character's): a
 /// character entering zone 2 while the war is closed is sent home to zone 1 (WAR-022).
 fn closed_war_zone_files(files: &mut BTreeMap<String, Vec<u8>>) {
@@ -2656,22 +2879,38 @@ fn closed_war_zone_files(files: &mut BTreeMap<String, Vec<u8>>) {
         .into_bytes();
 }
 
-/// Replays a one-still session whose game-master character starts in the closed war zone 2 at `position`, and returns
-/// the run's output and summary.
-async fn closed_war_zone_replay(position: &str) -> (Output, serde_json::Value) {
-    let fixture = tempfile::tempdir().unwrap();
-    let root = fixture.path().join("reference");
+/// Writes a one-still session `session/war-zone-start` under `root` whose game-master character starts in the closed
+/// war zone 2 at `position`, facing `heading` degrees; `account` is the start's account line, if any.
+fn closed_war_zone_session(root: &Path, account: &str, position: &str, heading: u16) {
     arrive_session(
-        &root,
+        root,
         "war-zone-start",
         &format!(
-            "character = {{ name = 'ReplayWalker', race = 1, class = 1, level = 1, zone = 2, position = {position}, \
-             heading = 0, gm = true }}"
+            "{account}\ncharacter = {{ name = 'ReplayWalker', race = 1, class = 1, level = 1, zone = 2, \
+             position = {position}, heading = {heading}, gm = true }}"
         ),
         "[[step]]\nt = 0\naction = 'mark'\nname = 'arrival'\n",
         "arrival,0,0,still,0,20\n",
         &[0.0],
     );
+}
+
+/// The setup notes of a run's summary.
+fn setup_notes(summary: &serde_json::Value) -> Vec<&str> {
+    summary["setup_notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|note| note.as_str())
+        .collect()
+}
+
+/// Replays a one-still session whose game-master character starts in the closed war zone 2 at `position`, facing
+/// `heading` degrees, and returns the run's output and summary.
+async fn closed_war_zone_replay(position: &str, heading: u16) -> (Output, serde_json::Value) {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("reference");
+    closed_war_zone_session(&root, "", position, heading);
     let output = arrive_replay(fixture.path(), &root, closed_war_zone_files).await;
     // A replay that fails before its first step writes no summary.
     let summary = fs::read(fixture.path().join("report/war-zone-start/summary.json"))
@@ -2686,7 +2925,7 @@ async fn closed_war_zone_replay(position: &str) -> (Output, serde_json::Value) {
 /// it.
 #[tokio::test]
 async fn q1888_closed_war_zone_start_is_reached_by_a_gm_move() {
-    let (output, summary) = closed_war_zone_replay("[5, 0, 5]").await;
+    let (output, summary) = closed_war_zone_replay("[5, 0, 5]", 0).await;
     assert!(output.status.success(), "{}", describe(&output));
     let notes: Vec<_> = summary["setup_notes"]
         .as_array()
@@ -2712,7 +2951,7 @@ async fn q1888_closed_war_zone_start_is_reached_by_a_gm_move() {
 /// refuses) fails the replay as a setup error instead of replaying from the home zone.
 #[tokio::test]
 async fn q1888_unreachable_war_zone_start_is_a_setup_error() {
-    let (output, summary) = closed_war_zone_replay("[500, 0, 500]").await;
+    let (output, summary) = closed_war_zone_replay("[500, 0, 500]", 0).await;
     assert!(!output.status.success(), "{}", describe(&output));
     // The setup fails before the first step, so the run reports the failure and writes no summary.
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -2727,6 +2966,106 @@ async fn q1888_unreachable_war_zone_start_is_a_setup_error() {
         describe(&output)
     );
     assert!(summary.is_null(), "{summary}");
+}
+
+/// REF-033 (Q-1924): the GM zone move to a closed war zone start keeps the heading the character had at home; the
+/// replay then turns it in place to the start's `heading` with the client's own heading update. On the embedded
+/// server, the setup's own check finds the client showing the start heading, and the turn is noted.
+#[tokio::test]
+async fn q1924_closed_war_zone_start_turns_to_the_start_heading_after_the_gm_move() {
+    let (output, summary) = closed_war_zone_replay("[5, 0, 5]", 180).await;
+    assert!(output.status.success(), "{}", describe(&output));
+    let notes = setup_notes(&summary);
+    assert!(
+        notes.iter().any(
+            |note| note.starts_with("start heading 180°: the replay turned the character")
+                && note.contains("(Q-1924)")
+        ),
+        "{summary}"
+    );
+    assert!(
+        !notes.iter().any(|note| note.starts_with("wanted heading")),
+        "{summary}"
+    );
+    assert_eq!(summary["checkpoints"][0]["status"], "passed", "{summary}");
+}
+
+/// REF-033 (Q-1924): the turn after the GM move reaches the server, not only the client's own view: against the
+/// test's server, the character the replay leaves in the closed war zone is saved facing the start's heading.
+#[tokio::test]
+async fn q1924_start_heading_turn_reaches_the_server() {
+    let (server_root, server) = fixture::server_with_files(closed_war_zone_files).await;
+    let character = fixture::seed_with_gm(
+        &server,
+        ACCOUNT,
+        PLAYER,
+        [5.0, 0.0, 5.0],
+        [100, 20],
+        GmLevel::GameMaster,
+    )
+    .await;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("reference");
+    closed_war_zone_session(
+        &root,
+        "account = { name = 'ReplayFixture', password = 'SyntheticTest9!', world = 1 }",
+        "[5, 0, 5]",
+        180,
+    );
+    let report = fixture.path().join("report");
+    let output = run_against(
+        &server,
+        server_root.path(),
+        &root.join("session/war-zone-start"),
+        &report,
+        false,
+    )
+    .await;
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(report.join("war-zone-start/summary.json")).unwrap()).unwrap();
+    let notes = setup_notes(&summary);
+    assert!(
+        notes.iter().any(|note| note.starts_with("start zone 2: "))
+            && notes
+                .iter()
+                .any(|note| note.starts_with("start heading 180°: the replay turned")),
+        "{summary}"
+    );
+    assert!(
+        !notes.iter().any(|note| note.starts_with("wanted heading")),
+        "{summary}"
+    );
+    // The server saves the character when the replay logs out (CHA-005); its heading is the one the server holds.
+    // 180 degrees clockwise is a heading of pi radians, within the setup's tolerance.
+    let at_start_heading =
+        |heading: f32| cs_world::movement::angle_delta(heading, std::f32::consts::PI).abs() <= 0.01;
+    let storage = server.storage();
+    let deadline = std::time::Instant::now() + fixture::WAIT;
+    let mut state = None;
+    while std::time::Instant::now() < deadline {
+        let saved = storage
+            .load_character(cs_storage::CharId(character))
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap()
+            .state;
+        let turned = saved.zone == 2 && at_start_heading(saved.heading);
+        state = Some(saved);
+        if turned {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let state = state.unwrap();
+    assert!(
+        state.zone == 2 && at_start_heading(state.heading),
+        "saved zone {} heading {}, wanted zone 2 heading {}",
+        state.zone,
+        state.heading,
+        std::f32::consts::PI
+    );
 }
 
 /// The zone of [`object_npc_replay`]: the fixture's flat zone with one server-owned object of event id `event`, a

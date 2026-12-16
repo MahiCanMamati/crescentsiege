@@ -1910,12 +1910,72 @@ fn q1890_a_placed_leader_invites_the_character_and_then_the_other_members() {
 #[test]
 fn q1836_placed_party_members_get_the_creation_base_hp_and_mp() {
     let temp = tempfile::tempdir().unwrap();
+    let (local, members) = placed_party_vitals(temp.path(), &party_members(3));
+    // Class 1's creation base is strength, stamina and focus 10: hp_max 100 and mp_max 50, both full.
+    let full = |name: &str| (name.to_owned(), 100, 100, 50, 50);
+    assert_eq!(
+        members,
+        [
+            full("Replay Player 1"),
+            full(&local.character_name),
+            full("Replay Player 2"),
+            full("Replay Player 3"),
+        ]
+    );
+    local.shutdown().unwrap();
+}
+
+/// Q-1906 (REF-020A, NQP-060): a placed player's `hp_fraction` and `mp_fraction` set its current HP and MP to those
+/// shares of its derived maximums, rounded down as the server's own percentages of a maximum are (at least 1 HP for
+/// a share above 0), so its party row is part-full: the `PartyMember` the character's client gets and the placed
+/// player's own entry carry them. Members that leave both out keep full bars.
+#[test]
+fn q1906_placed_party_member_fractions_set_its_hp_and_mp() {
+    let temp = tempfile::tempdir().unwrap();
+    let placements = party_members(3).replacen(
+        "id = 'member-2'\n",
+        "id = 'member-2'\nhp_fraction = 0.75\nmp_fraction = 0.25\n",
+        1,
+    );
+    let (local, members) = placed_party_vitals(temp.path(), &placements);
+    // hp_max 100 and mp_max 50 (class 1's creation base): 75 HP, and 12.5 MP rounded down to 12. The realm
+    // regenerates, so by the time the party forms the part-full member may have gained a little: its row is checked
+    // as part-full from the placed values up, and its own entry below, sent before any regeneration, exactly.
+    let full = |name: &str| (name.to_owned(), 100, 100, 50, 50);
+    let [first, character, (name, hp, hp_max, mp, mp_max), last] = members.as_slice() else {
+        panic!("four party members: {members:?}");
+    };
+    assert_eq!(
+        [first, character, last],
+        [
+            &full("Replay Player 1"),
+            &full(&local.character_name),
+            &full("Replay Player 3")
+        ]
+    );
+    assert_eq!((name.as_str(), *hp_max, *mp_max), ("Replay Player 2", 100, 50));
+    assert!((75..100).contains(hp) && (12..50).contains(mp), "{members:?}");
+    let own = |id: &str| {
+        let state = &local.players[id].enter.self_state;
+        (state.hp, state.hp_max, state.mp, state.mp_max)
+    };
+    assert_eq!(own("member-2"), (75, 100, 12, 50));
+    assert_eq!(own("member-3"), (100, 100, 50, 50));
+    local.shutdown().unwrap();
+}
+
+/// The `PartyMember` records a client gets, as (name, hp, hp_max, mp, mp_max).
+type MemberVitals = Vec<(String, u32, u32, u32, u32)>;
+
+/// A level-1 class-1 start on [`BASE_STATS_FILES`] whose party of four is led by the placed `member-1` of
+/// `placements`, with the `PartyMember` records the character's client gets as the party forms, as (name, hp,
+/// hp_max, mp, mp_max).
+fn placed_party_vitals(root: &Path, placements: &str) -> (Embedded, MemberVitals) {
     let start = format!(
         "[session.start]\ncompare = 'ui'\n[session.start.character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\n\
-         position = [5, 0, 5]\nheading = 0\n[session.start.party]\nsize = 4\nleader = 'member-1'\n{}",
-        party_members(3)
+         position = [5, 0, 5]\nheading = 0\n[session.start.party]\nsize = 4\nleader = 'member-1'\n{placements}"
     );
-    let local = replay_files(temp.path(), &start, (None, "per_level"), BASE_STATS_FILES).unwrap();
+    let local = replay_files(root, &start, (None, "per_level"), BASE_STATS_FILES).unwrap();
     let mut own = Own::enter(&local);
     let (own_id, _) = local.replay.unwrap();
     // Each PartyMember the character's client gets: (name, hp, hp_max, mp, mp_max).
@@ -1951,18 +2011,8 @@ fn q1836_placed_party_members_get_the_creation_base_hp_and_mp() {
                 .then_some(())
         });
     }
-    // Class 1's creation base is strength, stamina and focus 10: hp_max 100 and mp_max 50, both full.
-    let full = |name: &str| (name.to_owned(), 100, 100, 50, 50);
-    assert_eq!(
-        members,
-        [
-            full("Replay Player 1"),
-            full(&local.character_name),
-            full("Replay Player 2"),
-            full("Replay Player 3"),
-        ]
-    );
-    local.shutdown().unwrap();
+    drop(own);
+    (local, members)
 }
 
 /// Q-1894 (REF-020A, NQS-061): with the character leading (no `party.leader`), the replay invites the members in the
@@ -3825,4 +3875,168 @@ fn q1836_start_with_stats_is_seeded_as_recorded() {
     assert_eq!(stored_stats(&local), [(1, 40)]);
     assert_eq!(entered_vitals(&local), (1, 1, 0, 0, 400));
     local.shutdown().unwrap();
+}
+
+/// The stored ruler of each nation that has one (WAR-090), as the server restores them when it starts.
+fn stored_rulers(local: &Embedded) -> BTreeMap<u8, CharId> {
+    let reply = local
+        .runtime
+        .block_on(
+            local
+                .server
+                .storage()
+                .world_request(WorldRequest::Rulers(cs_storage::rulers::Request::Load(
+                    local.world,
+                )))
+                .unwrap(),
+        )
+        .unwrap();
+    let WorldResponse::Rulers(snapshot) = reply else {
+        panic!("{reply:?}")
+    };
+    snapshot
+        .nations
+        .into_iter()
+        .filter_map(|(nation, rows)| Some((nation, rows.nation.ruler?)))
+        .collect()
+}
+
+/// REF-020A (WAR-090): the character's `king`, in `[session.start.character]` or `[session.start]`, makes it its
+/// nation's ruler in the stored ruler state, with no note left for it.
+#[test]
+fn ref_020a_start_king_is_its_nations_ruler() {
+    let temp = tempfile::tempdir().unwrap();
+    for (index, start) in [
+        format!("[session.start]\ncompare = 'ui'\n{CHARACTER}king = true\n"),
+        format!("[session.start]\ncompare = 'ui'\nking = true\n{CHARACTER}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let local = replay(&temp.path().join(index.to_string()), &start).unwrap();
+        let (id, _) = local.replay.unwrap();
+        let nation = local
+            .runtime
+            .block_on(local.server.storage().load_character(id).unwrap())
+            .unwrap()
+            .unwrap()
+            .nation;
+        assert_eq!(stored_rulers(&local), BTreeMap::from([(nation, id)]), "{start}");
+        assert!(
+            !local.notes.iter().any(|note| note.contains("king")),
+            "{:?}",
+            local.notes
+        );
+        local.shutdown().unwrap();
+    }
+}
+
+/// REF-020A (WAR-090): a player placement's `king` makes the placed character its own nation's ruler; with the
+/// character king of the other nation, each nation has its own ruler.
+#[test]
+fn ref_020a_placement_king_is_its_nations_ruler() {
+    let temp = tempfile::tempdir().unwrap();
+    let placement = "[[session.start.placements]]\nid = 'other'\nkind = 'player'\nname = 'Other'\nnation = 1\nking = true\n";
+    let alone = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}nation = 2\n{placement}");
+    let local = nation_replay(&temp.path().join("alone"), &alone).unwrap();
+    assert_eq!(
+        stored_rulers(&local),
+        BTreeMap::from([(1, local.players["other"].character)])
+    );
+    assert!(
+        !local.notes.iter().any(|note| note.contains("king")),
+        "{:?}",
+        local.notes
+    );
+    local.shutdown().unwrap();
+    let both = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}nation = 2\nking = true\n{placement}");
+    let local = nation_replay(&temp.path().join("both"), &both).unwrap();
+    assert_eq!(
+        stored_rulers(&local),
+        BTreeMap::from([
+            (1, local.players["other"].character),
+            (2, local.replay.unwrap().0)
+        ])
+    );
+    local.shutdown().unwrap();
+}
+
+/// REF-020A (WAR-090): a nation has one ruler, so a start making two kings of one nation (the character and a
+/// placement, or two placements) is refused, naming both fields.
+#[test]
+fn ref_020a_two_kings_of_one_nation_are_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let placed = |id: &str| {
+        format!(
+            "[[session.start.placements]]\nid = '{id}'\nkind = 'player'\nname = '{id}'\nnation = 2\nking = true\n"
+        )
+    };
+    for (index, (character, placements, refused)) in [
+        (
+            "king = true\n",
+            placed("rival"),
+            "character.king and placement \"rival\".king both make a king of nation 2",
+        ),
+        (
+            "",
+            placed("first") + &placed("second"),
+            "placement \"first\".king and placement \"second\".king both make a king of nation 2",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start =
+            format!("[session.start]\ncompare = 'ui'\n{CHARACTER}nation = 2\n{character}{placements}");
+        let error = nation_replay(&temp.path().join(index.to_string()), &start)
+            .err()
+            .unwrap();
+        assert!(error.to_string().starts_with(refused), "{error}");
+    }
+}
+
+/// The result of a WAR-093 `royal_order` the capture's own character sends after entering.
+fn royal_order(local: &Embedded) -> cs_proto::WkcCode {
+    local.runtime.block_on(async {
+        let (mut bot, _, _) = login_own(local).await;
+        bot.send(cs_proto::ClientMessage::RulerCommand(cs_proto::RulerCommand {
+            command: cs_proto::RulerCommandKind::RoyalOrder,
+            rate: None,
+            amount: None,
+            weather: None,
+            name: None,
+            text: Some("Hold the line".into()),
+        }))
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let message = tokio::time::timeout_at(deadline, bot.recv())
+                .await
+                .expect("no RulerCommandResult")
+                .unwrap();
+            if let ServerMessage::RulerCommandResult(result) = message {
+                assert_eq!(result.command, cs_proto::RulerCommandKind::RoyalOrder);
+                return result.code;
+            }
+        }
+    })
+}
+
+/// REF-020A (WAR-093): the replay's server takes a king start's character as its nation's ruler, so its royal order
+/// is accepted; without `king` it is `not_ruler`.
+#[test]
+fn ref_020a_king_start_issues_a_royal_order() {
+    let temp = tempfile::tempdir().unwrap();
+    for (index, (king, code)) in [
+        ("", cs_proto::WkcCode::NotRuler),
+        ("king = true\n", cs_proto::WkcCode::Ok),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}{king}");
+        let local = replay(&temp.path().join(index.to_string()), &start).unwrap();
+        assert_eq!(royal_order(&local), code, "{start}");
+        local.shutdown().unwrap();
+    }
 }
