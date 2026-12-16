@@ -458,20 +458,24 @@ impl Mover {
         };
         let height = settings.probe_height(step.zone);
         let scale = settings.frame_scale(step.dt);
+        // INP-091 (Q-1947): the probe's reach is horizontal; along a `u` tilted to the ground (INP-089 step 2) it is
+        // m ÷ h, h being u's horizontal part, so a slope never shortens it.
+        let level = along.with_y(0.0).length().max(f32::EPSILON);
         let mut character_height = None;
         if !step.gm {
             if !self.form.ignore_characters {
                 character_height = geometry::check_characters(world, settings, step, pos, next, along)?;
             }
             if character_height.is_some() {
+                let reach = distance / level;
                 if world
-                    .probe(pos, along, distance, Some(0.6))
-                    .is_some_and(|hit| hit.t < f64::from(distance))
+                    .probe(pos, along, reach, Some(0.6))
+                    .is_some_and(|hit| hit.t < f64::from(reach))
                 {
                     return Err(Blocked::Other);
                 }
             } else {
-                let probe_distance = distance + speed.abs() * settings.probe_lead * scale;
+                let probe_distance = (distance + speed.abs() * settings.probe_lead * scale) / level;
                 if let Some(hit) = world.probe(pos, along, probe_distance, height)
                     && hit.t < f64::from(probe_distance)
                 {
@@ -505,7 +509,9 @@ impl Mover {
             let allowed = if let Some(hit) = surface {
                 !steep(hit.normal, direction, settings.max_slope)
             } else {
-                world.terrain_allows(xz(pos), point)
+                // INP-092: TER-034's slope test is at N in the step's direction, not at P, whose terrain may lie
+                // far below the object surface the player stands on (a bridge deck over a bank).
+                world.terrain_allows(point, point + xz(direction) * 0.001)
             };
             if !allowed {
                 return Err(Blocked::Other);

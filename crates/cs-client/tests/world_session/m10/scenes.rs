@@ -1307,3 +1307,1054 @@ btn_item='entry'
         }
     }
 }
+
+// The game's own story windows (`story_top`, `story_middle`, `story_bottom`), as shipped, with
+// their textures replaced by the fixture's.
+const GAME_STORY_TOP: &str = r#"format = 1
+design_size = [1024, 768]
+
+[root]
+kind = "window"
+id = "story_top"
+rect = [0, 128, 1024, 768]
+
+[[root.children]]
+kind = "image"
+id = "img_background"
+rect = [0, 0, 1024, 640]
+texture = "ui/layout.ktx2"
+uv = [0, 105, 1024, 745]
+
+[[root.children]]
+kind = "window"
+id = ""
+rect = [12, 535, 1012, 620]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 0, 13, 13]
+texture = "ui/layout.ktx2"
+uv = [410, 2, 423, 15]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [13, 0, 987, 13]
+texture = "ui/layout.ktx2"
+uv = [423, 2, 571, 15]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [987, 0, 1000, 13]
+texture = "ui/layout.ktx2"
+uv = [571, 2, 584, 15]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 13, 13, 72]
+texture = "ui/layout.ktx2"
+uv = [410, 15, 423, 119]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [13, 13, 987, 72]
+texture = "ui/layout.ktx2"
+uv = [423, 15, 571, 119]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [987, 13, 1000, 72]
+texture = "ui/layout.ktx2"
+uv = [571, 15, 584, 119]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 72, 13, 85]
+texture = "ui/layout.ktx2"
+uv = [410, 119, 423, 132]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [13, 72, 987, 85]
+texture = "ui/layout.ktx2"
+uv = [423, 119, 571, 132]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [987, 72, 1000, 85]
+texture = "ui/layout.ktx2"
+uv = [571, 119, 584, 132]
+
+[[root.children]]
+kind = "text"
+id = "str_story"
+rect = [32, 548, 992, 606]
+font = { role = "title", size = 19 }
+text = { literal = "" }
+colour = 4294966254
+align = "centre"
+valign = "middle"
+single_line = true
+"#;
+const GAME_STORY_MIDDLE: &str = r#"format = 1
+design_size = [1024, 768]
+
+[root]
+kind = "window"
+id = "story_middle"
+rect = [0, 240, 1024, 528]
+
+[[root.children]]
+kind = "image"
+id = "img_left"
+rect = [0, 0, 512, 288]
+role = 0
+texture = "ui/layout.ktx2"
+uv = [410, 2, 584, 132]
+
+[[root.children]]
+kind = "image"
+id = "img_right"
+rect = [512, 0, 1024, 288]
+role = 0
+texture = "ui/layout.ktx2"
+uv = [410, 2, 584, 132]
+
+[[root.children]]
+kind = "text"
+id = "str_intro"
+rect = [24, 190, 1000, 254]
+font = { role = "ui", size = 12 }
+text = { literal = "" }
+colour = 4294966254
+align = "left"
+valign = "middle"
+single_line = true
+"#;
+const GAME_STORY_BOTTOM: &str = r#"format = 1
+design_size = [1024, 768]
+
+[root]
+kind = "window"
+id = "story_bottom"
+rect = [0, 0, 1024, 128]
+
+[[root.children]]
+kind = "image"
+id = "img_background"
+rect = [0, 0, 1024, 128]
+role = 0
+texture = "ui/layout.ktx2"
+uv = [410, 2, 584, 132]
+
+[[root.children]]
+kind = "button"
+id = "btn_0"
+rect = [88, 40, 460, 86]
+mode = "push"
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 0, 372, 46]
+role = 0
+texture = "ui/layout.ktx2"
+uv = [90, 288, 228, 324]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 0, 372, 46]
+role = 1
+texture = "ui/layout.ktx2"
+uv = [232, 288, 370, 324]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 0, 372, 46]
+role = 2
+texture = "ui/layout.ktx2"
+uv = [374, 288, 512, 324]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 0, 372, 46]
+role = 3
+texture = "ui/layout.ktx2"
+uv = [516, 288, 654, 324]
+
+[[root.children]]
+kind = "button"
+id = "btn_1"
+rect = [528, 40, 900, 86]
+mode = "push"
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 0, 372, 46]
+role = 0
+texture = "ui/layout.ktx2"
+uv = [90, 288, 228, 324]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 0, 372, 46]
+role = 1
+texture = "ui/layout.ktx2"
+uv = [232, 288, 370, 324]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 0, 372, 46]
+role = 2
+texture = "ui/layout.ktx2"
+uv = [374, 288, 512, 324]
+
+[[root.children.children]]
+kind = "image"
+id = ""
+rect = [0, 0, 372, 46]
+role = 3
+texture = "ui/layout.ktx2"
+uv = [516, 288, 654, 324]
+
+[[root.children]]
+kind = "image"
+id = "img_0"
+rect = [90, 89, 458, 93]
+role = 0
+texture = "ui/layout.ktx2"
+uv = [110, 462, 262, 469]
+
+[[root.children]]
+kind = "image"
+id = "img_1"
+rect = [530, 89, 898, 93]
+role = 0
+texture = "ui/layout.ktx2"
+uv = [110, 462, 262, 469]
+
+[[root.children]]
+kind = "text"
+id = "txt_skip"
+rect = [824, 2, 1000, 30]
+font = { role = "ui", size = 12 }
+text = { literal = "Esc  ·  Return" }
+colour = 4294966254
+align = "right"
+valign = "middle"
+single_line = true
+"#;
+const HAND_IN_VIEWER: &str = r#"
+[[root.children]]
+kind='text'
+id='txt_note'
+rect=[10,30,310,55]
+font={role='ui',size=12}
+[[root.children]]
+kind='window'
+id='group_bottom'
+rect=[10,120,200,155]
+[[root.children.children]]
+kind='button'
+id='btn_menu_0'
+rect=[0,0,150,25]
+"#;
+const HAND_IN_REWARD: &str = r#"
+[[root.children]]
+kind='window'
+id='group_0'
+rect=[10,27,310,75]
+[[root.children.children]]
+kind='text'
+id='txt_first_0'
+rect=[0,0,300,20]
+font={role='ui',size=12}
+"#;
+
+/// The scene fixture with the game's story windows placed as its registry places them (`file`),
+/// the quest windows of a hand-in, and the scene's captions; `boards` is `profile/ui/boards.toml`.
+fn hand_in_source(boards: &str) -> MemorySource {
+    let mut source = source(
+        &[
+            ("quest_viewer", HAND_IN_VIEWER),
+            ("quest_reward", HAND_IN_REWARD),
+            ("quest_complete", super::progress_layout()),
+        ],
+        boards,
+        "",
+    );
+    let mut registry = String::from_utf8(
+        source
+            .read(registry::ASSET_ID, cs_profile::MAX_FILE_BYTES)
+            .unwrap(),
+    )
+    .unwrap()
+    .replace(
+        "[quest_complete]\n",
+        "[quest_complete]\nstyles=['never_focus','keep_on_hide_all']\nplace='centre'\n",
+    )
+    .replace(
+        "[quest_reward]\n",
+        "[quest_reward]\nplace={anchor={edge='top-left',offset=[12,140]}}\n",
+    );
+    for (name, layout) in [
+        ("story_top", GAME_STORY_TOP),
+        ("story_middle", GAME_STORY_MIDDLE),
+        ("story_bottom", GAME_STORY_BOTTOM),
+    ] {
+        let asset = format!("ui/layouts/{name}.cslayout");
+        writeln!(registry, "[{name}]\nlayout = {asset:?}\nplace = 'file'").unwrap();
+        source.insert(asset, layout);
+    }
+    source.insert(registry::ASSET_ID, registry);
+    let strings = cs_formats::strings::parse_source(
+        "en",
+        "vale",
+        br#"
+"vale.lake" = "The first note drifts over Glasswater."
+"vale.ridge" = "The second comes back from Split Crown. Bellrest wakes."
+"vale.q10.title" = "First light"
+"vale.q10.ready" = "Bring the clapper back to Lio."
+"#,
+    )
+    .unwrap();
+    source.with(
+        "strings/en/vale.csstr",
+        cs_formats::strings::write(&strings).unwrap(),
+    )
+}
+
+/// The game's scene row as shipped, plus `extra` (a `close_after`).
+fn hand_in_tables(extra: &str) -> impl FnOnce(&mut cs_client::front::roles::FrontContent) + '_ {
+    move |content| hand_in_content(content, extra)
+}
+
+fn hand_in_content(content: &mut cs_client::front::roles::FrontContent, extra: &str) {
+    add_quest_table(
+        content,
+        "story_scenes",
+        &format!(
+            r#"
+[[row]]
+id = 21
+music = 2420
+music_volume = 0.72
+music_fade = 1.6
+captions = [{{ text = "vale.lake", start = 0.8, end = 4.3 }}, {{ text = "vale.ridge", start = 4.8, end = 11.2 }}]
+top_visible = 12
+{extra}
+"#
+        ),
+    );
+    add_quest_table(
+        content,
+        "sound",
+        "[[row]]\nid=2420\nasset='music/fixture.opus'\nkind='music'\nmax_instances=0",
+    );
+    add_quest_table(content, "quests", "[[row]]\nid=10\ntitle='vale.q10.title'");
+    add_quest_table(
+        content,
+        "quest_steps",
+        "[[row]]\nquest=10\nstep=1\nvariant=0\ntext_ready='vale.q10.ready'\n\
+         rewards=[{kind='experience',count=100},{kind='money',count=16}]",
+    );
+}
+
+const HAND_IN_TOKEN: u32 = 31;
+
+/// The final hand-in as the server plays it (`bls_020_a_hand_in_complete_event_scene_comes_after_the_reward_and_before_the_result`
+/// in the server's unit tests): talking to the NPC opens its one quest's ready viewer; the complete choice's
+/// `NpcAnswer` is answered by the completion's inventory, level, stats, skill points, `QuestUpdate { complete }`,
+/// `QuestReward`, the `complete_event`'s `StoryScene`, then `QuestResult` without a seq.
+fn hand_in_script() -> WorldScript {
+    use cs_client::session::messages::{InventoryReason, LevelExperience, SkillPointsReason};
+    let record = |status, completions| QuestRecord {
+        quest: 10,
+        status,
+        step: 1,
+        variant: 0,
+        counters: vec![1],
+        completions,
+        completed_at: None,
+    };
+    WorldScript::new(OWN)
+        .at(
+            0,
+            ServerMessage::QuestList {
+                part: 0,
+                parts: 1,
+                records: vec![record(QuestStatus::Ready, 0)],
+            },
+        )
+        .on_send(
+            trigger(12),
+            [(
+                0,
+                ServerMessage::NpcDialog {
+                    npc: Some(12),
+                    token: HAND_IN_TOKEN,
+                    style: DialogStyle::Viewer,
+                    window: None,
+                    title: None,
+                    text: super::id("vale.q10.ready"),
+                    args: vec![],
+                    portrait: 0,
+                    choices: vec![DialogChoice {
+                        label: super::id("quests.complete"),
+                        args: vec![],
+                    }],
+                    quest: Some(DialogQuest {
+                        quest: 10,
+                        step: 1,
+                        variant: 0,
+                    }),
+                    close_after: None,
+                    sound: None,
+                    fallback_title: None,
+                },
+            )],
+        )
+        .on_send(
+            M10::NpcAnswer {
+                token: HAND_IN_TOKEN,
+                choice: 0,
+                pick: None,
+            },
+            [
+                (
+                    0,
+                    ServerMessage::InventoryUpdate {
+                        reason: InventoryReason::Quest,
+                        money: Some(16),
+                        changes: vec![],
+                        weight: None,
+                        areas: None,
+                        notice: None,
+                    },
+                ),
+                (
+                    0,
+                    ServerMessage::LevelChange {
+                        id: OWN,
+                        level: 7,
+                        own: Some(LevelExperience {
+                            experience: 100,
+                            experience_next: 1000,
+                        }),
+                    },
+                ),
+                (
+                    0,
+                    ServerMessage::SelfStats {
+                        hp: 10,
+                        hp_max: 10,
+                        mp: 10,
+                        mp_max: 10,
+                        stats: vec![],
+                        experience: 100,
+                        hp_source: None,
+                        attack_interval: None,
+                        attack_reach: None,
+                        attack_centre_limit: None,
+                    },
+                ),
+                (
+                    0,
+                    ServerMessage::SkillPoints {
+                        reason: SkillPointsReason::Level,
+                        free: 0,
+                        pages: vec![],
+                    },
+                ),
+                (
+                    0,
+                    ServerMessage::QuestUpdate {
+                        record: record(QuestStatus::Done, 1),
+                        deleted: false,
+                        reason: QuestUpdateReason::Complete,
+                    },
+                ),
+                (
+                    0,
+                    ServerMessage::QuestReward {
+                        quest: 10,
+                        rewards: vec![
+                            QuestRewardEntry {
+                                kind: QuestRewardKind::Experience,
+                                item: 0,
+                                count: 100,
+                            },
+                            QuestRewardEntry {
+                                kind: QuestRewardKind::Money,
+                                item: 0,
+                                count: 16,
+                            },
+                        ],
+                    },
+                ),
+                (0, ServerMessage::StoryScene { scene: 21 }),
+                (
+                    0,
+                    ServerMessage::QuestResult {
+                        seq: None,
+                        quest: 10,
+                        code: QuestCode::Ok,
+                        detail: None,
+                    },
+                ),
+            ],
+        )
+}
+
+/// Shown on screen: the window is open and its root is not hidden by a scene.
+fn on_screen(front: &FrontRuntime, name: &str) -> bool {
+    front
+        .ui
+        .windows
+        .named_window(name)
+        .and_then(|id| front.ui.windows.window(id))
+        .is_some_and(|window| {
+            window.visible() && window.tree.root().is_none_or(|root| window.tree.is_visible(root))
+        })
+}
+
+fn control_rect(front: &FrontRuntime, window: &str, control: &str) -> [i32; 4] {
+    let id = front.ui.windows.named_window(window).unwrap();
+    let tree = &front.ui.windows.window(id).unwrap().tree;
+    tree.node(tree.find([control]).unwrap()).unwrap().rect
+}
+
+fn focused_name(front: &FrontRuntime) -> Option<String> {
+    let id = front.ui.windows.focused()?;
+    Some(front.ui.windows.window(id)?.name().to_owned())
+}
+
+/// Plays the hand-in at `viewport` (UI scale 1) until the scene opens, with `boards` and the row's `extra`.
+fn hand_in_scene(
+    viewport: [u32; 2],
+    boards: &str,
+    extra: &str,
+) -> (FrontRuntime, FrameLoop, super::super::Recording) {
+    let (mut front, mut clock, recording) = hand_in_fade(viewport, boards, extra, hand_in_script());
+    run_until(&mut front, &mut clock, FrontRuntime::scene_open);
+    (front, clock, recording)
+}
+
+/// Plays the hand-in as `hand_in_scene` does with `script`, up to the frame its scene arrives (the
+/// opening fade starts).
+fn hand_in_fade(
+    viewport: [u32; 2],
+    boards: &str,
+    extra: &str,
+    script: WorldScript,
+) -> (FrontRuntime, FrameLoop, super::super::Recording) {
+    let (mut front, mut clock, recording) =
+        movement_session_from(script, &hand_in_source(boards), hand_in_tables(extra));
+    front.resize_ui(viewport, UiScale::resolve(None, 1.0));
+    tick(&mut front, &mut clock, 1);
+    front.send_world(trigger(12)).unwrap();
+    tick(&mut front, &mut clock, 1);
+    assert!(on_screen(&front, "quest_viewer"));
+    super::ui_click(&mut front, &mut clock, "quest_viewer", "group_bottom/btn_menu_0");
+    assert!(recording.requests().iter().any(|entry| {
+        entry.request
+            == M10::NpcAnswer {
+                token: HAND_IN_TOKEN,
+                choice: 0,
+                pick: None,
+            }
+            .into()
+    }));
+    tick(&mut front, &mut clock, 1);
+    assert!(front.scene_active());
+    (front, clock, recording)
+}
+
+fn on_screen_windows(front: &FrontRuntime) -> Vec<String> {
+    let mut names: Vec<String> = front
+        .ui
+        .windows
+        .visible()
+        .filter(|(_, window)| window.tree.root().is_none_or(|root| window.tree.is_visible(root)))
+        .map(|(_, window)| window.name().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+// The final hand-in of the game's own content (BLC-041 to BLC-043, NQP-051) with its story windows
+// and scene row as shipped, without `blc.story.fill` or `close_after`: `story_top` (1024 × 640)
+// sits at the bottom edge and `story_bottom` shows 12 % (15 px) of its 128 px at the top, so its hint
+// at y 2 – 30 is above the screen; the windows stay after the last caption (11.2 s); Return and
+// clicks on `story_bottom` or the world do nothing and send nothing; Escape ends the scene with the
+// close fade, and the HUD and the reward window (hidden by the scene) return.
+#[test]
+fn q1955_without_fill_the_final_hand_in_scene_keeps_its_edge_placement_until_escape() {
+    for (viewport, top, bottom, skip) in [
+        (
+            [1024, 768],
+            [0, 128, 1024, 768],
+            [0, -113, 1024, 15],
+            [824, -111, 1000, -83],
+        ),
+        (
+            [1920, 1080],
+            [448, 440, 1472, 1080],
+            [448, -113, 1472, 15],
+            [1272, -111, 1448, -83],
+        ),
+    ] {
+        let (mut front, mut clock, recording) = hand_in_scene(viewport, "", "");
+        assert_eq!(window_rect(&front, "story_top"), top, "{viewport:?}");
+        assert_eq!(window_rect(&front, "story_bottom"), bottom, "{viewport:?}");
+        assert_eq!(control_rect(&front, "story_top", "img_background"), top);
+        assert!(shown_control(&front, "story_bottom", "txt_skip"));
+        assert_eq!(
+            control_rect(&front, "story_bottom", "txt_skip"),
+            skip,
+            "{viewport:?}"
+        );
+        assert_eq!(on_screen_windows(&front), ["story_bottom", "story_top"]);
+        assert!(visible(&front, "quest_reward") && !on_screen(&front, "quest_reward"));
+        assert!(!visible(&front, "quest_viewer"));
+        assert_eq!(focused_name(&front).as_deref(), Some("story_bottom"));
+        assert!(!front.quest_popup_open() && front.ui.messages.focused().is_none());
+        assert_eq!(
+            front.take_world_music(),
+            [MusicRequest::Story {
+                id: 2420,
+                volume: 0.72,
+                fade: Duration::from_secs_f32(1.6),
+            }]
+        );
+        // A second after the last caption's end the windows still show, captionless.
+        tick(&mut front, &mut clock, 244);
+        assert!(front.scene_open());
+        assert_eq!(caption(&front).0, "");
+        assert_eq!(on_screen_windows(&front), ["story_bottom", "story_top"]);
+        let sent = recording.requests().len();
+        let [width, _] = viewport.map(f64::from);
+        tap(&mut front, &mut clock, KeyCode::Enter);
+        pointer(&mut front, &mut clock, [width / 2.0, 7.0], MouseButton::Left);
+        pointer(&mut front, &mut clock, [width / 2.0, 70.0], MouseButton::Left);
+        tick(&mut front, &mut clock, 20);
+        assert!(front.scene_open(), "{viewport:?}");
+        assert_eq!(recording.requests().len(), sent);
+        tap(&mut front, &mut clock, KeyCode::Escape);
+        assert_eq!(frames_until_scene_ends(&mut front, &mut clock, 40), 15);
+        assert_eq!(
+            on_screen_windows(&front),
+            [
+                "chat",
+                "hotkeys",
+                "hp_bar",
+                "info_box",
+                "quest_reward",
+                "task_bar"
+            ]
+        );
+    }
+}
+
+fn closing_rows(content: &mut cs_client::front::roles::FrontContent) {
+    add_quest_table(
+        content,
+        "story_scenes",
+        r#"
+[[row]]
+id=9
+music=1
+close_after=1.5
+captions=[{text='fixture.title',start=0.5,end=2.0}]
+[[row]]
+id=10
+close_after=0.5
+[[row]]
+id=11
+music=1
+captions=[{text='fixture.title',start=0.5,end=2.0}]
+"#,
+    );
+}
+
+/// Frames (of 0.05 s) from now until the scene is no longer active, at most `limit`.
+fn frames_until_scene_ends(front: &mut FrontRuntime, clock: &mut FrameLoop, limit: usize) -> usize {
+    for frame in 0..limit {
+        if !front.scene_active() {
+            return frame;
+        }
+        clock.run(front);
+    }
+    assert!(
+        !front.scene_active(),
+        "the scene is still active after {limit} frames"
+    );
+    limit
+}
+
+// BLC-042, BLC-043 (Q-1955): a row's `close_after` ends the scene that many seconds after its last
+// caption's end (an empty caption list: after opening) as Escape's skip does: the music stops and
+// effects return at the caption end, then the windows fade out over `close_fade` and the HUD returns.
+// Escape still skips during the wait; a null `close_after` keeps the windows until skipped.
+#[test]
+fn q1955_close_after_ends_the_scene_as_a_skip_and_null_keeps_it() {
+    let fixture = source(
+        &[("story_top", TOP), ("story_bottom", BOTTOM)],
+        "[blc.story]\nfade_out=0.0\nhold=0.0\nfade_in=0.0\n",
+        "",
+    );
+    let scene = |id| ServerMessage::StoryScene { scene: id };
+    let script = WorldScript::new(OWN)
+        .on_send(trigger(1), [(0, scene(9))])
+        .on_send(trigger(2), [(0, scene(9))])
+        .on_send(trigger(3), [(0, scene(10))])
+        .on_send(trigger(4), [(0, scene(11))]);
+    let (mut front, mut clock, _) = movement_session_from(script, &fixture, closing_rows);
+    front.resize_ui([1024, 768], UiScale::resolve(None, 1.0));
+    front
+        .settings_store()
+        .commit("audio.effects", toml::Value::Boolean(true))
+        .unwrap();
+    let hud = front.ui.windows.visible().map(|(id, _)| id).collect::<Vec<_>>();
+    let hud_back = |front: &FrontRuntime| {
+        hud.iter().all(|&id| {
+            front
+                .ui
+                .windows
+                .window(id)
+                .is_some_and(|w| w.visible() && w.tree.root().is_none_or(|root| w.tree.is_visible(root)))
+        })
+    };
+
+    // Opened on the frame it arrives (no fades); the caption ends at 2.0 s (frame 40), the close
+    // starts 1.5 s later (frame 70) and the 0.8 s close fade ends it at frame 86.
+    front.send_world(trigger(1)).unwrap();
+    tick(&mut front, &mut clock, 1);
+    assert!(front.scene_open());
+    assert!(!hud_back(&front));
+    assert_eq!(
+        front.take_world_music(),
+        [MusicRequest::Story {
+            id: 1,
+            volume: 0.8,
+            fade: Duration::from_secs(3),
+        }]
+    );
+    assert!(!front.mixer().settings().effects);
+    tick(&mut front, &mut clock, 40);
+    assert_eq!(
+        front.take_world_music(),
+        [MusicRequest::Stop {
+            id: 1,
+            fade: Duration::ZERO,
+        }]
+    );
+    assert!(front.mixer().settings().effects);
+    tick(&mut front, &mut clock, 29);
+    assert!(front.scene_open());
+    // Still fully shown just before the close starts.
+    assert!(
+        render(&mut front)
+            .quads
+            .iter()
+            .any(|quad| { quad.texture.asset_id() == Some("ui/layout.ktx2") && quad.colour >> 24 == 0xff })
+    );
+    tick(&mut front, &mut clock, 1);
+    tick(&mut front, &mut clock, 8);
+    // Halfway through the close fade the story windows are drawn at half opacity.
+    assert!(render(&mut front).quads.iter().any(|quad| {
+        quad.texture.asset_id() == Some("ui/layout.ktx2") && matches!(quad.colour >> 24, 127 | 128)
+    }));
+    tick(&mut front, &mut clock, 7);
+    assert!(front.scene_active());
+    tick(&mut front, &mut clock, 1);
+    assert!(!front.scene_active());
+    assert!(!visible(&front, "story_top"));
+    assert!(!visible(&front, "story_bottom"));
+    assert!(hud_back(&front));
+    assert!(front.take_world_music().is_empty());
+    assert!(front.mixer().settings().effects);
+
+    // Escape during the wait after the caption skips at once, with its own fade.
+    front.send_world(trigger(2)).unwrap();
+    tick(&mut front, &mut clock, 50);
+    assert!(front.scene_open());
+    tap(&mut front, &mut clock, KeyCode::Escape);
+    assert_eq!(frames_until_scene_ends(&mut front, &mut clock, 40), 15);
+    assert!(hud_back(&front));
+
+    // No captions: the close starts `close_after` (0.5 s, frame 10) after opening.
+    front.send_world(trigger(3)).unwrap();
+    tick(&mut front, &mut clock, 1);
+    assert!(front.scene_open());
+    assert_eq!(frames_until_scene_ends(&mut front, &mut clock, 60), 26);
+
+    // Null `close_after`: the windows stay after the caption until Escape.
+    front.send_world(trigger(4)).unwrap();
+    tick(&mut front, &mut clock, 200);
+    assert!(front.scene_open());
+    assert!(!hud_back(&front));
+    tap(&mut front, &mut clock, KeyCode::Escape);
+    assert_eq!(frames_until_scene_ends(&mut front, &mut clock, 40), 15);
+    assert!(hud_back(&front));
+}
+
+fn window_rect(front: &FrontRuntime, name: &str) -> [i32; 4] {
+    front
+        .ui
+        .windows
+        .window(front.ui.windows.named_window(name).unwrap())
+        .unwrap()
+        .rect()
+}
+
+fn text_size(front: &FrontRuntime, window: &str, control: &str) -> f32 {
+    let id = front.ui.windows.named_window(window).unwrap();
+    let tree = &front.ui.windows.window(id).unwrap().tree;
+    match &tree.node(tree.find([control]).unwrap()).unwrap().kind {
+        NodeKind::Text(spec) => spec.font.size,
+        _ => f32::NAN,
+    }
+}
+
+// BLC-042, BLC-043 (Q-1955) with the game's own story windows: with `blc.story.fill` the final
+// hand-in's scene lays `story_top` and `story_bottom` out together in their 1024 × 768 design frame,
+// scaled by min(W ÷ 1024, H ÷ 768) and centred, over a black quad covering the viewport, with the
+// hint, the caption's font and hit areas scaled too; with the row's `close_after` (3 s) it ends 3 s
+// after its last caption (11.2 s) with the close fade, and the HUD and the reward window return.
+#[test]
+fn q1955_fill_lays_the_final_hand_in_scene_out_in_its_design_frame_and_close_after_ends_it() {
+    use cs_ui::draw::UiTexture;
+    let boards = "[blc.story]\nfill=true\n";
+    for (viewport, top, bottom, skip, story_size) in [
+        (
+            [1024, 768],
+            [0, 128, 1024, 768],
+            [0, 0, 1024, 128],
+            [824, 2, 1000, 30],
+            // 19 pt is 25.33 px; scaled fonts take whole pixels (25 px, 18.75 pt), as LAY-050's do.
+            18.75,
+        ),
+        // s = 1080 ÷ 768 = 1.40625: a 1440 × 1080 frame from x 240.
+        (
+            [1920, 1080],
+            [240, 180, 1680, 1080],
+            [240, 0, 1680, 180],
+            [1398, 2, 1646, 42],
+            26.25,
+        ),
+    ] {
+        let (mut front, mut clock, _) = hand_in_scene(viewport, boards, "close_after = 3.0");
+        let [width, height] = viewport.map(|axis| axis as f32);
+        assert_eq!(window_rect(&front, "story_top"), top, "{viewport:?}");
+        assert_eq!(window_rect(&front, "story_bottom"), bottom, "{viewport:?}");
+        assert!(!on_screen(&front, "story_middle"));
+        assert_eq!(
+            control_rect(&front, "story_bottom", "txt_skip"),
+            skip,
+            "{viewport:?}"
+        );
+        assert!(shown_control(&front, "story_bottom", "txt_skip"));
+        assert_eq!(
+            text_size(&front, "story_top", "str_story"),
+            story_size,
+            "{viewport:?}"
+        );
+        // The hint's hit area is its scaled rectangle (at 1920 × 1080 its bottom-right corner lies
+        // outside the 176 × 28 authored size).
+        let tree = &front
+            .ui
+            .windows
+            .window(front.ui.windows.named_window("story_bottom").unwrap())
+            .unwrap()
+            .tree;
+        let hint = tree.node(tree.find(["txt_skip"]).unwrap()).unwrap();
+        let [_, _, r, b] = skip.map(f64::from);
+        assert!(hint.hit_test(CursorPosition {
+            x: r - 1.0,
+            y: b - 1.0,
+        }));
+        // Once the fade from black is over, one opaque black quad covers the viewport, drawn after
+        // every other window and before the story windows' own quads.
+        tick(&mut front, &mut clock, 80);
+        let list = render(&mut front);
+        let fills: Vec<_> = list
+            .quads
+            .iter()
+            .enumerate()
+            .filter(|(_, quad)| {
+                matches!(quad.texture, UiTexture::Solid)
+                    && quad.rect == [0.0, 0.0, width, height]
+                    && quad.colour == 0xff00_0000
+            })
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(fills.len(), 1, "{viewport:?}");
+        let backdrop = list
+            .quads
+            .iter()
+            .position(|quad| quad.rect == top.map(|edge| edge as f32))
+            .unwrap();
+        assert!(fills[0] < backdrop, "{viewport:?}");
+        let inside = |quad: &cs_ui::draw::UiQuad| {
+            [top, bottom].iter().any(|rect| {
+                let [l, t, r, b] = rect.map(|edge| edge as f32);
+                quad.rect[0] >= l && quad.rect[1] >= t && quad.rect[2] <= r && quad.rect[3] <= b
+            })
+        };
+        assert!(
+            list.quads[fills[0] + 1..].iter().all(inside),
+            "{viewport:?}: a quad above the fill lies outside the story windows"
+        );
+        // The last caption ends 11.2 s after opening; with `close_after` 3 s the close starts 14.2 s
+        // (284 frames) after opening and its 0.8 s fade ends 16 frames later.
+        tick(&mut front, &mut clock, 283 - 80);
+        assert!(front.scene_open());
+        tick(&mut front, &mut clock, 16);
+        assert!(front.scene_active());
+        tick(&mut front, &mut clock, 1);
+        assert!(!front.scene_active());
+        assert!(!visible(&front, "story_top"));
+        assert!(!visible(&front, "story_bottom"));
+        assert!(on_screen(&front, "quest_reward"));
+        assert!(
+            render(&mut front)
+                .quads
+                .iter()
+                .all(|quad| quad.colour != 0xff00_0000 || quad.rect != [0.0, 0.0, width, height])
+        );
+        // Outside a scene the windows keep their registry placement again.
+        assert_eq!(window_rect(&front, "story_top"), [0, 128, 1024, 768]);
+        assert_eq!(window_rect(&front, "story_bottom"), [0, 0, 1024, 128]);
+        assert_eq!(text_size(&front, "story_top", "str_story"), 19.0);
+    }
+}
+
+/// Frames (of 0.05 s) from now until the scene opens, at most `limit`.
+fn frames_until_scene_opens(front: &mut FrontRuntime, clock: &mut FrameLoop, limit: usize) -> usize {
+    for frame in 0..limit {
+        if front.scene_open() {
+            return frame;
+        }
+        clock.run(front);
+    }
+    assert!(
+        front.scene_open(),
+        "the scene is still closed after {limit} frames"
+    );
+    limit
+}
+
+// BLC-042, BLC-043 (Q-1955): at 1920 × 1080 the filled scene lays `story_top` and `story_bottom` out
+// away from their registry placement, and every way the scene ends puts them back there with the
+// caption's authored font size: Escape after opening (Escape during the opening fade does nothing,
+// and the scene still opens filled, on time), a zone change mid-scene and the player's death.
+#[test]
+fn q1955_a_filled_scene_restores_its_placement_however_it_ends() {
+    let boards = "[blc.story]\nfill=true\n";
+    let script = || {
+        hand_in_script()
+            .on_send(trigger(13), [(0, ServerMessage::StoryScene { scene: 21 })])
+            .on_send(
+                trigger(14),
+                [(
+                    0,
+                    ServerMessage::ZoneChange {
+                        zone: 15,
+                        position: [0.0; 3],
+                        heading: 0.0,
+                    },
+                )],
+            )
+            .on_send(
+                trigger(15),
+                [(
+                    0,
+                    ServerMessage::Death {
+                        id: OWN,
+                        killer: None,
+                    },
+                )],
+            )
+    };
+    let filled = |front: &FrontRuntime| {
+        assert!(front.scene_open());
+        assert_eq!(window_rect(front, "story_top"), [240, 180, 1680, 1080]);
+        assert_eq!(window_rect(front, "story_bottom"), [240, 0, 1680, 180]);
+        assert_eq!(text_size(front, "story_top", "str_story"), 26.25);
+    };
+    let registry = |front: &FrontRuntime, when: &str| {
+        assert_eq!(window_rect(front, "story_top"), [0, 128, 1024, 768], "{when}");
+        assert_eq!(window_rect(front, "story_bottom"), [0, 0, 1024, 128], "{when}");
+        assert_eq!(text_size(front, "story_top", "str_story"), 19.0, "{when}");
+    };
+    let ended = |front: &FrontRuntime, when: &str| {
+        assert!(!front.scene_active(), "{when}");
+        assert!(!visible(front, "story_top"), "{when}");
+        assert!(!visible(front, "story_bottom"), "{when}");
+        registry(front, when);
+    };
+
+    // The scene has arrived; until its fade and hold end (4 s, 80 frames) nothing is placed.
+    let (mut front, mut clock, _) = hand_in_fade([1920, 1080], boards, "", script());
+    assert!(!front.scene_open());
+    registry(&front, "before the first scene opens");
+    // Escape during the opening fade is ignored: the scene neither skips nor ends, the hidden reward
+    // window keeps the focus, no box opens, and the scene opens filled when it would have.
+    tick(&mut front, &mut clock, 10);
+    tap(&mut front, &mut clock, KeyCode::Escape);
+    tick(&mut front, &mut clock, 10);
+    assert!(front.scene_active() && !front.scene_open());
+    assert!(on_screen_windows(&front).is_empty());
+    assert!(visible(&front, "quest_reward"));
+    assert_eq!(focused_name(&front).as_deref(), Some("quest_reward"));
+    assert!(!front.quest_popup_open() && front.ui.messages.focused().is_none());
+    registry(&front, "after Escape in the opening fade");
+    assert_eq!(frames_until_scene_opens(&mut front, &mut clock, 100), 80 - 22);
+    filled(&front);
+    // Escape after opening skips: the windows keep the fill through the close fade, then the scene
+    // ends and they are back in their registry placement.
+    tap(&mut front, &mut clock, KeyCode::Escape);
+    assert!(front.scene_active());
+    assert_eq!(window_rect(&front, "story_top"), [240, 180, 1680, 1080]);
+    assert_eq!(frames_until_scene_ends(&mut front, &mut clock, 40), 15);
+    ended(&front, "after the skip");
+    assert!(on_screen(&front, "quest_reward"));
+
+    // A second filled scene, ended by a zone change mid-scene: it ends on that frame.
+    front.send_world(trigger(13)).unwrap();
+    tick(&mut front, &mut clock, 1);
+    assert!(front.scene_active());
+    registry(&front, "before the second scene opens");
+    assert_eq!(frames_until_scene_opens(&mut front, &mut clock, 100), 80);
+    filled(&front);
+    tick(&mut front, &mut clock, 40);
+    front.send_world(trigger(14)).unwrap();
+    tick(&mut front, &mut clock, 1);
+    assert!(front.changing_world_zone());
+    ended(&front, "after the zone change");
+
+    // The same scene in a new session, ended by the player's death: it ends on that frame.
+    let (mut front, mut clock, _) = hand_in_fade([1920, 1080], boards, "", script());
+    run_until(&mut front, &mut clock, FrontRuntime::scene_open);
+    filled(&front);
+    tick(&mut front, &mut clock, 40);
+    front.send_world(trigger(15)).unwrap();
+    tick(&mut front, &mut clock, 1);
+    assert!(front.world_controls().unwrap().mover.locks.dead);
+    ended(&front, "after death");
+}

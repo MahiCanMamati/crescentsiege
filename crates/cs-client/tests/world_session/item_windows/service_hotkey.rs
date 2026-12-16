@@ -423,6 +423,8 @@ fn t_iwn_10_service_at_sixty_frames() {
     });
     assert_eq!(count_text(&front, SERVICE, &["text_gold"]), "1,250");
     assert_eq!(count_text(&front, SERVICE, &["text_prompt"]), "Choose materials");
+    // IWN-088: a roulette service shows Start and Stop from opening, before anything is staged.
+    assert!(visible(&front, SERVICE, "btn_start") && visible(&front, SERVICE, "btn_stop"));
     drag_between(&mut front, &mut clock, (SERVICE, "a_slot_0"), (SERVICE, "result"));
     assert_eq!(count_text(&front, SERVICE, &["s_count_10"]), "5");
     stage(&mut front, &mut clock);
@@ -446,6 +448,7 @@ fn t_iwn_10_service_at_sixty_frames() {
 
     click_at(&mut front, &mut clock, SERVICE, "btn_start", MouseButton::Left);
     assert_eq!(count_text(&front, SERVICE, &["text_prompt"]), "Rolling");
+    assert!(visible(&front, SERVICE, "btn_start") && visible(&front, SERVICE, "btn_stop"));
     // The spin draws from the HUD presentation stream (ENG-100); the session's seed is 0 and nothing
     // else has drawn from that stream yet.
     let mut random = cs_world::effects::random::Pcg32::new(0, cs_world::effects::random::streams::HUD);

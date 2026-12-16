@@ -171,6 +171,7 @@ pub(super) struct Options {
     per_day: u8,
     fortunes: Option<(&'static str, &'static str)>,
     items: Option<String>,
+    equipment_slots: Option<String>,
 }
 
 impl Options {
@@ -186,6 +187,7 @@ impl Options {
             per_day: 1,
             fortunes: None,
             items: None,
+            equipment_slots: None,
         }
     }
 
@@ -224,6 +226,12 @@ impl Options {
 
     pub(super) fn areas(mut self, areas: &str) -> Self {
         self.areas = Some(areas.to_owned());
+        self
+    }
+
+    /// The `equipment_slots` table in place of the default two hands.
+    pub(super) fn equipment_slots(mut self, slots: &str) -> Self {
+        self.equipment_slots = Some(slots.to_owned());
         self
     }
 }
@@ -314,6 +322,9 @@ cost=9
         );
     if let Some(areas) = &options.areas {
         content = content.file("tables/inventory_areas.toml", areas);
+    }
+    if let Some(slots) = &options.equipment_slots {
+        content = content.file("tables/equipment_slots.toml", slots);
     }
     if let Some(social) = &options.social {
         content = content

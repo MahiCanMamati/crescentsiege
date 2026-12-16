@@ -1306,10 +1306,12 @@ impl Service {
         windows.set_text(ui, name, "text_prompt", prompt.clone());
         windows.set_text(ui, name, "text_prompt_sub", prompt);
         let roulette = session.roulette.is_some();
-        let can_roll =
-            session.roulette_items(core).is_some() && !session.result_cells(ui, windows).is_empty();
-        set_visible(ui, "btn_start", can_roll && !roulette);
-        set_visible(ui, "btn_stop", roulette);
+        // IWN-088: a roulette service shows both buttons throughout (no rule hides them); Start
+        // and Stop do nothing until a piece is staged or the roulette runs.
+        let rolls = session.rules.roulette.values().any(|items| !items.is_empty())
+            && !session.result_cells(ui, windows).is_empty();
+        set_visible(ui, "btn_start", rolls);
+        set_visible(ui, "btn_stop", rolls);
         for (button, enabled) in [
             ("btn_ok", session.ready() && !roulette),
             ("btn_review", session.ready() && !roulette),

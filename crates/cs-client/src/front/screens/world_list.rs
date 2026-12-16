@@ -1,4 +1,5 @@
-//! World-list controls, notices and world connection selection (GST-050 to GST-063).
+//! World-list controls, notices and world connection selection (GST-050 to GST-063), and the flat list
+//! (GST-059).
 
 use std::collections::BTreeSet;
 
@@ -29,6 +30,10 @@ pub(in crate::front) struct WorldList {
     entries: Vec<(u16, WindowId)>,
     failed: BTreeSet<u16>,
     wheel: f32,
+    /// GST-059: the profile maps `group_gauge.{n}.{m}`, so each group is one row and no entries open.
+    flat: bool,
+    /// GST-059: a click on an unused slot cleared the flat list's selection.
+    cleared: bool,
 }
 
 struct Group {
@@ -105,14 +110,36 @@ impl FrontRuntime {
                 .int("front.world_list.offset_x")
                 .unwrap_or(20) as i32,
         );
+        let centre_panels = self
+            .content
+            .profile
+            .bool("front.login.centre_panels")
+            .unwrap_or(false);
         let list = self.control(window, "world_list");
         let intro = self.control(window, "introduction");
+        let panel = self.control(window, "panel");
         let notices = (1..=3)
             .filter_map(|i| self.control(window, &format!("notice.{i}")))
             .collect::<Vec<_>>();
         let Some(tree) = self.ui.windows.window_mut(window).map(|window| &mut window.tree) else {
             return;
         };
+        let centre = |tree: &mut cs_ui::tree::UiTree, id: NodeId| {
+            if let Some(node) = tree.node(id) {
+                let [w, h] = size(node.rect);
+                translate_to(tree, id, [(width - w) / 2, (height - h) / 2]);
+            }
+        };
+        for notice in notices {
+            centre(tree, notice);
+        }
+        // GST-052, Q-1949: the account panel and the world list are each centred and the introduction stays.
+        if centre_panels {
+            for id in [panel, list].into_iter().flatten() {
+                centre(tree, id);
+            }
+            return;
+        }
         let dimensions =
             |id: Option<NodeId>| id.and_then(|id| tree.node(id)).map_or([0; 2], |n| size(n.rect));
         let [list_w, list_h] = dimensions(list);
@@ -131,12 +158,6 @@ impl FrontRuntime {
                     y.saturating_add(intro_y),
                 ],
             );
-        }
-        for notice in notices {
-            if let Some(node) = tree.node(notice) {
-                let [w, h] = size(node.rect);
-                translate_to(tree, notice, [(width - w) / 2, (height - h) / 2]);
-            }
         }
     }
 
@@ -194,6 +215,8 @@ impl FrontRuntime {
         self.world_list.drop_entries(&mut self.ui.windows);
         self.world_list.open = false;
         self.world_list.selected = None;
+        self.world_list.flat = self.flat_list(cap);
+        self.world_list.cleared = false;
         self.world_list.worlds = worlds;
         self.world_list.rulers = rulers;
         self.world_list.group = usize::from(self.last_world_group).min(groups.len().saturating_sub(1));
@@ -208,6 +231,9 @@ impl FrontRuntime {
                     .get(n - 1)
                     .map_or_else(String::new, |group| group.name.clone());
                 self.set_role_text(window, &format!("group_name.{n}"), text);
+            }
+            if self.world_list.flat {
+                self.fill_group_gauges(window, cap);
             }
             let k = self.world_list.notices.len();
             for (i, (title, body)) in self.world_list.notices.clone().into_iter().enumerate() {
@@ -244,10 +270,63 @@ impl FrontRuntime {
     }
 
     fn selected_group_worlds(&self) -> &[u16] {
+        if self.world_list.cleared {
+            return &[];
+        }
         self.world_list
             .groups
             .get(self.world_list.group)
             .map_or(&[], |group| &group.worlds)
+    }
+
+    /// GST-059: the list is flat when the profile maps a `group_gauge.{n}.{m}` role; the role has no default path.
+    fn flat_list(&self, slots: usize) -> bool {
+        (1..=slots).any(|n| {
+            cs_profile::engine::front::screen_path(
+                &self.content.profile,
+                "login",
+                &format!("group_gauge.{n}.1"),
+            )
+            .is_some_and(|path| !path.is_empty())
+        })
+    }
+
+    /// GST-059: slot n lights `group_gauge.{n}.1` … `.k` for its group's first world and hides the rest; an unused
+    /// slot hides them all. The scan of m stops at the first role that does not resolve.
+    fn fill_group_gauges(&mut self, window: WindowId, slots: usize) {
+        for n in 1..=slots {
+            let lit = self
+                .world_list
+                .groups
+                .get(n - 1)
+                .and_then(|group| group.worlds.first())
+                .and_then(|&id| self.world_list.worlds.iter().find(|row| row.id == id))
+                .map_or(0, |world| self.gauge_step(world));
+            for m in 1..=cs_formats::layout::MAX_NODES as i64 {
+                let Some(node) = self.role_node_mut(window, &format!("group_gauge.{n}.{m}")) else {
+                    break;
+                };
+                node.hidden = m > lit;
+            }
+        }
+    }
+
+    /// GST-055: the gauge image number of a world's population band; none (0) in maintenance.
+    fn gauge_step(&self, world: &WorldSummary) -> i64 {
+        let (band, default) = match world.population {
+            Population::Low => ("low", 1),
+            Population::Medium => ("medium", 4),
+            Population::High => ("high", 8),
+            Population::Full => ("full", 12),
+        };
+        if world.status == WorldStatus::Maintenance {
+            0
+        } else {
+            self.content
+                .profile
+                .int(&format!("front.world_entry.gauge.{band}"))
+                .unwrap_or(default)
+        }
     }
 
     fn refresh_world_selection(&mut self) {
@@ -260,7 +339,9 @@ impl FrontRuntime {
             .unwrap_or(0xff00_ff00) as u32;
         let colour = profile.int("front.world_list.colour").unwrap_or(0xffff_ffff) as u32;
         for n in 1..=self.group_slots() {
-            let selected = n - 1 == self.world_list.group && self.world_list.groups.get(n - 1).is_some();
+            let selected = n - 1 == self.world_list.group
+                && self.world_list.groups.get(n - 1).is_some()
+                && !self.world_list.cleared;
             self.colour_role(
                 window,
                 &format!("group_name.{n}"),
@@ -329,7 +410,11 @@ impl FrontRuntime {
     }
 
     pub(in crate::front) fn update_world_connect(&mut self) {
-        let enabled = self.world_list.open && self.login.world_target.is_none();
+        let enabled = if self.world_list.flat {
+            !self.selected_group_worlds().is_empty()
+        } else {
+            self.world_list.open
+        } && self.login.world_target.is_none();
         if let Some(window) = self.ui.windows.named_window("login")
             && let Some(node) = self.role_node_mut(window, "connect")
         {
@@ -391,21 +476,9 @@ impl FrontRuntime {
         let Some(world) = self.world_list.worlds.iter().find(|row| row.id == world) else {
             return;
         };
-        let (band, default) = match world.population {
-            Population::Low => ("low", 1),
-            Population::Medium => ("medium", 4),
-            Population::High => ("high", 8),
-            Population::Full => ("full", 12),
-        };
-        let gauge = if world.status == WorldStatus::Maintenance {
-            0
-        } else {
-            self.content
-                .profile
-                .int(&format!("front.world_entry.gauge.{band}"))
-                .unwrap_or(default)
-        };
-        self.set_role_text(window, "name", world.name.clone());
+        let gauge = self.gauge_step(world);
+        let name = world.name.clone();
+        self.set_role_text(window, "name", name);
         for n in 1..=cs_formats::layout::MAX_NODES as i64 {
             let Some(node) = self.role_node_mut(window, &format!("gauge.{n}")) else {
                 break;
@@ -429,16 +502,78 @@ impl FrontRuntime {
                 .get((base + offset).rem_euclid(worlds.len() as i64) as usize)
                 .copied();
         } else if !self.world_list.groups.is_empty() {
-            self.world_list.group = (self.world_list.group as i64 + offset)
-                .rem_euclid(self.world_list.groups.len() as i64) as usize;
+            // GST-059: with the flat list's selection cleared, Down starts at the first group and Up at the last.
+            let base = if self.world_list.cleared {
+                if direction == Direction::Up { 0 } else { -1 }
+            } else {
+                self.world_list.group as i64
+            };
+            self.world_list.cleared = false;
+            self.world_list.group = (base + offset).rem_euclid(self.world_list.groups.len() as i64) as usize;
         }
         self.refresh_world_selection();
+    }
+
+    /// GST-059's input on the flat list: a slot click selects its group (an unused slot clears the selection), a
+    /// double click, `connect` or Enter connects to the selected group's first world, Up / Down and the wheel move
+    /// through the groups, and Right, Left, Page Up and Page Down do nothing.
+    fn flat_world_action(&mut self, action: ScreenAction) -> bool {
+        use ScreenAction::*;
+        match action {
+            WorldListSelectGroup { group } if group < self.world_list.groups.len() => {
+                self.world_list.group = group;
+                self.world_list.cleared = false;
+                self.refresh_world_selection();
+            }
+            WorldListSelectGroup { group } if group < self.group_slots() => {
+                self.world_list.cleared = true;
+                self.refresh_world_selection();
+            }
+            WorldListConnect { world } => {
+                if self.world_list.failed.contains(&world) {
+                    return false;
+                }
+                let Some(group) = self
+                    .world_list
+                    .groups
+                    .iter()
+                    .position(|group| group.worlds.contains(&world))
+                else {
+                    return false;
+                };
+                self.world_list.group = group;
+                self.world_list.cleared = false;
+                self.refresh_world_selection();
+                return self.connect_world(world);
+            }
+            WorldListConnectButton | WorldListEnter => {
+                return self
+                    .selected_group_worlds()
+                    .first()
+                    .copied()
+                    .is_some_and(|world| self.connect_world(world));
+            }
+            WorldListMove { direction } => self.move_world_list(direction, 1),
+            WorldListWheel { notches } if notches != 0 => self.move_world_list(
+                if notches > 0 {
+                    Direction::Up
+                } else {
+                    Direction::Down
+                },
+                notches.unsigned_abs(),
+            ),
+            _ => return false,
+        }
+        true
     }
 
     pub(in crate::front) fn world_action(&mut self, action: ScreenAction) -> bool {
         use ScreenAction::*;
         if !self.world_list.ready || self.world_list.notice_open || self.login.world_target.is_some() {
             return false;
+        }
+        if self.world_list.flat {
+            return self.flat_world_action(action);
         }
         match action {
             WorldListSelectGroup { group } if group < self.world_list.groups.len() => {
@@ -587,6 +722,14 @@ impl FrontRuntime {
         if !self.world_list.ready {
             return None;
         }
+        if self.world_list.flat
+            && matches!(
+                key,
+                NamedKey::ArrowRight | NamedKey::ArrowLeft | NamedKey::PageUp | NamedKey::PageDown
+            )
+        {
+            return None;
+        }
         Some(match key {
             NamedKey::ArrowUp => WorldListMove {
                 direction: Direction::Up,
@@ -629,11 +772,29 @@ impl FrontRuntime {
                 });
             }
         }
-        for group in 0..self.world_list.groups.len() {
+        let slots = if self.world_list.flat {
+            self.group_slots()
+        } else {
+            self.world_list.groups.len()
+        };
+        for group in 0..slots {
             if let Some(node) = self.control(window, &format!("group_name.{}", group + 1))
                 && clicked(frame, node)
             {
                 self.queue_action(ScreenAction::WorldListSelectGroup { group });
+                return;
+            }
+            // GST-059: a double click on a used slot connects to its group's first world.
+            if self.world_list.flat
+                && let Some(node) = self.control(window, &format!("group_name.{}", group + 1))
+                && double_clicked(frame, node)
+                && let Some(&world) = self
+                    .world_list
+                    .groups
+                    .get(group)
+                    .and_then(|row| row.worlds.first())
+            {
+                self.queue_action(ScreenAction::WorldListConnect { world });
                 return;
             }
         }
@@ -663,6 +824,13 @@ impl FrontRuntime {
             }
         }
     }
+}
+
+fn double_clicked(frame: &UiFrame, id: NodeId) -> bool {
+    frame
+        .events
+        .iter()
+        .any(|event| matches!(event, UiEvent::DoubleClick { node } if *node == id))
 }
 
 pub(super) fn clicked(frame: &UiFrame, id: NodeId) -> bool {

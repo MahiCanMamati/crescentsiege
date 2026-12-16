@@ -54,6 +54,9 @@ impl FrontRuntime {
         self.world_list.reset();
         self.login.timed_out = false;
         if let Some(window) = self.open_window_for_nation("login", nation, true) {
+            // GST-041: a click on the screen's background leaves the entry focus, so Tab still alternates between
+            // the two entries (UIS-034 gives focus only on a click inside an entry).
+            self.ui.windows.set_keep_entry_focus(window, true);
             self.place_world_panels(window);
             for (role, password, limit) in [("account", false, 20), ("password", true, 128)] {
                 let max_bytes = self

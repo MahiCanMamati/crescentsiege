@@ -18,18 +18,23 @@ use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cs_launcher::crash::{CrashPost, CrashTransport};
+use cs_launcher::game_settings::{DeviceLists, GameSettingRow, Stored};
 use cs_launcher::instance::{OpenRequest, Start, start};
 use cs_launcher::play::{ClientProcess, ClientSpawner};
 use cs_launcher::realms::{FetchRequest, FetchResponse, HttpClient, Launcher, RealmInput};
 use cs_launcher::settings::{OnPlay, Settings, SettingsDocument};
 use cs_launcher::ui::model::{
-    Action, ButtonState, Dialog, Model, PlatformActions, Services, View, WindowAction, format_progress,
+    Action, ButtonState, Dialog, GameSettingsView, Model, PlatformActions, Services, View, WindowAction,
+    format_progress,
 };
 use cs_launcher::update::{Progress, UpdatePhase};
 use cs_launcher::{ManualClock, strings};
 use cs_pack_core::realm::BuildHost;
-use cs_pack_core::{Realm, RealmId, SecretKey};
-use support::{Behavior, FORMATS, Fixture, Gate, RELEASE, SIGNATURE, VERSIONS, blob_path, key_toml, texture};
+use cs_pack_core::{AssetKind, Realm, RealmId, Role, SecretKey};
+use support::{
+    Asset, Behavior, FORMATS, Fixture, Gate, RELEASE, SIGNATURE, VERSIONS, blob_path, key_toml, texture,
+};
+use toml::Value;
 use url::Url;
 
 #[derive(Default)]
@@ -1026,6 +1031,7 @@ fn lch_042_settings_verify_and_confirm_release_history_reset() {
         version,
         build_host,
         realm_idle,
+        ..
     }) = model.view().dialog
     else {
         panic!("expected settings");
@@ -1741,4 +1747,423 @@ fn t_lch_01_without_a_built_in_realm_the_first_start_lists_nothing() {
     assert!(view.realms.is_empty());
     assert_eq!((view.selected, view.dialog, view.notice), (None, None, None));
     assert!(services.transport.gets.is_empty());
+}
+
+/// A client build that reads profile assets.
+const GAME_FORMATS: &[u8] = br#"{"format":1,"kinds":{"texture":[1,1],"raw":[1,1],"profile":[1,1]}}"#;
+/// A package profile's `profile/ui/settings.toml` without and with a SET-050 settings window.
+const NO_WINDOW: &[u8] = b"display_confirm_time = 0\n[defaults]\n'video.resolution' = [1024, 768]\n";
+const WINDOW: &[u8] = b"[[window]]\nname = \"settings\"\nopen_on = [\"options\"]\n";
+
+/// Publishes content release `number` whose profile's settings file is `settings`.
+fn game_content(fixture: &Fixture, number: u64, settings: &[u8]) {
+    fixture.content(
+        number,
+        VERSIONS,
+        &[
+            texture("map.dds", b"map"),
+            Asset {
+                id: "profile/ui/settings.toml",
+                kind: AssetKind::Profile,
+                role: Role::Client,
+                bytes: settings,
+            },
+        ],
+    );
+}
+
+fn game_settings_file(fixture: &Fixture) -> PathBuf {
+    fixture.files.game_settings(&fixture.id).unwrap()
+}
+
+/// Opens the settings view and returns its game settings section.
+fn open_game(model: &mut Model<'_>, services: &mut TestServices) -> Option<GameSettingsView> {
+    services.dispatch(model, Action::Settings);
+    game_view(model)
+}
+
+fn game_view(model: &Model<'_>) -> Option<GameSettingsView> {
+    let Some(Dialog::Settings { game, .. }) = model.view().dialog else {
+        panic!("expected settings, got {:?}", model.view().dialog);
+    };
+    game
+}
+
+#[track_caller]
+fn row<'a>(game: &'a GameSettingsView, key: &str) -> &'a GameSettingRow {
+    game.rows.iter().find(|row| row.key == key).unwrap()
+}
+
+fn set(key: &str, value: impl Into<Value>) -> Action {
+    Action::GameSetting {
+        key: key.into(),
+        value: Some(value.into()),
+    }
+}
+
+fn table(path: &Path) -> toml::Table {
+    toml::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// LCH-045: the section shows for a realm whose installed package has no settings window, with the
+/// schema's realm-scope video, effects, interface and audio keys, and not once a release with one is
+/// installed. No content is needed for the schema; the launcher reads only whether the window exists.
+#[test]
+fn lch_045_game_settings_show_only_for_a_package_without_a_settings_window() {
+    let fixture = Fixture::new();
+    game_content(&fixture, 1, NO_WINDOW);
+    fixture.build(1, "1.0.0", GAME_FORMATS);
+    let mut instance = fixture.instance();
+    let mut launcher = fixture.open(&mut instance);
+    configure(&mut launcher, Settings::default());
+    let mut model = Model::new(launcher, None, None);
+    let mut services = TestServices::default();
+    services.initialize(&mut model);
+    services.wait_for(&mut model, ButtonState::Install);
+    assert_eq!(
+        open_game(&mut model, &mut services),
+        None,
+        "nothing installed yet"
+    );
+    services.dispatch(&mut model, Action::Dismiss);
+    services.dispatch(&mut model, Action::PressButton);
+    services.wait_for(&mut model, ButtonState::Play);
+
+    let game = open_game(&mut model, &mut services).expect("no settings window: the section shows");
+    assert_eq!(game.realm, "Synthetic Realm");
+    assert!(!game.read_only);
+    assert_eq!(game.problem, None);
+    let keys: Vec<_> = game.rows.iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys.len(), 31);
+    for key in [
+        "video.resolution",
+        "effects.detail",
+        "ui.scale",
+        "interface.cursor",
+        "audio.master_volume",
+    ] {
+        assert!(keys.contains(&key), "{key}");
+    }
+    assert!(
+        !keys
+            .iter()
+            .any(|key| key.starts_with("input.") || key.starts_with("state."))
+    );
+    assert!(game.rows.iter().all(|row| row.stored == Stored::Default));
+    // The engine schema's default, not the package profile's [1024, 768]: no content is read.
+    assert_eq!(
+        row(&game, "video.resolution").shown(),
+        Some(&Value::Array(vec![1280.into(), 720.into()]))
+    );
+    assert!(
+        !game_settings_file(&fixture).exists(),
+        "opening the view writes nothing"
+    );
+    services.dispatch(&mut model, Action::Dismiss);
+
+    // The platform's lists reach the rows that depend on the device.
+    services.dispatch(
+        &mut model,
+        Action::DeviceLists(DeviceLists {
+            monitors: Vec::new(),
+            msaa: Some(vec!["off".into(), "x2".into()]),
+        }),
+    );
+    let game = open_game(&mut model, &mut services).unwrap();
+    assert_eq!(
+        row(&game, "video.msaa").choices,
+        Some(vec![Value::from("off"), Value::from("x2")])
+    );
+    services.dispatch(&mut model, Action::Dismiss);
+
+    game_content(&fixture, 2, WINDOW);
+    services.dispatch(&mut model, Action::Select(fixture.id.clone()));
+    services.wait_for(&mut model, ButtonState::Update);
+    services.dispatch(&mut model, Action::PressButton);
+    services.wait_for(&mut model, ButtonState::Play);
+    assert_eq!(
+        open_game(&mut model, &mut services),
+        None,
+        "a package with a settings window keeps the in-game window"
+    );
+}
+
+/// LCH-045: changing a key writes that key alone. Every other key the file holds, the client's and
+/// unknown ones, stays as read, and the file is replaced as a whole (PLAT-032).
+#[test]
+fn lch_045_a_change_writes_only_that_key_and_keeps_the_rest_of_the_file() {
+    let fixture = Fixture::new();
+    game_content(&fixture, 1, NO_WINDOW);
+    fixture.build(1, "1.0.0", GAME_FORMATS);
+    let mut instance = fixture.instance();
+    let mut launcher = fixture.open(&mut instance);
+    configure(&mut launcher, Settings::default());
+    fixture.run(&mut launcher).unwrap();
+    let path = game_settings_file(&fixture);
+    let original = "format = 1\n\
+        video.vsync = false\n\
+        video.future_option = 3\n\
+        input.bindings = { move_forward = [\"W\", \"Up\"] }\n\
+        state.window_position = [10, 20]\n\
+        [audio]\n\
+        music_volume = 0.4\n\
+        [future]\n\
+        flag = \"kept\"\n\
+        nested = { deep = [1, 2] }\n\
+        \"odd key\" = 1\n";
+    fs::write(&path, original).unwrap();
+    let mut model = Model::new(launcher, None, None);
+    let mut services = TestServices::default();
+    services.initialize(&mut model);
+    services.wait_for(&mut model, ButtonState::Play);
+    let game = open_game(&mut model, &mut services).unwrap();
+    assert_eq!(
+        row(&game, "video.vsync").stored,
+        Stored::Set(Value::Boolean(false))
+    );
+
+    services.dispatch(&mut model, set("video.resolution", vec![1600, 900]));
+    assert_eq!(model.view().notice, None);
+    let mut expected = table_from(original);
+    expected
+        .get_mut("video")
+        .and_then(Value::as_table_mut)
+        .unwrap()
+        .insert("resolution".into(), Value::Array(vec![1600.into(), 900.into()]));
+    assert_eq!(table(&path), expected);
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(written.starts_with("format = 1\n"), "{written}");
+    assert!(
+        written.contains("\nvideo.resolution = [1600, 900]\n"),
+        "{written}"
+    );
+    assert_eq!(
+        fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with('.') || name.starts_with("settings"))
+            .collect::<Vec<_>>(),
+        ["settings.toml"],
+        "no temporary file is left"
+    );
+    let game = game_view(&model).unwrap();
+    assert_eq!(
+        row(&game, "video.resolution").stored,
+        Stored::Set(Value::Array(vec![1600.into(), 900.into()]))
+    );
+
+    // The file is read again before each change: a value written meanwhile is kept.
+    let mut changed = table(&path);
+    changed.insert("added_by_hand".into(), Value::Boolean(true));
+    fs::write(&path, toml::to_string(&changed).unwrap()).unwrap();
+    services.dispatch(&mut model, set("audio.music", false));
+    changed
+        .get_mut("audio")
+        .and_then(Value::as_table_mut)
+        .unwrap()
+        .insert("music".into(), Value::Boolean(false));
+    assert_eq!(table(&path), changed);
+}
+
+fn table_from(text: &str) -> toml::Table {
+    toml::from_str(text).unwrap()
+}
+
+/// LCH-045: a key the file does not set shows as "default"; reset removes the key and nothing else.
+#[test]
+fn lch_045_an_unset_key_shows_default_and_reset_removes_it() {
+    let mut fixture = Fixture::new();
+    game_content(&fixture, 1, NO_WINDOW);
+    fixture.build(1, "1.0.0", GAME_FORMATS);
+    let mut instance = fixture.instance();
+    let mut launcher = fixture.open(&mut instance);
+    configure(&mut launcher, Settings::default());
+    fixture.run(&mut launcher).unwrap();
+    let path = game_settings_file(&fixture);
+    fs::write(&path, "format = 1\naudio.music_volume = 0.4\nfuture.flag = 1\n").unwrap();
+    // Offline the installed package is read the same way (LCH-022).
+    fixture.content.stop();
+    let mut model = Model::new(launcher, None, None);
+    let mut services = TestServices::default();
+    services.initialize(&mut model);
+    services.wait_for(&mut model, ButtonState::PlayOffline);
+    let game = open_game(&mut model, &mut services).unwrap();
+    assert_eq!(
+        row(&game, "audio.music_volume").stored,
+        Stored::Set(Value::Float(0.4))
+    );
+    assert_eq!(row(&game, "audio.master_volume").stored, Stored::Default);
+    assert_eq!(
+        row(&game, "audio.master_volume").shown(),
+        Some(&Value::Float(1.0))
+    );
+
+    services.dispatch(
+        &mut model,
+        Action::GameSetting {
+            key: "audio.music_volume".into(),
+            value: None,
+        },
+    );
+    assert_eq!(
+        row(&game_view(&model).unwrap(), "audio.music_volume").stored,
+        Stored::Default
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "format = 1\nfuture.flag = 1\n"
+    );
+
+    // A value equal to the default is still stored (SET-035), and reset removes it again.
+    services.dispatch(&mut model, set("audio.master_volume", 1.0));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "format = 1\naudio.master_volume = 1.0\nfuture.flag = 1\n"
+    );
+    services.dispatch(
+        &mut model,
+        Action::GameSetting {
+            key: "audio.master_volume".into(),
+            value: None,
+        },
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "format = 1\nfuture.flag = 1\n"
+    );
+}
+
+/// LCH-045 with SET-032: numbers outside the schema's range are clamped to it and rounded to its
+/// step, as the client reads them; a value of the wrong type, an enum value the schema lacks or a
+/// key outside the section is refused and the file is left alone.
+#[test]
+fn lch_045_out_of_range_values_are_clamped_and_wrong_ones_refused() {
+    let fixture = Fixture::new();
+    game_content(&fixture, 1, NO_WINDOW);
+    fixture.build(1, "1.0.0", GAME_FORMATS);
+    let mut instance = fixture.instance();
+    let mut launcher = fixture.open(&mut instance);
+    configure(&mut launcher, Settings::default());
+    fixture.run(&mut launcher).unwrap();
+    let path = game_settings_file(&fixture);
+    fs::write(
+        &path,
+        "format = 1\nvideo.frame_cap = 10\nvideo.msaa = \"x16\"\naudio.effect_distance = 99\n",
+    )
+    .unwrap();
+    let mut model = Model::new(launcher, None, None);
+    let mut services = TestServices::default();
+    services.initialize(&mut model);
+    services.wait_for(&mut model, ButtonState::Play);
+    let game = open_game(&mut model, &mut services).unwrap();
+    assert_eq!(
+        row(&game, "video.frame_cap").stored,
+        Stored::Adjusted {
+            stored: 10.into(),
+            used: 0.into()
+        }
+    );
+    assert_eq!(row(&game, "video.msaa").stored, Stored::Invalid("x16".into()));
+    assert_eq!(row(&game, "video.msaa").shown(), Some(&Value::from("off")));
+    assert_eq!(
+        row(&game, "audio.effect_distance").stored,
+        Stored::Adjusted {
+            stored: 99.into(),
+            used: 48.into()
+        }
+    );
+
+    services.dispatch(&mut model, set("video.character_limit", 5000));
+    services.dispatch(&mut model, set("video.brightness", 2.37));
+    services.dispatch(&mut model, set("video.view_distance", 1));
+    assert_eq!(model.view().notice, None);
+    let written = table(&path);
+    let video = written["video"].as_table().unwrap();
+    assert_eq!(video["character_limit"], Value::Integer(4096));
+    assert_eq!(video["brightness"], Value::Float(2.0));
+    // The schema's range, not the package's narrowed one: the client clamps that (LCH-045).
+    assert_eq!(video["view_distance"], Value::Integer(128));
+
+    let before = fs::read(&path).unwrap();
+    for refused in [
+        set("video.msaa", "x8"),
+        set("video.vsync", 1),
+        set("video.window_mode", "maximised"),
+        set("input.invert_pitch", true),
+        set("audio.master_volume", "loud"),
+    ] {
+        services.dispatch(&mut model, refused);
+        assert!(
+            model
+                .view()
+                .notice
+                .unwrap()
+                .starts_with("Could not change the game setting"),
+            "{:?}",
+            model.view().notice
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+/// LCH-045: while the realm's client, started by this launcher, runs the section is read only and
+/// changes are ignored; when it exits the file it wrote on quit (SET-034) is read again.
+#[test]
+fn lch_045_game_settings_are_read_only_while_the_client_runs_and_reload_when_it_exits() {
+    let fixture = Fixture::new();
+    game_content(&fixture, 1, NO_WINDOW);
+    fixture.build(1, "1.0.0", GAME_FORMATS);
+    let mut instance = fixture.instance();
+    let mut launcher = fixture.open(&mut instance);
+    configure(&mut launcher, Settings::default());
+    fixture.run(&mut launcher).unwrap();
+    let path = game_settings_file(&fixture);
+    fs::write(&path, "format = 1\nvideo.shadows = false\n").unwrap();
+    let mut model = Model::new(launcher, None, None);
+    let mut services = TestServices::default();
+    services.initialize(&mut model);
+    services.wait_for(&mut model, ButtonState::Play);
+    services.dispatch(&mut model, Action::PressButton);
+    assert_eq!(model.view().button.unwrap().state, ButtonState::Running);
+
+    let game = open_game(&mut model, &mut services).unwrap();
+    assert!(game.read_only);
+    services.dispatch(&mut model, set("video.shadows", true));
+    services.dispatch(
+        &mut model,
+        Action::GameSetting {
+            key: "video.shadows".into(),
+            value: None,
+        },
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "format = 1\nvideo.shadows = false\n"
+    );
+
+    // The client saves on quit, then exits.
+    fs::write(
+        &path,
+        "format = 1\nvideo.shadows = true\nvideo.resolution = [1920, 1080]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        row(&game_view(&model).unwrap(), "video.shadows").stored,
+        Stored::Set(false.into()),
+        "not read again while the client runs"
+    );
+    services.client.exit(exit_status(0));
+    services.wait_for(&mut model, ButtonState::Play);
+    let game = game_view(&model).unwrap();
+    assert!(!game.read_only);
+    assert_eq!(row(&game, "video.shadows").stored, Stored::Set(true.into()));
+    assert_eq!(
+        row(&game, "video.resolution").stored,
+        Stored::Set(Value::Array(vec![1920.into(), 1080.into()]))
+    );
+    services.dispatch(&mut model, set("video.shadows", false));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "format = 1\nvideo.resolution = [1920, 1080]\nvideo.shadows = false\n"
+    );
 }

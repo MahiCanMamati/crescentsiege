@@ -6,8 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use cs_pack_core::{
-    AssetEntry, BlobHash, Channel, KeyId, Limits, PackageManifest, RealmId, ReleaseIdentity, ReleaseManifest,
-    ReleasePackage, Resolver, Role, SignatureFile, SupportedFormats, TrustedKey,
+    AssetEntry, AssetId, BlobHash, Channel, KeyId, Limits, PackageManifest, RealmId, ReleaseIdentity,
+    ReleaseManifest, ReleasePackage, Resolver, Role, SignatureFile, SupportedFormats, TrustedKey,
 };
 use cs_platform::fs::atomic_write;
 use cs_profile::ApiVersion;
@@ -383,7 +383,7 @@ impl Packages {
         formats: &SupportedFormats,
         profile_api: Option<ApiVersion>,
         limits: Limits,
-    ) -> Result<(), UpdateError> {
+    ) -> Result<Resolver, UpdateError> {
         // The pack-core resolver currently checks server formats too. Check the
         // client-facing subset here and let it validate stack structure.
         let mut structural_formats = SupportedFormats::new();
@@ -412,8 +412,11 @@ impl Packages {
                 structural_formats.support(entry.kind, 0..=u32::MAX);
             }
         }
-        Resolver::resolve(release, &cache.blob_store(limits), &structural_formats)?;
-        Ok(())
+        Ok(Resolver::resolve(
+            release,
+            &cache.blob_store(limits),
+            &structural_formats,
+        )?)
     }
 
     pub fn jobs(
@@ -473,6 +476,36 @@ impl Packages {
             }
         }
         Ok(())
+    }
+}
+
+/// LCH-045: whether the release's profile has a settings window, that is at least one SET-050
+/// `window` entry in its `profile/ui/settings.toml`. A profile without the file has none (SET-041).
+/// A file that cannot be read or parsed counts as none: the client refuses such a profile anyway.
+pub(super) fn settings_window(resolver: &Resolver) -> bool {
+    let Ok(id) = cs_profile::engine::settings::FILE.parse::<AssetId>() else {
+        return false;
+    };
+    if resolver
+        .get(&id)
+        .is_none_or(|asset| asset.entry().role == Role::Server)
+    {
+        return false;
+    }
+    let document = resolver
+        .read(&id)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
+        .and_then(|text| toml::from_str::<toml::Table>(&text).map_err(|error| error.to_string()));
+    match document {
+        Ok(document) => document
+            .get("window")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|windows| !windows.is_empty()),
+        Err(error) => {
+            tracing::warn!(%error, "could not read the package's settings profile");
+            false
+        }
     }
 }
 

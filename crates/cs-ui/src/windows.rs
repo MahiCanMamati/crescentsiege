@@ -14,7 +14,7 @@ use crate::{
     UiBehaviour, UiEvent, UiPlatform,
     input::{CursorPosition, KeyboardEvent, UiInput},
     placement::{
-        LayoutScale, UiScale, clamp_origin, contains_exclusive, place_root, select_layout, size,
+        LayoutScale, UiScale, clamp_origin, contains_exclusive, place_root, select_layout, size, translate,
         viewport_rect, with_origin,
     },
     tree::{NodeId, UiTree},
@@ -795,6 +795,35 @@ impl WindowManager {
             self.drag = None;
         }
         previous
+    }
+
+    /// Lays window `id` out in a shared frame: its layout's coordinates in the design frame `design`, scaled to a
+    /// frame of `frame` pixels whose top-left corner is `origin`; its controls, text and hit areas scale with it.
+    /// [`Self::restore_placement`] returns it to its registry placement.
+    pub fn place_in_frame(&mut self, id: WindowId, design: [u32; 2], frame: [u32; 2], origin: [i32; 2]) {
+        if design.contains(&0) {
+            return;
+        }
+        let viewport = viewport_rect(self.viewport);
+        let Some(window) = self.window_mut(id) else { return };
+        let scale = LayoutScale::Viewport {
+            design,
+            viewport: frame,
+            fonts: true,
+        };
+        let Some(root) = window.tree.authored_root(scale) else {
+            return;
+        };
+        let rect = translate(root, origin);
+        window.slide = None;
+        window.rect = rect;
+        window.tree.place(rect, scale);
+        window.update_capture(viewport);
+    }
+
+    /// Places window `id` again by its registry rule at the current viewport and UI scale.
+    pub fn restore_placement(&mut self, id: WindowId) {
+        self.relayout(id, viewport_rect(self.viewport), false);
     }
 
     pub fn move_to(&mut self, id: WindowId, position: [i32; 2]) {

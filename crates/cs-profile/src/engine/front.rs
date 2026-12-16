@@ -141,6 +141,12 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
             false,
             "Hide the login window when banned.",
         ),
+        Entry::switch(
+            "front.login.centre_panels",
+            ValueType::Bool,
+            false,
+            "Centre the account panel and the world list in the viewport.",
+        ),
         Entry::constant(
             "front.world_list.separator",
             ValueType::string(4),
@@ -741,6 +747,7 @@ const SCREEN_ROLES: &[(&str, &[(&str, &str)])] = &[
             ("group_name.{n}", "world_list/group_{n}"),
             ("group_mark_left.{n}", "world_list/group_{n}_left"),
             ("group_mark_right.{n}", "world_list/group_{n}_right"),
+            ("group_gauge.{n}.{m}", ""),
             ("connect", "world_list/connect"),
             ("notice.{k}", "notice_{k}"),
             ("notice_close.{k}", "notice_{k}/close"),
@@ -869,10 +876,12 @@ pub fn screen_role_condition(window: &str, role: &str) -> Option<RoleCondition> 
 }
 
 /// Role families left out without a report when unresolved: the GST control tables mark them *(optional)*
-/// (GST-012, Q-1535), or their rule scans them without a report (GST-055's `gauge.{n}`, Q-1535).
+/// (GST-012, Q-1535), or their rule scans them without a report (GST-055's `gauge.{n}`, Q-1535; GST-059's
+/// `group_gauge.{n}.{m}`, which has no default path, so only a profile that maps it has a flat list).
 const OPTIONAL_SCREEN_ROLES: &[(&str, &str)] = &[
     ("login", "group_mark_left.{n}"),
     ("login", "group_mark_right.{n}"),
+    ("login", "group_gauge.{n}.{m}"),
     ("world_entry", "gauge.{n}"),
 ];
 
@@ -2800,6 +2809,25 @@ mod tests {
         for role in ["group_mark_left.1", "group_mark_right.3"] {
             assert_eq!(screen_role_mark("login", role), RoleMark::Optional, "{role}");
         }
+        // GST-059: every `group_gauge.{n}.{m}` is optional and has no default path, so only a profile that maps it
+        // has a flat list.
+        for role in ["group_gauge.1.1", "group_gauge.3.12"] {
+            assert_eq!(screen_role_mark("login", role), RoleMark::Optional, "{role}");
+        }
+        let default = load(MemorySource::new()).unwrap();
+        assert_eq!(
+            screen_path(&default, "login", "group_gauge.2.1").as_deref(),
+            Some("")
+        );
+        let mapped = load(MemorySource::new().with(
+            SCREENS_FILE,
+            "[login]\n'group_gauge.{n}.{m}' = 'rows/row_{n}/g{m}'",
+        ))
+        .unwrap();
+        assert_eq!(
+            screen_path(&mapped, "login", "group_gauge.2.3").as_deref(),
+            Some("rows/row_2/g3")
+        );
         // The families belong to their windows only.
         assert_eq!(
             screen_role_mark("world_entry", "group_name.2"),
@@ -3104,6 +3132,7 @@ mod tests {
             ("login.homepage_exits", true),
             ("login.keep_credentials", true),
             ("login.hide_window_on_ban", false),
+            ("login.centre_panels", false),
         ] {
             assert_eq!(profile.bool(&format!("front.{key}")), Some(expected), "{key}");
         }

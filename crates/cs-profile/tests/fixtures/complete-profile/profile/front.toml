@@ -9,6 +9,7 @@ login.timeout = 500
 login.keep_credentials = false
 login.retry_delay = 4
 login.hide_window_on_ban = true
+login.centre_panels = true
 world_list.separator = "/"
 world_list.max_groups = 10
 world_list.offset_x = 25

@@ -40,3 +40,4 @@ fade_in = 3.9
 caption_fade = 0.8
 close_fade = 0.8
 colour = 4294967295
+fill = false

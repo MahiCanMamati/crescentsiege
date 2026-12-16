@@ -1919,6 +1919,7 @@ implemented = ["crates/cs-world/src/collision/mod.rs"]
 tested = [
     "cs-world/tests/collision.rs::t_zon_05_probe_camera_and_line_of_sight",
     "cs-world/tests/collision.rs::t_zon_05_movement_object_fallback_uses_camera_order",
+    "cs-world/tests/collision.rs::zon_045_a_wall_from_minus_to_plus_ray_top_blocks_like_a_short_one",
 ]
 
 [id."ZON-046"]
@@ -3178,11 +3179,14 @@ file = "1D-items-looks.md"
 implemented = ["crates/cs-profile/src/engine/items.rs::validate_slots"]
 tested = ["cs-world::items::tests::t_itm_02_invalid_rows_name_file_key_and_column"]
 
+# The `CharSummary` of a sealed character's `SealInfo` carries every worn slot, as `CharState` does
+# (specs/32 "Which slots are sent").
 [id."ITM-032"]
 file = "1D-items-looks.md"
 # Server behaviour in a client spec file. NPC and monster weapons come from the template; the client draws them (cs-engine).
 implemented = [
     "crates/cs-server/src/inventory/view.rs::equipment_entries",
+    "crates/cs-server/src/zone/inventory/seals.rs::seal_summary",
     "crates/cs-server/src/inventory/view.rs::shown_wear",
     "crates/cs-server/src/zone/inventory.rs",
     "crates/cs-server/src/inventory/moves.rs::gm_equip",
@@ -3194,6 +3198,7 @@ tested = [
     "cs-server/tests/unit_items/gm.rs::isv_130_gm_item_commands_obey_levels_and_act_through_the_item_rules",
     "cs-server/tests/world/items.rs::t_isv_03_move_displacement_splits_merges_and_appearance",
     "cs-server/tests/unit_items/messages.rs::t_msg_10_owner_gets_every_worn_slot_and_others_only_the_shown_ones",
+    "cs-server/tests/unit_server/item_extras/seals.rs::itm_032_seal_info_summary_lists_every_worn_slot",
 ]
 
 [id."ITM-033"]
@@ -8939,11 +8944,13 @@ tested = [
 ]
 
 [id."INP-091"]
+# Q-1947: the reach is horizontal on a slope (t < m / h).
 file = "27-input-camera.md"
 implemented = ["crates/cs-world/src/movement/mod.rs::try_step", "crates/cs-world/src/movement/geometry.rs::probe"]
 tested = [
     "cs-world::movement::tests::t_inp_09_wall_slide_slope_map_edge_and_indoor_limits",
     "cs-world::movement::tests::t_inp_09_walk_on_hit_uses_only_the_low_probe_and_ground_height",
+    "cs-world::movement::tests::zon_045_a_walker_on_sloped_terrain_does_not_step_through_a_tall_wall",
 ]
 
 [id."INP-092"]
@@ -8953,6 +8960,7 @@ implemented = [
     "crates/cs-world/src/movement/mod.rs::try_step",
 ]
 tested = [
+    "cs-world::movement::tests::inp_092_a_step_off_an_object_onto_terrain_tests_the_slope_at_the_next_position",
     "cs-world::movement::tests::t_inp_09_surface_height_ledge_and_standing_fall",
     "cs-world::movement::tests::t_inp_09_walk_on_hit_uses_only_the_low_probe_and_ground_height",
 ]
@@ -9481,6 +9489,7 @@ tested = [
     "cs-client/tests/front_login.rs::t_gst_05_login_entries_retry_timeout_and_credentials_stay_in_memory",
     "cs-client::front::roles::control_role_tests::q1662_gst_041_conditional_login_roles_are_required_only_while_their_condition_holds",
     "cs-client/tests/front_login.rs::q1662_gst_041_conditional_login_roles_follow_their_conditions",
+    "cs-client/tests/front_login.rs::gst_041_a_background_click_keeps_the_entry_focus_and_the_tab_cycle",
 ]
 
 [id."GST-042"]
@@ -9555,8 +9564,14 @@ tested = ["cs-client/tests/front_login.rs::gst_051_world_list_clamps_the_saved_g
 
 [id."GST-052"]
 file = "28-game-states.md"
-implemented = ["crates/cs-client/src/front/screens/world_list.rs"]
-tested = ["cs-client/tests/front_login.rs::t_gst_06_list_placement_gauges_controls_and_notices"]
+implemented = [
+    "crates/cs-client/src/front/screens/world_list.rs",
+    "crates/cs-profile/src/engine/front.rs::register_profile",
+]
+tested = [
+    "cs-client/tests/front_login.rs::t_gst_06_list_placement_gauges_controls_and_notices",
+    "cs-client/tests/front_login.rs::q1949_gst_052_centre_panels_centres_the_account_panel_and_the_world_list",
+]
 
 [id."GST-053"]
 file = "28-game-states.md"
@@ -9613,6 +9628,19 @@ implemented = [
     "crates/cs-client/src/net/mapping.rs",
 ]
 tested = ["cs-client::net::tests::gst_195_login_world_handoff_and_quit_use_encoded_messages"]
+
+[id."GST-059"]
+# Q-1948, Q-1954: the flat list.
+file = "28-game-states.md"
+implemented = [
+    "crates/cs-client/src/front/screens/world_list.rs",
+    "crates/cs-profile/src/engine/front.rs::screen_role_mark",
+]
+tested = [
+    "cs-client/tests/front_login.rs::q1948_gst_059_the_flat_list_shows_one_row_per_group_with_a_cumulative_gauge",
+    "cs-client/tests/front_login.rs::q1948_gst_059_a_double_click_on_a_flat_row_connects_to_its_first_world",
+    "cs-profile::engine::front::tests::hud_007_gst_040_group_names_are_a_run_and_gauges_are_scanned_without_a_report",
+]
 
 [id."GST-060"]
 file = "28-game-states.md"
@@ -16935,12 +16963,17 @@ tested = [
 
 [id."BLC-040"]
 file = "2L-boards-leftovers.md"
-implemented = ["crates/cs-profile/src/engine/ui_bindings/foundation.rs", "crates/cs-client/src/m10/scenes/story.rs"]
+implemented = [
+    "crates/cs-profile/src/engine/ui_bindings/foundation.rs",
+    "crates/cs-profile/src/engine/c6_client/story_scenes.toml",
+    "crates/cs-client/src/m10/scenes/story.rs",
+]
 tested = [
     "cs-client/tests/world_session/m10/scenes.rs::t_blc_06_waits_for_backdrop_and_plays_captions_on_open",
     "cs-client/tests/world_session/m10/scenes.rs::t_blc_08_captionless_and_t_nqs_18_quest_done_and_scripted_scene_are_client_local",
+    "cs-client/tests/world_session/m10/scenes.rs::q1955_close_after_ends_the_scene_as_a_skip_and_null_keeps_it",
+    "cs-client/tests/world_session/m10/scenes.rs::q1955_fill_lays_the_final_hand_in_scene_out_in_its_design_frame_and_close_after_ends_it",
 ]
-source = "auto"
 
 [id."BLC-041"]
 file = "2L-boards-leftovers.md"
@@ -16963,11 +16996,21 @@ implemented = [
     "crates/cs-client/src/m10/scenes/story.rs::paint_scene_caption",
     "crates/cs-client/src/m10/scenes/story.rs::stop_scene_sound",
     "crates/cs-client/src/m10/scenes/story.rs::apply_scene_audio_settings",
+    "crates/cs-client/src/m10/scenes/story.rs::fill_scene",
+    "crates/cs-client/src/m10/scenes/story.rs::position_scene",
+    "crates/cs-client/src/m10/scenes/story.rs::scene_fill",
+    "crates/cs-client/src/m10/overlay.rs",
+    "crates/cs-ui/src/windows.rs::place_in_frame",
+    "crates/cs-profile/src/engine/c6_client/profile/boards.rs",
 ]
 tested = [
     "cs-client/tests/world_session/m10/scenes.rs::t_blc_06_waits_for_backdrop_and_plays_captions_on_open",
     "cs-client/tests/world_session/m10/scenes.rs::t_blc_06_missing_backdrop_opens_late_and_dead_or_loading_ignores_scenes",
     "cs-client/tests/world_session/m10/scenes.rs::t_blc_08_captionless_and_t_nqs_18_quest_done_and_scripted_scene_are_client_local",
+    "cs-client/tests/world_session/m10/scenes.rs::q1955_close_after_ends_the_scene_as_a_skip_and_null_keeps_it",
+    "cs-client/tests/world_session/m10/scenes.rs::q1955_fill_lays_the_final_hand_in_scene_out_in_its_design_frame_and_close_after_ends_it",
+    "cs-client/tests/world_session/m10/scenes.rs::q1955_a_filled_scene_restores_its_placement_however_it_ends",
+    "cs-client/tests/world_session/m10/scenes.rs::q1955_without_fill_the_final_hand_in_scene_keeps_its_edge_placement_until_escape",
 ]
 
 [id."BLC-043"]
@@ -16975,8 +17018,9 @@ file = "2L-boards-leftovers.md"
 implemented = ["crates/cs-client/src/m10/scenes/story.rs"]
 tested = [
     "cs-client/tests/world_session/m10/scenes.rs::t_blc_06_waits_for_backdrop_and_plays_captions_on_open",
+    "cs-client/tests/world_session/m10/scenes.rs::q1955_close_after_ends_the_scene_as_a_skip_and_null_keeps_it",
+    "cs-client/tests/world_session/m10/scenes.rs::q1955_without_fill_the_final_hand_in_scene_keeps_its_edge_placement_until_escape",
 ]
-source = "auto"
 
 [id."BLC-050"]
 file = "2L-boards-leftovers.md"
@@ -19835,8 +19879,10 @@ tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs
 
 [id."NQS-048"]
 file = "48-npc-quest-party-server.md"
-implemented = ["crates/cs-server/src/zone/events/quests.rs::show_quest", "crates/cs-server/src/zone/events/quests.rs::quest_answer"]
-tested = ["cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::nqs_046_047_048_052_requirements_hand_in_and_quest_dialogues"]
+# Q-1946: an offer at an NPC labels its start choice `quests.label_npc_accept` when set and adds a decline choice
+# labelled `quests.label_npc_decline`, closing the dialogue, when that is set; NQS-051's automatic offer keeps its labels.
+implemented = ["crates/cs-server/src/zone/events/quests.rs::show_quest", "crates/cs-server/src/zone/events/quests.rs::quest_answer", "crates/cs-server/src/zone/events/quests.rs::show_quest_offer", "crates/cs-server/src/data/quests.rs::load", "crates/cs-profile/src/engine/c6/profile.rs"]
+tested = ["cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::nqs_046_047_048_052_requirements_hand_in_and_quest_dialogues", "cs-server/tests/unit_server/quests.rs::q1946_npc_offer_labels_give_a_start_and_a_closing_decline_choice", "cs-server/tests/unit_server/quests.rs::q1946_without_npc_offer_labels_the_npc_offer_has_one_accept_choice", "cs-profile/tests/quests_party.rs::q1946_npc_offer_labels_are_nullable_string_ids"]
 
 [id."NQS-049"]
 file = "48-npc-quest-party-server.md"
@@ -20043,7 +20089,7 @@ tested = ["cs-profile::c6_signatures_are_unique_and_registered_with_typed_defaul
 [id."NQS-150"]
 file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-profile/src/engine/c6/profile.rs", "crates/cs-profile/src/engine/c6_client/profile/quests_party.rs"]
-tested = ["cs-profile/tests/quests_party.rs::both_quests_party_files_supply_their_keys", "cs-profile/tests/quests_party.rs::misplaced_quests_party_keys_name_the_file_and_key", "cs-profile/tests/server_profile.rs::nqs_110_time_start_defaults_bounds_and_calendar_limits"]
+tested = ["cs-profile/tests/quests_party.rs::both_quests_party_files_supply_their_keys", "cs-profile/tests/quests_party.rs::misplaced_quests_party_keys_name_the_file_and_key", "cs-profile/tests/server_profile.rs::nqs_110_time_start_defaults_bounds_and_calendar_limits", "cs-profile/tests/quests_party.rs::q1946_npc_offer_labels_are_nullable_string_ids"]
 
 [file."49-clans-social-server.md"]
 side = "server"
@@ -23187,3 +23233,27 @@ file = "71-launcher.md"
 implemented = ["crates/cs-launcher/src/ui/window.rs", "crates/cs-launcher/src/ui/window/widgets.rs", "crates/cs-launcher/src/ui/model.rs"]
 tested = ["cs-launcher/tests/ui_model.rs::lch_044_initial_install_pause_resume_play_running_and_update", "cs-launcher/tests/ui_model.rs::lch_044_refusal_and_failed_blob_retry_show_specific_reasons", "cs-launcher::ui::window::tests::lch_044_the_window_is_a_fixed_960_by_600_and_only_minimizable"]
 
+[id."LCH-045"]
+file = "71-launcher.md"
+implemented = [
+    "crates/cs-launcher/src/ui/window.rs",
+    "crates/cs-launcher/src/ui/window/widgets.rs",
+    "crates/cs-launcher/src/ui/window/gpu.rs",
+    "crates/cs-launcher/src/ui/model.rs",
+    "crates/cs-launcher/src/game_settings.rs",
+    "crates/cs-launcher/src/files.rs",
+    "crates/cs-launcher/src/update/mod.rs",
+    "crates/cs-launcher/src/update/release.rs",
+]
+tested = [
+    "cs-launcher/tests/ui_model.rs::lch_045_game_settings_show_only_for_a_package_without_a_settings_window",
+    "cs-launcher/tests/ui_model.rs::lch_045_a_change_writes_only_that_key_and_keeps_the_rest_of_the_file",
+    "cs-launcher/tests/ui_model.rs::lch_045_an_unset_key_shows_default_and_reset_removes_it",
+    "cs-launcher/tests/ui_model.rs::lch_045_out_of_range_values_are_clamped_and_wrong_ones_refused",
+    "cs-launcher/tests/ui_model.rs::lch_045_game_settings_are_read_only_while_the_client_runs_and_reload_when_it_exits",
+    "cs-launcher::game_settings::tests::lch_045_lists_the_realm_scope_video_effects_interface_and_audio_keys_of_the_schema",
+    "cs-launcher::game_settings::tests::lch_045_numbers_clamp_and_round_as_set_032_reads_them_and_other_values_are_refused",
+    "cs-launcher::game_settings::tests::lch_045_a_change_replaces_the_file_atomically",
+    "cs-launcher::game_settings::tests::lch_045_an_invalid_file_reads_as_defaults_and_a_change_keeps_it_as_bad",
+    "cs-launcher::game_settings::tests::lch_045_device_lists_offer_the_monitors_modes_and_msaa_levels",
+]

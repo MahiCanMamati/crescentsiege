@@ -5,6 +5,7 @@ pub mod cache;
 pub mod crash;
 pub mod desktop;
 pub mod files;
+pub mod game_settings;
 pub mod http;
 pub mod instance;
 pub mod news;

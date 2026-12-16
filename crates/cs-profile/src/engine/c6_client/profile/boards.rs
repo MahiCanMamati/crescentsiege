@@ -153,6 +153,12 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
         "Story colour.",
     ))?;
     schema.register(binding(
+        "blc.story.fill",
+        ValueType::Bool,
+        false.into(),
+        "Story fill.",
+    ))?;
+    schema.register(binding(
         "blc.board.rows",
         optional(ValueType::int(1, 32)),
         ProfileValue::Unset,

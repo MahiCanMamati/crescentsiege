@@ -54,6 +54,10 @@ pub(super) struct Scene {
     caption_style: Option<(WindowId, NodeId, NodeKind)>,
     positions: [Option<(WindowId, [i32; 2])>; 2],
     top_visible: u64,
+    /// BLC-040's `close_after`: the scene ends this many seconds after its last caption (Q-1955).
+    close_after: Option<f64>,
+    /// The viewport the story windows were last laid out for with `blc.story.fill` (BLC-042, Q-1955).
+    filled: Option<[u32; 2]>,
     music: Option<Music>,
     /// The scene's track on the world's music player, from its start until it is stopped.
     track: Option<u32>,
@@ -215,6 +219,10 @@ impl FrontRuntime {
             Some(Value::UInt(percent)) => percent,
             _ => 30,
         };
+        let close_after = match row.get("close_after") {
+            Some(Value::F32(seconds)) => Some(f64::from(seconds)),
+            _ => None,
+        };
         self.remember_story_focus();
         self.nqp.scene = Some(Scene {
             started: self.time.now,
@@ -227,6 +235,8 @@ impl FrontRuntime {
             caption_style: None,
             positions: [None; 2],
             top_visible,
+            close_after,
+            filled: None,
             music,
             track: None,
             sound_override: false,
@@ -304,7 +314,46 @@ impl FrontRuntime {
         }
     }
 
-    fn position_scene(&mut self, top_visible: u64) {
+    /// BLC-042 with `blc.story.fill` (Q-1955): the story windows are laid out together in the `story_top`
+    /// layout's design frame, scaled uniformly to fit the viewport and centred.
+    fn fill_scene(&mut self, scene: &mut Scene) -> bool {
+        if !self.content.profile.bool("blc.story.fill").unwrap_or(false) {
+            return false;
+        }
+        let viewport = self.ui.windows.viewport();
+        if scene.filled == Some(viewport) {
+            return true;
+        }
+        let Some(design) = self
+            .nqp_window(TOP)
+            .and_then(|id| self.ui.windows.window(id)?.tree.design_size())
+            .filter(|design| !design.contains(&0))
+        else {
+            return false;
+        };
+        let [width, height] = viewport.map(f64::from);
+        let [design_width, design_height] = design.map(f64::from);
+        let scale = (width / design_width).min(height / design_height);
+        let frame = [design_width, design_height].map(|axis| (axis * scale).round() as u32);
+        let [[view_width, view_height], [frame_width, frame_height]] = [viewport, frame];
+        let origin = [
+            (view_width.saturating_sub(frame_width) / 2) as i32,
+            (view_height.saturating_sub(frame_height) / 2) as i32,
+        ];
+        for name in WINDOWS_USED {
+            if let Some(id) = self.nqp_window(name) {
+                self.ui.windows.place_in_frame(id, design, frame, origin);
+            }
+        }
+        scene.filled = Some(viewport);
+        true
+    }
+
+    fn position_scene(&mut self, scene: &mut Scene) {
+        if self.fill_scene(scene) {
+            return;
+        }
+        let top_visible = scene.top_visible;
         let [width, height] = self.ui.windows.viewport().map(|axis| axis as i32);
         for name in [TOP, BOTTOM] {
             let Some(id) = self.nqp_window(name) else { continue };
@@ -345,7 +394,7 @@ impl FrontRuntime {
             }
         }
         if let Some(opened) = scene.opened {
-            self.position_scene(scene.top_visible);
+            self.position_scene(&mut scene);
             let age = now - opened + 1e-9;
             if let Some(closing) = scene.closing {
                 if now - closing + 1e-9 >= self.scene_seconds("close_fade", 0.8) {
@@ -363,6 +412,10 @@ impl FrontRuntime {
                 self.paint_scene_caption(caption, age);
                 if age >= scene.end {
                     self.stop_scene_sound(&mut scene);
+                }
+                // BLC-042 (Q-1955): with `close_after` the scene ends as BLC-043's skip does.
+                if scene.close_after.is_some_and(|after| age >= scene.end + after) {
+                    scene.closing = Some(now);
                 }
             }
         }
@@ -454,6 +507,13 @@ impl FrontRuntime {
         for (window, position) in scene.positions.into_iter().flatten() {
             self.ui.windows.move_to(window, position);
         }
+        if scene.filled.is_some() {
+            for name in WINDOWS_USED {
+                if let Some(id) = self.nqp_window(name) {
+                    self.ui.windows.restore_placement(id);
+                }
+            }
+        }
         for name in WINDOWS_USED {
             if let Some(id) = self.nqp_window(name) {
                 self.ui.windows.hide_without_refocus(id);
@@ -520,6 +580,21 @@ impl FrontRuntime {
 
     pub fn unknown_story_scenes(&self) -> u64 {
         self.nqp.unknown_scenes
+    }
+
+    /// The black quad behind the story windows with `blc.story.fill` (BLC-042, Q-1955): the root of the story
+    /// window painted first, and the viewport.
+    pub(super) fn scene_fill(&self) -> Option<(NodeId, [f32; 4])> {
+        let scene = self.nqp.scene.as_ref()?;
+        scene.opened?;
+        scene.filled?;
+        let ids: Vec<_> = WINDOWS_USED
+            .iter()
+            .filter_map(|name| self.nqp_window(name))
+            .collect();
+        let (_, window) = self.ui.windows.visible().rfind(|(id, _)| ids.contains(id))?;
+        let [width, height] = self.ui.windows.viewport().map(|axis| axis as f32);
+        Some((window.tree.root()?, [0.0, 0.0, width, height]))
     }
 
     pub(super) fn scene_opacity(&self) -> Option<f32> {

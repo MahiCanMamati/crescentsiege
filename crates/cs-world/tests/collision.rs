@@ -985,3 +985,62 @@ fn t_zon_03_hits_on_the_face_plane_report_positive_zero() {
         }
     }
 }
+
+/// A zone with s = 4 m and k = 4 (the ZON-110 defaults) over x 320 … 368 and z −480 … −432 holding
+/// one vertical wall across x 340.44 … 351.05 at z ≈ −465.6, from −`half` to +`half` in y, with both
+/// facing pairs; the first pair faces +z. Each face is listed in every sub-cell its x-z bounds touch.
+fn tall_wall_zone(half: f32) -> ZoneCollision {
+    let mut zone = zone(Grid {
+        origin: Vec2::new(320.0, -480.0),
+        sub_cell_size: 4.0,
+        sub_cells_per_cell: 4,
+        cells_x: 3,
+        cells_z: 3,
+    });
+    zone.ray_top = 5000.0;
+    let corner = |x: f32, z: f32, y: f32| Vec3::new(x, y, z);
+    let [a, b, c, d] = [
+        corner(340.44, -465.63, -half),
+        corner(351.05, -465.54, -half),
+        corner(351.05, -465.54, half),
+        corner(340.44, -465.63, half),
+    ];
+    zone.faces = [[a, b, c], [a, c, d], [a, d, c], [a, c, b]]
+        .map(|vertices| Face { vertices, flags: 0 })
+        .to_vec();
+    // Sub-cells i 5 … 7 of row j 3 (z −468 … −464), all in main-cell row 0, hold the wall.
+    for i in 5_usize..8 {
+        *zone
+            .cells
+            .get_mut(i / 4)
+            .unwrap()
+            .face_lists
+            .get_mut(3 * 4 + i % 4)
+            .unwrap() = (0..4).collect();
+    }
+    zone
+}
+
+#[test]
+fn zon_045_a_wall_from_minus_to_plus_ray_top_blocks_like_a_short_one() {
+    let settings = settings();
+    for half in [5000.0, 50.0] {
+        let zone = tall_wall_zone(half);
+        // The front face lies 0.5854 m ahead of (345.7, −465.0) along −z.
+        let probe =
+            |z: f32, m: f32| zone.movement_probe(Vec3::new(345.7, 14.48, z), Vec3::NEG_Z, m, &settings, None);
+        let ahead = probe(-465.0, 1.0 / 40.0).hit.unwrap();
+        assert!((ahead.t - 0.585_388).abs() < 1e-5, "{half}: {}", ahead.t);
+        assert!(
+            ahead
+                .normal
+                .abs_diff_eq(Vec3::new(-0.008_482, 0.0, 0.999_964), 1e-5)
+        );
+        assert!(probe(-465.0, 1.0).blocked);
+        // A walking frame's step (1.5 m/s at 60 Hz plus the probe lead) blocks within 2.5 cm.
+        let near = probe(-465.565, 0.0275).hit.unwrap();
+        assert!(near.t < 0.0275, "{half}: {}", near.t);
+        // Past the wall, only the back pair remains, which the front test skips.
+        assert!(probe(-465.6, 1.0).hit.is_none());
+    }
+}

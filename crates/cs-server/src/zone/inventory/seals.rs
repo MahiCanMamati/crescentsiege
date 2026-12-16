@@ -491,10 +491,11 @@ impl Zone {
             level: target.state.level,
             zone: target.state.zone,
             appearance: target.appearance.clone(),
+            // ITM-032: a `CharSummary` carries every worn slot, as `CharState` does, not only the `shown` ones.
             equipment: self
                 .simulation
                 .inventory
-                .equipment_visible(&target.state.inventory),
+                .equipment_entries(&target.state.inventory, false),
         }
     }
 

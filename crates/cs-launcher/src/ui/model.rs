@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::TimeSource;
 use crate::crash::{CrashDecision, CrashSendError, CrashTransport};
+use crate::game_settings::{self, DeviceLists, GameSettingRow, GameSettings};
 use crate::instance::OpenRequest;
 use crate::news::{self, NewsItem};
 use crate::play::{ClientEvent, ClientSpawner};
@@ -139,7 +140,21 @@ pub enum Dialog {
         version: String,
         build_host: Option<String>,
         realm_idle: bool,
+        /// The selected realm's game settings, when its package has no settings window (LCH-045).
+        game: Option<GameSettingsView>,
     },
+}
+
+/// LCH-045's section of the settings view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameSettingsView {
+    /// The realm's local name.
+    pub realm: String,
+    /// While the realm's client, started by this launcher, runs (it writes the file on quit, SET-034).
+    pub read_only: bool,
+    /// Why the file reads as defaults, when it does (SET-032).
+    pub problem: Option<String>,
+    pub rows: Vec<GameSettingRow>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,6 +203,13 @@ pub enum Action {
     SendCrash,
     SaveCrash(PathBuf),
     CloseWindow,
+    /// Set (`Some`) or reset (`None`) one of the selected realm's game settings (LCH-045).
+    GameSetting {
+        key: String,
+        value: Option<toml::Value>,
+    },
+    /// What the platform reports for LCH-045's device lists. Not a player action.
+    DeviceLists(DeviceLists),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,6 +326,9 @@ pub struct Model<'a> {
     launcher_retry: bool,
     window_open: bool,
     window_action: Option<WindowAction>,
+    // The selected realm's `settings.toml` while the settings view is open (LCH-045).
+    game: Option<(RealmId, GameSettings)>,
+    device: Option<DeviceLists>,
 }
 
 impl fmt::Debug for Model<'_> {
@@ -337,6 +362,8 @@ impl<'a> Model<'a> {
             launcher_retry: false,
             window_open: true,
             window_action: None,
+            game: None,
+            device: None,
         }
     }
 
@@ -631,6 +658,10 @@ impl<'a> Model<'a> {
         for event in self.launcher.poll_clients() {
             match event {
                 ClientEvent::Exited { realm, crash, .. } => {
+                    // The client has written its settings on quit (SET-034).
+                    if self.game.as_ref().is_some_and(|(id, _)| id == &realm) {
+                        self.load_game();
+                    }
                     if self.selected.as_ref() == Some(&realm) {
                         if let Some(Status::Running(ready)) = self.status.take() {
                             self.status = Some(Status::Ready(ready));
@@ -684,6 +715,10 @@ impl<'a> Model<'a> {
     }
 
     pub fn dispatch(&mut self, action: Action, services: &mut Services<'_>) {
+        if let Action::DeviceLists(lists) = action {
+            self.device = Some(lists);
+            return;
+        }
         self.player_acted = true;
         match action {
             Action::Open(request) => {
@@ -745,7 +780,10 @@ impl<'a> Model<'a> {
             Action::RetryLauncher if self.launcher_retry && !self.launcher.has_running_clients() => {
                 self.retry_launcher();
             }
-            Action::Settings => self.pending.push_back(Pending::Settings),
+            Action::Settings => {
+                self.pending.push_back(Pending::Settings);
+                self.load_game();
+            }
             _ => {}
         }
     }
@@ -789,6 +827,7 @@ impl<'a> Model<'a> {
                     self.pending.push_front(Pending::ResetHistory(id.clone()));
                 }
             }
+            (Some(Pending::Settings), Action::GameSetting { key, value }) => self.change_game(&key, value),
             (Some(Pending::Settings), Action::OpenLogs) => {
                 let logs = self.launcher.files().platform().logs();
                 if let Err(error) = services.platform.open_logs(logs) {
@@ -934,6 +973,59 @@ impl<'a> Model<'a> {
             )
         {
             self.news = Arc::from(news::load(&cache, realm.content_url(), services.transport));
+        }
+    }
+
+    /// Reads the selected realm's `settings.toml` for LCH-045's section.
+    fn load_game(&mut self) {
+        self.game = self
+            .selected
+            .as_ref()
+            .and_then(|id| match self.launcher.files().game_settings(id) {
+                Ok(path) => Some((id.clone(), GameSettings::read(path))),
+                Err(error) => {
+                    tracing::warn!(%id, %error, "no game settings path for the realm");
+                    None
+                }
+            });
+    }
+
+    /// Whether the selected realm's installed package has no settings window, so LCH-045's section
+    /// shows. Unknown until a check or update has read the installed package.
+    fn game_section(&self) -> Option<&GameSettings> {
+        let (id, file) = self.game.as_ref()?;
+        let ready = match self.status.as_ref()? {
+            Status::Ready(ready) | Status::Running(ready) => ready,
+            _ => return None,
+        };
+        (self.selected.as_ref() == Some(id) && !ready.settings_window).then_some(file)
+    }
+
+    fn change_game(&mut self, key: &str, value: Option<toml::Value>) {
+        let Some(id) = self.selected.clone() else { return };
+        if self.game_section().is_none() || self.launcher.is_running(&id) {
+            return;
+        }
+        let path = match self.launcher.files().game_settings(&id) {
+            Ok(path) => path,
+            Err(error) => {
+                self.notice_io(&error);
+                return;
+            }
+        };
+        match GameSettings::change(path, key, value) {
+            Ok(file) => {
+                self.game = Some((id, file));
+                self.notice = None;
+            }
+            Err(error) => {
+                tracing::warn!(key, %error, "could not change a game setting");
+                self.notice = Some(strings::message(
+                    self.language(),
+                    "launcher.game.error",
+                    &[("reason", &error.to_string())],
+                ));
+            }
         }
     }
 
@@ -1336,6 +1428,28 @@ impl Model<'_> {
                 ),
                 build_host: self.build_host.as_ref().map(ToString::to_string),
                 realm_idle: self.realm_idle() && self.job.is_none(),
+                game: self.game_section().map(|file| GameSettingsView {
+                    realm: self
+                        .launcher
+                        .realms()
+                        .iter()
+                        .find(|r| Some(&r.id) == self.selected.as_ref())
+                        .map(|r| r.label.clone())
+                        .unwrap_or_default(),
+                    read_only: self
+                        .selected
+                        .as_ref()
+                        .is_some_and(|id| self.launcher.is_running(id)),
+                    problem: file.problem().map(|problem| match problem {
+                        game_settings::FileProblem::Unreadable(_) => problem.to_string(),
+                        _ => strings::message(
+                            self.language(),
+                            "launcher.game.file_reset",
+                            &[("reason", &problem.to_string())],
+                        ),
+                    }),
+                    rows: game_settings::rows(file, self.device.as_ref()),
+                }),
             },
         })
     }

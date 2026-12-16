@@ -37,6 +37,9 @@ pub struct ReadyToPlay {
     pub content: ReleaseIdentity,
     pub recommended: Option<Version>,
     pub offline: bool,
+    /// Whether the installed package's profile has a settings window (SET-050). Without one the
+    /// launcher's settings view edits the realm's game settings (LCH-045).
+    pub settings_window: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -382,7 +385,7 @@ fn run(
         _ => return Err(UpdateError::Invalid("no client build selected")),
     };
     downloads.control.step(UpdateStep::Content);
-    packages.validate(
+    let resolver = packages.validate(
         &release.manifest,
         cache,
         &client.formats.kinds,
@@ -390,6 +393,7 @@ fn run(
         limits,
     )?;
     packages.require_blobs(cache)?;
+    let settings_window = release::settings_window(&resolver);
     downloads.control.wait()?;
     release.write(cache)?;
     if let Some(plan) = &plan {
@@ -406,7 +410,7 @@ fn run(
     {
         tracing::warn!(%error, "could not clean up old content blobs");
     }
-    Ok(CheckResult::Ready(ready(release, client, false)))
+    Ok(CheckResult::Ready(ready(release, client, false, settings_window)))
 }
 
 fn offline(
@@ -421,7 +425,7 @@ fn offline(
         .ok_or(UpdateError::NeedsNetwork("a client build"))?;
     require_version(&release, &client.client.version)?;
     let packages = Packages::load(release.manifest.packages(), cache, limits, None)?;
-    packages.validate(
+    let resolver = packages.validate(
         &release.manifest,
         cache,
         &client.formats.kinds,
@@ -429,16 +433,17 @@ fn offline(
         limits,
     )?;
     packages.require_blobs(cache)?;
-    Ok(ready(release, client, true))
+    Ok(ready(release, client, true, release::settings_window(&resolver)))
 }
 
-fn ready(release: SignedRelease, build: CheckedBuild, offline: bool) -> ReadyToPlay {
+fn ready(release: SignedRelease, build: CheckedBuild, offline: bool, settings_window: bool) -> ReadyToPlay {
     let recommended = &release.manifest.client().recommended;
     ReadyToPlay {
         content: release.manifest.identity(),
         recommended: below(&build.client.version, recommended).then(|| recommended.clone()),
         client: build.client,
         offline,
+        settings_window,
     }
 }
 

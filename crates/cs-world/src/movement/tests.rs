@@ -14,6 +14,8 @@ struct Ground<'a> {
     surface: Option<Hit>,
     characters: &'a [CharacterContact<'a>],
     uphill_refused: bool,
+    /// Terrain steep enough to refuse an uphill step from these points (TER-034).
+    steep_under: Option<fn(Vec2) -> bool>,
 }
 
 impl MovementWorld for Ground<'_> {
@@ -26,7 +28,7 @@ impl MovementWorld for Ground<'_> {
     }
 
     fn terrain_allows(&self, from: Vec2, to: Vec2) -> bool {
-        !self.uphill_refused || to.y < from.y
+        (!self.uphill_refused || to.y < from.y) && !self.steep_under.is_some_and(|steep| steep(from))
     }
 
     fn surface(&self, _: Vec2, _: f32) -> Option<Hit> {
@@ -84,6 +86,7 @@ fn flat() -> Ground<'static> {
         surface: None,
         characters: &[],
         uphill_refused: false,
+        steep_under: None,
     }
 }
 
@@ -621,4 +624,165 @@ fn inp_002_heading_faces_sin_cos_and_turning_left_increases_it() {
     let left = facing(0.25);
     assert!(left.x > 0.0 && left.y == 0.0);
     assert!((left.length() - 1.0).abs() < 1e-6);
+}
+
+/// Zone faces over a heightfield, probing as `ZoneGeometry` does when no placed object is near.
+struct ZoneWorld {
+    collision: crate::collision::ZoneCollision,
+    settings: crate::collision::CollisionSettings,
+    terrain: fn(Vec2) -> f32,
+}
+
+impl MovementWorld for ZoneWorld {
+    fn inside(&self, _: Vec2) -> bool {
+        true
+    }
+
+    fn terrain_height(&self, point: Vec2) -> Option<f32> {
+        Some((self.terrain)(point))
+    }
+
+    fn terrain_allows(&self, _: Vec2, _: Vec2) -> bool {
+        true
+    }
+
+    fn surface(&self, point: Vec2, reference_y: f32) -> Option<Hit> {
+        self.collision.nearest_surface(point, reference_y)
+    }
+
+    fn probe(&self, from: Vec3, direction: Vec3, metres: f32, height: Option<f32>) -> Option<Hit> {
+        let settings = crate::collision::CollisionSettings {
+            probe_height: height.unwrap_or(self.settings.probe_height),
+            ..self.settings
+        };
+        self.collision
+            .movement_probe(from, direction, metres, &settings, None)
+            .hit
+    }
+
+    fn probe_height(&self) -> f32 {
+        self.settings.probe_height
+    }
+}
+
+/// A zone with s = 4 m and k = 4 (the ZON-110 defaults) over x 320 … 368, z −480 … −432, holding a
+/// boundary wall across x 340.44 … 351.05 at z ≈ −465.6 from −5000 to +5000 in y (the zone's ray top),
+/// with both facing pairs, listed in the sub-cells i 5 … 7 of row j 3 that it crosses.
+fn tall_wall_world(terrain: fn(Vec2) -> f32) -> ZoneWorld {
+    use crate::collision::{CellKind, CollisionSettings, Face, Grid, MainCell, ZoneCollision};
+    let corner = |x: f32, z: f32, y: f32| Vec3::new(x, y, z);
+    let [a, b, c, d] = [
+        corner(340.44, -465.63, -5000.0),
+        corner(351.05, -465.54, -5000.0),
+        corner(351.05, -465.54, 5000.0),
+        corner(340.44, -465.63, 5000.0),
+    ];
+    let mut cells = vec![
+        MainCell {
+            kind: CellKind::Normal,
+            face_lists: vec![Vec::new(); 16],
+            arrival_face_lists: Vec::new(),
+        };
+        9
+    ];
+    for i in 5_usize..8 {
+        *cells
+            .get_mut(i / 4)
+            .unwrap()
+            .face_lists
+            .get_mut(3 * 4 + i % 4)
+            .unwrap() = (0..4).collect();
+    }
+    let profile = Profile::defaults(&profile_schema().unwrap(), &engine_tables().unwrap());
+    ZoneWorld {
+        collision: ZoneCollision {
+            grid: Grid {
+                origin: Vec2::new(320.0, -480.0),
+                sub_cell_size: 4.0,
+                sub_cells_per_cell: 4,
+                cells_x: 3,
+                cells_z: 3,
+            },
+            ray_top: 5000.0,
+            cells,
+            faces: [[a, b, c], [a, c, d], [a, d, c], [a, c, b]]
+                .map(|vertices| Face { vertices, flags: 0 })
+                .to_vec(),
+            arrival_faces: None,
+        },
+        settings: CollisionSettings::from_profile(&profile).unwrap(),
+        terrain,
+    }
+}
+
+/// INP-089 step 2 tilts u towards the terrain at N for a walker on the terrain, and INP-091 then
+/// compares the probe's t along that u with the horizontal step. A walker one frame short of a
+/// boundary wall on a 0.6 slope must still be stopped by it, as on level ground.
+#[test]
+fn zon_045_a_walker_on_sloped_terrain_does_not_step_through_a_tall_wall() {
+    const WALL_Z: f32 = -465.585_4; // the front face's z at x = 345.7
+    let (settings, _, mut step) = setup();
+    let level = tall_wall_world(|_| 16.0);
+    let slope = tall_wall_world(|p| 16.0 + (WALL_Z - p.y) * 0.6);
+    // Walking at 1.5 m/s, s = 1.5 dt and m = s + 1.5 × 0.0016667; with u tilted by the 0.6 slope, the
+    // probe reaches the wall at t = D / 0.857, so a gap D in m × 0.857 … s is not refused.
+    for (fps, gap) in [(30.0, 0.048), (60.0, 0.0245)] {
+        step.dt = 1.0 / fps;
+        for (name, world) in [("level", &level), ("0.6 slope", &slope)] {
+            let z = WALL_Z + gap;
+            let start = Vec3::new(345.7, (world.terrain)(Vec2::new(345.7, z)), z);
+            let mut mover = Mover::new(start, std::f32::consts::PI, &settings);
+            mover.running = false;
+            let command = mover.command(Command::Forward, world, &settings, step, true);
+            let advance = mover.advance(world, &settings, step);
+            assert!(
+                command.blocked && mover.position == start,
+                "{name} at {fps} Hz, {gap} m short of the wall: not blocked ({:?}, {:?}); moved from \
+                 z {} to {}, the wall is at {WALL_Z}",
+                command.blocked,
+                advance.blocked,
+                start.z,
+                mover.position.z,
+            );
+        }
+    }
+}
+
+#[test]
+fn inp_092_a_step_off_an_object_onto_terrain_tests_the_slope_at_the_next_position() {
+    // The walker stands on an object surface (a bridge deck end) at y 1.0 above a steep bank; the next position is
+    // flat terrain a little higher. INP-092 applies TER-034 at N, so the steep bank under P doesn't refuse the step.
+    let (settings, mut mover, step) = setup();
+    let ground = Ground {
+        height: |point| if point.y < 0.2 { -3.0 } else { 1.04 },
+        steep_under: Some(|point| point.y < 0.2),
+        ..flat()
+    };
+    mover.place(Vec3::new(0.0, 1.0, 0.0), 0.0, false);
+    assert!(
+        mover
+            .command(Command::Forward, &ground, &settings, step, true)
+            .start
+    );
+    let outcome = mover.advance(&ground, &settings, step);
+    assert!(
+        !outcome.blocked,
+        "stepping off the deck onto level terrain was refused by the slope under the deck"
+    );
+    assert!(mover.position.z > 0.2, "moved to z {}", mover.position.z);
+    close(mover.position.y, 1.04);
+
+    // The same step from steep terrain onto steep terrain is still refused.
+    let (settings, mut mover, step) = setup();
+    let steep = Ground {
+        height: |point| point.y,
+        steep_under: Some(|_| true),
+        ..flat()
+    };
+    mover.place(Vec3::new(0.0, 0.0, 0.0), 0.0, false);
+    // The first step is tried when the command starts, so it doesn't start.
+    let outcome = mover.command(Command::Forward, &steep, &settings, step, true);
+    assert!(outcome.blocked && !outcome.start);
+    mover.advance(&steep, &settings, step);
+    close(mover.position.z, 0.0);
 }

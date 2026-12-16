@@ -1759,3 +1759,218 @@ offer_event=23
     drop(bot);
     world.end().await;
 }
+
+fn choice_labels(dialogue: &NpcDialog) -> Vec<&str> {
+    dialogue
+        .choices
+        .iter()
+        .map(|choice| choice.label.as_str())
+        .collect()
+}
+
+/// NQS-048 (Q-1946): with `quests.label_npc_accept` and `quests.label_npc_decline` set, an offer at an NPC the
+/// character may start has the start choice labelled with the first, then a decline choice labelled with the
+/// second; the decline closes the dialogue without starting the quest (its token is spent), the start choice
+/// starts it. NQS-051's automatic offer keeps `quests.label_accept` and `quests.label_decline`.
+#[tokio::test]
+async fn q1946_npc_offer_labels_give_a_start_and_a_closing_decline_choice() {
+    let _timed = Timed::start("q1946_npc_offer_labels");
+    let world = quest_world(quest_content(true, "").file(
+        "profile/quests_party.toml",
+        "[quests]\nlabel_npc_accept='test.npc_accept'\nlabel_npc_decline='test.npc_decline'",
+    ))
+    .await;
+    let id = seed_player(&world, "OfferPair", 11, BTreeMap::new()).await;
+    let (mut bot, entity, entry) = world.join("OfferPair", id).await;
+    let giver = entry.npcs().find(|npc| npc.template == 4).unwrap().id;
+    let popup = dialog(&mut bot, None).await;
+    assert_eq!(
+        (popup.style, popup.quest.as_ref().map(|quest| quest.quest)),
+        (DialogStyle::Popup, Some(50))
+    );
+    assert_eq!(choice_labels(&popup), ["quests.accept", "quests.decline"]);
+    accept(&bot, popup.token, 1, None);
+
+    let choose = |bot: &Bot| {
+        bot.npc_quest_choose(NpcQuestChoose {
+            npc: giver,
+            quest: 41,
+        })
+        .unwrap();
+    };
+    npc_quest_list(&mut bot, giver).await;
+    choose(&bot);
+    let offer = dialog(&mut bot, None).await;
+    assert_eq!(
+        (
+            offer.style,
+            offer.text.as_str(),
+            offer.quest.as_ref().map(|quest| quest.quest)
+        ),
+        (DialogStyle::Viewer, "test.offer", Some(41))
+    );
+    assert_eq!(choice_labels(&offer), ["test.npc_accept", "test.npc_decline"]);
+    accept(&bot, offer.token, 1, None);
+    // The decline closed the dialogue: its start choice is no longer answered.
+    accept(&bot, offer.token, 0, None);
+    let seen = zone_barrier(&mut bot, entity).await;
+    assert!(
+        !seen.iter().any(|message| matches!(
+            message,
+            ServerMessage::NpcDialog(_) | ServerMessage::QuestUpdate(_) | ServerMessage::QuestResult(_)
+        )),
+        "{seen:?}"
+    );
+    assert!(!records(&world, id).await.contains_key(&41));
+
+    npc_quest_list(&mut bot, giver).await;
+    choose(&bot);
+    let offer = dialog(&mut bot, None).await;
+    assert_eq!(choice_labels(&offer), ["test.npc_accept", "test.npc_decline"]);
+    accept(&bot, offer.token, 0, None);
+    assert_eq!(update(&mut bot, 41).await.reason, QuestUpdateReason::Start);
+    result(&mut bot, None, QuestCode::Ok).await;
+    assert_eq!(records(&world, id).await[&41].status, StoredStatus::Active);
+    world.end().await;
+}
+
+/// NQS-048 (Q-1946): with neither `quests.label_npc_accept` nor `quests.label_npc_decline` set, an offer at an
+/// NPC has one choice, labelled `quests.label_accept`, that starts the quest.
+#[tokio::test]
+async fn q1946_without_npc_offer_labels_the_npc_offer_has_one_accept_choice() {
+    let _timed = Timed::start("q1946_npc_offer_default");
+    let world = quest_world(quest_content(false, "")).await;
+    let id = seed_player(&world, "OfferSingle", 11, BTreeMap::new()).await;
+    let (mut bot, _, entry) = world.join("OfferSingle", id).await;
+    let giver = entry.npcs().find(|npc| npc.template == 4).unwrap().id;
+    // Quest 41 is the giver's only quest here, so talking shows its offer at once (NQS-005).
+    let offer = dialog(&mut bot, Some(giver)).await;
+    assert_eq!(
+        (
+            offer.style,
+            offer.text.as_str(),
+            offer.quest.as_ref().map(|quest| quest.quest)
+        ),
+        (DialogStyle::Viewer, "test.offer", Some(41))
+    );
+    assert_eq!(choice_labels(&offer), ["quests.accept"]);
+    accept(&bot, offer.token, 0, None);
+    assert_eq!(update(&mut bot, 41).await.reason, QuestUpdateReason::Start);
+    result(&mut bot, None, QuestCode::Ok).await;
+    world.end().await;
+}
+
+/// NQS-047, NQS-048, BLS-020: a hand-in chosen in the NPC's quest dialogue (`NpcAnswer` on the
+/// complete choice of a `talk = quests` NPC with no other talk, which opens its one quest at once)
+/// whose `complete_event` runs `story_scene` sends the character, in order and nothing in between:
+/// the completion's `InventoryUpdate { quest }`, `LevelChange`, `SelfStats`, `SkillPoints` (the reward's
+/// level), `QuestUpdate { complete, done }`, `QuestReward`, then `StoryScene` (an effect of the completion's run, published in run
+/// order), then `QuestResult` without a seq. No `NpcDialogClose` follows the answer: the answer spends
+/// the dialogue's token.
+#[tokio::test]
+async fn bls_020_a_hand_in_complete_event_scene_comes_after_the_reward_and_before_the_result() {
+    let _timed = Timed::start("bls_020_hand_in_scene");
+    let quests = "[[row]]\nid=130\ntitle='test.quest'\ngiver=[{template=4}]\nrepeat='once'";
+    let steps = "[[row]]\nquest=130\nstep=1\nvariant=0\nnpc=4\ntext_ready='test.ready'\n\
+                 text_done='test.done'\nneeds=[{kind='item',item=501,count=1,consume=true}]\n\
+                 rewards=[{kind='experience',count=100},{kind='money',count=16}]";
+    let events = "[[event]]\nid=30\ndo=[{op='story_scene',scene=21,to='self'}]";
+    let mut combat = String::new();
+    for (id, talk, column) in NPCS {
+        let column = if id == 4 { "talk_arg=0" } else { column };
+        let aggression = if id == 18 { "aggressive" } else { "peaceful" };
+        writeln!(
+            combat,
+            "[[row]]\nid={id}\naggression='{aggression}'\nsearch_range=0.0\ntalk='{talk}'\n{column}"
+        )
+        .unwrap();
+    }
+    let content = small_content(events, "[quests]\nnpc_list_done=false", quests, steps)
+        .combat(&combat)
+        .file(
+            "profile/profile.toml",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','quests_party','items']",
+        )
+        .file("profile/items.toml", "")
+        .file("tables/quest_scripts.toml", "[[row]]\nquest=130\ncomplete_event=30")
+        .file(
+            "tables/levels.toml",
+            "[[row]]\nlevel=1\nexperience=50\n[[row]]\nlevel=2\nexperience=1000",
+        )
+        .file(
+            "tables/items.toml",
+            "[[row]]\nid=501\nname='test.item'\nweight=0\nstack_max=99",
+        );
+    let world = quest_world(content).await;
+    let record = stored(StoredStatus::Ready, 1, 0, None);
+    let id = seed_player(&world, "HandIn", 1, BTreeMap::from([(130, record)])).await;
+    let mut state = world.saved(id).await;
+    state.inventory = vec![instance(1, 0, 701, 501, 1)].into();
+    world
+        .storage()
+        .save_character_state(id, state)
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut bot, entity, entry) = world.join("HandIn", id).await;
+    let npc = entry.npcs().find(|npc| npc.template == 4).unwrap().id;
+    zone_barrier(&mut bot, entity).await;
+
+    let hand_in = dialog(&mut bot, Some(npc)).await;
+    assert_eq!(
+        (
+            hand_in.style,
+            hand_in.text.as_str(),
+            choice_labels(&hand_in),
+            hand_in.quest.as_ref().map(|quest| quest.quest)
+        ),
+        (
+            DialogStyle::Viewer,
+            "test.ready",
+            vec!["quests.complete"],
+            Some(130)
+        )
+    );
+    zone_barrier(&mut bot, entity).await;
+    accept(&bot, hand_in.token, 0, None);
+    let mut seen = until(&mut bot, |message| {
+        matches!(message, ServerMessage::QuestResult(_))
+    })
+    .await;
+    seen.extend(zone_barrier(&mut bot, entity).await);
+    let order: Vec<String> = seen
+        .iter()
+        .map(|message| match message {
+            ServerMessage::InventoryUpdate(update) => format!("InventoryUpdate {:?}", update.reason),
+            ServerMessage::QuestUpdate(update) => format!(
+                "QuestUpdate {} {:?} {:?}",
+                update.record.quest, update.reason, update.record.status
+            ),
+            ServerMessage::QuestReward(reward) => format!("QuestReward {}", reward.quest),
+            ServerMessage::StoryScene(scene) => format!("StoryScene {}", scene.scene),
+            ServerMessage::QuestResult(result) => format!("QuestResult {:?} {:?}", result.seq, result.code),
+            other => format!("{other:?}")
+                .split(['(', ' ', '{'])
+                .next()
+                .unwrap()
+                .to_owned(),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "InventoryUpdate Quest",
+            "LevelChange",
+            "SelfStats",
+            "SkillPoints",
+            "QuestUpdate 130 Complete Done",
+            "QuestReward 130",
+            "StoryScene 21",
+            "QuestResult None Ok",
+        ],
+        "{seen:#?}"
+    );
+    assert_eq!(records(&world, id).await[&130].status, StoredStatus::Done);
+    drop(bot);
+    world.end().await;
+}

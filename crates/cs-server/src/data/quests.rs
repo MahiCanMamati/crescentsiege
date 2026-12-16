@@ -131,6 +131,10 @@ pub(crate) struct Config {
     pub accept: String,
     pub complete: String,
     pub decline: String,
+    /// NQS-048 (Q-1946): the start choice label of an offer at an NPC, in place of `accept`.
+    pub npc_accept: Option<String>,
+    /// NQS-048 (Q-1946): when set, an offer at an NPC adds a decline choice with this label that closes it.
+    pub npc_decline: Option<String>,
 }
 
 impl Default for Config {
@@ -150,6 +154,8 @@ impl Default for Config {
             accept: "quests.accept".to_owned(),
             complete: "quests.complete".to_owned(),
             decline: "quests.decline".to_owned(),
+            npc_accept: None,
+            npc_decline: None,
         }
     }
 }
@@ -317,6 +323,8 @@ impl Quests {
                 *label = text.to_owned();
             }
         }
+        config.npc_accept = profile.str("quests.label_npc_accept").map(str::to_owned);
+        config.npc_decline = profile.str("quests.label_npc_decline").map(str::to_owned);
 
         for row in tables.get("quests").into_iter().flat_map(|table| table.rows()) {
             let KeyRef::U32(id) = row.key() else { continue };

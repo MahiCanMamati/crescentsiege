@@ -136,6 +136,7 @@ impl FrontRuntime {
         crate::m10::overlay::Overlay {
             opacity,
             arrow: self.nqp_map_arrow(),
+            fill: self.scene_fill(),
         }
     }
 

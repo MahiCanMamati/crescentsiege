@@ -13,5 +13,7 @@ members_invite = false
 label_accept = "quests.accept"
 label_complete = "quests.complete"
 label_decline = "quests.decline"
+label_npc_accept = "quests.npc_accept"
+label_npc_decline = "quests.npc_decline"
 reset_hour = 0
 reset_weekday = 1

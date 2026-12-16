@@ -1908,3 +1908,317 @@ fn t_gst_08_nation_confirmation_back_and_cursor() {
         assert_eq!(driver.front.state().nation, None);
     }
 }
+
+impl Driver {
+    fn type_text(&mut self, text: &str) {
+        self.front
+            .queue_input(InputEvent::Text(TextEvent::Chars(text.into())));
+        self.frame();
+    }
+}
+
+// GST-040, GST-041, UIS-034: a left click on the login screen's empty background, inside the window's own area or
+// in the capture margin around it, leaves the account entry's focus and the Tab cycle as they were, so Tab, the
+// password and Return still log in.
+#[test]
+fn gst_041_a_background_click_keeps_the_entry_focus_and_the_tab_cycle() {
+    let source = fixture(false, false);
+    for (x, y) in [(1000, 700), (702, 524)] {
+        let mut driver = default_driver(&source, "", "");
+        driver.until(|front| front.screen() == Screen::Login);
+        let login = driver.id("login");
+        let [l, t, r, b] = driver.front.ui.windows.window(login).unwrap().rect();
+        assert!(
+            driver
+                .front
+                .ui
+                .windows
+                .window(login)
+                .unwrap()
+                .tree
+                .visible_nodes()
+                .filter(|(_, node)| node.control_id != "root")
+                .all(|(_, node)| {
+                    let [nl, nt, nr, nb] = node.rect;
+                    !(nl..nr).contains(&x) || !(nt..nb).contains(&y)
+                }),
+            "({x}, {y}) is on a control of [{l}, {t}, {r}, {b}]"
+        );
+        driver.click_at(x, y);
+        driver.type_text(data::ACCOUNT);
+        driver.key(NamedKey::Tab, KeyCode::Tab);
+        driver.type_text(data::PASSWORD);
+        assert_eq!(
+            driver.panel("panel_account/account").text.as_deref(),
+            Some(data::ACCOUNT),
+            "({x}, {y})"
+        );
+        assert_eq!(
+            driver.panel("panel_account/password").text.as_deref(),
+            Some(data::PASSWORD),
+            "({x}, {y})"
+        );
+        driver.key(NamedKey::Enter, KeyCode::Enter);
+        driver.until(|front| !front.worlds().is_empty());
+    }
+}
+
+/// The stub, recording the worlds the client asks a ticket for (GST-060).
+struct SelectPort {
+    stub: StubPort,
+    selected: Rc<std::cell::RefCell<Vec<u16>>>,
+}
+
+impl SessionPort for SelectPort {
+    fn advance(&mut self, now: f64) {
+        self.stub.advance(now);
+    }
+
+    fn connect(&mut self, role: SessionRole, host: &str, port: u16) -> Result<(), SessionError> {
+        self.stub.connect(role, host, port)
+    }
+
+    fn send(&mut self, role: SessionRole, message: ClientMessage) -> Result<(), SessionError> {
+        if let ClientMessage::SelectServer { world } = &message {
+            self.selected.borrow_mut().push(*world);
+        }
+        self.stub.send(role, message)
+    }
+
+    fn close(&mut self, role: SessionRole) {
+        self.stub.close(role);
+    }
+
+    fn poll(&mut self) -> Option<SessionEvent> {
+        self.stub.poll()
+    }
+}
+
+/// A login layout whose world list is three flat rows, `rows/row_{n}`, each a name text and four gauge images
+/// `g1` … `g4`, mapped by `profile/ui/screens.toml` (GST-059).
+fn flat_list_source() -> MemorySource {
+    use cs_formats::layout;
+    use cs_profile::ProfileSource;
+
+    let mut source = fixture(false, false);
+    let mut login = layout::read(&source.read("ui/login.cslayout", 1 << 20).unwrap()).unwrap();
+    let list = login
+        .root
+        .children
+        .iter()
+        .position(|node| node.id == "world_list")
+        .unwrap();
+    let old = login.root.children.remove(list);
+    let find = |id: &str| old.children.iter().find(|node| node.id == id).unwrap().clone();
+    let (name, gauge, connect) = (find("group_1"), find("group_1_left"), find("connect"));
+    let mut rows = old.clone();
+    rows.id = "rows".into();
+    rows.children = vec![connect];
+    for n in 1..=3 {
+        let top = n * 30;
+        let mut row = old.clone();
+        row.id = format!("row_{n}");
+        row.rect = [0, top, 160, top + 24];
+        let mut text = name.clone();
+        text.id = "name".into();
+        text.rect = [0, 0, 100, 24];
+        row.children = vec![text];
+        for m in 1..=4 {
+            let mut image = gauge.clone();
+            image.id = format!("g{m}");
+            image.rect = [100 + m * 10, 8, 108 + m * 10, 16];
+            row.children.push(image);
+        }
+        rows.children.push(row);
+    }
+    login.root.children.insert(list, rows);
+    source.insert("ui/login.cslayout", layout::write(&login).unwrap());
+    source.insert(
+        cs_profile::engine::front::SCREENS_FILE,
+        "[login]\nworld_list = 'rows'\nconnect = 'rows/connect'\n'group_name.{n}' = 'rows/row_{n}/name'\n\
+         'group_gauge.{n}.{m}' = 'rows/row_{n}/g{m}'\n",
+    );
+    source
+}
+
+/// Two groups: `A`, whose first world is `low` (one gauge step), and `B`, whose first world is `medium` (four).
+fn flat_list_driver(source: &MemorySource) -> (Driver, Rc<std::cell::RefCell<Vec<u16>>>) {
+    let stub = format!(
+        "account = {{ name = '{}', password = '{}' }}\nworlds = [\n\
+         {{ id = 1, name = 'A|one', band = 'low' }},\n\
+         {{ id = 2, name = 'A|two', band = 'full' }},\n\
+         {{ id = 3, name = 'B|three', band = 'medium' }},\n\
+         {{ id = 4, name = 'B|four', band = 'low' }},\n]\n",
+        data::ACCOUNT,
+        data::PASSWORD
+    );
+    let selected = Rc::default();
+    let port = SelectPort {
+        stub: stub_port(&stub),
+        selected: Rc::clone(&selected),
+    };
+    let mut driver = Driver::with_port(source, Box::new(port), [1024, 768]);
+    driver.worlds();
+    (driver, selected)
+}
+
+impl Driver {
+    fn row_colours(&self) -> Vec<u32> {
+        (1..=3)
+            .map(|n| colour(self.panel(&format!("rows/row_{n}/name"))))
+            .collect()
+    }
+
+    fn world_entry_windows(&self) -> usize {
+        self.front
+            .ui
+            .windows
+            .visible()
+            .filter(|(_, window)| window.name() == "world_entry")
+            .count()
+    }
+}
+
+const ON: u32 = 0xff00_ff00;
+const OFF: u32 = 0xffff_ffff;
+
+// GST-059, Q-1948: a profile mapping `group_gauge.{n}.{m}` makes the world list flat. Each slot shows its group's
+// name and its first world's band as a cumulative gauge (GST-055's default table: low 1, medium 4); the unused third
+// slot shows no name and no gauge; no world entry opens; a click selects, a click on the unused slot clears, `connect`
+// connects to the selected group's first world and does nothing without a selection; Up / Down move through the
+// groups and Right, Left and Page Down do nothing.
+#[test]
+fn q1948_gst_059_the_flat_list_shows_one_row_per_group_with_a_cumulative_gauge() {
+    let source = flat_list_source();
+    let (mut driver, selected) = flat_list_driver(&source);
+    for (n, name, lit) in [(1, "A", 1), (2, "B", 4), (3, "", 0)] {
+        assert_eq!(
+            driver.panel(&format!("rows/row_{n}/name")).text.as_deref(),
+            Some(name),
+            "row {n}"
+        );
+        for m in 1..=4 {
+            assert_eq!(
+                driver.panel(&format!("rows/row_{n}/g{m}")).hidden,
+                m > lit,
+                "row {n} gauge {m}"
+            );
+        }
+        assert!(!driver.panel(&format!("rows/row_{n}")).hidden, "row {n} frame");
+    }
+    // GST-051: the saved group (the first) is selected on arrival.
+    assert_eq!(driver.row_colours(), [ON, OFF, OFF]);
+
+    driver.click("login", "rows/row_2/name");
+    assert_eq!(driver.row_colours(), [OFF, ON, OFF]);
+    assert_eq!(driver.world_entry_windows(), 0);
+    driver.click("login", "rows/row_3/name");
+    assert_eq!(driver.row_colours(), [OFF, OFF, OFF]);
+    assert_eq!(driver.world_entry_windows(), 0);
+    driver.click("login", "rows/connect");
+    for _ in 0..3 {
+        driver.frame();
+    }
+    assert!(selected.borrow().is_empty());
+    assert!(driver.front.state().boxes.is_empty());
+
+    driver.key(NamedKey::ArrowDown, KeyCode::ArrowDown);
+    assert_eq!(driver.row_colours(), [ON, OFF, OFF]);
+    driver.key(NamedKey::ArrowDown, KeyCode::ArrowDown);
+    assert_eq!(driver.row_colours(), [OFF, ON, OFF]);
+    driver.key(NamedKey::ArrowDown, KeyCode::ArrowDown);
+    assert_eq!(driver.row_colours(), [ON, OFF, OFF]);
+    driver.key(NamedKey::ArrowUp, KeyCode::ArrowUp);
+    assert_eq!(driver.row_colours(), [OFF, ON, OFF]);
+    for (logical, physical) in [
+        (NamedKey::ArrowRight, KeyCode::ArrowRight),
+        (NamedKey::ArrowLeft, KeyCode::ArrowLeft),
+        (NamedKey::PageDown, KeyCode::PageDown),
+    ] {
+        driver.key(logical, physical);
+        assert_eq!(driver.row_colours(), [OFF, ON, OFF], "{logical:?}");
+        assert_eq!(driver.world_entry_windows(), 0, "{logical:?}");
+    }
+    assert!(selected.borrow().is_empty());
+
+    driver.click("login", "rows/row_1/name");
+    assert_eq!(driver.row_colours(), [ON, OFF, OFF]);
+    assert!(selected.borrow().is_empty());
+    driver.click("login", "rows/connect");
+    driver.until(|front| front.screen() == Screen::CharacterSelect);
+    assert_eq!(*selected.borrow(), [1]);
+}
+
+// GST-059, Q-1948: a double click on a flat row connects to its group's first world.
+#[test]
+fn q1948_gst_059_a_double_click_on_a_flat_row_connects_to_its_first_world() {
+    let source = flat_list_source();
+    let (mut driver, selected) = flat_list_driver(&source);
+    driver.click("login", "rows/row_2/name");
+    assert!(selected.borrow().is_empty());
+    driver.click("login", "rows/row_2/name");
+    driver.until(|front| front.screen() == Screen::CharacterSelect);
+    assert_eq!(*selected.borrow(), [3]);
+    assert_eq!(driver.world_entry_windows(), 0);
+}
+
+/// The login fixture with the account panel and the world list authored at the origin.
+fn origin_panels_source(centre: Option<bool>) -> MemorySource {
+    use cs_formats::layout;
+    use cs_profile::ProfileSource;
+
+    let mut source = fixture(true, false);
+    let mut login = layout::read(&source.read("ui/login.cslayout", 1 << 20).unwrap()).unwrap();
+    for node in &mut login.root.children {
+        match node.id.as_str() {
+            "panel_account" => node.rect = [0, 0, 320, 230],
+            "world_list" => node.rect = [0, 0, 160, 250],
+            _ => {}
+        }
+    }
+    source.insert("ui/login.cslayout", layout::write(&login).unwrap());
+    if let Some(centre) = centre {
+        source.insert(
+            cs_profile::engine::front::FRONT_FILE,
+            format!("{}\n[login]\ncentre_panels = {centre}\n", data::FRONT),
+        );
+    }
+    source
+}
+
+// GST-052, Q-1949: with `front.login.centre_panels` the account panel and the world list are each centred in the
+// viewport and the introduction keeps its authored place; without it (false, the default) the world list and the
+// introduction are placed as GST-052's first rule says and the account panel stays where the window put it.
+#[test]
+fn q1949_gst_052_centre_panels_centres_the_account_panel_and_the_world_list() {
+    for size in [[1024, 768], [1600, 900]] {
+        let [w, h] = size.map(|n| n as i32);
+        for centre in [Some(true), Some(false), None] {
+            let source = origin_panels_source(centre);
+            let mut driver = Driver::new(&source, &data::stub("", ""), size);
+            driver.until(|front| front.screen() == Screen::Login);
+            let [left, top, _, _] = driver.front.ui.windows.window(driver.id("login")).unwrap().rect();
+            let at = |[x, y]: [i32; 2], [width, height]: [i32; 2]| [x, y, x + width, y + height];
+            let (panel, list, intro) = if centre == Some(true) {
+                (
+                    at([(w - 320) / 2, (h - 230) / 2], [320, 230]),
+                    at([(w - 160) / 2, (h - 250) / 2], [160, 250]),
+                    at([left + 50, top + 10], [300, 160]),
+                )
+            } else {
+                let x = w / 2 - 210;
+                let y = (h - 250) / 2;
+                (
+                    at([left, top], [320, 230]),
+                    at([x, y], [160, 250]),
+                    at([x + 125, y + 30], [300, 160]),
+                )
+            };
+            assert_eq!(driver.panel("panel_account").rect, panel, "{size:?} {centre:?}");
+            assert_eq!(driver.panel("world_list").rect, list, "{size:?} {centre:?}");
+            assert_eq!(driver.panel("introduction").rect, intro, "{size:?} {centre:?}");
+            driver.worlds();
+            assert_eq!(driver.panel("world_list").rect, list, "{size:?} {centre:?}");
+        }
+    }
+}

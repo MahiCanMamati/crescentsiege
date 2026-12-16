@@ -364,6 +364,12 @@ impl UiTree {
         self.node(id).map(|node| node.authored_rect)
     }
 
+    /// The `design_size` of the layout the tree was built from.
+    #[must_use]
+    pub fn design_size(&self) -> Option<[u32; 2]> {
+        self.design_size
+    }
+
     pub(crate) fn authored_root(&self, scale: LayoutScale) -> Option<Rect> {
         self.node(self.base).map(|node| scale.rect(node.authored_rect))
     }

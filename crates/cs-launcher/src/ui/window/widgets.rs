@@ -6,10 +6,14 @@ use egui::{
     RichText, ScrollArea, Stroke, TextEdit, TextStyle, Theme, ThemePreference, Ui, Vec2,
 };
 
+use cs_profile::settings_schema::SettingType;
+use toml::Value;
+
+use crate::game_settings::{GameSettingRow, Stored};
 use crate::realms::TrustDetails;
 use crate::settings::{OnPlay, Settings};
 use crate::strings;
-use crate::ui::model::{Action, ButtonView, Dialog, View};
+use crate::ui::model::{Action, ButtonView, Dialog, GameSettingsView, View};
 
 const BACKGROUND: Color32 = Color32::from_rgb(19, 23, 31);
 const SURFACE: Color32 = Color32::from_rgb(28, 33, 43);
@@ -80,8 +84,22 @@ pub(super) fn preserve_edits(view: &mut View, previous: &View) {
                 ..
             }),
         ) if Arc::ptr_eq(contents, old_contents) => destination.clone_from(old),
-        (Some(Dialog::Settings { draft, .. }), Some(Dialog::Settings { draft: old, .. })) => {
-            draft.clone_from(old)
+        (
+            Some(Dialog::Settings { draft, game, .. }),
+            Some(Dialog::Settings {
+                draft: old,
+                game: old_game,
+                ..
+            }),
+        ) => {
+            draft.clone_from(old);
+            if let (Some(game), Some(old_game)) = (game, old_game) {
+                for row in &mut game.rows {
+                    if let Some(old) = old_game.rows.iter().find(|old| old.key == row.key) {
+                        row.edit.clone_from(&old.edit);
+                    }
+                }
+            }
         }
         _ => {}
     }
@@ -234,7 +252,7 @@ pub(super) fn draw(ui: &mut Ui, view: &mut View, pending: bool) -> Option<Action
                         if let Some(notice) = &view.notice {
                             ui.label(RichText::new(notice).color(ERROR));
                         }
-                        dialog_action = draw_dialog(ui, dialog, &t);
+                        dialog_action = draw_dialog(ui, dialog, &view.language, &t);
                     });
             });
         });
@@ -280,6 +298,7 @@ fn play_bar(
 fn draw_dialog(
     ui: &mut Ui,
     dialog: &mut Dialog,
+    language: &str,
     t: &impl Fn(&'static str) -> &'static str,
 ) -> Option<Action> {
     match dialog {
@@ -382,6 +401,7 @@ fn draw_dialog(
             version,
             build_host,
             realm_idle,
+            game,
         } => {
             ui.heading(t("launcher.settings.title"));
             ui.label(version.as_str());
@@ -391,7 +411,7 @@ fn draw_dialog(
             } else {
                 ui.label(t("launcher.settings.no_build_host"));
             }
-            settings(ui, draft, *realm_idle, t)
+            settings(ui, draft, *realm_idle, game.as_mut(), language, t)
         }
     }
 }
@@ -441,6 +461,8 @@ fn settings(
     ui: &mut Ui,
     draft: &mut Settings,
     realm_idle: bool,
+    game: Option<&mut GameSettingsView>,
+    language: &str,
     t: &impl Fn(&'static str) -> &'static str,
 ) -> Option<Action> {
     ui.separator();
@@ -516,8 +538,221 @@ fn settings(
             }
         })
         .inner;
+    let game = game.and_then(|game| game_settings(ui, game, language, t));
     let save = dialog_buttons(ui, t("launcher.save"), Action::SaveSettings(draft.clone()), t);
-    chosen.or(save)
+    chosen.or(game).or(save)
+}
+
+/// LCH-045's section: each change is written at once, apart from the launcher's own settings,
+/// which wait for Save.
+fn game_settings(
+    ui: &mut Ui,
+    game: &mut GameSettingsView,
+    language: &str,
+    t: &impl Fn(&'static str) -> &'static str,
+) -> Option<Action> {
+    ui.separator();
+    ui.label(
+        RichText::new(strings::message(
+            language,
+            "launcher.game.title",
+            &[("realm", &game.realm)],
+        ))
+        .size(18.0)
+        .strong(),
+    );
+    ui.label(RichText::new(t("launcher.game.saved_at_once")).color(MUTED));
+    if game.read_only {
+        ui.label(RichText::new(t("launcher.game.read_only")).color(ACCENT));
+    }
+    if let Some(problem) = &game.problem {
+        ui.label(RichText::new(problem).color(ERROR));
+    }
+    let mut action = None;
+    ui.add_enabled_ui(!game.read_only, |ui| {
+        egui::Grid::new("game_settings").num_columns(3).show(ui, |ui| {
+            for row in &mut game.rows {
+                let label = strings::get(language, &format!("launcher.game.{}", row.key))
+                    .map_or_else(|| row.key.clone(), str::to_owned);
+                ui.label(label).on_hover_text(&row.key);
+                if let Some(value) = game_control(ui, row, t) {
+                    action = Some(Action::GameSetting {
+                        key: row.key.clone(),
+                        value: Some(value),
+                    });
+                }
+                ui.horizontal(|ui| {
+                    let shown = |value: &Value| shown_value(&row.key, value, t);
+                    match &row.stored {
+                        Stored::Default => {
+                            ui.label(RichText::new(t("launcher.game.default")).color(MUTED))
+                                .on_hover_text(t("launcher.game.default_hint"));
+                        }
+                        Stored::Set(_) => {}
+                        Stored::Adjusted { stored, used } => {
+                            ui.label(RichText::new("!").color(ACCENT))
+                                .on_hover_text(strings::message(
+                                    language,
+                                    "launcher.game.adjusted",
+                                    &[("stored", &shown(stored)), ("used", &shown(used))],
+                                ));
+                        }
+                        Stored::Invalid(stored) => {
+                            ui.label(RichText::new("!").color(ERROR))
+                                .on_hover_text(strings::message(
+                                    language,
+                                    "launcher.game.invalid",
+                                    &[("stored", &shown(stored))],
+                                ));
+                        }
+                    }
+                    if row.stored != Stored::Default && ui.small_button(t("launcher.game.reset")).clicked() {
+                        action = Some(Action::GameSetting {
+                            key: row.key.clone(),
+                            value: None,
+                        });
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    });
+    action
+}
+
+/// How a value reads in the section.
+fn shown_value(key: &str, value: &Value, t: &impl Fn(&'static str) -> &'static str) -> String {
+    match (key, value) {
+        ("video.monitor", Value::String(name)) if name.is_empty() => t("launcher.game.primary").to_owned(),
+        ("video.refresh_rate", Value::Integer(0)) => t("launcher.game.highest").to_owned(),
+        (_, Value::String(text)) if text == "auto" => t("launcher.game.auto").to_owned(),
+        (_, Value::String(text)) => text.clone(),
+        (_, Value::Array(sides)) => match sides.as_slice() {
+            [width, height] => format!("{width} \u{d7} {height}"),
+            _ => value.to_string(),
+        },
+        _ => value.to_string(),
+    }
+}
+
+/// The row's control. Returns a value to commit: at once for a choice or a toggle, when a drag
+/// ends or the field loses focus for a number or a text.
+fn game_control(
+    ui: &mut Ui,
+    row: &mut GameSettingRow,
+    t: &impl Fn(&'static str) -> &'static str,
+) -> Option<Value> {
+    let current = row.shown().cloned().unwrap_or(Value::Boolean(false));
+    let key = row.key.clone();
+    let enumerated = match &row.ty {
+        SettingType::Enum(values) => Some(values.iter().map(|value| Value::String(value.clone())).collect()),
+        SettingType::Float {
+            min,
+            max,
+            step,
+            auto: true,
+        } => {
+            let steps = ((max - min) / step).round() as u32;
+            Some(
+                std::iter::once(Value::String("auto".into()))
+                    .chain((0..=steps).map(|n| Value::Float(min + f64::from(n) * step)))
+                    .collect(),
+            )
+        }
+        _ => None,
+    };
+    if let Some(choices) = row.choices.clone().or(enumerated) {
+        let mut chosen = None;
+        ComboBox::from_id_salt(("game", key.as_str()))
+            .selected_text(shown_value(&key, &current, t))
+            .show_ui(ui, |ui| {
+                for choice in choices {
+                    if ui
+                        .selectable_label(choice == current, shown_value(&key, &choice, t))
+                        .clicked()
+                    {
+                        chosen = Some(choice);
+                    }
+                }
+            });
+        return chosen.filter(|choice| row.stored.used() != Some(choice));
+    }
+    let response = match (&row.ty, &current) {
+        (SettingType::Bool, _) => {
+            let mut on = current.as_bool().unwrap_or(false);
+            let response = ui.checkbox(&mut on, "");
+            return response.changed().then_some(Value::Boolean(on));
+        }
+        (
+            SettingType::Int {
+                min, max, or_zero, ..
+            },
+            _,
+        ) => {
+            let mut n = current.as_integer().unwrap_or(*min);
+            let low = if *or_zero { 0 } else { *min };
+            let response = ui.add(DragValue::new(&mut n).range(low..=*max));
+            let response = if *or_zero {
+                response.on_hover_text(t("launcher.game.none"))
+            } else {
+                response
+            };
+            if response.changed() {
+                row.edit = Some(Value::Integer(n));
+            }
+            response
+        }
+        (SettingType::Float { min, max, step, .. }, _) => {
+            let mut n = current
+                .as_float()
+                .or_else(|| current.as_integer().map(|n| n as f64))
+                .unwrap_or(*min);
+            let response = ui.add(egui::Slider::new(&mut n, *min..=*max).step_by(*step));
+            if response.changed() {
+                row.edit = Some(Value::Float(n));
+            }
+            response
+        }
+        (SettingType::Pair { min, max, .. }, Value::Array(sides)) => {
+            let mut sides: Vec<i64> = sides.iter().filter_map(Value::as_integer).collect();
+            sides.resize(2, *min);
+            let inner = ui.horizontal(|ui| {
+                let mut response: Option<egui::Response> = None;
+                for side in &mut sides {
+                    let next = ui.add(DragValue::new(side).range(*min..=*max));
+                    response = Some(match response {
+                        Some(previous) => previous.union(next),
+                        None => next,
+                    });
+                }
+                response
+            });
+            let response = inner.inner.unwrap_or(inner.response);
+            if response.changed() {
+                row.edit = Some(Value::Array(sides.into_iter().map(Value::Integer).collect()));
+            }
+            response
+        }
+        (SettingType::String { max_bytes, .. }, _) => {
+            let mut text = current.as_str().unwrap_or_default().to_owned();
+            let response = ui.add(TextEdit::singleline(&mut text).char_limit(*max_bytes));
+            if response.changed() {
+                row.edit = Some(Value::String(text));
+            }
+            response
+        }
+        _ => {
+            ui.label(shown_value(&key, &current, t));
+            return None;
+        }
+    };
+    let settled = response.drag_stopped()
+        || response.lost_focus()
+        || (response.changed() && !response.dragged() && !response.has_focus());
+    if settled {
+        return row.edit.take().filter(|value| row.stored.used() != Some(value));
+    }
+    None
 }
 
 #[cfg(test)]

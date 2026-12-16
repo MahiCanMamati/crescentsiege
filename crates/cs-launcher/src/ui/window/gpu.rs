@@ -89,6 +89,31 @@ impl GpuSurface {
         })
     }
 
+    /// The `video.msaa` levels this GPU offers for the client's scene and depth targets (REN-004,
+    /// LCH-045): `off`, then each sample count every scene format can render and resolve. The client
+    /// checks the level again at start (SET-033).
+    pub(super) fn msaa_levels(&self) -> Vec<String> {
+        let mut levels = vec!["off".to_owned()];
+        for (samples, level) in [(2, "x2"), (4, "x4")] {
+            let supported = [
+                TextureFormat::Rgba8Unorm,
+                TextureFormat::Rgba16Float,
+                TextureFormat::Depth24Plus,
+            ]
+            .into_iter()
+            .all(|format| {
+                let flags = self.adapter.get_texture_format_features(format).flags;
+                flags.sample_count_supported(samples)
+                    && (format.is_depth_stencil_format()
+                        || flags.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE))
+            });
+            if supported {
+                levels.push(level.to_owned());
+            }
+        }
+        levels
+    }
+
     pub(super) fn max_texture_side(&self) -> usize {
         self.device.limits().max_texture_dimension_2d as usize
     }

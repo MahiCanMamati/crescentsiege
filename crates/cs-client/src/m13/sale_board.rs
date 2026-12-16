@@ -936,6 +936,7 @@ mod tests {
             assert_eq!(defaults.str(key), Some(value), "{key}");
         }
         assert_eq!(defaults.bool("blc.tips.enabled"), Some(true));
+        assert_eq!(defaults.bool("blc.story.fill"), Some(false));
         assert_eq!(defaults.int("blc.board.rows"), None);
         assert_eq!(defaults.str("blc.board.group"), None);
         assert_eq!(defaults.list("blc.end_screen.sets").map(<[_]>::len), Some(0));

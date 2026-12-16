@@ -24,6 +24,7 @@ use winit::window::{Theme, Window, WindowAttributes, WindowButtons, WindowId};
 
 use self::gpu::{Frame, GpuSurface};
 use crate::SystemClock;
+use crate::game_settings::{DeviceLists, Monitor, VideoMode};
 use crate::http::HttpsClient;
 use crate::instance::OpenRequest;
 use crate::play::SystemClientSpawner;
@@ -183,6 +184,10 @@ impl App {
         if self.resumed && self.window.is_none() {
             match Surface::open(event_loop, &self.view, self.proxy.clone()) {
                 Ok(surface) => {
+                    // LCH-045's device lists: what the platform and GPU report to the launcher.
+                    let _ = self
+                        .send
+                        .send(Action::DeviceLists(device_lists(event_loop, &surface.gpu)));
                     tracing::info!("requesting first launcher redraw");
                     surface.window.request_redraw();
                     self.window = Some(surface);
@@ -294,6 +299,33 @@ impl ApplicationHandler<Event> for App {
             Ok(None) => {}
             Err(error) => self.fail(event_loop, error),
         }
+    }
+}
+
+/// The monitors and video modes the OS reports, and the GPU's MSAA levels (LCH-045).
+fn device_lists(event_loop: &ActiveEventLoop, gpu: &GpuSurface) -> DeviceLists {
+    let primary = event_loop.primary_monitor();
+    let monitors = event_loop
+        .available_monitors()
+        .map(|monitor| Monitor {
+            name: monitor.name().unwrap_or_default(),
+            primary: primary.as_ref() == Some(&monitor),
+            modes: monitor
+                .video_modes()
+                .filter_map(|mode| {
+                    let size = mode.size();
+                    Some(VideoMode {
+                        size: [u16::try_from(size.width).ok()?, u16::try_from(size.height).ok()?],
+                        refresh_hz: u16::try_from((u64::from(mode.refresh_rate_millihertz()) + 500) / 1000)
+                            .ok()?,
+                    })
+                })
+                .collect(),
+        })
+        .collect();
+    DeviceLists {
+        monitors,
+        msaa: Some(gpu.msaa_levels()),
     }
 }
 

@@ -11,4 +11,5 @@ column = [
     { name = "top_visible", type = "u8", max = 100, default = 30 },
     { name = "backdrop", type = "asset", kinds = ["texture"], nullable = true },
     { name = "backdrop_uv", type = "array<f32, 4>", nullable = true },
+    { name = "close_after", type = "f32", min = 0, max = 60, nullable = true },
 ]

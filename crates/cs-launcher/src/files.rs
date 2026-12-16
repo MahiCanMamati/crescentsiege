@@ -58,6 +58,14 @@ impl LauncherFiles {
         Ok(self.realm_paths(id)?.settings().join("realm.csrealm"))
     }
 
+    /// The realm's `settings.toml`, which the client reads and writes (SET-030) and LCH-045 edits.
+    pub fn game_settings(&self, id: &RealmId) -> io::Result<PathBuf> {
+        Ok(self
+            .realm_paths(id)?
+            .settings()
+            .join(crate::game_settings::FILE_NAME))
+    }
+
     pub fn realm_cache(&self, id: &RealmId) -> io::Result<RealmCache> {
         Ok(RealmCache::new(self.realm_paths(id)?.cache().to_owned()))
     }

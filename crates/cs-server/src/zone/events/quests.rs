@@ -504,8 +504,14 @@ impl Zone {
         let mut replies = Vec::new();
         let text = if offer {
             if eligible.is_some() {
-                choices.push(label(&config.accept));
+                // Q-1946: `quests.label_npc_accept` labels the start choice when set, and a set
+                // `quests.label_npc_decline` adds a decline choice after it that closes the dialogue.
+                choices.push(label(config.npc_accept.as_deref().unwrap_or(&config.accept)));
                 replies.push(Choice::QuestStart(id));
+                if let Some(decline) = &config.npc_decline {
+                    choices.push(label(decline));
+                    replies.push(Choice::Close);
+                }
             }
             row.and_then(|row| row.offer.as_deref())
         } else {

@@ -30,6 +30,8 @@ pub(crate) fn quests_party_shared_key(name: &str) -> bool {
             | "quests.label_accept"
             | "quests.label_complete"
             | "quests.label_decline"
+            | "quests.label_npc_accept"
+            | "quests.label_npc_decline"
             | "party.max_size"
             | "party.members_invite"
             | "board.scope"
@@ -206,6 +208,20 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
         )),
         ProfileValue::Unset,
         "Quest record required before offering other automatic quests (NQS-051).",
+    );
+    // NQS-048 (Q-1946): an offer at an NPC labels its start choice with the first and adds a closing decline
+    // choice with the second; unset, the offer has one choice labelled `quests.label_accept`.
+    bind(
+        "quests.label_npc_accept",
+        optional(ValueType::StringId),
+        ProfileValue::Unset,
+        "Start choice label of a quest offer at an NPC.",
+    );
+    bind(
+        "quests.label_npc_decline",
+        optional(ValueType::StringId),
+        ProfileValue::Unset,
+        "Decline choice label of a quest offer at an NPC.",
     );
     bind(
         "board.sections",

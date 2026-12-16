@@ -259,7 +259,12 @@ impl Zone {
         let Some(npc) = self.simulation.data.npc(routing) else {
             return;
         };
-        let talk = npc.combat.talk;
+        // Q-1940: a replay placement's service talks as the type's template would (`auto`, MAP-551).
+        let talk = if self.replay_service(id).is_some() {
+            NpcTalk::Auto
+        } else {
+            npc.combat.talk
+        };
         if talk == NpcTalk::None {
             return;
         }

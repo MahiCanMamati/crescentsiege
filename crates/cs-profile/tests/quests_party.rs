@@ -20,6 +20,8 @@ members_invite=true
 label_accept='test.accept'
 label_complete='test.complete'
 label_decline='test.decline'
+label_npc_accept='test.npc_accept'
+label_npc_decline='test.npc_decline'
 reset_hour=6
 reset_weekday=3
 ";
@@ -34,6 +36,8 @@ const SHARED_KEYS: &[&str] = &[
     "quests.label_accept",
     "quests.label_complete",
     "quests.label_decline",
+    "quests.label_npc_accept",
+    "quests.label_npc_decline",
     "quests.reset_hour",
     "quests.reset_weekday",
 ];
@@ -73,6 +77,8 @@ fn assert_shared_values(profile: &Profile) {
         ("quests.label_accept", "test.accept"),
         ("quests.label_complete", "test.complete"),
         ("quests.label_decline", "test.decline"),
+        ("quests.label_npc_accept", "test.npc_accept"),
+        ("quests.label_npc_decline", "test.npc_decline"),
     ] {
         assert_eq!(profile.str(key), Some(value), "{key}");
     }
@@ -149,6 +155,36 @@ fn misplaced_quests_party_keys_name_the_file_and_key() {
                 "{error}"
             );
         }
+    }
+}
+
+/// NQS-048 (Q-1946): `quests.label_npc_accept` and `quests.label_npc_decline` are nullable string IDs, unset by
+/// default; an empty value is unset and a value that is not a string ID is refused.
+#[test]
+fn q1946_npc_offer_labels_are_nullable_string_ids() {
+    let keys = ["quests.label_npc_accept", "quests.label_npc_decline"];
+    let profile = load(&[]).unwrap();
+    for key in keys {
+        assert_eq!(profile.get(key), Some(&ProfileValue::Unset), "{key}");
+        assert_eq!(profile.origin(key), Some(&Origin::Default), "{key}");
+    }
+    let profile = load(&[(SHARED, "[quests]\nlabel_npc_accept=''\nlabel_npc_decline=''")]).unwrap();
+    for key in keys {
+        assert_eq!(profile.str(key), None, "{key}");
+    }
+    let error = load(&[(
+        SHARED,
+        "[quests]\nlabel_npc_accept='Not An Id'\nlabel_npc_decline=3",
+    )])
+    .unwrap_err();
+    for key in keys {
+        assert!(
+            error
+                .problems
+                .iter()
+                .any(|problem| problem.key.as_deref() == Some(key)),
+            "{key}: {error}"
+        );
     }
 }
 

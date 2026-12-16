@@ -3484,9 +3484,9 @@ async fn ixc_050_replay_right_click_on_the_start_sealed_item_shows_its_informati
 /// and clear of the windows. `server-menu`'s step gives `menu = "server"` (Q-1903, Q-1931); `selected-menu`'s gives
 /// none, so an `rclick` gets its selecting click first (Q-1766). With `quests`, the NPC opens no menu: talking to it
 /// answers with its quest list of two quests (NQS-005), shown in an `npc_dialogue_menu` window. Returns the run's
-/// output and the two summaries, in that order. With `service`, the NPC's own talk opens nothing; the placement gives
-/// it `type = 162`, which no template has, and `service = "test_exchange"` (Q-1940), so talking to it opens that
-/// service, shown in an `item_service` window.
+/// output and the two summaries, in that order. With `service`, the NPC's own `talk = none` opens nothing; the
+/// placement gives it `type = 162`, which no template has, and `service = "test_exchange"` (Q-1940), so talking to
+/// it opens that service, shown in an `item_service` window.
 /// What talking to the sage of [`server_menu_replay`] answers: its menu, its quest list, its shop or its placement's
 /// service.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3518,7 +3518,9 @@ async fn server_menu_replay(action: &str, talk: SageTalk) -> (Output, [serde_jso
                             "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\ntalk = 'quests'\n"
                         }
                         SageTalk::Shop => "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\nshop = 1\n",
-                        SageTalk::Service => "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\n",
+                        SageTalk::Service => {
+                            "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\ntalk = 'none'\n"
+                        }
                     },
                 ),
                 (

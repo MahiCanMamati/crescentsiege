@@ -740,6 +740,70 @@ size=200
     f.end().await;
 }
 
+/// ITM-032 and specs/32 "Which slots are sent": the `CharSummary` of a sealed character's `SealInfo` carries
+/// every worn slot, as its `CharState` does and in the same (inventory) order, not only the `shown` ones: the
+/// ring slot (`shown = false`) is listed after the head slot, and a carried item is not.
+#[tokio::test]
+async fn itm_032_seal_info_summary_lists_every_worn_slot() {
+    const SLOTS: &str = "
+[[row]]
+id=3
+key='head'
+[[row]]
+id=7
+key='ring'
+shown=false
+";
+    let _timed = Timed::start("itm_032_seal");
+    let mut f = Fixture::build(Options::new(true, true, false).equipment_slots(SLOTS), |_, _| {}).await;
+    let (_, made) = make_seal(&mut f).await;
+
+    // The offline, sealed Finch wears a head item and a ring and carries one more.
+    let mut finch = f
+        .world
+        .storage()
+        .load_character(f.target)
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    let worn = |index, item, serial| InventorySlot {
+        place: ItemPlace { area: 0, index },
+        ..slot(item, serial, 1)
+    };
+    finch.state.inventory = vec![
+        worn(3, 501, (1 << 48) + 7101),
+        worn(7, 502, (1 << 48) + 7102),
+        slot(501, (1 << 48) + 7103, 1),
+    ]
+    .into();
+    f.world
+        .storage()
+        .save_character_state(f.target, finch.state)
+        .unwrap()
+        .await
+        .unwrap();
+    f.a.seal_info_request(SealInfoRequest {
+        seq: 70,
+        serial: made,
+    })
+    .unwrap();
+    let ServerMessage::SealInfo(info) =
+        receive(&mut f.a, |message| matches!(message, ServerMessage::SealInfo(_))).await
+    else {
+        unreachable!()
+    };
+    let listed = info
+        .character
+        .equipment
+        .iter()
+        .map(|entry| (entry.slot, entry.item))
+        .collect::<Vec<_>>();
+    assert_eq!(listed, [(3, 501), (7, 502)]);
+    item_result(&mut f.a, 70, ItemCode::Ok).await;
+    f.end().await;
+}
+
 /// Seeds another character on Kestrel's account, of its nation.
 fn sibling(db: &SqliteStorage, first: CharId, slot: u8, name: &str, level: u16) -> CharId {
     let actor = db.load_character(first).unwrap().unwrap();

@@ -7,6 +7,8 @@ use cs_ui::{
 pub(crate) struct Overlay {
     pub(crate) opacity: [Option<(NodeId, f32)>; 5],
     pub(crate) arrow: Option<(NodeId, Arrow)>,
+    /// A black quad under the window with this root (specs/2L BLC-042's fill, Q-1955).
+    pub(crate) fill: Option<(NodeId, [f32; 4])>,
 }
 
 #[derive(Clone, Copy)]
@@ -19,6 +21,20 @@ pub(crate) struct Arrow {
 
 impl Overlay {
     pub(crate) fn draw(self, root: NodeId, quads_start: usize, list: &mut UiDrawList) {
+        if let Some((fill_root, rect)) = self.fill
+            && fill_root == root
+        {
+            list.quads.insert(
+                quads_start,
+                UiQuad {
+                    texture: UiTexture::Solid,
+                    rect,
+                    uv: [0.0; 4],
+                    colour: 0xff00_0000,
+                    filter: UiFilter::Point,
+                },
+            );
+        }
         if let Some((arrow_root, arrow)) = self.arrow
             && arrow_root == root
         {
