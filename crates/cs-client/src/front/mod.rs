@@ -661,6 +661,7 @@ impl FrontRuntime {
         crate::m13::apply_window_layouts(&self.content.profile, &mut registry);
         self.ui.windows.reload_layouts(registry, layouts.clone());
         self.content.layouts = layouts;
+        self.content.image_sizes = Arc::new(self.content.load_image_sizes(source));
         self.content.world_layouts = self.content.world_window_layouts();
         self.content.front_end_layouts = self.content.front_end_window_layouts();
         self.hold_layout_sounds();
@@ -1975,7 +1976,9 @@ impl FrontRuntime {
             } else if self.screen == Screen::World {
                 self.draw_hud(list);
                 for quad in &mut list.quads {
-                    if let cs_ui::draw::UiTexture::Asset(id) = &quad.texture
+                    // A symbol image whose texture behaviour swapped draws mapped (LAY-022, Q-1942).
+                    if let cs_ui::draw::UiTexture::Asset(id) | cs_ui::draw::UiTexture::MappedAsset { id, .. } =
+                        &quad.texture
                         && clan_runtime::symbols::preview::dynamic(id)
                     {
                         quad.texture = cs_ui::draw::UiTexture::MappedAsset {

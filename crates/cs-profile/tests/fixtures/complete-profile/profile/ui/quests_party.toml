@@ -126,6 +126,7 @@ texts = []
 kill_icon = ""
 reward_icons = {national_points = 9}
 tags = []
+dialogue_close = false
 
 [nqp.helper]
 requires = ""

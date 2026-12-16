@@ -220,6 +220,10 @@ impl Embedded {
             entry_strip_items(&content.profile, &start.strip)?;
             // Q-1828: a `quest_menu` text or portrait the release lacks too.
             quest_menu_ids(&content, source, &start.server_events)?;
+            // Q-1940: and a placement `service` the release has no service of.
+            for placement in &start.placements {
+                placement_service(&content, placement)?;
+            }
         }
         let war_opens = start
             .map(|start| war_opens(&content, &start.server_events))
@@ -561,6 +565,7 @@ impl Embedded {
             hook_refusal(&what, &error, "the server has no live entity for it")
         })?;
         self.runtime.block_on(self.set_feature(placement, zone, id))?;
+        self.runtime.block_on(self.set_service(placement, zone, id))?;
         Ok(Placed {
             id,
             position,
@@ -583,6 +588,26 @@ impl Embedded {
                     "placement {:?}: the feature {:?}",
                     placement.id,
                     placement.feature.as_deref().unwrap_or_default()
+                );
+                hook_refusal(&what, &error, "the NPC is not alive in the replay zone").into()
+            })
+    }
+
+    /// REF-020A (Q-1940): gives the placed NPC `id` its placement's `service`, the release's `item_services` row of
+    /// that key, after its `type`'s routing (`set_npc_service_for_test`). The server uses it only while no template
+    /// of the release has that type.
+    async fn set_service(&self, placement: &Placement, zone: u16, id: EntityId) -> Result<()> {
+        let Some(service) = placement_service(self.content(), placement)? else {
+            return Ok(());
+        };
+        self.server
+            .set_npc_service_for_test(self.world, zone, id, service)
+            .await
+            .map_err(|error| {
+                let what = format!(
+                    "placement {:?}: the service {:?}",
+                    placement.id,
+                    placement.service.as_deref().unwrap_or_default()
                 );
                 hook_refusal(&what, &error, "the NPC is not alive in the replay zone").into()
             })
@@ -613,6 +638,7 @@ impl Embedded {
             _ => format!("placement {:?}: {error}", placement.id),
         })?;
         self.set_feature(placement, zone, id).await?;
+        self.set_service(placement, zone, id).await?;
         let heading = match placement.heading {
             Some(degrees) => {
                 let heading = radians(degrees);
@@ -3343,6 +3369,33 @@ fn quest_menu_ids(content: &ContentBundle, source: &Content, events: &[TimedEven
         }
     }
     Ok(())
+}
+
+/// REF-020A (Q-1940): the `item_services` id of the release's row whose `key` is the placement's `service`; None
+/// without a `service`. One the release lacks is refused, naming the placement.
+fn placement_service(content: &ContentBundle, placement: &Placement) -> Result<Option<u16>> {
+    let Some(key) = &placement.service else {
+        return Ok(None);
+    };
+    content
+        .tables
+        .get(cs_profile::engine::companion_tables::ITEM_SERVICES)
+        .into_iter()
+        .flat_map(|table| table.rows())
+        .find_map(|row| match (row.key(), row.get("key")) {
+            (KeyRef::U32(id), Some(Value::Str(name) | Value::Text(name))) if name == key => {
+                u16::try_from(id).ok()
+            }
+            _ => None,
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            format!(
+                "placement {:?}: the release has no service {key:?} (Q-1940)",
+                placement.id
+            )
+            .into()
+        })
 }
 
 /// Whether the release has a text for the string key `key` in `language`.

@@ -3162,6 +3162,79 @@ fn q1819_placement_feature_reaches_the_server_and_the_npc_opens_the_board() {
     local.shutdown().unwrap();
 }
 
+/// REF-020A (Q-1940): a placement's `service` beside a `type` no template of the release has (162) reaches the server
+/// after the type, so the character's `Interact` on the NPC (its own talk is `auto` with nothing to open) opens that
+/// service, the release's `item_services` row of that key, for a new spawn and for the zone's own spawn alike. Without
+/// the service the NPC keeps its own talk. A service key the release lacks is refused before the replay logs in,
+/// naming the placement.
+#[test]
+fn q1940_placement_service_reaches_the_server_and_the_npc_opens_it() {
+    let files: Vec<_> = NPC_HOOKS
+        .into_iter()
+        .chain([(
+            "tables/item_services.toml",
+            "[[row]]\nid = 3\nkey = 'test_other'\n[[row]]\nid = 5\nkey = 'test_exchange'\n",
+        )])
+        .collect();
+    let fields = |extra: &str| format!("kind = 'npc'\ntemplate = 1\ntype = 162\n{extra}");
+    let entries = [
+        fields("id = 'plain'\nground = [6, 4]\n"),
+        fields("id = 'exchange'\nservice = 'test_exchange'\nground = [4, 6]\n"),
+        // The zone's own spawn of template 1, adopted with the type and the service.
+        fields("id = 'keeper'\nservice = 'test_exchange'\n"),
+    ];
+    let start: String = entries
+        .iter()
+        .map(|entry| format!("[[session.start.placements]]\n{entry}"))
+        .collect();
+    let temp = tempfile::tempdir().unwrap();
+    let local = replay_files(
+        temp.path(),
+        &placement_start(&start, ""),
+        (None, "per_level"),
+        &files,
+    )
+    .unwrap();
+    let mut own = Own::enter(&local);
+    let placed = |entry: &str| {
+        let placement: Placement = toml::from_str(entry).unwrap();
+        placement.validate().unwrap();
+        local.spawn(&placement, [5.0, 0.0, 5.0], 0.0).unwrap().id
+    };
+    let [plain, exchange, keeper] = entries.map(|entry| placed(&entry));
+    let reply = |own: &mut Own, npc: EntityId| {
+        own.send(cs_proto::ClientMessage::Interact(cs_proto::Interact {
+            target: npc,
+        }));
+        own.receives(&local, "the NPC's reply to Interact", |message| match message {
+            ServerMessage::ServiceOpen(open) if open.npc == npc => Some(Some(open.service)),
+            ServerMessage::EntityAction(action) if action.id == npc => Some(None),
+            _ => None,
+        })
+    };
+    assert_eq!(reply(&mut own, plain), None);
+    assert_eq!(reply(&mut own, exchange), Some(5));
+    assert_eq!(reply(&mut own, keeper), Some(5));
+    local.shutdown().unwrap();
+
+    let missing = placement_start(
+        &format!(
+            "[[session.start.placements]]\n{}",
+            fields("id = 'lost'\nservice = 'test_missing'\nground = [4, 6]\n")
+        ),
+        "",
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let error = replay_files(temp.path(), &missing, (None, "per_level"), &files)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("placement \"lost\": the release has no service \"test_missing\" (Q-1940)"),
+        "{error}"
+    );
+}
+
 /// REF-020A (Q-1749 (3), (4)): `party_status` may name the character without a party, which gets its own
 /// `StatusUpdate`; a `party_status` that changes nothing (the layer already in that state) sends nothing, and the
 /// event returns the note the replay reports instead of waiting for a message.

@@ -43,6 +43,7 @@ use crate::{
     net::{NetSessionPort, realm_tls},
     session::{
         messages::{ClientMessage, ServerMessage, state_bits},
+        npc::WarpSource,
         scenes::StripOp,
     },
     settings::{
@@ -1785,9 +1786,9 @@ impl<'a> Live<'a> {
     /// its click on the npc placement `entity`, which selected nothing: a right press interacts only with the current
     /// target (51i §3.5), and such a `click` presses nothing (it only moves the pointer there). The replay asks the
     /// server to interact with the NPC, as talking to it does, so the server sends what talking sends and keeps the
-    /// menu open on its side, and waits for what talking answers: the NPC's menu, an event dialogue or its quest list.
-    /// It notes the step with the character's target after the
-    /// click. An NPC that already was the target was talked to by an `rclick`'s right press itself, as a plain
+    /// menu open on its side, and waits for what talking answers ([`talk_answer`]): the NPC's menu, an event dialogue,
+    /// its quest list or the window its talk opens. It notes the step with what arrived and the character's target
+    /// after the click. An NPC that already was the target was talked to by an `rclick`'s right press itself, as a plain
     /// `rclick` is: the replay then asks for nothing and notes that.
     fn server_menu(&mut self, index: usize, action: &Action, entity: &str) -> Result<()> {
         let right = matches!(action, Action::Rclick { .. });
@@ -1825,23 +1826,14 @@ impl<'a> Live<'a> {
         self.front
             .send_world(ClientMessage::Interact { target: npc })
             .map_err(|error| format!("{label}: {error}"))?;
-        // What talking sends: the NPC's menu, an event dialogue or its quest list.
+        // What talking sends: the NPC's menu, an event dialogue, its quest list or the window it opens.
         let mut sent = None;
         self.link.borrow_mut().wait_for_world(
             &format!("{label}: placement {entity:?}'s menu"),
             |message| {
-                sent = match message {
-                    ServerMessage::NpcMenu {
-                        npc: id, menu: row, ..
-                    } if *id == npc => Some(format!("menu {row}")),
-                    ServerMessage::NpcDialog { npc: Some(id), .. } if *id == npc => {
-                        Some("dialogue".to_owned())
-                    }
-                    ServerMessage::NpcQuestList { npc: id, .. } if *id == npc => {
-                        Some("quest list".to_owned())
-                    }
-                    _ => None,
-                };
+                sent = talk_answer(message)
+                    .filter(|(id, _)| *id == npc)
+                    .map(|(_, what)| what);
                 Ok(sent.is_some())
             },
         )?;
@@ -2264,6 +2256,39 @@ fn selecting_clicks(steps: &[model::Step], placements: &[setup::Placement]) -> V
 
 /// REF-030 (Q-1766): whether the selecting click plays: only while its placement, the entity `placed`, is not the
 /// character's `target`.
+/// REF-030 (Q-1903, Q-1931): the NPC a server message answers talking to with, and what it is in plain words. Talking
+/// to an NPC answers with its menu, an event dialogue or prompt, its quest list, or the window or offer its talk opens
+/// (the server's NPC talk dispatch); other messages, an NPC window's close among them, are no answer.
+fn talk_answer(message: &ServerMessage) -> Option<(EntityId, String)> {
+    let (npc, what) = match message {
+        ServerMessage::NpcMenu { npc, menu, .. } => return Some((*npc, format!("menu {menu}"))),
+        ServerMessage::NpcDialog { npc, .. } => ((*npc)?, "dialogue"),
+        ServerMessage::NpcPrompt { npc, .. } => ((*npc)?, "prompt"),
+        ServerMessage::NpcQuestList { npc, .. } => (*npc, "quest list"),
+        ServerMessage::ShopOpen { npc, .. } => (*npc, "shop"),
+        ServerMessage::RepairOpen { npc, .. } => (*npc, "repair window"),
+        ServerMessage::StorageOpen { npc, .. } => (*npc, "storage"),
+        ServerMessage::ServiceOpen { npc, .. } => (*npc, "service window"),
+        ServerMessage::ClassChangeOffer { npc, .. } => (*npc, "class change offer"),
+        ServerMessage::WarpList {
+            source: WarpSource::Npc,
+            source_id,
+            ..
+        } => (*source_id, "warp list"),
+        ServerMessage::Board { npc, .. } => (*npc, "war board"),
+        ServerMessage::ArenaList { npc, .. } => (*npc, "arena list"),
+        ServerMessage::RulerOpen { npc, .. } => (*npc, "ruler window"),
+        ServerMessage::MapVoteReply { npc, .. } => (*npc, "map vote"),
+        ServerMessage::SiegeOpen { npc, .. } => (*npc, "siege window"),
+        ServerMessage::CloakList { npc, .. } => (*npc, "cloak list"),
+        ServerMessage::FortuneOpen { npc, .. } => ((*npc)?, "fortune"),
+        ServerMessage::FeatureOpen { npc, .. } => ((*npc)?, "feature window"),
+        ServerMessage::SaleBoardList { npc, .. } => ((*npc)?, "sale board"),
+        _ => return None,
+    };
+    Some((npc, what.to_owned()))
+}
+
 fn selecting_plays(target: Option<Selection>, placed: Option<EntityId>) -> bool {
     placed.is_none_or(|id| target != Some(Selection::Entity(id)))
 }

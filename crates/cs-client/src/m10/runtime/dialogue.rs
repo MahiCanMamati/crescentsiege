@@ -276,6 +276,7 @@ impl FrontRuntime {
                 quests,
                 more,
                 extra,
+                portrait,
             } => {
                 let show_done = self.content.profile.bool("quests.npc_list_done").unwrap_or(true);
                 // Q-1828: the trailing `extra` entries follow `quests` (the NPC-less replay list).
@@ -339,12 +340,13 @@ impl FrontRuntime {
                         ),
                     ));
                 }
-                // REF-020A (Q-1828): a list addressed to no NPC shows the replay setup's portrait,
-                // if any; there is no wire field for it.
+                // NQP-027 (Q-1938): an NPC's list shows the wire portrait (0: the layout's own
+                // image). REF-020A (Q-1828): a list addressed to no NPC shows the replay setup's
+                // portrait, if any, else the wire one (which the server leaves out there).
                 let portrait = if *npc == 0 {
-                    self.nqp.dialogue.replay_list_portrait.unwrap_or(0)
+                    self.nqp.dialogue.replay_list_portrait.unwrap_or(*portrait)
                 } else {
-                    0
+                    *portrait
                 };
                 self.open_nqp_dialogue(Content::List {
                     npc: *npc,
@@ -772,7 +774,11 @@ impl FrontRuntime {
                     _ => None,
                 };
                 self.nqp_markup(name, "txt_talk", spans);
-                self.nqp_texture(name, "img_npc", self.nqp_portrait(portrait).0);
+                // NQP-027 (Q-1938): a quest list without a portrait shows the layout's own image.
+                match content {
+                    Content::List { .. } if portrait == 0 => self.nqp_authored_textures(name, "img_npc"),
+                    _ => self.nqp_texture(name, "img_npc", self.nqp_portrait(portrait).0),
+                }
                 let talk = name == TALK;
                 let page_size = if talk {
                     2
@@ -1683,6 +1689,11 @@ mod tests {
     /// A runtime with quests 1 to 40 (titled `Q<id>`, `list_order` falling as the id rises), quest 41 whose title is
     /// empty, portrait 3 and the menu window open.
     fn menu_front() -> FrontRuntime {
+        menu_front_with(&menu_layout())
+    }
+
+    /// [`menu_front`] with the window layout `layout`.
+    fn menu_front_with(layout: &str) -> FrontRuntime {
         let quests: String = (1..=41)
             .map(|id| format!("[[row]]\nid={id}\ntitle='fx.q{id}'\nlist_order={}\n", 100 - id))
             .collect();
@@ -1690,7 +1701,6 @@ mod tests {
             .map(|id| format!("'fx.q{id}'='Q{id}'\n"))
             .chain(["'fx.q41'=''\n'fx.greet'='Pick one'\n".to_owned()])
             .collect();
-        let layout = menu_layout();
         let (mut front, _) = super::super::helper_tests::front_with(
             "",
             "[nqp.quests]\nskip_single=false",
@@ -1698,7 +1708,7 @@ mod tests {
                 ("quests", quests.as_str()),
                 ("portraits", "[[row]]\nid=3\nfirst='tex/portrait-list.ktx2'\n"),
             ],
-            &[(MENU, layout.as_str())],
+            &[(MENU, layout)],
             &strings,
         );
         front.ui.windows.create(MENU, 1).unwrap();
@@ -1719,7 +1729,17 @@ mod tests {
             quests: entries(quests),
             more: false,
             extra: entries(extra),
+            portrait: 0,
         }
+    }
+
+    /// [`quest_list`] with the trailing `portrait` (Q-1938).
+    fn quest_list_with_portrait(npc: EntityId, quests: &[u32], portrait: u32) -> ServerMessage {
+        let mut list = quest_list(npc, quests, &[]);
+        if let ServerMessage::NpcQuestList { portrait: field, .. } = &mut list {
+            *field = portrait;
+        }
+        list
     }
 
     /// The shown menu choices' labels, in button order.
@@ -1778,6 +1798,110 @@ mod tests {
         front.set_replay_list_portrait(None);
         front.observe_nqp_dialogue(&quest_list(0, &[1, 2], &[]));
         assert_eq!(portrait(&front), None);
+    }
+
+    /// NQP-027 (Q-1938): a quest list without a portrait (0, or absent) shows the layout's own `img_npc` image; with
+    /// one, that portrait. The list addressed to no NPC without a replay portrait does the same.
+    #[test]
+    fn q1938_quest_list_without_a_portrait_shows_the_layouts_own_image() {
+        let layout = menu_layout().replace(
+            "id='img_npc'\nkind='image'\n",
+            "id='img_npc'\nkind='image'\ntexture='tex/layout-npc.ktx2'\n",
+        );
+        let mut front = menu_front_with(&layout);
+        front.observe_nqp_dialogue(&quest_list_with_portrait(12, &[1, 2], 0));
+        assert_eq!(portrait(&front).as_deref(), Some("tex/layout-npc.ktx2"));
+        front.observe_nqp_dialogue(&quest_list_with_portrait(12, &[1, 2], 3));
+        assert_eq!(portrait(&front).as_deref(), Some("tex/portrait-list.ktx2"));
+        front.observe_nqp_dialogue(&quest_list_with_portrait(0, &[1, 2], 0));
+        assert_eq!(portrait(&front).as_deref(), Some("tex/layout-npc.ktx2"));
+    }
+
+    /// NQP-027 (Q-1938): a quest list at an NPC shows its `portrait` in `img_npc` as NQP-024 does; 0 or an unknown
+    /// id leaves `img_npc` empty, and the replay setup's portrait (Q-1828) does not apply to it.
+    #[test]
+    fn q1938_npc_quest_list_shows_its_portrait() {
+        let mut front = menu_front();
+        front.observe_nqp_dialogue(&quest_list_with_portrait(12, &[1, 2], 3));
+        assert_eq!(portrait(&front).as_deref(), Some("tex/portrait-list.ktx2"));
+        front.observe_nqp_dialogue(&quest_list_with_portrait(12, &[1, 2], 0));
+        assert_eq!(portrait(&front), None);
+        front.observe_nqp_dialogue(&quest_list_with_portrait(12, &[1, 2], 99));
+        assert_eq!(portrait(&front), None);
+        front.set_replay_list_portrait(Some(3));
+        front.observe_nqp_dialogue(&quest_list_with_portrait(12, &[1, 2], 0));
+        assert_eq!(portrait(&front), None);
+        // The list addressed to no NPC keeps the replay setup's portrait.
+        front.observe_nqp_dialogue(&quest_list_with_portrait(0, &[1, 2], 0));
+        assert_eq!(portrait(&front).as_deref(), Some("tex/portrait-list.ktx2"));
+    }
+
+    /// The `img_npc` frame `index`'s texture and normalised uv as drawn: the uv divided by `size`, the texture's
+    /// level-0 size, when it counts texels.
+    fn frame_drawn(front: &FrontRuntime, index: usize, size: [u32; 2]) -> (Option<String>, [f32; 4]) {
+        let window = front.ui.windows.window(front.nqp_window(MENU).unwrap()).unwrap();
+        let image = front.nqp_control(MENU, "img_npc").unwrap();
+        let frame = window.tree.node(image).unwrap().children()[index];
+        let quad = window.tree.image_quad(frame, u32::MAX).unwrap();
+        let [width, height] = size.map(|side| side as f32);
+        let uv = match quad.texture {
+            cs_ui::draw::UiTexture::MappedAsset { .. } => quad.uv,
+            _ => {
+                let [u0, v0, u1, v1] = quad.uv;
+                [u0 / width, v0 / height, u1 / width, v1 / height]
+            }
+        };
+        (quad.texture.asset_id().map(str::to_owned), uv)
+    }
+
+    /// LAY-022 (Q-1942): an animated `img_npc` whose two frames are authored with 256 × 256 textures, the first drawn
+    /// whole and the second's left half, shows a smaller or larger portrait the same way: each frame keeps its uv's
+    /// fraction of its authored texture, so the portrait fills the rect rather than repeating. A list without a
+    /// portrait puts each frame's own texture back, drawn with its authored texels.
+    #[test]
+    fn q1942_animated_portrait_frames_keep_their_authored_fraction() {
+        let layout = menu_layout().replace(
+            "id='img_npc'\nkind='image'\nrect=[200,0,240,40]\n",
+            "id='img_npc'\nkind='image'\nrect=[200,0,456,256]\nanimated=true\nfps=2\n\
+             [[root.children.children]]\nkind='image'\nrect=[0,0,256,256]\ntexture='tex/frame-a.ktx2'\n\
+             uv=[0,0,256,256]\n\
+             [[root.children.children]]\nkind='image'\nrect=[0,0,256,256]\ntexture='tex/frame-b.ktx2'\n\
+             uv=[0,0,128,256]\n",
+        );
+        let mut front = menu_front_with(&layout);
+        front.content.image_sizes = std::sync::Arc::new(
+            [("tex/frame-a.ktx2", [256, 256]), ("tex/frame-b.ktx2", [256, 256])]
+                .map(|(id, size)| (id.to_owned(), size))
+                .into(),
+        );
+        let portrait = Some("tex/portrait-list.ktx2".to_owned());
+        // The portrait's own size does not matter: the same fraction fills the rect, smaller or larger.
+        for size in [[64, 64], [512, 1024]] {
+            front.observe_nqp_dialogue(&quest_list_with_portrait(12, &[1, 2], 3));
+            assert_eq!(
+                frame_drawn(&front, 0, size),
+                (portrait.clone(), [0.0, 0.0, 1.0, 1.0])
+            );
+            assert_eq!(
+                frame_drawn(&front, 1, size),
+                (portrait.clone(), [0.0, 0.0, 0.5, 1.0])
+            );
+        }
+        front.observe_nqp_dialogue(&quest_list_with_portrait(12, &[1, 2], 0));
+        let window = front.ui.windows.window(front.nqp_window(MENU).unwrap()).unwrap();
+        let image = front.nqp_control(MENU, "img_npc").unwrap();
+        assert!(!window.tree.node(image).unwrap().hidden);
+        for (index, texture, uv) in [
+            (0, "tex/frame-a.ktx2", [0.0, 0.0, 256.0, 256.0]),
+            (1, "tex/frame-b.ktx2", [0.0, 0.0, 128.0, 256.0]),
+        ] {
+            let frame = window.tree.node(image).unwrap().children()[index];
+            let quad = window.tree.image_quad(frame, u32::MAX).unwrap();
+            assert_eq!(
+                (quad.texture, quad.uv),
+                (cs_ui::draw::UiTexture::Asset(texture.into()), uv)
+            );
+        }
     }
 
     /// NQP-027 (Q-1828): `extra` follows `quests`, so a list of 64 entries (repeats included) pages ten at a time

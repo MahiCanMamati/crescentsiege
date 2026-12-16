@@ -3484,8 +3484,21 @@ async fn ixc_050_replay_right_click_on_the_start_sealed_item_shows_its_informati
 /// and clear of the windows. `server-menu`'s step gives `menu = "server"` (Q-1903, Q-1931); `selected-menu`'s gives
 /// none, so an `rclick` gets its selecting click first (Q-1766). With `quests`, the NPC opens no menu: talking to it
 /// answers with its quest list of two quests (NQS-005), shown in an `npc_dialogue_menu` window. Returns the run's
-/// output and the two summaries, in that order.
-async fn server_menu_replay(action: &str, quests: bool) -> (Output, [serde_json::Value; 2]) {
+/// output and the two summaries, in that order. With `service`, the NPC's own talk opens nothing; the placement gives
+/// it `type = 162`, which no template has, and `service = "test_exchange"` (Q-1940), so talking to it opens that
+/// service, shown in an `item_service` window.
+/// What talking to the sage of [`server_menu_replay`] answers: its menu, its quest list, its shop or its placement's
+/// service.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SageTalk {
+    Menu,
+    Quests,
+    Shop,
+    Service,
+}
+
+async fn server_menu_replay(action: &str, talk: SageTalk) -> (Output, [serde_json::Value; 2]) {
+    let quests = talk == SageTalk::Quests;
     let fixture = tempfile::tempdir().unwrap();
     let content = fixture.path().join("content");
     fixture::release_with_roles(
@@ -3499,10 +3512,13 @@ async fn server_menu_replay(action: &str, quests: bool) -> (Output, [serde_json:
                 ),
                 (
                     "tables/npc_combat.toml",
-                    if quests {
-                        "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\ntalk = 'quests'\n"
-                    } else {
-                        "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\nmenu = 1\n"
+                    match talk {
+                        SageTalk::Menu => "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\nmenu = 1\n",
+                        SageTalk::Quests => {
+                            "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\ntalk = 'quests'\n"
+                        }
+                        SageTalk::Shop => "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\nshop = 1\n",
+                        SageTalk::Service => "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\n",
                     },
                 ),
                 (
@@ -3517,6 +3533,16 @@ async fn server_menu_replay(action: &str, quests: bool) -> (Output, [serde_json:
                 files.insert(path.into(), text.as_bytes().to_vec());
             }
             npc_menu_window(files);
+            if talk == SageTalk::Shop {
+                files.insert("tables/shops.toml".into(), b"[[row]]\nid = 1\n".to_vec());
+            }
+            if talk == SageTalk::Service {
+                files.insert(
+                    "tables/item_services.toml".into(),
+                    b"[[row]]\nid = 5\nkey = 'test_exchange'\n".to_vec(),
+                );
+                centred_window(files, "item_service");
+            }
             if quests {
                 for (path, text) in [
                     (
@@ -3535,9 +3561,18 @@ async fn server_menu_replay(action: &str, quests: bool) -> (Output, [serde_json:
                 centred_window(files, "npc_dialogue_menu");
             }
         },
-        &BTreeMap::new(),
+        &if talk == SageTalk::Shop {
+            BTreeMap::from([("tables/shops.cstbl", cs_pack_core::Role::Server)])
+        } else {
+            BTreeMap::new()
+        },
     );
     let root = fixture.path().join("reference");
+    let placement = if talk == SageTalk::Service {
+        "type = 162\nservice = \"test_exchange\"\nservice_notes = \"the service that type gives\"\n"
+    } else {
+        ""
+    };
     for (id, menu) in [("server-menu", "\nmenu = 'server'"), ("selected-menu", "")] {
         let folder = root.join("hud").join(id);
         fs::create_dir_all(&folder).unwrap();
@@ -3549,7 +3584,8 @@ async fn server_menu_replay(action: &str, quests: bool) -> (Output, [serde_json:
         .unwrap();
         fs::write(
             folder.join("start.toml"),
-            r#"
+            format!(
+                r#"
 [session.start]
 compare = "ui"
 [session.start.character]
@@ -3565,7 +3601,8 @@ kind = "npc"
 template = 7
 ground = [11, 14.5]
 heading = 90
-"#,
+{placement}"#
+            ),
         )
         .unwrap();
         fs::write(
@@ -3622,7 +3659,7 @@ fn still_windows(summary: &serde_json::Value) -> Vec<String> {
 /// right press talks to it, so its menu is shown too.
 #[tokio::test]
 async fn q1903_server_menu_step_opens_the_npc_menu_without_a_selection() {
-    let (output, [server, selected]) = server_menu_replay("rclick", false).await;
+    let (output, [server, selected]) = server_menu_replay("rclick", SageTalk::Menu).await;
     assert!(
         output.status.success(),
         "{}\n{server}\n{selected}",
@@ -3660,7 +3697,7 @@ async fn q1903_server_menu_step_opens_the_npc_menu_without_a_selection() {
 /// target bar is shown, and no menu is asked for.
 #[tokio::test]
 async fn q1931_server_menu_click_step_opens_the_npc_menu_without_a_selection() {
-    let (output, [server, selected]) = server_menu_replay("click", false).await;
+    let (output, [server, selected]) = server_menu_replay("click", SageTalk::Menu).await;
     assert!(
         output.status.success(),
         "{}\n{server}\n{selected}",
@@ -3698,7 +3735,7 @@ async fn q1931_server_menu_click_step_opens_the_npc_menu_without_a_selection() {
 #[tokio::test]
 async fn q1931_server_menu_step_completes_on_the_quest_list_talking_sends() {
     for (action, question) in [("rclick", "Q-1903"), ("click", "Q-1931")] {
-        let (output, [server, selected]) = server_menu_replay(action, true).await;
+        let (output, [server, selected]) = server_menu_replay(action, SageTalk::Quests).await;
         assert!(
             output.status.success(),
             "{action}: {}\n{server}\n{selected}",
@@ -3731,4 +3768,72 @@ async fn q1931_server_menu_step_completes_on_the_quest_list_talking_sends() {
             "{action}: {selected}"
         );
     }
+}
+
+/// REF-030 (Q-1903, Q-1931): talking to an NPC answers with whatever its talk opens, here a shop. For a `click` or
+/// `rclick` step with `menu = "server"` on an NPC whose talk opens its shop, the step completes on the `ShopOpen` the
+/// server sends: the run plays to its still with the target bar hidden, and the step's note names the shop as what
+/// the server sent.
+#[tokio::test]
+async fn q1931_server_menu_step_completes_on_the_window_talking_opens() {
+    for (action, question) in [("rclick", "Q-1903"), ("click", "Q-1931")] {
+        let (output, [server, selected]) = server_menu_replay(action, SageTalk::Shop).await;
+        assert!(
+            output.status.success(),
+            "{action}: {}\n{server}\n{selected}",
+            describe(&output)
+        );
+        assert!(
+            !still_windows(&server).iter().any(|name| name == "target_bar"),
+            "{action}: {server}"
+        );
+        let notes: Vec<_> = server["setup_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|note| note.contains(question))
+            .collect();
+        assert_eq!(notes.len(), 1, "{action}: {server}");
+        assert!(
+            notes[0].contains("the server sent placement \"sage\"'s shop;")
+                && notes[0].ends_with("the character's target after the click: none"),
+            "{action}: {server}"
+        );
+    }
+}
+
+/// REF-020A, REF-030 (Q-1940): an npc placement with `type = 162`, which no template of the release has, and `service`
+/// naming a service of the release: talking to it opens that service as a template's own `service` would. For an
+/// `rclick` step with `menu = "server"` the step completes on the `ServiceOpen` the server sends and the step's note
+/// names the service window; the same step without `menu` talks to it after its selecting click, and at the still the
+/// service's window is shown.
+#[tokio::test]
+async fn q1940_placement_service_opens_the_service_window_on_talk() {
+    let (output, [server, selected]) = server_menu_replay("rclick", SageTalk::Service).await;
+    assert!(
+        output.status.success(),
+        "{}\n{server}\n{selected}",
+        describe(&output)
+    );
+    let notes: Vec<_> = server["setup_notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|note| note.contains("Q-1903"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{server}");
+    assert!(
+        notes[0].contains("the server sent placement \"sage\"'s service window;"),
+        "{server}"
+    );
+    assert!(
+        still_windows(&server).iter().any(|name| name == "item_service"),
+        "{server}"
+    );
+    assert!(
+        still_windows(&selected).iter().any(|name| name == "item_service"),
+        "{selected}"
+    );
 }

@@ -141,6 +141,7 @@ fn t_nqp_027_npc_list_filters_givers_and_done_then_sorts() {
                 .collect(),
             more: false,
             extra: vec![],
+            portrait: 0,
         }],
     );
     let (mut front, mut clock, recording) = crate::movement_session_from(script, &source, |content| {
@@ -294,6 +295,7 @@ font={role='ui',size=12}
                     quests: vec![],
                     more: false,
                     extra: vec![],
+                    portrait: 0,
                 }],
             );
         }

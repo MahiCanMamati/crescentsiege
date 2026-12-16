@@ -247,6 +247,7 @@ fn t_msg_50_t_msg_60_m10_catalogue_round_trips_through_both_stub_entry_points() 
                 ],
                 more: true,
                 extra: vec![],
+                portrait: 0,
             },
         ),
         (
@@ -2444,6 +2445,104 @@ rect=[0,0,150,25]
             }
             .into()
     }));
+}
+
+/// NQP-044 (Q-1939): with `nqp.viewer.dialogue_close`, a viewer dialogue of one choice also shows
+/// `group_bottom/btn_close`, which closes as `btn_hide` does: the viewer hides and `NpcDialogClose`
+/// gives up the token. A dialogue of two choices keeps Close hidden.
+#[test]
+fn q1939_viewer_close_on_a_one_choice_dialogue_closes_as_hide() {
+    let source = npc_source(&[(
+        "quest_viewer",
+        r#"
+[[root.children]]
+kind='text'
+id='txt_note'
+rect=[10,30,310,55]
+font={role='ui',size=12}
+[[root.children]]
+kind='window'
+id='group_bottom'
+rect=[10,120,200,155]
+[[root.children.children]]
+kind='button'
+id='btn_menu_0'
+rect=[0,0,60,25]
+[[root.children.children]]
+kind='button'
+id='btn_menu_1'
+rect=[60,0,120,25]
+[[root.children.children]]
+kind='button'
+id='btn_close'
+rect=[120,0,180,25]
+[[root.children]]
+kind='button'
+id='btn_hide'
+rect=[300,5,320,25]
+"#,
+    )])
+    .with(
+        cs_profile::MANIFEST_ID,
+        "name='npc-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['hud','effects','quests_party_ui']",
+    )
+    .with("profile/ui/quests_party.toml", "[nqp.viewer]\ndialogue_close=true");
+    let interact = ClientMessage::Interact { target: 12 };
+    let choice = DialogChoice {
+        label: id("fixture.answer"),
+        args: vec!["Accept".into()],
+    };
+    let dialogue = |token, choices: usize| ServerMessage::NpcDialog {
+        npc: Some(12),
+        token,
+        style: DialogStyle::Viewer,
+        window: None,
+        title: None,
+        text: id("fixture.goal"),
+        args: vec![],
+        portrait: 0,
+        choices: vec![choice.clone(); choices],
+        quest: None,
+        close_after: None,
+        sound: None,
+        fallback_title: None,
+    };
+    let script = WorldScript::new(OWN)
+        .on_send(interact.clone(), [(0, dialogue(61, 1))])
+        .on_send(interact.clone(), [(0, dialogue(62, 2))]);
+    let (mut front, mut clock, recording) = super::movement_session_from(script, &source, |_| {});
+    let close_shown = |front: &cs_client::front::FrontRuntime| {
+        let id = front.ui.windows.named_window("quest_viewer").unwrap();
+        let tree = &front.ui.windows.window(id).unwrap().tree;
+        tree.is_visible(tree.find(["group_bottom", "btn_close"]).unwrap())
+    };
+    let closes = || -> Vec<M10> {
+        recording
+            .requests()
+            .into_iter()
+            .filter_map(|entry| match entry.request {
+                WorldRequest::M10(request @ M10::NpcDialogClose { .. }) => Some(request),
+                _ => None,
+            })
+            .collect()
+    };
+    front.send_world(interact.clone()).unwrap();
+    clock.run(&mut front);
+    assert!(visible(&front, "quest_viewer"));
+    assert!(close_shown(&front));
+    ui_click(&mut front, &mut clock, "quest_viewer", "group_bottom/btn_close");
+    assert!(!visible(&front, "quest_viewer"));
+    assert_eq!(
+        closes(),
+        [M10::NpcDialogClose {
+            token: 61,
+            reason: DialogCloseReason::Closed,
+        }]
+    );
+    front.send_world(interact).unwrap();
+    clock.run(&mut front);
+    assert!(visible(&front, "quest_viewer"));
+    assert!(!close_shown(&front));
 }
 
 fn intro_source() -> cs_profile::MemorySource {

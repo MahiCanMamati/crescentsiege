@@ -158,6 +158,9 @@ pub(super) struct Placement {
     pub npc_type: Option<u16>,
     /// REF-020A (Q-1819): with `type`, the NPC's routing feature: one of WAR-007's actions, or `"none"`.
     pub feature: Option<String>,
+    /// REF-020A (Q-1940): with `type`, the key of the release's `item_services` row the NPC's talk opens, as the
+    /// `service` of a template of that type would.
+    pub service: Option<String>,
     #[serde(default)]
     pub dead: bool,
     pub name: Option<String>,
@@ -331,6 +334,22 @@ impl Placement {
                 }
                 self.routing_feature()?;
             }
+            // Q-1940: `service` comes with `type` too and names a service key; the release check is the server's.
+            if let Some(service) = &self.service {
+                if self.npc_type.is_none() {
+                    return Err(format!(
+                        "{} placement {:?}: service {service:?} needs a type",
+                        self.kind.name(),
+                        self.id
+                    )
+                    .into());
+                }
+                if service.trim().is_empty() {
+                    return Err(
+                        format!("{} placement {:?}: service is empty", self.kind.name(), self.id).into(),
+                    );
+                }
+            }
         }
         if self.kind == PlacementKind::Player {
             if self.online == Some(false) && (self.party || self.hold) {
@@ -339,6 +358,7 @@ impl Placement {
             if self.template.is_some()
                 || self.npc_type.is_some()
                 || self.feature.is_some()
+                || self.service.is_some()
                 || self.hold
                 || self.name.as_ref().is_some_and(|name| name.trim().is_empty())
                 || self.nation.as_ref().is_some_and(|nation| !nation.is_valid())
@@ -1689,6 +1709,51 @@ entity = "guard"
                 SCENARIO.replace(
                     "name = \"Friendly Bot\"\n",
                     "name = \"Friendly Bot\"\nfeature = 'board'\n",
+                ),
+                "invalid player fields for placement \"friend\"",
+            ),
+        ] {
+            let message = refusal(&scenario);
+            assert!(message.contains(refused), "{refused:?} missing in {message}");
+        }
+    }
+
+    /// REF-020A (Q-1940): a placement's `service` comes with its `type` and names a service key, read as given with
+    /// its `service_notes` prose; a service without a type, an empty one, or one on a player is refused.
+    #[test]
+    fn q1940_placement_service_needs_a_type() {
+        let guard = |service: &str| {
+            SCENARIO.replace(
+                "type = 2\n",
+                &format!(
+                    "type = 162\nservice = {service:?}\nservice_notes = \"the exchange of that type\"\n"
+                ),
+            )
+        };
+        let service = |scenario: &str| {
+            let start = parse(scenario).unwrap();
+            let guard = start
+                .placements
+                .iter()
+                .find(|placement| placement.id == "guard")
+                .unwrap();
+            (guard.npc_type, guard.service.clone())
+        };
+        assert_eq!(service(SCENARIO), (Some(2), None));
+        assert_eq!(
+            service(&guard("test_exchange")),
+            (Some(162), Some("test_exchange".to_owned()))
+        );
+        for (scenario, refused) in [
+            (
+                SCENARIO.replace("type = 2\n", "service = 'test_exchange'\n"),
+                "npc placement \"guard\": service \"test_exchange\" needs a type",
+            ),
+            (guard(" "), "npc placement \"guard\": service is empty"),
+            (
+                SCENARIO.replace(
+                    "name = \"Friendly Bot\"\n",
+                    "name = \"Friendly Bot\"\nservice = 'test_exchange'\n",
                 ),
                 "invalid player fields for placement \"friend\"",
             ),

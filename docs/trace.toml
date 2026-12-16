@@ -2807,10 +2807,22 @@ tested = [
 
 [id."LAY-022"]
 file = "1A-ui-layouts.md"
-implemented = ["crates/cs-ui/src/controls/image.rs", "crates/cs-render/src/ui/mod.rs"]
+implemented = [
+    "crates/cs-ui/src/controls/image.rs",
+    "crates/cs-render/src/ui/mod.rs",
+    "crates/cs-ui/src/tree.rs::set_image_texture", # Q-1942: a swapped texture keeps the authored uv's fraction
+    "crates/cs-ui/src/tree.rs::image_quad_as", # Q-1942: drawn in place of the authored texture by the same rule
+    "crates/cs-ui/src/tree.rs::kept_fraction", # Q-1942: authored uv / authored level-0 size; none without one
+    "crates/cs-client/src/front/roles.rs::load_image_sizes", # Q-1942: authored level-0 sizes from texture headers
+    "crates/cs-client/src/m10/runtime.rs::nqp_set_textures", # Q-1942: NQP-024/NQP-027 portraits and their frames
+]
 tested = [
     "cs-render/tests/ui_render.rs::t_lay_04_scale_one_matches_every_pixel_with_mirrored_texels",
     "cs-ui/tests/controls.rs::lay_022_an_image_is_one_quad_over_its_rect_and_without_a_texture_draws_nothing",
+    "cs-ui::tree::tests::q1942_lay022_swap_to_a_smaller_or_larger_texture_keeps_the_normalised_rectangle", # Q-1942
+    "cs-ui::tree::tests::q1942_lay022_image_authored_without_a_texture_uses_texels_of_the_new_one", # Q-1942
+    "cs-client::front::nqp_runtime::dialogue::tests::q1942_animated_portrait_frames_keep_their_authored_fraction", # Q-1942
+    "cs-client::front::roles::image_size_tests::q1942_image_sizes_come_from_the_authored_textures_headers", # Q-1942
 ]
 
 [id."LAY-030"]
@@ -13801,6 +13813,7 @@ implemented = [
     "crates/cs-client/src/m10/runtime/dialogue.rs::nqp_portrait",
     "crates/cs-client/src/m10/runtime/dialogue.rs::advance_nqp_dialogue",
     "crates/cs-client/src/m10/runtime.rs::nqp_texture",
+    "crates/cs-client/src/m10/runtime.rs::nqp_set_textures", # Q-1942: the portrait keeps the authored uv's fraction (LAY-022)
 ]
 tested = [
     "cs-client::front::nqp_runtime::helper_tests::nqp_024_popup_portrait_shows_first_then_second_for_one_frame_each",
@@ -13828,14 +13841,19 @@ implemented = [
     "crates/cs-client/src/m10/runtime/dialogue.rs::observe_nqp_dialogue",
     "crates/cs-client/src/m10/runtime/dialogue.rs::nqp_title",
     "crates/cs-profile/src/engine/ui_bindings/foundation.rs",
+    "crates/cs-client/src/m10/runtime/dialogue.rs::nqp_portrait", # Q-1938: the list's wire portrait in img_npc
+    "crates/cs-client/src/m10/runtime.rs::nqp_authored_textures", # Q-1938: 0 or absent shows the layout's own image
+    "crates/cs-client/src/net/mapping.rs::received", # Q-1938: NpcQuestList.portrait, 0 when absent
 ]
 tested = [
     "cs-client/tests/world_session/m10/audit.rs::t_nqp_03_dialogue_and_quest_list_title_order",
+    "cs-client::front::nqp_runtime::dialogue::tests::q1938_npc_quest_list_shows_its_portrait", # Q-1938
+    "cs-client::front::nqp_runtime::dialogue::tests::q1938_quest_list_without_a_portrait_shows_the_layouts_own_image", # Q-1938
+    "cs-client::front::nqp_runtime::dialogue::tests::q1942_animated_portrait_frames_keep_their_authored_fraction", # Q-1942: list portrait under LAY-022
     "cs-client::front::nqp_runtime::dialogue::tests::q1828_extra_entries_follow_quests_and_page_ten_at_a_time", # Q-1828: extra appended, 64 entries paged
     "cs-client::front::nqp_runtime::dialogue::tests::q1828_a_full_last_page_offers_no_next_page", # Q-1828
     "cs-client::front::nqp_runtime::dialogue::tests::q1828_an_untitled_quest_is_listed_with_an_empty_label", # Q-1828: empty label
 ]
-source = "auto"
 
 [id."NQP-030"]
 file = "2E-npc-quest-party.md"
@@ -13898,11 +13916,14 @@ tested = [
 
 [id."NQP-044"]
 file = "2E-npc-quest-party.md"
-source = "auto"
 implemented = [
-    "crates/cs-client/src/m10/runtime/quests.rs::draw_nqp_viewer",
+    "crates/cs-client/src/m10/runtime/quests.rs::draw_nqp_viewer", # Q-1939: dialogue_close shows Close on a one-choice dialogue; group_middle shown when a group is used
+    "crates/cs-profile/src/engine/c6_client/profile/quests_party.rs", # Q-1939: nqp.viewer.dialogue_close
 ]
 tested = [
+    "cs-client::front::nqp_runtime::quests::tests::q1939_viewer_group_middle_shows_when_a_group_is_used", # Q-1939
+    "cs-client::front::nqp_runtime::quests::tests::q1939_viewer_dialogue_close_shows_close_on_a_one_choice_dialogue", # Q-1939
+    "cs-client/tests/world_session/m10.rs::q1939_viewer_close_on_a_one_choice_dialogue_closes_as_hide", # Q-1939
     "cs-client::front::nqp_runtime::quests::tests::quest_viewer_draws_group_overlays_above_reward_icons",
     "cs-client::front::nqp_runtime::quests::tests::nqp_044_reward_moves_beside_the_viewer_only_on_a_dialogue_fill_while_shown",
     "cs-client/tests/world_session/m10/audit.rs::t_nqp_05_viewer_and_reward_icons_draw_over_frames",
@@ -17294,8 +17315,9 @@ file = "32-messages.md"
 # after `attack_reach`; the schema range checks it on encode and decode.
 # Q-1828: `NpcQuestList` (0x0A06) gains a trailing `extra option<list<NpcQuest, 32>>` after `more` (VER-003): entries
 # that follow `quests`, sent only by the NPC-less replay list past 32 entries; the client appends them.
+# Q-1938: `NpcQuestList` then gains a trailing `portrait option<u32>` after `extra` (absent or 0 = none).
 implemented = ["crates/cs-client/src/net/mapping.rs::received", "crates/cs-client/src/session/m10.rs::validate_message", "crates/cs-proto/protocol/messages.toml", "crates/cs-proto/protocol/codegen.rs", "crates/cs-proto/build.rs", "crates/cs-proto/src/constraints.rs::check_entity_spawn", "crates/cs-client/src/hud/plates.rs::npc_type", "crates/cs-client/src/hud/plates.rs::effective_npc_type", "crates/cs-world/src/entities/mod.rs::set_npc_type", "crates/cs-client/src/world/entities.rs::resolve", "crates/cs-client/src/net/mapping.rs::spawn", "crates/cs-client/src/world/entities.rs::apply"]
-tested = ["cs-proto/tests/m5_messages.rs::msg_001_percentages_are_checked_on_encode_and_decode", "cs-proto/tests/combat_messages.rs::msg_001_combat_rejects_invalid_percent_and_nonfinite_respawn_placement", "cs-proto/tests/m10_messages.rs::t_msg_01_50_60_77_m10_round_trips_at_bounds", "cs-proto/tests/m11_messages.rs::t_msg_01_40_m11_round_trips_at_wire_bounds", "cs-proto/tests/m13_messages.rs::t_msg_01_64_68_73_77_m13_round_trips_at_bounds", "cs-proto/tests/round_trip.rs::t_msg_01_every_message_round_trips_random_valid_values", "cs-proto/tests/round_trip.rs::msg_001_unreliable_messages_are_exactly_the_specified_set", "cs-proto/tests/schema.rs::t_msg_01_strategy_generator_covers_every_schema_type", "cs-proto/tests/m5_messages.rs::q_1473_entity_spawn_arrival_is_trailing_and_player_only", "cs-proto/tests/m5_messages.rs::q_1749_entity_spawn_npc_type_is_trailing_and_npc_or_monster_only", "cs-proto/tests/m5_messages.rs::q_1539_self_stats_attack_interval_is_bounded_and_trailing", "cs-proto/tests/m5_messages.rs::q_1753_self_stats_attack_reach_is_bounded_and_trailing", "cs-proto/tests/m5_messages.rs::q_1780_self_stats_attack_centre_limit_is_bounded_and_trailing", "cs-server/tests/unit_items/inventory.rs::q_1753_self_stats_attack_reach_on_entry_and_after_each_change", "cs-server/tests/unit_world/skills/statuses.rs::q_1753_a_status_that_changes_attack_reach_sends_it", "cs-server::world::stats::tests::q_1753_q_1762_wire_attack_reach_clamps_to_the_wire_range", "cs-proto/tests/m10_messages.rs::q_1503_npc_dialog_fallback_title_is_trailing", "cs-proto/tests/m10_messages.rs::q_1828_npc_quest_list_extra_is_trailing_after_more", "cs-proto/tests/m10_messages.rs::q_1498_quest_reward_national_points_is_added_last", "cs-server/tests/zone/network.rs::q_1473_entry_spawns_carry_enter_and_walking_into_range_none", "cs-proto/tests/item_messages.rs::isv_083_service_effect_wire_shape_seed_and_bounds", "cs-server/tests/unit_session.rs::t_msg_33_skill_cast_power_over_100_closes_the_connection", "cs-proto/tests/m5_messages.rs::q_1718_event_effect_wire_shape_states_seed_and_bounds", "cs-client::net::mapping::tests::fxr_098_q_1718_event_effect_maps_to_a_world_event_in_its_three_states", "cs-client::hud::plates::type_tests::q_1749_plates_prefer_the_assigned_npc_type_until_a_spawn_without_it", "cs-client::front::pick::audit_tests::q_1749_interaction_prefers_the_assigned_npc_type", "cs-client::world::entities::npc_type_tests::q_1749_spawn_traits_prefer_the_assigned_npc_type", "cs-client::net::mapping::tests::q_1749_maps_the_wire_npc_type_with_and_without_it", "cs-client::net::mapping::tests::inp_064_q_1780_self_stats_maps_the_attack_centre_limit", "cs-client::hud::plates::type_tests::q_1749_a_typed_spawn_sets_the_plate_type_and_a_spawn_without_it_resets_it", "cs-client/tests/net_session/reference.rs::ref_020a_typed_npc_hooks_reach_the_character_client_npc_type"]
+tested = ["cs-proto/tests/m5_messages.rs::msg_001_percentages_are_checked_on_encode_and_decode", "cs-proto/tests/combat_messages.rs::msg_001_combat_rejects_invalid_percent_and_nonfinite_respawn_placement", "cs-proto/tests/m10_messages.rs::t_msg_01_50_60_77_m10_round_trips_at_bounds", "cs-proto/tests/m11_messages.rs::t_msg_01_40_m11_round_trips_at_wire_bounds", "cs-proto/tests/m13_messages.rs::t_msg_01_64_68_73_77_m13_round_trips_at_bounds", "cs-proto/tests/round_trip.rs::t_msg_01_every_message_round_trips_random_valid_values", "cs-proto/tests/round_trip.rs::msg_001_unreliable_messages_are_exactly_the_specified_set", "cs-proto/tests/schema.rs::t_msg_01_strategy_generator_covers_every_schema_type", "cs-proto/tests/m5_messages.rs::q_1473_entity_spawn_arrival_is_trailing_and_player_only", "cs-proto/tests/m5_messages.rs::q_1749_entity_spawn_npc_type_is_trailing_and_npc_or_monster_only", "cs-proto/tests/m5_messages.rs::q_1539_self_stats_attack_interval_is_bounded_and_trailing", "cs-proto/tests/m5_messages.rs::q_1753_self_stats_attack_reach_is_bounded_and_trailing", "cs-proto/tests/m5_messages.rs::q_1780_self_stats_attack_centre_limit_is_bounded_and_trailing", "cs-server/tests/unit_items/inventory.rs::q_1753_self_stats_attack_reach_on_entry_and_after_each_change", "cs-server/tests/unit_world/skills/statuses.rs::q_1753_a_status_that_changes_attack_reach_sends_it", "cs-server::world::stats::tests::q_1753_q_1762_wire_attack_reach_clamps_to_the_wire_range", "cs-proto/tests/m10_messages.rs::q_1503_npc_dialog_fallback_title_is_trailing", "cs-proto/tests/m10_messages.rs::q_1828_npc_quest_list_extra_is_trailing_after_more", "cs-proto/tests/m10_messages.rs::q_1938_npc_quest_list_portrait_follows_extra", "cs-proto/tests/m10_messages.rs::q_1498_quest_reward_national_points_is_added_last", "cs-server/tests/zone/network.rs::q_1473_entry_spawns_carry_enter_and_walking_into_range_none", "cs-proto/tests/item_messages.rs::isv_083_service_effect_wire_shape_seed_and_bounds", "cs-server/tests/unit_session.rs::t_msg_33_skill_cast_power_over_100_closes_the_connection", "cs-proto/tests/m5_messages.rs::q_1718_event_effect_wire_shape_states_seed_and_bounds", "cs-client::net::mapping::tests::fxr_098_q_1718_event_effect_maps_to_a_world_event_in_its_three_states", "cs-client::hud::plates::type_tests::q_1749_plates_prefer_the_assigned_npc_type_until_a_spawn_without_it", "cs-client::front::pick::audit_tests::q_1749_interaction_prefers_the_assigned_npc_type", "cs-client::world::entities::npc_type_tests::q_1749_spawn_traits_prefer_the_assigned_npc_type", "cs-client::net::mapping::tests::q_1749_maps_the_wire_npc_type_with_and_without_it", "cs-client::net::mapping::tests::inp_064_q_1780_self_stats_maps_the_attack_centre_limit", "cs-client::hud::plates::type_tests::q_1749_a_typed_spawn_sets_the_plate_type_and_a_spawn_without_it_resets_it", "cs-client/tests/net_session/reference.rs::ref_020a_typed_npc_hooks_reach_the_character_client_npc_type"]
 
 [id."MSG-002"]
 file = "32-messages.md"
@@ -19652,7 +19674,7 @@ side = "server"
 
 [id."NQS-001"]
 file = "48-npc-quest-party-server.md"
-implemented = ["crates/cs-profile/src/engine/npcs.rs::combat_columns", "crates/cs-server/src/zone/inventory/windows.rs::dispatch_npc_talk", "crates/cs-server/src/zone/events/quests.rs::quest_text"]
+implemented = ["crates/cs-profile/src/engine/npcs.rs::combat_columns", "crates/cs-server/src/zone/inventory/windows.rs::dispatch_npc_talk", "crates/cs-server/src/zone/events/quests.rs::quest_text", "crates/cs-server/src/data/tables.rs::NpcCombat"] # Q-1938: quest_portrait
 tested = ["cs-server::t_svd_02_and_03_load_all_fields_in_hosted_release", "cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::nqs_001_002_004_talk_columns_choose_each_dispatch_case", "cs-server/tests/unit_server/replay_state.rs::q_1828_npcless_list_text_is_the_setup_text_over_the_greetings"]
 
 [id."NQS-002"]
@@ -19672,8 +19694,9 @@ tested = ["cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-ser
 
 [id."NQS-005"]
 file = "48-npc-quest-party-server.md"
-implemented = ["crates/cs-server/src/zone/events/quests.rs::relevant_quests", "crates/cs-server/src/zone/events/quests.rs::event_quest_list"] # Q-1760: relevant_quests also serves the quest helper's list of every giver
-tested = ["cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::t_nqs_01_quest_priority_and_single_offer_shortcut", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_005_006_quest_list_choices_are_checked_and_single_use", "cs-server::nqs_005_npc_first_and_the_single_quest_shortcut", "cs-server/tests/unit_server/quests.rs::nqs_005_pending_first_needs_a_ready_step_at_this_npc_and_talk_quests_without_arg_has_no_more", "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc"]
+# Q-1938: npc_quest_list sends the template's quest_portrait in NpcQuestList's trailing portrait (left out for 0).
+implemented = ["crates/cs-server/src/zone/events/quests.rs::relevant_quests", "crates/cs-server/src/zone/events/quests.rs::event_quest_list", "crates/cs-server/src/zone/events/quests.rs::npc_quest_list"] # Q-1760: relevant_quests also serves the quest helper's list of every giver
+tested = ["cs-server/tests/unit_server/npc_events.rs::q1938_npc_quest_list_carries_the_template_portrait", "cs-server::t_svd_02_and_03_load_all_fields_in_hosted_release", "cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::t_nqs_01_quest_priority_and_single_offer_shortcut", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_005_006_quest_list_choices_are_checked_and_single_use", "cs-server::nqs_005_npc_first_and_the_single_quest_shortcut", "cs-server/tests/unit_server/quests.rs::nqs_005_pending_first_needs_a_ready_step_at_this_npc_and_talk_quests_without_arg_has_no_more", "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc"]
 
 [id."NQS-006"]
 file = "48-npc-quest-party-server.md"
@@ -19726,8 +19749,11 @@ file = "48-npc-quest-party-server.md"
 # any other name is refused at load, and by cs-pack at build or, without the profile, at release composition. It
 # sends `EventEffect { id, event }` (0x0312) to the entity's view, as `EntityAction` goes; the client applies
 # FXR-098's choice and joint.
-implemented = ["crates/cs-server/src/zone/events/actions.rs::action", "crates/cs-server/src/zone/events/actions.rs::publish_event_effects", "crates/cs-server/src/data/events.rs::effect_event_names", "crates/cs-server-data/src/events/mod.rs::check_effect_events", "crates/cs-server/src/zone/events/actions.rs::apply_action", "crates/cs-server/src/zone/events/actions.rs::open", "crates/cs-server/src/zone/skills/requests.rs::send_npcless_class_offer", "crates/cs-formats/src/events/operations.rs::action_fields", "crates/cs-pack/src/validate/server_data.rs::Assets::check", "crates/cs-pack/src/build.rs::compile_with", "crates/cs-pack/src/releases.rs::validate_tables"]
-tested = ["cs-server::t_nqs_04_conditions_actions_and_failure_routes", "cs-server::t_nqs_04_party_condition_and_event_recipients", "cs-server::t_bls_06_story_scene_audiences_and_committed_order", "cs-server::t_ixs_05_showcase_event_award_rule_and_sessionless_openings", "cs-server::t_nqs_04_every_condition_and_action_at_its_bounds", "cs-formats::events::tests::say_and_menu_take_a_u32_sound", "cs-server::nqs_022_023_025_every_action_at_its_bounds_and_control_flow", "cs-server/tests/unit_server/event_matrix.rs::nqs_022_the_effect_action_sends_event_effect_to_the_view", "cs-server/tests/unit_server/content.rs::fxr_098_an_effect_action_naming_no_profile_event_is_refused_at_load", "cs-pack/tests/cli/server_data.rs::fxr_098_build_refuses_an_unknown_effect_event_naming_file_event_and_name", "cs-pack/tests/cli/server_data.rs::fxr_098_build_refuses_an_engine_event_in_an_effect_action", "cs-pack/tests/cli/server_data.rs::fxr_098_build_and_compose_accept_an_effect_event_the_profile_binds", "cs-pack/tests/cli/server_data.rs::fxr_098_compose_checks_effect_events_of_a_package_without_the_profile"]
+# Q-1933: `name_change { kind, item }` opens specs/49 CSS-141's ticket for the run's character with one carried
+# unit of `item` as the source item (consumed only by CSS-142's accepted change); the ticket opens at once in the
+# clan service, so CSS-141's refusals (their `SocialResult`) and an item not held take the failure flow.
+implemented = ["crates/cs-server/src/zone/events/actions.rs::action", "crates/cs-server/src/zone/events/actions.rs::name_change", "crates/cs-server/src/zone/events/actions.rs::publish_event_effects", "crates/cs-server/src/data/events.rs::effect_event_names", "crates/cs-server-data/src/events/mod.rs::check_effect_events", "crates/cs-server/src/zone/events/actions.rs::apply_action", "crates/cs-server/src/zone/events/actions.rs::open", "crates/cs-server/src/zone/skills/requests.rs::send_npcless_class_offer", "crates/cs-formats/src/events/operations.rs::action_fields", "crates/cs-pack/src/validate/server_data.rs::Assets::check", "crates/cs-pack/src/build.rs::compile_with", "crates/cs-pack/src/releases.rs::validate_tables"]
+tested = ["cs-server::t_nqs_04_conditions_actions_and_failure_routes", "cs-server::t_nqs_04_party_condition_and_event_recipients", "cs-server::t_bls_06_story_scene_audiences_and_committed_order", "cs-server::t_ixs_05_showcase_event_award_rule_and_sessionless_openings", "cs-server::t_nqs_04_every_condition_and_action_at_its_bounds", "cs-formats::events::tests::say_and_menu_take_a_u32_sound", "cs-formats::events::tests::name_change_takes_a_kind_and_an_optional_item", "cs-server/tests/unit_server/social_services.rs::nqs_022_name_change_action_opens_a_ticket_with_a_held_source_item", "cs-server::nqs_022_023_025_every_action_at_its_bounds_and_control_flow", "cs-server/tests/unit_server/event_matrix.rs::nqs_022_the_effect_action_sends_event_effect_to_the_view", "cs-server/tests/unit_server/content.rs::fxr_098_an_effect_action_naming_no_profile_event_is_refused_at_load", "cs-pack/tests/cli/server_data.rs::fxr_098_build_refuses_an_unknown_effect_event_naming_file_event_and_name", "cs-pack/tests/cli/server_data.rs::fxr_098_build_refuses_an_engine_event_in_an_effect_action", "cs-pack/tests/cli/server_data.rs::fxr_098_build_and_compose_accept_an_effect_event_the_profile_binds", "cs-pack/tests/cli/server_data.rs::fxr_098_compose_checks_effect_events_of_a_package_without_the_profile"]
 
 [id."NQS-023"]
 file = "48-npc-quest-party-server.md"
@@ -19763,8 +19789,10 @@ tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs
 
 [id."NQS-041"]
 file = "48-npc-quest-party-server.md"
-implemented = ["crates/cs-profile/src/engine/c6/quest_scripts.toml", "crates/cs-server/src/data/quests.rs", "crates/cs-server/src/zone/events/quests/run.rs::quest_hook", "crates/cs-server/src/zone/events/quests.rs::show_quest"]
-tested = ["cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::nqs_041_050_051_hooks_abandon_and_automatic_offers"]
+# Q-1935: an `offer_event` whose conditions fail with no `else` gives way to the built-in offer, as if none were
+# set: at the NPC (the run's `Offer` effect shows the built-in dialogue) and for NQS-051's automatic popup.
+implemented = ["crates/cs-profile/src/engine/c6/quest_scripts.toml", "crates/cs-server/src/data/quests.rs", "crates/cs-server/src/zone/events/quests/run.rs::quest_hook", "crates/cs-server/src/zone/events/quests.rs::show_quest", "crates/cs-server/src/zone/events/quests.rs::show_quest_offer", "crates/cs-server/src/zone/events/quests.rs::automatic_offer", "crates/cs-server/src/zone/events/mod.rs::event_unless_declined"]
+tested = ["cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::nqs_041_050_051_hooks_abandon_and_automatic_offers", "cs-server/tests/unit_server/quests.rs::nqs_041_an_offer_event_whose_conditions_fail_without_else_shows_the_built_in_offer"]
 
 [id."NQS-042"]
 file = "48-npc-quest-party-server.md"
@@ -22343,6 +22371,10 @@ implemented = [
     "crates/cs-server/src/server/replay.rs::set_npc_feature_for_test", # Q-1819: a placement's feature beside its type
     "crates/cs-server/src/zone/inventory/windows.rs::replay_feature", # Q-1819: used while no template has the type
     "crates/cs-client/src/capture/session/server.rs::set_feature", # Q-1819
+    "crates/cs-server/src/server/replay.rs::set_npc_service_for_test", # Q-1940: a placement's service beside its type
+    "crates/cs-server/src/zone/inventory/windows.rs::replay_service", # Q-1940: used while no template has the type
+    "crates/cs-client/src/capture/session/server.rs::set_service", # Q-1940
+    "crates/cs-client/src/capture/session/server.rs::placement_service", # Q-1940: the release's item_services key, refused when missing
     "crates/cs-server/src/content.rs::familiar_record", # Q-1735: a worn familiar item's record, at a level
     "crates/cs-server/src/zone/familiars/mod.rs::seed_record", # Q-1735
     "crates/cs-server/src/zone/familiars/mod.rs::new_record", # Q-1735: shared with hatching and familiarmake
@@ -22589,6 +22621,9 @@ tested = [
     "cs-client::capture::session::server::setup_tests::ref_020a_placement_type_spawns_with_the_server_npc_type",
     "cs-client::capture::session::server::setup_tests::q1819_placement_feature_reaches_the_server_and_the_npc_opens_the_board", # Q-1819
     "cs-client::capture::session::setup::tests::q1819_placement_feature_needs_a_type_and_names_a_war_action", # Q-1819
+    "cs-client::capture::session::setup::tests::q1940_placement_service_needs_a_type", # Q-1940
+    "cs-client::capture::session::server::setup_tests::q1940_placement_service_reaches_the_server_and_the_npc_opens_it", # Q-1940
+    "cs-client/tests/net_session/reference.rs::q1940_placement_service_opens_the_service_window_on_talk", # Q-1940
     "cs-server/tests/unit_world/npc.rs::q_1819_a_replay_feature_opens_on_interact_while_no_template_has_the_type", # Q-1819
     "cs-server/tests/unit_server/replay_state.rs::q_1822_a_replay_feature_opens_before_the_npcs_quests", # Q-1822
     "cs-server/tests/unit_world/npc.rs::q_1819_a_template_of_the_type_routes_and_the_feature_is_ignored", # Q-1819
@@ -22676,6 +22711,8 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::server_menu", # Q-1931: the server sends what talking sends (menu, dialogue or quest list) after the click, noted with the target
     "crates/cs-client/src/capture/session/server.rs::seed", # Q-1934: quest readiness runs once after the quests and the bag are seeded
     "crates/cs-server/src/server/replay.rs::run_quest_readiness_for_test", # Q-1934: every seeded item counts as arrived (empty bag, money 0)
+    "crates/cs-server/src/zone/replay.rs::seeded_quest_readiness", # Q-1937: and the seeded kill counters count as killed
+    "crates/cs-server/src/zone/events/quests/state.rs::kill_readiness", # Q-1937: a kill's readiness on the counters as they are
 ]
 tested = [
     "cs-client::capture::session::model::tests::q1931_menu_server_is_accepted_on_a_click_naming_an_npc_placement", # Q-1931
@@ -22708,6 +22745,8 @@ tested = [
     "cs-client::capture::session::start::tests::camera_apply::q1871_pitch_is_clamped_to_the_views_range", # Q-1871
     "cs-client::capture::session::start::tests::camera_apply::q1871_orbit_pose_is_unchanged", # Q-1871
     "cs-server::server::replay::tests::q1934_readiness_after_seeding_readies_only_met_auto_ready_steps", # Q-1934
+    "cs-server::server::replay::tests::q1937_readiness_after_seeding_counts_seeded_kills", # Q-1937
+    "cs-server::server::replay::tests::q1937_readiness_after_seeding_leaves_kill_steps_without_auto_ready", # Q-1937
     "cs-client::capture::session::server::setup_tests::q1934_seeded_auto_ready_quest_with_its_needs_in_the_bag_starts_ready", # Q-1934
 ]
 

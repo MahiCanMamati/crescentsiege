@@ -4,6 +4,13 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Declare `nqp.viewer.dialogue_close` (bool, default false): a viewer dialogue of one choice also shows
+  `group_bottom/btn_close`, which closes as `btn_hide` (NQP-044, Q-1939).
+
+- The engine columns of `npc_combat` gain `quest_portrait` (u32, default 0 = none; NQS-005, Q-1938): the portrait sent
+  with the NPC's quest list (`NpcQuestList.portrait`, NQP-027). A profile that restates the `npc_combat` schema must add
+  the column (TBL-011).
+
 - Declare `iwn.money_lines` in `profile/ui/items.toml` (IWN-097, Q-1932): `reasons` (a list of at most 16
   `InventoryUpdate` reason names, `items_ui::INVENTORY_REASONS`, default `[]`), `gain_colour` and `loss_colour` (u32,
   default 0xFFFFFFFF), and the optional strings `items.money.gained` and `items.money.lost` (`{amount}`). New

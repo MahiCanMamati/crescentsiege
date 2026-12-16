@@ -211,6 +211,36 @@ mod tests {
         }
     }
 
+    /// specs/48 (Q-1933): `name_change` takes `kind` (`character` or `clan`) and an optional `item` (u32).
+    #[test]
+    fn name_change_takes_a_kind_and_an_optional_item() {
+        let event = |action: &str| format!("format = 1\n[[event]]\nid = 1\ndo = [{action}]");
+        for good in [
+            "{op = 'name_change', kind = 'character'}",
+            "{op = 'name_change', kind = 'clan'}",
+            "{op = 'name_change', kind = 'character', item = 800032000}",
+            "{op = 'name_change', kind = 'character', item = 4294967295, on_fail = 'continue'}",
+        ] {
+            let set =
+                EventSet::from_slice(event(good).as_bytes()).unwrap_or_else(|e| panic!("{good}: {e:?}"));
+            assert_eq!(
+                EventSet::from_slice(set.to_toml().unwrap().as_bytes()).unwrap(),
+                set,
+                "{good}"
+            );
+        }
+        for bad in [
+            "{op = 'name_change'}",
+            "{op = 'name_change', kind = 'account'}",
+            "{op = 'name_change', kind = 'character', item = -1}",
+            "{op = 'name_change', kind = 'character', item = 4294967296}",
+            "{op = 'name_change', kind = 'character', item = 'scroll'}",
+            "{op = 'name_change', kind = 'character', count = 1}",
+        ] {
+            assert!(validate(event(bad).as_bytes()).is_err(), "{bad}");
+        }
+    }
+
     /// specs/48: `give_money`, `take_money` and `give_experience` each take one `amount` (u64).
     #[test]
     fn money_and_experience_actions_take_a_u64_amount() {

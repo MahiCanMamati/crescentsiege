@@ -373,6 +373,7 @@ async fn ref_020a_quest_menu_hook_sends_the_npc_and_npcless_quest_lists() {
             more: false,
             quests: [talked.quests.clone(), talked.quests.clone()].concat(),
             extra: None,
+            portrait: None,
             ..talked
         }
     );

@@ -365,6 +365,31 @@ pub(in crate::zone) fn inventory_readiness(
         .collect()
 }
 
+/// REF (Q-1937): the readiness a kill runs ([`kill_progress`]) for every `active` record whose
+/// step counts kills, on the counters as they are: an `auto_ready` step whose kill counts and
+/// needs are met becomes `ready`; one still short stays `active`. For the capture replay's
+/// seeded quests, where the counters are set without a kill.
+#[cfg(feature = "test-hooks")]
+pub(in crate::zone) fn kill_readiness(
+    data: &ServerData,
+    profile: &InventoryProfile,
+    places: &Places,
+    money: u64,
+    records: &mut BTreeMap<u32, QuestRecord>,
+) -> Vec<QuestUpdate> {
+    records
+        .iter_mut()
+        .filter(|(_, record)| record.status == QuestStatus::Active)
+        .filter_map(|(&id, record)| {
+            let step = data.quests.entries.get(&id)?.step(record.step, record.variant)?;
+            if step.kills.is_empty() {
+                return None;
+            }
+            readiness(profile, places, money, step, record).map(|reason| update(id, *record, reason, false))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::next_reset;

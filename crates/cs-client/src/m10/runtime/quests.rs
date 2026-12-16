@@ -805,8 +805,22 @@ impl FrontRuntime {
         self.nqp_markup(VIEWER, "txt_note", None);
         self.nqp_texture(VIEWER, "img_npc", self.nqp_portrait(portrait).0);
         self.nqp_hidden(VIEWER, "btn_npc", viewer.location.is_none());
-        self.nqp_hidden(VIEWER, "group_bottom/btn_close", viewer.dialogue);
-        self.nqp_hidden(VIEWER, "group_middle", true);
+        // NQP-044 (Q-1939): with `nqp.viewer.dialogue_close` a dialogue of one choice also shows
+        // Close, which closes as `btn_hide` does.
+        let dialogue_close = choices.is_some_and(|choices| choices.len() == 1)
+            && self
+                .content
+                .profile
+                .bool("nqp.viewer.dialogue_close")
+                .unwrap_or(false);
+        self.nqp_hidden(
+            VIEWER,
+            "group_bottom/btn_close",
+            viewer.dialogue && !dialogue_close,
+        );
+        // NQP-044 (Q-1939): `group_middle` (with its headings) shows when a group is used.
+        let used = requirements.len().max(rewards.len()).min(4);
+        self.nqp_hidden(VIEWER, "group_middle", used == 0);
         self.nqp_hidden(VIEWER, "group_bottom/btn_accept", !viewer.accept);
         self.nqp_hidden(VIEWER, "group_bottom/btn_giveup", !viewer.abandon);
         for index in 0..2 {
@@ -939,7 +953,6 @@ impl FrontRuntime {
         {
             self.ui.windows.move_to(reward, [right, top]);
         }
-        let used = requirements.len().max(rewards.len()).min(4);
         self.nqp_fit_rows(VIEWER, "group_bottom", used, Some("group_middle"));
         if let Some(bottom) = self.nqp_control(VIEWER, "group_bottom")
             && let Some(view) = self.ui.windows.window(window)
@@ -1851,6 +1864,13 @@ mod tests {
     /// (groups 15 px high, `group_bottom` at 70), one quest (needs item 1, rewards items 2 and 3) and
     /// [`ICON_UV`].
     fn quest_fixture() -> TestResult<FrontRuntime> {
+        quest_fixture_with("")
+    }
+
+    /// [`quest_fixture`] with `viewer` appended to the profile's `[nqp.viewer]` table. The viewer has
+    /// `group_middle` (bottom at 90, so `group_bottom` keeps its place when no group is used) and
+    /// `group_bottom`'s `btn_menu_0`, `btn_menu_1` and `btn_close`.
+    fn quest_fixture_with(viewer: &str) -> TestResult<FrontRuntime> {
         use crate::front::{FrontOptions, Screen, roles::FrontContent, stub::StubConfig};
         use cs_formats::{
             font::roles,
@@ -1933,9 +1953,25 @@ kind='area'
 area_kind='fixture'
 rect=[0,0,30,30]
 [[root.children]]
+id='group_middle'
+kind='window'
+rect=[0,80,100,90]
+[[root.children]]
 id='group_bottom'
 kind='window'
 rect=[0,90,100,100]
+[[root.children.children]]
+id='btn_menu_0'
+kind='button'
+rect=[0,90,30,100]
+[[root.children.children]]
+id='btn_menu_1'
+kind='button'
+rect=[30,90,60,100]
+[[root.children.children]]
+id='btn_close'
+kind='button'
+rect=[60,90,90,100]
 [[root.children]]
 kind='image'
 texture='ui/frame.ktx2'
@@ -1976,13 +2012,16 @@ rect=[0,0,30,30]
                 )
                 .with(
                     "profile/ui/quests_party.toml",
-                    r#"
+                    format!(
+                        r#"
 [nqp.windows.quest_viewer.ids]
 img_tag_1='overlays/tag'
 img_shade_1='overlays/shade'
 [nqp.viewer]
-tags=[{when='id = 2',tag=true,shade=true}]
-"#,
+tags=[{{when='id = 2',tag=true,shade=true}}]
+{viewer}
+"#
+                    ),
                 ),
             &engine::profile_schema()?,
             &tables,
@@ -2199,6 +2238,73 @@ tags=[{when='id = 2',tag=true,shade=true}]
         front.ui.windows.move_to(viewer, [7, 9]);
         front.draw_dialogue_viewer(None, 0, "", &[]);
         assert_eq!(origin(&front, reward)?, [3, 4]);
+        Ok(())
+    }
+
+    /// Whether the viewer control `role` is shown.
+    fn viewer_shows(front: &FrontRuntime, role: &str) -> TestResult<bool> {
+        let window = front.nqp_window(VIEWER).ok_or("missing quest viewer")?;
+        let node = front.nqp_control(VIEWER, role).ok_or("missing viewer control")?;
+        let tree = &front
+            .ui
+            .windows
+            .window(window)
+            .ok_or("missing quest viewer")?
+            .tree;
+        Ok(tree.is_visible(node))
+    }
+
+    #[test] // NQP-044 (Q-1939): `group_middle` is hidden only when no group is used, shown otherwise.
+    fn q1939_viewer_group_middle_shows_when_a_group_is_used() -> TestResult {
+        let mut front = quest_fixture()?;
+        quest_windows(&mut front, [0, 0])?;
+        let selection = DialogQuest {
+            quest: 1,
+            step: 1,
+            variant: 0,
+        };
+        front.draw_dialogue_viewer(Some(&selection), 0, "", &[]);
+        assert!(viewer_shows(&front, "group_middle")?);
+        front.draw_dialogue_viewer(None, 0, "", &[]);
+        assert!(!viewer_shows(&front, "group_middle")?);
+        // The journal's fill of the quest, then of nothing.
+        front.draw_nqp_viewer(Some(selection), String::new(), 0, None);
+        assert!(viewer_shows(&front, "group_middle")?);
+        front.draw_nqp_viewer(None, String::new(), 0, None);
+        assert!(!viewer_shows(&front, "group_middle")?);
+        Ok(())
+    }
+
+    #[test] // NQP-044 (Q-1939): with `nqp.viewer.dialogue_close` a one-choice dialogue also shows Close.
+    fn q1939_viewer_dialogue_close_shows_close_on_a_one_choice_dialogue() -> TestResult {
+        let one = ["Accept".to_owned()];
+        let two = ["Accept".to_owned(), "Later".to_owned()];
+        for (setting, shown) in [
+            ("", false),
+            ("dialogue_close=false", false),
+            ("dialogue_close=true", true),
+        ] {
+            let mut front = quest_fixture_with(setting)?;
+            quest_windows(&mut front, [0, 0])?;
+            front.draw_dialogue_viewer(None, 0, "", &one);
+            assert_eq!(
+                viewer_shows(&front, "group_bottom/btn_close")?,
+                shown,
+                "{setting:?}"
+            );
+            assert!(viewer_shows(&front, "group_bottom/btn_menu_0")?);
+            // Two choices or none: Close stays hidden.
+            for choices in [&two[..], &[]] {
+                front.draw_dialogue_viewer(None, 0, "", choices);
+                assert!(
+                    !viewer_shows(&front, "group_bottom/btn_close")?,
+                    "{setting:?} {choices:?}"
+                );
+            }
+            // The journal's viewer always shows Close.
+            front.draw_nqp_viewer(None, String::new(), 0, None);
+            assert!(viewer_shows(&front, "group_bottom/btn_close")?, "{setting:?}");
+        }
         Ok(())
     }
 

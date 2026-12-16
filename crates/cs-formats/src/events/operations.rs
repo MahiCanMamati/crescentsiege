@@ -312,6 +312,8 @@ fn action_fields(op: &str) -> Option<&'static [(&'static str, &'static str)]> {
         ],
         "quest_complete" => &[("quest", "u32"), ("pick", "?u8")],
         "quest_abandon" => &[("quest", "u32")],
+        // specs/48 (Q-1933): starts the character's name-change ticket, with a held source item when given.
+        "name_change" => &[("kind", ":character|clan"), ("item", "?u32")],
         "set_var" | "set_world_var" => &[("name", "variable"), ("value", "?i64"), ("add", "?i64")],
         "teleport" => &[
             ("zone", "?u16"),

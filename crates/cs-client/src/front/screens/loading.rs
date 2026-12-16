@@ -4,7 +4,7 @@ use cs_engine::{
     loading::{LoadState, LoadingPhase},
     sets::LoadClass,
 };
-use cs_formats::{layout::NodeKind, strings::format::Value};
+use cs_formats::strings::format::Value;
 use cs_profile::ProfileValue;
 use cs_ui::{NodeId, controls::ControlState, draw::UiDrawList, windows::WindowId};
 
@@ -246,15 +246,16 @@ impl FrontRuntime {
         let version_node = self.control(id, "version");
         self.ui.windows.set_passive(id);
         self.place_loading_window(id);
+        let sizes = std::sync::Arc::clone(&self.content.image_sizes);
         if let Some(ui) = self.ui.windows.window_mut(id) {
             for (path, asset) in &window.pictures {
+                // LAY-022 (Q-1942): the picture keeps the authored `uv`'s fraction of the authored texture.
                 if let Some(node) = ui
                     .tree
                     .find(path.split('/'))
                     .and_then(|node| ui.tree.node_mut(node))
-                    && let NodeKind::Image { texture, .. } = &mut node.kind
                 {
-                    *texture = Some(asset.clone());
+                    node.set_image_texture(Some(asset.clone()), |id| sizes.get(id).copied());
                 }
             }
             if let Some(node) = version_node.and_then(|node| ui.tree.node_mut(node)) {

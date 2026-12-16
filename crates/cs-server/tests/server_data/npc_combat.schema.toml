@@ -24,6 +24,7 @@ column = [
     { name = "talk", type = "enum", values = ["auto", "event", "quests", "class_change", "warp_list", "action", "none"], default = "auto" },
     { name = "talk_arg", type = "u32", default = 0 },
     { name = "quest_text", type = "text", nullable = true },
+    { name = "quest_portrait", type = "u32", default = 0 },
     { name = "dialogue_title", type = "text", nullable = true },
     { name = "repair_percent", type = "u16", default = 100 },
     { name = "drop_table", type = "u32", nullable = true },

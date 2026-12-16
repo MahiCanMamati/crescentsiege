@@ -108,12 +108,16 @@ impl FrontRuntime {
                 Some((node, cell.mark, symbol, text))
             })
             .collect();
+        let sizes = &self.content.image_sizes;
         if let Some(window) = self.ui.windows.window_mut(id) {
             for (id, mark, symbol, text) in edits {
                 let hidden = if mark { symbol.is_none() } else { text.is_empty() };
                 if let Some(node) = window.tree.node_mut(id) {
                     match &mut node.kind {
-                        NodeKind::Image { texture, .. } if mark => *texture = symbol,
+                        // LAY-022 (Q-1942): the symbol keeps the authored `uv`'s fraction of the authored texture.
+                        NodeKind::Image { .. } if mark => {
+                            node.set_image_texture(symbol, |id| sizes.get(id).copied())
+                        }
                         NodeKind::Text(_) if !mark => node.text = Some(text),
                         _ => {}
                     }

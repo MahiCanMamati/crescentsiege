@@ -12,6 +12,25 @@ pub(crate) struct Spawn {
     pub(crate) npc_type: Option<u8>,
 }
 
+/// REF (Q-1934, Q-1937): the capture replay's quest readiness after seeding `state`'s quests and
+/// bag: as an inventory change from an empty bag and no money to the seeded ones, then as a kill
+/// on the seeded kill counters. An `auto_ready` step at `active` whose item and money needs and
+/// kill counts are met becomes `ready`; a step still short stays `active`. Nothing is sent.
+pub(crate) fn seeded_quest_readiness(
+    data: &crate::data::ServerData,
+    inventory: &crate::inventory::InventoryProfile,
+    state: &mut cs_storage::CharacterState,
+) {
+    super::quest_updates_with(data, inventory, state, &[], 0);
+    super::events::quests::kill_readiness(
+        data,
+        inventory,
+        &crate::inventory::from_slots(&state.inventory),
+        state.money,
+        &mut state.events.quests,
+    );
+}
+
 /// A zone spawn taken over by the replay: its entity, position in metres and heading in radians.
 pub(crate) type Adopted = (EntityId, [f32; 3], f32);
 
@@ -35,6 +54,8 @@ pub(crate) enum NpcAction {
     Kill(Option<CharId>),
     /// Q-1819 (REF-020A placement `feature`): the NPC's routing feature, none for `"none"`.
     Feature(Option<crate::data::NpcFeature>),
+    /// Q-1940 (REF-020A placement `service`): the `item_services` id the NPC's talk opens.
+    Service(u16),
 }
 
 impl ZoneHandle {

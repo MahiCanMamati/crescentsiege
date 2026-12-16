@@ -42,6 +42,9 @@ pub struct FrontContent {
     /// The loaded layouts only front-end windows name: the front-end set's (ENG-063).
     pub(crate) front_end_layouts: BTreeSet<String>,
     pub(crate) cloak_palettes: BTreeMap<String, crate::m12::cloak_palette::Palette>,
+    /// LAY-022 (Q-1942): the level-0 size of each texture a behaviour-found image (or its frame) is authored with,
+    /// read from the texture's header, so a texture swapped in keeps the authored `uv`'s fraction of it.
+    pub(crate) image_sizes: Arc<BTreeMap<String, [u32; 2]>>,
     // Boxed: FrontRuntime is built on the stack, and the catalog would push it past
     // a 2 MiB test thread in debug builds.
     item_preview_catalog: Option<Box<crate::items::preview::Catalog>>,
@@ -283,6 +286,42 @@ impl FrontContent {
         Ok(layouts)
     }
 
+    /// LAY-022 (Q-1942): the level-0 sizes of the textures that the loaded layouts author on images a behaviour can
+    /// find (those with an ID, LAY-030) and on their frames, from each texture's header. A texture that does not
+    /// read has no size: an image swapped from it uses `uv` as texels of the new texture.
+    pub(super) fn load_image_sizes(&self, source: &dyn ProfileSource) -> BTreeMap<String, [u32; 2]> {
+        fn swappable<'a>(node: &'a layout::LayoutNode, found: bool, textures: &mut BTreeSet<&'a str>) {
+            let found = found || !node.id.is_empty();
+            if let layout::NodeKind::Image {
+                texture: Some(texture),
+                ..
+            } = &node.kind
+                && found
+            {
+                textures.insert(texture);
+            }
+            for child in &node.children {
+                swappable(
+                    child,
+                    found && matches!(node.kind, layout::NodeKind::Image { .. }),
+                    textures,
+                );
+            }
+        }
+        let mut textures = BTreeSet::new();
+        for layout in self.layouts.values() {
+            swappable(&layout.root, false, &mut textures);
+        }
+        textures
+            .into_iter()
+            .filter_map(|id| {
+                let bytes = source.read(id, cs_profile::MAX_FILE_BYTES).ok()?;
+                let info = cs_formats::texture::read(&bytes).ok()?.info();
+                Some((id.to_owned(), [info.width, info.height]))
+            })
+            .collect()
+    }
+
     /// All textures required by any loading window, including variant picture replacements.
     pub fn loading_texture_requests(&self) -> BTreeSet<&str> {
         let variants = LoadingWindow::variants(&self.profile);
@@ -382,6 +421,7 @@ impl FrontContent {
         content.front_end_layouts = content.front_end_window_layouts();
         let registry = &content.profile.front_data().windows;
         content.cloak_palettes = crate::m12::cloak_palette::load(&content, source);
+        content.image_sizes = Arc::new(content.load_image_sizes(source));
         if registry.contains_key("preview")
             && content.tables.contains_key(cs_profile::engine::looks::LOOKS)
             && let Some(items) = &content.item_profile
@@ -478,6 +518,7 @@ impl FrontContent {
             world_layouts: BTreeSet::new(),
             front_end_layouts: BTreeSet::new(),
             cloak_palettes: BTreeMap::new(),
+            image_sizes: Arc::default(),
             item_preview_catalog: None,
             tables: BTreeMap::new(),
             fonts: Default::default(),
@@ -812,6 +853,75 @@ impl LoadingDisplay {
             };
             self.text = content.format(language, &text, &args);
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod image_size_tests {
+    use super::*;
+    use cs_formats::texture::{
+        self, ColorSpace, Payload, PixelFormat, Supercompression, TextureInfo, TextureShape, WriteTexture,
+    };
+    use cs_profile::{
+        MANIFEST_ID, MemorySource,
+        engine::{engine_tables, profile_schema},
+    };
+
+    fn ktx2([width, height]: [u32; 2]) -> Vec<u8> {
+        texture::write(&WriteTexture {
+            info: TextureInfo {
+                width,
+                height,
+                shape: TextureShape::D2,
+                payload: Payload::Native(PixelFormat::Rgba8),
+                color_space: ColorSpace::Srgb,
+                color_primaries: 1,
+                premultiplied_alpha: false,
+                metadata: Default::default(),
+            },
+            supercompression: Supercompression::None,
+            levels: &[&vec![0; (width * height * 4) as usize]],
+            global_data: &[],
+        })
+        .unwrap()
+    }
+
+    /// LAY-022 (Q-1942): the level-0 sizes come from the headers of the textures authored on images with an ID and
+    /// on their frames; an image no behaviour can find, and a texture that does not read, have none.
+    #[test]
+    fn q1942_image_sizes_come_from_the_authored_textures_headers() {
+        let mut source = MemorySource::new().with(
+            MANIFEST_ID,
+            "name='test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=[]",
+        );
+        for (id, size) in [
+            ("tex/found.ktx2", [32, 16]),
+            ("tex/frame.ktx2", [8, 4]),
+            ("tex/plain.ktx2", [2, 2]),
+        ] {
+            source.insert(id, ktx2(size));
+        }
+        source.insert("tex/broken.ktx2", b"not a texture".to_vec());
+        let profile = Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();
+        let mut content = FrontContent::empty(profile).unwrap();
+        let layout = "format=1\ndesign_size=[800,600]\n[root]\nid='root'\nkind='window'\nrect=[0,0,400,300]\n\
+            [[root.children]]\nid='img_found'\nkind='image'\nrect=[0,0,32,16]\ntexture='tex/found.ktx2'\n\
+            [[root.children]]\nid='img_frames'\nkind='image'\nrect=[0,0,8,4]\nanimated=true\nfps=1\n\
+            [[root.children.children]]\nkind='image'\nrect=[0,0,8,4]\ntexture='tex/frame.ktx2'\n\
+            [[root.children.children]]\nkind='image'\nrect=[0,0,8,4]\ntexture='tex/missing.ktx2'\n\
+            [[root.children]]\nid='img_broken'\nkind='image'\nrect=[0,0,8,4]\ntexture='tex/broken.ktx2'\n\
+            [[root.children]]\nkind='image'\nrect=[0,0,2,2]\ntexture='tex/plain.ktx2'\n";
+        content
+            .layouts
+            .insert("ui/one.cslayout".into(), layout::read(layout.as_bytes()).unwrap());
+        assert_eq!(
+            content.load_image_sizes(&source),
+            BTreeMap::from([
+                ("tex/found.ktx2".to_owned(), [32, 16]),
+                ("tex/frame.ktx2".to_owned(), [8, 4]),
+            ])
+        );
     }
 }
 

@@ -1,7 +1,7 @@
 use cs_formats::events::{Event, EventSet, FORMAT_VERSION};
 use cs_proto::{
-    DialogChoice, DialogQuest, DialogStyle, EntityAction, EntityId, EventEffect, Notice, NpcDialog,
-    NpcPrompt, PromptKind, QuestMapOpen, Role, ServerMessage, StoryScene,
+    DialogChoice, DialogQuest, DialogStyle, EntityAction, EntityId, EventEffect, NameChangeKind, Notice,
+    NpcDialog, NpcPrompt, PromptKind, QuestMapOpen, Role, ServerMessage, StoryScene,
 };
 use cs_script::Value as ScriptValue;
 use cs_storage::{EventLog, ItemLogKind};
@@ -101,6 +101,7 @@ impl Run<'_> {
                 values: values(op, "values").filter_map(Value::as_integer).collect(),
             }),
             "rule" => return self.action_rule(op, depth),
+            "name_change" => return self.name_change(op),
             "showcase" => {
                 let item = integer(op, "item").unwrap_or_default();
                 let delay = op
@@ -211,6 +212,35 @@ impl Run<'_> {
             },
             integer(op, "event").unwrap_or_default(),
         ));
+    }
+
+    /// specs/48 `name_change` (Q-1933): opens specs/49 CSS-141's ticket for the run's character, with one
+    /// carried unit of `item` as its source item, consumed only by CSS-142's accepted change. The ticket
+    /// opens at once (its `NameChangeOpen`, or a refusal's `SocialResult`, is sent by the clan service),
+    /// so a refusal is known here and takes the failure flow; nothing is consumed either way.
+    fn name_change(&mut self, op: &Table) -> Flow {
+        let kind = match text(op, "kind") {
+            Some("character") => NameChangeKind::Character,
+            Some("clan") => NameChangeKind::Clan,
+            _ => return Flow::Fail,
+        };
+        let serial = match op.get("item") {
+            None => None,
+            Some(_) => match self.carried(op, "carried").next() {
+                Some((_, item)) => Some(item.serial),
+                None => return Flow::Fail,
+            },
+        };
+        let opened = self
+            .zone
+            .simulation
+            .clans(self.zone.world)
+            .map(|service| service.open_name_change(self.character.id, kind, serial));
+        if matches!(opened, Some(Ok(_))) {
+            Flow::Next
+        } else {
+            Flow::Fail
+        }
     }
 
     pub(super) fn plan_item(&self, op: &Table) -> ItemOutcome<crate::inventory::PlacementPlan> {
@@ -732,6 +762,7 @@ impl Zone {
                 Effect::Place(destination, place) => {
                     self.event_placements.push((entity, destination, place));
                 }
+                Effect::Offer(npc, quest) => self.show_quest_offer(entity, npc, quest, false),
             }
         }
     }

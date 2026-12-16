@@ -75,9 +75,55 @@ pub struct UiNode {
     pub(crate) authored_drag: Option<Rect>,
     pub(crate) authored_hit: Option<Rect>,
     pub(crate) authored_font_size: Option<f32>,
+    /// LAY-022 (Q-1942): an image's authored texture and texel `uv`, as its layout gives them.
+    pub(crate) authored_image: Option<(Option<String>, [f32; 4])>,
+    /// LAY-022 (Q-1942): after [`UiTree::set_image_texture`] put another texture in place of an authored one of known
+    /// size, the authored `uv` as fractions of that texture, which the new one is drawn with.
+    pub(crate) image_fraction: Option<[f32; 4]>,
 }
 
 impl UiNode {
+    /// The image's authored texture and texel `uv` (LAY-022); `None` for a node that is not an image.
+    fn authored_picture(&self) -> Option<(Option<&str>, [f32; 4])> {
+        match (&self.authored_image, &self.kind) {
+            (Some((texture, uv)), _) => Some((texture.as_deref(), *uv)),
+            (None, NodeKind::Image { texture, uv, .. }) => Some((texture.as_deref(), *uv)),
+            (None, _) => None,
+        }
+    }
+
+    /// The texture the image is authored with (LAY-022); `None` for none, or for a node that is not an image.
+    #[must_use]
+    pub fn authored_texture(&self) -> Option<&str> {
+        self.authored_picture()?.0
+    }
+
+    /// LAY-022 (Q-1942): replaces the image's texture at run time (`None` clears it). Its `uv` keeps its fraction of
+    /// the authored texture: the authored texel `uv` ÷ the authored texture's level-0 size, which `size_of` gives, so
+    /// the same part of the new picture fills the rect whatever its size. An image authored without a texture, or
+    /// whose authored texture's size is unknown, uses `uv` as texels of the new one, as does the authored texture
+    /// put back. Nothing happens to a node that is not an image.
+    pub fn set_image_texture(
+        &mut self,
+        texture: Option<String>,
+        size_of: impl FnOnce(&str) -> Option<[u32; 2]>,
+    ) {
+        let Some((authored, authored_uv)) = self.authored_picture() else {
+            return;
+        };
+        let fraction = texture
+            .as_deref()
+            .and_then(|new| kept_fraction(authored, authored_uv, new, size_of));
+        if let NodeKind::Image {
+            texture: current, uv, ..
+        } = &mut self.kind
+        {
+            *uv = authored_uv;
+            *current = texture;
+        }
+        self.image_fraction = fraction;
+    }
+
     fn scale_font(&mut self, scale: LayoutScale) {
         if let Some(size) = self.authored_font_size
             && let Some(font) = node_font(&mut self.kind)
@@ -191,6 +237,10 @@ impl UiTree {
         let authored_hit = node.button_hit_rect().map(|rect| translate(rect, offset));
         let mut kind = node.kind.clone();
         let authored_font_size = node_font(&mut kind).map(|font| font.size);
+        let authored_image = match &kind {
+            NodeKind::Image { texture, uv, .. } => Some((texture.clone(), *uv)),
+            _ => None,
+        };
         let mut live = UiNode {
             kind,
             control_id: node.id.clone(),
@@ -216,6 +266,8 @@ impl UiTree {
             authored_drag,
             authored_hit,
             authored_font_size,
+            authored_image,
+            image_fraction: None,
         };
         if self.layout_scale.scales_fonts() {
             live.scale_font(self.layout_scale);
@@ -433,7 +485,8 @@ impl UiTree {
         }
     }
 
-    /// Draws a plain image using its placed geometry (LAY-022, LAY-051).
+    /// Draws a plain image using its placed geometry (LAY-022, LAY-051). An image whose texture behaviour replaced
+    /// draws the new texture with its authored `uv` as fractions of the authored texture (Q-1942).
     #[must_use]
     pub fn image_quad(&self, id: NodeId, colour: u32) -> Option<UiQuad> {
         let node = self.node(id)?;
@@ -445,14 +498,72 @@ impl UiTree {
         else {
             return None;
         };
+        let (texture, uv) = match node.image_fraction {
+            Some(fraction) => (
+                UiTexture::MappedAsset {
+                    id: texture.clone(),
+                    angle: 0.0,
+                },
+                fraction,
+            ),
+            None => (UiTexture::Asset(texture.clone()), *uv),
+        };
         Some(UiQuad {
-            texture: UiTexture::Asset(texture.clone()),
+            texture,
             rect: node.rect.map(|value| value as f32),
-            uv: *uv,
+            uv,
             colour,
             filter: self.layout_scale.filter(),
         })
     }
+
+    /// Draws the image `id` with `texture` in place of its own (LAY-022, Q-1942): its authored `uv` keeps its
+    /// fraction of the authored texture, whose level-0 size `size_of` gives, as [`UiNode::set_image_texture`] keeps it.
+    #[must_use]
+    pub fn image_quad_as(
+        &self,
+        id: NodeId,
+        texture: &str,
+        colour: u32,
+        size_of: impl FnOnce(&str) -> Option<[u32; 2]>,
+    ) -> Option<UiQuad> {
+        let node = self.node(id)?;
+        let (authored, uv) = node.authored_picture()?;
+        let texture = texture.to_owned();
+        let (texture, uv) = match kept_fraction(authored, uv, &texture, size_of) {
+            Some(fraction) => (
+                UiTexture::MappedAsset {
+                    id: texture,
+                    angle: 0.0,
+                },
+                fraction,
+            ),
+            None => (UiTexture::Asset(texture), uv),
+        };
+        Some(UiQuad {
+            texture,
+            rect: node.rect.map(|value| value as f32),
+            uv,
+            colour,
+            filter: self.layout_scale.filter(),
+        })
+    }
+}
+
+/// LAY-022 (Q-1942): the authored texel `uv` as fractions of the authored texture, for drawing `new` in its place;
+/// `None` when there is no authored texture, it is `new` itself, or its level-0 size is unknown or empty, and `uv`
+/// then counts texels of `new`.
+fn kept_fraction(
+    authored: Option<&str>,
+    uv: [f32; 4],
+    new: &str,
+    size_of: impl FnOnce(&str) -> Option<[u32; 2]>,
+) -> Option<[f32; 4]> {
+    let authored = authored.filter(|&authored| authored != new)?;
+    let [width, height] = size_of(authored).filter(|&[width, height]| width > 0 && height > 0)?;
+    let [width, height] = [width as f32, height as f32];
+    let [u0, v0, u1, v1] = uv;
+    Some([u0 / width, v0 / height, u1 / width, v1 / height])
 }
 
 /// The application supplies the diagnostic sink. Sharing the tracker across instances logs a
@@ -554,5 +665,95 @@ mod tests {
             verify(tree, &["ui/frame.png", "ui/icon.png", "ui/frame.png"]);
         }
         assert_eq!(windows.named_window("panel"), Some(id));
+    }
+
+    /// A window with an image `img`, authored with `image` (its texture and uv lines).
+    fn lay022_tree(image: &str) -> (UiTree, NodeId) {
+        let layout = layout::read(
+            format!(
+                "format=1\ndesign_size=[800,600]\n[root]\nkind='window'\nrect=[0,0,200,200]\n\
+                 [[root.children]]\nkind='image'\nid='img'\nrect=[10,10,138,138]\n{image}"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let tree = UiTree::new(&layout.root, UiScale::default());
+        let id = tree.find(["img"]).unwrap();
+        (tree, id)
+    }
+
+    fn lay022_sizes(id: &str) -> Option<[u32; 2]> {
+        match id {
+            "ui/authored.ktx2" => Some([256, 128]),
+            "ui/small.ktx2" => Some([64, 32]),
+            "ui/large.ktx2" => Some([1024, 512]),
+            _ => None,
+        }
+    }
+
+    /// The quad's uv in texels of a texture of `size`, as the renderer samples it.
+    fn lay022_texels(quad: &UiQuad, [width, height]: [u32; 2]) -> [f32; 4] {
+        let [u0, v0, u1, v1] = quad.uv;
+        match quad.texture {
+            UiTexture::MappedAsset { angle, .. } => {
+                assert_eq!(angle, 0.0);
+                let [width, height] = [width as f32, height as f32];
+                [u0 * width, v0 * height, u1 * width, v1 * height]
+            }
+            UiTexture::Asset(_) => quad.uv,
+            _ => panic!("not a texture quad: {quad:?}"),
+        }
+    }
+
+    #[test]
+    fn q1942_lay022_swap_to_a_smaller_or_larger_texture_keeps_the_normalised_rectangle() {
+        let (mut tree, id) = lay022_tree("texture='ui/authored.ktx2'\nuv=[64,32,192,96]");
+        for (asset, size) in [("ui/small.ktx2", [64, 32]), ("ui/large.ktx2", [1024, 512])] {
+            tree.node_mut(id)
+                .unwrap()
+                .set_image_texture(Some(asset.into()), lay022_sizes);
+            let quad = tree.image_quad(id, u32::MAX).unwrap();
+            assert_eq!(quad.texture.asset_id(), Some(asset));
+            // The same quarter-to-three-quarters part of the picture, in the new texture's texels.
+            let [width, height] = size.map(|side| side as f32);
+            assert_eq!(
+                lay022_texels(&quad, size),
+                [0.25 * width, 0.25 * height, 0.75 * width, 0.75 * height],
+                "{asset}"
+            );
+        }
+        // Drawing another texture in its place follows the same rule, and the authored texture put back counts texels.
+        let quad = tree
+            .image_quad_as(id, "ui/small.ktx2", u32::MAX, lay022_sizes)
+            .unwrap();
+        assert_eq!(lay022_texels(&quad, [64, 32]), [16.0, 8.0, 48.0, 24.0]);
+        tree.node_mut(id)
+            .unwrap()
+            .set_image_texture(Some("ui/authored.ktx2".into()), lay022_sizes);
+        let quad = tree.image_quad(id, u32::MAX).unwrap();
+        assert_eq!(
+            (quad.texture, quad.uv),
+            (
+                UiTexture::Asset("ui/authored.ktx2".into()),
+                [64.0, 32.0, 192.0, 96.0]
+            )
+        );
+    }
+
+    #[test]
+    fn q1942_lay022_image_authored_without_a_texture_uses_texels_of_the_new_one() {
+        let (mut tree, id) = lay022_tree("uv=[0,0,32,16]");
+        for asset in ["ui/small.ktx2", "ui/large.ktx2"] {
+            tree.node_mut(id)
+                .unwrap()
+                .set_image_texture(Some(asset.into()), lay022_sizes);
+            let quad = tree.image_quad(id, u32::MAX).unwrap();
+            assert_eq!(
+                (quad.texture, quad.uv),
+                (UiTexture::Asset(asset.into()), [0.0, 0.0, 32.0, 16.0])
+            );
+        }
+        tree.node_mut(id).unwrap().set_image_texture(None, lay022_sizes);
+        assert_eq!(tree.image_quad(id, u32::MAX), None);
     }
 }

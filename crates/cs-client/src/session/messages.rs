@@ -707,6 +707,9 @@ pub enum ServerMessage {
         /// Entries that follow `quests` (the trailing `extra`, Q-1828); empty when absent.
         #[serde(default)]
         extra: Vec<NpcQuest>,
+        /// The NPC's quest-list portrait (the trailing `portrait`, Q-1938); 0 (none) when absent.
+        #[serde(default)]
+        portrait: u32,
     },
     StatResetResult {
         query: bool,

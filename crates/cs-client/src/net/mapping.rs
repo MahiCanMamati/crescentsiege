@@ -1653,6 +1653,7 @@ pub(super) fn received(
             quests: value.quests.into_iter().map(Into::into).collect(),
             more: value.more,
             extra: value.extra.into_iter().flatten().map(Into::into).collect(),
+            portrait: value.portrait.unwrap_or(0),
         }),
         p::ServerMessage::StatResetResult(value) => world(W::StatResetResult {
             query: value.query,

@@ -550,6 +550,12 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
         "Viewer tags.",
     ))?;
     schema.register(binding(
+        "nqp.viewer.dialogue_close",
+        ValueType::Bool,
+        false.into(),
+        "A one-choice viewer dialogue also shows Close.",
+    ))?;
+    schema.register(binding(
         "nqp.helper.requires",
         optional(record(
             &[

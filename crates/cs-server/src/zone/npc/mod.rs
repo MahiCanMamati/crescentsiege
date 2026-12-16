@@ -130,6 +130,11 @@ pub(super) struct Npc {
     /// restores the spawn's own type.
     #[cfg(feature = "test-hooks")]
     replay_feature: Option<Option<crate::data::NpcFeature>>,
+    /// Q-1940 (REF-020A): the `item_services` id a replay placement's `service` gave the NPC.
+    /// Interact uses it in place of the `service` routing column while the NPC's assigned type has
+    /// no template (`Zone::replay_service`). A respawn clears it, as it does the feature.
+    #[cfg(feature = "test-hooks")]
+    replay_service: Option<u16>,
 }
 
 #[derive(Default)]
@@ -242,6 +247,8 @@ impl Npc {
             replay_corpse: false,
             #[cfg(feature = "test-hooks")]
             replay_feature: None,
+            #[cfg(feature = "test-hooks")]
+            replay_service: None,
             npc_type: origin.npc_type.filter(|npc_type| *npc_type != template.r#type),
             delay: idle_ticks,
             last_action: tick,
@@ -390,6 +397,13 @@ impl Npc {
     #[cfg(feature = "test-hooks")]
     pub(super) fn replay_feature(&self) -> Option<Option<crate::data::NpcFeature>> {
         self.replay_feature
+    }
+
+    /// Q-1940: the service a replay placement gave the NPC, if any, whether or not its assigned
+    /// type lets it apply.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn replay_service(&self) -> Option<u16> {
+        self.replay_service
     }
 
     fn record_damage(&mut self, player: Option<CharId>, credited_hp: u32, limit: usize) {

@@ -137,6 +137,8 @@ impl UiTree {
                 authored_drag,
                 authored_hit,
                 authored_font_size: source.authored_font_size,
+                authored_image: source.authored_image.clone(),
+                image_fraction: source.image_fraction,
             },
         );
         for index in 0..count {

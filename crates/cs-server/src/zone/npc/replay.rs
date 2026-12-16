@@ -119,6 +119,8 @@ impl Zone {
             NpcAction::Kill(_) => {}
             // Q-1819: set after the assigned type's routing; `Zone::replay_feature` applies it.
             NpcAction::Feature(feature) => npc.replay_feature = Some(feature),
+            // Q-1940: as the feature; `Zone::replay_service` applies it.
+            NpcAction::Service(service) => npc.replay_service = Some(service),
             NpcAction::Move { to, speed } => {
                 if !to.into_iter().all(f32::is_finite) || !self.map.contains(to) {
                     return Err(ZoneError::Placement);

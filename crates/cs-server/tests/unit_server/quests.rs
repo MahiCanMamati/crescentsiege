@@ -1622,3 +1622,140 @@ async fn nqs_006_a_listed_quest_no_longer_relevant_is_ignored() {
     drop(bot);
     world.end().await;
 }
+
+/// NQS-041 (Q-1935): a quest's `offer_event` replaces the built-in offer while its conditions pass;
+/// when they fail and it has no `else`, the built-in offer shows as if no `offer_event` were set (at
+/// the NPC: the `viewer` with `text_offer` and the accept choice; automatic: NQS-051's popup); when
+/// they fail and it has an `else`, the `else` runs.
+#[tokio::test]
+async fn nqs_041_an_offer_event_whose_conditions_fail_without_else_shows_the_built_in_offer() {
+    let _timed = Timed::start("nqs_041_fallback");
+    let events = "
+[[event]]
+id=20
+when=[{op='item',item=501}]
+do=[{op='say',text='test.answer'}]
+[[event]]
+id=21
+when=[{op='item',item=501}]
+else=22
+do=[{op='say',text='test.answer'}]
+[[event]]
+id=22
+do=[{op='say',text='test.fallback'}]
+[[event]]
+id=23
+when=[{op='item',item=501}]
+do=[{op='say',text='test.prompt'}]
+";
+    let quests = "
+[[row]]
+id=60
+title='test.quest'
+giver=[{template=4}]
+[[row]]
+id=61
+title='test.quest'
+giver=[{template=4}]
+[[row]]
+id=62
+title='test.quest'
+auto_offer='popup'
+offer_text='test.auto'
+";
+    let steps = "
+[[row]]
+quest=60
+step=1
+variant=0
+text_offer='test.offer'
+[[row]]
+quest=61
+step=1
+variant=0
+text_offer='test.offer'
+[[row]]
+quest=62
+step=1
+variant=0
+";
+    let scripts = "
+[[row]]
+quest=60
+offer_event=20
+[[row]]
+quest=61
+offer_event=21
+[[row]]
+quest=62
+offer_event=23
+";
+    let world = quest_world(
+        small_content(events, "[quests]\nnpc_more=false", quests, steps)
+            .file("tables/quest_scripts.toml", scripts),
+    )
+    .await;
+    let without = seed_player(&world, "OfferPlain", 1, BTreeMap::new()).await;
+    let holder = seed_player(&world, "OfferHolder", 1, BTreeMap::new()).await;
+    let mut state = world.saved(holder).await;
+    state.inventory = vec![instance(1, 0, 701, 501, 1)].into();
+    world
+        .storage()
+        .save_character_state(holder, state)
+        .unwrap()
+        .await
+        .unwrap();
+
+    let choose = |bot: &Bot, npc, quest| bot.npc_quest_choose(NpcQuestChoose { npc, quest }).unwrap();
+    // Conditions failing, no `else`: the built-in offers.
+    let (mut bot, _, entry) = world.join("OfferPlain", without).await;
+    let giver = entry.npcs().find(|npc| npc.template == 4).unwrap().id;
+    let popup = dialog(&mut bot, None).await;
+    assert_eq!(
+        (
+            popup.style,
+            popup.text.as_str(),
+            popup.quest.map(|quest| quest.quest)
+        ),
+        (DialogStyle::Popup, "test.auto", Some(62))
+    );
+    accept(&bot, popup.token, 1, None);
+    npc_quest_list(&mut bot, giver).await;
+    choose(&bot, giver, 60);
+    let offer = dialog(&mut bot, None).await;
+    assert_eq!(
+        (
+            offer.style,
+            offer.text.as_str(),
+            offer.quest.map(|quest| quest.quest),
+            offer.choices.len()
+        ),
+        (DialogStyle::Viewer, "test.offer", Some(60), 1)
+    );
+    // Conditions failing with an `else`: the `else` runs.
+    npc_quest_list(&mut bot, giver).await;
+    choose(&bot, giver, 61);
+    let otherwise = dialog(&mut bot, None).await;
+    assert_eq!(
+        (otherwise.text.as_str(), otherwise.quest),
+        ("test.fallback", None)
+    );
+    drop(bot);
+
+    // Conditions passing: the event runs instead of the built-in offers.
+    let (mut bot, _, _) = world.join("OfferHolder", holder).await;
+    let automatic = dialog(&mut bot, None).await;
+    assert_eq!((automatic.text.as_str(), automatic.quest), ("test.prompt", None));
+    for quest in [60, 61] {
+        npc_quest_list(&mut bot, giver).await;
+        choose(&bot, giver, quest);
+        let replaced = dialog(&mut bot, None).await;
+        assert_eq!(
+            (replaced.text.as_str(), replaced.quest),
+            ("test.answer", None),
+            "{quest}"
+        );
+    }
+    drop(bot);
+    world.end().await;
+}

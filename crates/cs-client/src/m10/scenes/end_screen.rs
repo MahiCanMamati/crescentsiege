@@ -45,6 +45,7 @@ impl EndScreen {
         if self.is_presented() {
             return Ok(false);
         }
+        let sizes = &runtime.content.image_sizes;
         let Some(window) = runtime.ui.windows.window_mut(self.window) else {
             return Ok(false);
         };
@@ -52,13 +53,12 @@ impl EndScreen {
         for (node, asset) in &self.replacements {
             match load(asset) {
                 LoadState::Ready => {
-                    if let Some(node) = window.tree.node_mut(*node)
-                        && let NodeKind::Image {
-                            texture, animated, ..
-                        } = &mut node.kind
-                    {
-                        *texture = Some(asset.clone());
-                        *animated = false;
+                    if let Some(node) = window.tree.node_mut(*node) {
+                        // LAY-022 (Q-1942): the picture keeps the authored `uv`'s fraction of the authored texture.
+                        node.set_image_texture(Some(asset.clone()), |id| sizes.get(id).copied());
+                        if let NodeKind::Image { animated, .. } = &mut node.kind {
+                            *animated = false;
+                        }
                     }
                 }
                 LoadState::Loading => pending = true,

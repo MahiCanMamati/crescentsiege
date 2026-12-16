@@ -328,7 +328,8 @@ impl Zone {
                     self.open_shop_window(entity, id, shop);
                     return;
                 }
-                if let Some(service) = npc.combat.service {
+                // Q-1940: a replay placement's service stands for the `service` routing column.
+                if let Some(service) = self.replay_service(id).or(npc.combat.service) {
                     self.open_service_window(character, entity, id, Some(service));
                     return;
                 }
@@ -409,6 +410,27 @@ impl Zone {
                 .type_template(npc_type)
                 .is_none()
                 .then_some(feature)
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        {
+            let _ = npc;
+            None
+        }
+    }
+
+    /// Q-1940 (REF-020A): the service a replay placement's `service` gave `npc`, while its
+    /// assigned type is one no template carries (as [`Self::replay_feature`]). None otherwise.
+    fn replay_service(&self, npc: EntityId) -> Option<u16> {
+        #[cfg(feature = "test-hooks")]
+        {
+            let npc = self.npcs.entities.get(&npc)?;
+            let service = npc.replay_service()?;
+            let npc_type = npc.type_override()?;
+            self.simulation
+                .data
+                .type_template(npc_type)
+                .is_none()
+                .then_some(service)
         }
         #[cfg(not(feature = "test-hooks"))]
         {

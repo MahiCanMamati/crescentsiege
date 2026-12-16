@@ -155,7 +155,9 @@ fn t_svd_02_and_03_load_all_fields_in_hosted_release() {
         (0.75, Some(Some(1.25)), 1.25)
     );
     assert_eq!(npc.template.columns().table().schema().columns().len(), 19);
-    assert_eq!(npc.combat.columns().table().schema().columns().len(), 36);
+    assert_eq!(npc.combat.columns().table().schema().columns().len(), 37);
+    // NQS-005 (Q-1938): the quest list's portrait.
+    assert_eq!(npc.combat.quest_portrait, 31);
     assert_eq!(data.levels().unwrap().get(2).unwrap().experience, 75);
     let respawn = data.respawn_point(1, 2).unwrap();
     assert_eq!(respawn.id, 2);

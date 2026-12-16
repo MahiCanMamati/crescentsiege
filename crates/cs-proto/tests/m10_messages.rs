@@ -157,6 +157,7 @@ fn server_messages(full: bool) -> [ServerMessage; 33] {
             quests: if full { vec![npc_quest(full); 32] } else { vec![] },
             more: full,
             extra: full.then(|| vec![npc_quest(full); 32]),
+            portrait: full.then_some(u32::MAX),
         }),
         ServerMessage::StatResetResult(StatResetResult {
             query: full,
@@ -518,6 +519,7 @@ fn t_msg_50_nested_options_can_be_absent_in_a_nonempty_list() {
             quests: vec![npc_quest(false), npc_quest(true)],
             more: false,
             extra: Some(vec![npc_quest(true), npc_quest(false)]),
+            portrait: None,
         }),
         ServerMessage::WarpList(WarpList {
             token: 1,
@@ -979,6 +981,7 @@ fn q_1828_npc_quest_list_extra_is_trailing_after_more() {
             unreachable!()
         };
         list.extra = None;
+        list.portrait = None;
         let absent = ServerMessage::NpcQuestList(list.clone());
         let legacy = absent.encode(0).unwrap();
         // A body from before Q-1828 ends at `more`.
@@ -1017,6 +1020,42 @@ fn q_1828_npc_quest_list_extra_is_trailing_after_more() {
             long.extend_from_slice(&[0; 5]);
         }
         assert!(decode(&long).is_err());
+    }
+}
+
+/// Q-1938 (VER-003): `NpcQuestList.portrait` follows `extra` in the trailing block. Absent, the body is the one
+/// without it (ending at `more`, or at `extra`) and decodes as absent, so a body from before Q-1938 reads as no
+/// portrait; present, it is that body followed by `extra`'s tag (0 when `extra` is absent) and its own tag and
+/// value. A body cut inside the portrait is refused.
+#[test]
+fn q_1938_npc_quest_list_portrait_follows_extra() {
+    let decode = |body: &[u8]| ServerMessage::decode(0x0a06, body, 0);
+    for full in [false, true] {
+        let [_, _, _, list, ..] = server_messages(full);
+        let ServerMessage::NpcQuestList(mut list) = list else {
+            unreachable!()
+        };
+        for extra in [None, Some(vec![npc_quest(full); 2])] {
+            list.extra = extra.clone();
+            list.portrait = None;
+            let absent = ServerMessage::NpcQuestList(list.clone());
+            let legacy = absent.encode(0).unwrap();
+            assert_eq!(decode(&legacy).unwrap(), absent);
+            for portrait in [0, 7, u32::MAX] {
+                list.portrait = Some(portrait);
+                let present = ServerMessage::NpcQuestList(list.clone());
+                let body = present.encode(0).unwrap();
+                assert!(body.len() <= present.max_body_len());
+                let mut tail = if extra.is_none() { vec![0] } else { vec![] };
+                tail.push(1);
+                tail.extend_from_slice(&portrait.to_le_bytes());
+                assert_eq!(body, [&legacy[..], &tail].concat(), "{extra:?} {portrait}");
+                assert_eq!(decode(&body).unwrap(), present);
+                for len in body.len() - 4..body.len() {
+                    assert!(decode(&body[..len]).is_err(), "{portrait} cut at {len}");
+                }
+            }
+        }
     }
 }
 

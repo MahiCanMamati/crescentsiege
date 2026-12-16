@@ -267,6 +267,25 @@ impl Server {
             .await
     }
 
+    /// REF-020A (Q-1940): gives the replay NPC `npc` the `item_services` id `service` its
+    /// placement's `service` names, after its `type`'s routing. While no template of the release
+    /// has the NPC's assigned type, its talk takes it in place of the `service` routing column, so
+    /// an `auto` talk opens that service as a template's own `service` would (after its menu,
+    /// features and shop). With a template of that type, that template's routing wins and the
+    /// service is ignored. The service stays while the NPC lives; a respawn brings back its
+    /// spawn's own routing. Fails as the NPC remotes do: with [`ReplayHookErrorKind::NoEntity`]
+    /// for a dead, unknown or non-replay NPC.
+    pub async fn set_npc_service_for_test(
+        &self,
+        world: WorldId,
+        zone: ZoneId,
+        npc: EntityId,
+        service: u16,
+    ) -> Result<(), ReplayHookError> {
+        self.replay_npc(world, zone, npc, NpcAction::Service(service))
+            .await
+    }
+
     /// Enables autonomous behavior on a surviving replay NPC. On the corpse of a held NPC that
     /// `kill_npc_for_test` killed, it lets the corpse go (see there); other dead NPCs are refused.
     pub async fn release_npc_for_test(
@@ -505,20 +524,22 @@ impl Server {
             .await?)
     }
 
-    /// REF (Q-1934): after a capture setup seeds the character's `quests` and bag, the replay runs
-    /// quest readiness once on `state`, as an inventory change would. Every seeded item and the
-    /// seeded money count as arrived (from an empty bag and no money), so an `auto_ready` step at
-    /// `active` whose needs the seeded bag and money meet becomes `ready`; other records stay as
-    /// seeded. Call it on the seeded state before it is stored. Needs no running server; nothing
-    /// is sent.
+    /// REF (Q-1934, Q-1937): after a capture setup seeds the character's `quests` and bag, the
+    /// replay runs quest readiness once on `state`, as an inventory change and a kill would. Every
+    /// seeded item and the seeded money count as arrived (from an empty bag and no money), and the
+    /// seeded kill counters count as killed, so an `auto_ready` step at `active` whose item and
+    /// money needs the seeded bag and money meet and whose kill counts the seeded counters meet
+    /// becomes `ready`; a step still short and other records stay as seeded. Call it on the seeded
+    /// state before it is stored. Needs no running server; nothing is sent.
     pub fn run_quest_readiness_for_test(content: &ContentBundle, state: &mut CharacterState) {
         readiness_after_seeding(&content.server_data, &content.inventory, state);
     }
 }
 
-/// Q-1934: quest readiness as an inventory change from an empty bag and no money to `state`'s.
+/// Q-1934, Q-1937: quest readiness as an inventory change from an empty bag and no money to
+/// `state`'s, and as a kill on the seeded kill counters.
 fn readiness_after_seeding(data: &ServerData, inventory: &InventoryProfile, state: &mut CharacterState) {
-    crate::zone::quest_updates_with(data, inventory, state, &[], 0);
+    crate::zone::replay::seeded_quest_readiness(data, inventory, state);
 }
 
 #[cfg(test)]
@@ -715,5 +736,120 @@ mod tests {
                 (73, QuestStatus::Active)
             ]
         );
+    }
+
+    /// A one-step `auto_ready` quest whose step counts `kills` kills of template 9001 and needs
+    /// `items` of item 501 (none when 0).
+    fn kill_quest(kills: u32, items: u64) -> crate::data::quests::Quest {
+        use crate::data::quests::Kill;
+        let mut quest = quest(true, items);
+        let step = quest
+            .steps
+            .get_mut(&1)
+            .and_then(|variants| variants.get_mut(&0))
+            .unwrap();
+        if items == 0 {
+            step.needs.clear();
+        }
+        step.kills = vec![Kill {
+            templates: vec![9001],
+            count: kills,
+        }];
+        quest
+    }
+
+    /// REF (Q-1937): readiness after seeding also counts the seeded kill counters, as a kill
+    /// would: an `auto_ready` kill-only step whose seeded counter meets its count becomes
+    /// `ready`, one still short stays `active`, a kill step that also needs items the bag lacks
+    /// stays `active`, and an item step (Q-1934) is unchanged.
+    #[test]
+    fn q1937_readiness_after_seeding_counts_seeded_kills() {
+        use cs_storage::{InventorySlot, ItemInstance, ItemPlace, QuestRecord, QuestStatus};
+
+        let mut data = ServerData::default();
+        // 81: 3 kills, seeded 3. 82: 3 kills, seeded 2. 83: 3 kills and 6 items, seeded 3 kills
+        // and 5 items. 84: 3 kills and 5 items, both met. 85: the Q-1934 item step, met.
+        data.quests.entries.insert(81, kill_quest(3, 0));
+        data.quests.entries.insert(82, kill_quest(3, 0));
+        data.quests.entries.insert(83, kill_quest(3, 6));
+        data.quests.entries.insert(84, kill_quest(3, 5));
+        data.quests.entries.insert(85, quest(true, 5));
+        let mut state = CharacterState {
+            inventory: vec![InventorySlot {
+                place: ItemPlace { area: 1, index: 0 },
+                item: ItemInstance {
+                    serial: 1,
+                    item: 501,
+                    count: 5,
+                    durability: 0,
+                    state: 0,
+                    expires: None,
+                    props: Vec::new(),
+                },
+            }]
+            .into(),
+            ..CharacterState::default()
+        };
+        for (id, kills) in [(81, 3), (82, 2), (83, 3), (84, 3), (85, 0)] {
+            state.events.quests.insert(
+                id,
+                QuestRecord {
+                    status: QuestStatus::Active,
+                    step: 1,
+                    variant: 0,
+                    counters: [kills, 0, 0, 0],
+                    completions: 0,
+                    started_at: None,
+                    completed_at: None,
+                },
+            );
+        }
+        readiness_after_seeding(&data, &inventory_rules(), &mut state);
+        let statuses: Vec<_> = state
+            .events
+            .quests
+            .iter()
+            .map(|(&id, record)| (id, record.status))
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                (81, QuestStatus::Ready),
+                (82, QuestStatus::Active),
+                (83, QuestStatus::Active),
+                (84, QuestStatus::Ready),
+                (85, QuestStatus::Ready)
+            ]
+        );
+    }
+
+    /// Q-1937: a kill step without `auto_ready` stays `active` with its kill count met.
+    #[test]
+    fn q1937_readiness_after_seeding_leaves_kill_steps_without_auto_ready() {
+        use cs_storage::{QuestRecord, QuestStatus};
+
+        let mut data = ServerData::default();
+        let mut manual = kill_quest(3, 0);
+        for variants in manual.steps.values_mut() {
+            for step in variants.values_mut() {
+                step.auto_ready = false;
+            }
+        }
+        data.quests.entries.insert(86, manual);
+        let mut state = CharacterState::default();
+        state.events.quests.insert(
+            86,
+            QuestRecord {
+                status: QuestStatus::Active,
+                step: 1,
+                variant: 0,
+                counters: [3, 0, 0, 0],
+                completions: 0,
+                started_at: None,
+                completed_at: None,
+            },
+        );
+        readiness_after_seeding(&data, &inventory_rules(), &mut state);
+        assert_eq!(state.events.quests[&86].status, QuestStatus::Active);
     }
 }

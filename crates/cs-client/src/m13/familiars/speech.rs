@@ -163,6 +163,7 @@ impl FrontRuntime {
         let nation = u32::from(hud.items.player.nation);
         let model = &mut hud.items.familiars;
         let profile = &self.content.profile;
+        let sizes = &self.content.image_sizes;
         let now = self.time.now;
         let expires = now + profile.float("fam.balloon.time").unwrap_or(7.0);
         if let Some((speaker, spoken, until)) = &mut model.speaking
@@ -214,10 +215,9 @@ impl FrontRuntime {
         }
         if let Some(id) = emoticon_node {
             tree.set_hidden(id, emoticon.is_none());
-            if let Some(node) = tree.node_mut(id)
-                && let NodeKind::Image { texture, .. } = &mut node.kind
-            {
-                *texture = emoticon;
+            if let Some(node) = tree.node_mut(id) {
+                // LAY-022 (Q-1942): the emoticon keeps the authored `uv`'s fraction of the authored texture.
+                node.set_image_texture(emoticon, |id| sizes.get(id).copied());
             }
         }
         model.balloons.insert(

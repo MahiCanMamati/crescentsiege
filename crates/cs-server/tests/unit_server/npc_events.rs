@@ -44,7 +44,7 @@ pub(super) const NPCS: [(u32, &str, &str); 18] = [
     (
         4,
         "quests",
-        "talk_arg=2\ndialogue_title='test.npc_title'\nquest_text='test.quest_text'",
+        "talk_arg=2\ndialogue_title='test.npc_title'\nquest_text='test.quest_text'\nquest_portrait=77",
     ),
     (5, "class_change", ""),
     (6, "warp_list", "talk_arg=9"),
@@ -422,6 +422,25 @@ async fn nqs_001_002_004_talk_columns_choose_each_dispatch_case() {
         list.quests.iter().map(|quest| quest.quest).collect::<Vec<_>>(),
         [41]
     );
+    talk.end().await;
+}
+
+/// NQS-005 (Q-1938): the quest list at an NPC carries its template's `quest_portrait` in the
+/// trailing `portrait`, every time it is sent.
+#[tokio::test]
+async fn q1938_npc_quest_list_carries_the_template_portrait() {
+    let _timed = Timed::start("q1938_quest_portrait");
+    let mut talk = Talk::start(talk_content(TALK, "return {}", "", "")).await;
+    for _ in 0..2 {
+        talk.talk(4);
+        let list = talk
+            .receive(|message| match message {
+                ServerMessage::NpcQuestList(list) => Some(list.clone()),
+                _ => None,
+            })
+            .await;
+        assert_eq!((list.npc, list.portrait), (talk.npcs[&4], Some(77)));
+    }
     talk.end().await;
 }
 

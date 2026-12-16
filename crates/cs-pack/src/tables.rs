@@ -462,7 +462,7 @@ mod tests {
             // SVD-002 (Q-1781) makes `attack_range` nullable with no default.
             (
                 "npc_combat",
-                "871858da0d84f60af0c11339780b51839f208345051f17144462b77209b22732",
+                "54527e85a2eeea329840dbababda53ca6650d4d4dd1c93327a8af7b0b4bd508d",
             ),
             (
                 "npc_shouts",

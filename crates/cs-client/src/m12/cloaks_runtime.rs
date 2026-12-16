@@ -447,10 +447,8 @@ impl FrontRuntime {
     }
 
     fn cloak_picture(&mut self, path: &str) {
-        if let Some(node) = self.war_node_mut(SHOP, path)
-            && let NodeKind::Image { texture, .. } = &mut node.kind
-        {
-            *texture = None;
+        if let Some(node) = self.war_node_mut(SHOP, path) {
+            node.set_image_texture(None, |_| None);
         }
     }
 

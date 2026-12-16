@@ -751,6 +751,22 @@ impl FrontRuntime {
     }
 
     fn nqp_texture(&mut self, name: &str, role: &str, asset: Option<String>) {
+        self.nqp_set_textures(name, role, |_| asset.clone());
+    }
+
+    /// NQP-027 (Q-1938): the image `role` and its frames show the textures their layout gives them.
+    fn nqp_authored_textures(&mut self, name: &str, role: &str) {
+        self.nqp_set_textures(name, role, |image| image.authored_texture().map(str::to_owned));
+    }
+
+    /// Puts `texture` of each on the image `role` and, for an animated one, its frames; the image shows when one of
+    /// them has a texture.
+    fn nqp_set_textures(
+        &mut self,
+        name: &str,
+        role: &str,
+        texture: impl Fn(&cs_ui::tree::UiNode) -> Option<String>,
+    ) {
         let Some(node) = self.nqp_control(name, role) else {
             return;
         };
@@ -760,22 +776,25 @@ impl FrontRuntime {
         else {
             return;
         };
-        window.tree.set_hidden(node, asset.is_none());
         // An animated image draws one of its child images per frame (LAY-002), not its own texture: bind the
-        // asset to every frame, each keeping its own texture coordinates, so the frame drawn shows it (NQP-024).
+        // asset to every frame, so the frame drawn shows it (NQP-024). Each keeps its own `uv`'s fraction of its
+        // authored texture, so the same part of the new picture fills the rect (LAY-022, Q-1942).
         let frames = match window.tree.node(node) {
             Some(image) if matches!(image.kind, NodeKind::Image { animated: true, .. }) => {
                 image.children().to_vec()
             }
             _ => Vec::new(),
         };
+        let sizes = &self.content.image_sizes;
+        let mut shown = false;
         for id in frames.into_iter().chain([node]) {
-            if let Some(image) = window.tree.node_mut(id)
-                && let NodeKind::Image { texture, .. } = &mut image.kind
-            {
-                texture.clone_from(&asset);
+            if let Some(image) = window.tree.node_mut(id) {
+                let texture = texture(image);
+                shown |= texture.is_some();
+                image.set_image_texture(texture, |id| sizes.get(id).copied());
             }
         }
+        window.tree.set_hidden(node, !shown);
     }
 
     fn nqp_clicked(&self, frame: &UiFrame, window: &str, role: &str) -> bool {

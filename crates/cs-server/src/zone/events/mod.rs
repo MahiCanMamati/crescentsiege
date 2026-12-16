@@ -26,6 +26,8 @@ pub(super) use recommend::recommend_output;
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Trigger {
     Talk,
+    // The `offer_event` of a quest (by id) from its NPC (NQS-041): the built-in offer shows when it declines.
+    Offer(u32),
     Menu,
     Dialogue { pick: Option<u8> },
     Prompt,
@@ -106,6 +108,8 @@ pub(super) enum Effect {
     Open(Option<EntityId>, Window, u32),
     Fortune(Option<EntityId>),
     Place(Placement, Option<std::sync::Arc<crate::war::Place>>),
+    /// The built-in offer dialogue of a quest whose `offer_event` declined (NQS-041, Q-1935).
+    Offer(EntityId, u32),
 }
 
 #[derive(Clone, Copy)]
@@ -350,6 +354,15 @@ impl Zone {
             level_gains: Vec::new(),
         };
         let flow = match &invocation.program {
+            &Program::Event {
+                id,
+                trigger: Trigger::Offer(quest),
+            } => run.event_unless_declined(id, 1).unwrap_or_else(|| {
+                if let Some(npc) = invocation.npc {
+                    run.effects.push(Effect::Offer(npc, quest));
+                }
+                Flow::Next
+            }),
             Program::Event { id, .. } => run.event(*id, 1),
             Program::Quest(work) => {
                 if let Err(code) = run.quest_work(*work) {
@@ -705,7 +718,7 @@ impl Zone {
                     .filter(|effect| {
                         !matches!(
                             effect,
-                            Effect::Dialogue(..) | Effect::Prompt(..) | Effect::Open(..)
+                            Effect::Dialogue(..) | Effect::Prompt(..) | Effect::Open(..) | Effect::Offer(..)
                         )
                     })
                     .collect()
@@ -868,9 +881,15 @@ impl Run<'_> {
     }
 
     fn event(&mut self, event: u32, depth: usize) -> Flow {
+        self.event_unless_declined(event, depth).unwrap_or(Flow::Next)
+    }
+
+    /// Runs `event` as [`Self::event`] does, but `None` when its conditions fail and it has no `else`:
+    /// NQS-041's `offer_event` then gives way to the built-in offer (Q-1935).
+    fn event_unless_declined(&mut self, event: u32, depth: usize) -> Option<Flow> {
         if depth > self.zone.simulation.data.events.max_depth {
             self.exceeded = Some(Limit::Depth);
-            return Flow::Stop;
+            return Some(Flow::Stop);
         }
         let Some(entry) = self
             .zone
@@ -882,21 +901,17 @@ impl Run<'_> {
             if let Program::Event { trigger, .. } = self.invocation.program {
                 tracing::debug!(character = %self.character.id, event, ?trigger, "event is unavailable");
             }
-            return Flow::Fail;
+            return Some(Flow::Fail);
         };
         match self.conditions(&entry.conditions) {
             Ok(true) => {}
-            Ok(false) => {
-                return entry
-                    .otherwise
-                    .map_or(Flow::Next, |event| self.event(event, depth + 1));
-            }
-            Err(flow) => return flow,
+            Ok(false) => return entry.otherwise.map(|event| self.event(event, depth + 1)),
+            Err(flow) => return Some(flow),
         }
         self.bound_events.push(event);
         let result = self.actions(&entry.actions, depth);
         self.bound_events.pop();
-        result
+        Some(result)
     }
 
     fn actions(&mut self, operations: &[Table], depth: usize) -> Flow {

@@ -277,6 +277,7 @@ shared_table!(NpcCombatTable, NpcCombat {
     talk: NpcTalk = "talk",
     talk_arg: u32 = "talk_arg",
     quest_text: Nullable<Str> = "quest_text",
+    quest_portrait: u32 = "quest_portrait",
     dialogue_title: Nullable<Str> = "dialogue_title",
     repair_percent: u16 = "repair_percent",
     drop_table: Nullable<u32> = "drop_table",

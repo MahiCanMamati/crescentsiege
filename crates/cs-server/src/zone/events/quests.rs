@@ -28,6 +28,8 @@ use crate::{
 
 pub(super) use run::condition;
 pub(in crate::zone) use state::inventory_readiness;
+#[cfg(feature = "test-hooks")]
+pub(in crate::zone) use state::kill_readiness;
 
 pub(in crate::zone) struct List {
     ids: Vec<u32>,
@@ -253,6 +255,8 @@ impl Zone {
         let more = config.quest_more && another_talk;
         let text = quest_text(data, template);
         let title = npc_data.combat.dialogue_title.map(str::to_owned);
+        // Q-1938: the template's `quest_portrait` in the trailing block; 0 (none) is left out.
+        let portrait = npc_data.combat.quest_portrait;
         let quests = ids
             .iter()
             .map(|&quest| NpcQuest {
@@ -274,6 +278,7 @@ impl Zone {
             quests,
             more,
             extra: None,
+            portrait: (portrait != 0).then_some(portrait),
         };
         Some((ids, message))
     }
@@ -311,6 +316,7 @@ impl Zone {
             quests,
             more: false,
             extra: (!extra.is_empty()).then_some(extra),
+            portrait: None,
         };
         player
             .output
@@ -444,6 +450,12 @@ impl Zone {
     }
 
     fn show_quest(&mut self, entity: EntityId, npc: EntityId, id: u32) {
+        self.show_quest_offer(entity, npc, id, true);
+    }
+
+    /// [`Self::show_quest`]; with `script` false, an offer is the built-in one even when the quest has an
+    /// `offer_event` (NQS-041: that event's conditions failed and it has no `else`, Q-1935).
+    pub(super) fn show_quest_offer(&mut self, entity: EntityId, npc: EntityId, id: u32, script: bool) {
         let Some(player) = self.residents.get(&entity) else {
             return;
         };
@@ -462,8 +474,11 @@ impl Zone {
         )
         .ok();
         let offer = eligible.is_some() || record.is_none_or(|record| record.status == QuestStatus::Available);
-        if offer && let Some(event) = quest.scripts.offer {
-            self.start_event(entity, Some(npc), event, Trigger::Talk);
+        if offer
+            && script
+            && let Some(event) = quest.scripts.offer
+        {
+            self.start_event(entity, Some(npc), event, Trigger::Offer(id));
             return;
         }
         let (step, variant) = if offer {
@@ -583,8 +598,9 @@ impl Run<'_> {
         if !self.player.alive() || self.player.inventory.trading() {
             return;
         }
-        let data = &self.zone.simulation.data;
-        let now = state::now(&self.zone.simulation);
+        let zone = self.zone;
+        let data = &zone.simulation.data;
+        let now = state::now(&zone.simulation);
         let level = self.character.state.level;
         let locked_by = data.quests.config.offer_requires.and_then(|(quest, status)| {
             let matches = self
@@ -623,8 +639,10 @@ impl Run<'_> {
                 let _ = self.quest_start(id, false, false, 0);
             }
             Auto::Popup => {
-                if let Some(event) = quest.scripts.offer {
-                    self.event(event, 1);
+                // NQS-041 (Q-1935): an `offer_event` that declines leaves the built-in popup.
+                if let Some(event) = quest.scripts.offer
+                    && self.event_unless_declined(event, 1).is_some()
+                {
                     return;
                 }
                 let row = quest.step(1, variant);

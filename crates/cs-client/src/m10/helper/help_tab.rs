@@ -381,7 +381,7 @@ impl FrontRuntime {
         };
         let tree = &mut window.tree;
         let controls = Controls::find(&self.content, tree, self.hud.as_deref(), nation);
-        let config = Config::new(&self.content.profile, tree);
+        let config = Config::new(&self.content.profile, tree).with_image_sizes(&self.content.image_sizes);
         let active_help =
             active.filter(|&index| helper.tabs.get(index).is_some_and(|tab| tab.name == "help"));
         if active_help.is_none() {

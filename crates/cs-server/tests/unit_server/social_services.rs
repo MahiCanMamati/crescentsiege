@@ -1161,6 +1161,143 @@ async fn t_css_16_item_tickets_rename_characters_and_clans() {
     f.world.harness.shutdown().await.unwrap();
 }
 
+/// specs/48 `name_change` (Q-1933): a talk event with `{ op = "name_change", kind = "character", item }`
+/// opens CSS-141's ticket for a holder (`NameChangeOpen { start, character }`, then the event goes
+/// on) with a held unit as the source item, consumed only by CSS-142's accepted change; a
+/// non-holder takes the failure flow with no ticket; a CSS-141 refusal (`already_in_clan` under
+/// `names.character_in_clan = false`) sends its `SocialResult` and takes the failure flow; neither
+/// consumes anything.
+#[tokio::test]
+async fn nqs_022_name_change_action_opens_a_ticket_with_a_held_source_item() {
+    let _timed = Timed::start("nqs_022_name_change");
+    let events = "
+[[event]]
+id=1
+do=[{op='name_change',kind='character',item=501,on_fail=3},{op='say',text='test.answer'}]
+[[event]]
+id=3
+do=[{op='say',text='test.fallback'}]
+";
+    let content = super::npc_events::talk_content(events, "return {}", "", "")
+        .file(
+            "profile/profile.toml",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','quests_party','social']",
+        )
+        .file("profile/social.toml", "[names]\ncharacter_in_clan=false\n");
+    let f = Social::launch(
+        content,
+        &[("Alice", 1, 1), ("Bobby", 1, 1), ("Carol", 1, 1)],
+        |db, ids| {
+            seed_clan(db, &ids[2..], "Blue");
+            seed_state(db, ids[0], |state| {
+                state.inventory = vec![instance(1, 0, 101, 501, 2)].into();
+            });
+            seed_state(db, ids[2], |state| {
+                state.inventory = vec![instance(1, 0, 103, 501, 1)].into();
+            });
+        },
+    )
+    .await;
+    let held = async |id: CharId, serial: u64| {
+        f.saved(id)
+            .await
+            .inventory
+            .iter()
+            .find(|slot| slot.item.serial == serial)
+            .map(|slot| slot.item.count)
+    };
+    // The run's name-change messages, up to its dialogue's text.
+    let talk = async |bot: &mut Bot, npc: EntityId| {
+        bot.interact(npc).unwrap();
+        let mut seen = Vec::new();
+        let text = f
+            .receive(bot, |message| match message {
+                ServerMessage::NpcDialog(dialogue) => Some(dialogue.text),
+                ServerMessage::NameChangeOpen(_) => {
+                    seen.push(message);
+                    None
+                }
+                ServerMessage::SocialResult(ref reply) if reply.action == Action::NameChange => {
+                    seen.push(message);
+                    None
+                }
+                _ => None,
+            })
+            .await;
+        (seen, text)
+    };
+
+    let (mut a, _, entry) = f.enter_with_entry(0).await;
+    let npc = entry.npcs().find(|npc| npc.template == 1).unwrap().id;
+    ready(&f, &mut a).await;
+    let (seen, text) = talk(&mut a, npc).await;
+    let [ServerMessage::NameChangeOpen(ticket)] = seen.as_slice() else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(
+        (ticket.kind, ticket.reason, text.as_str()),
+        (NameChangeKind::Character, NameChangeReason::Start, "test.answer")
+    );
+    assert_eq!(
+        held(f.ids[0], 101).await,
+        Some(2),
+        "nothing is consumed at the start"
+    );
+    a.name_change(NameChange {
+        ticket: ticket.ticket,
+        name: "Alicia".into(),
+    })
+    .unwrap();
+    f.result(&mut a, Action::NameChange, Code::Ok).await;
+    assert_eq!(
+        held(f.ids[0], 101).await,
+        Some(1),
+        "the accepted change consumes one unit"
+    );
+    let history = match f
+        .storage()
+        .world_request(WorldRequest::NameHistory(
+            WORLD,
+            NameSubject::Character(f.ids[0]),
+            10,
+        ))
+        .unwrap()
+        .await
+        .unwrap()
+    {
+        WorldResponse::NameHistory(records) => records,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        history.iter().map(|record| record.source).collect::<Vec<_>>(),
+        [NameSource::Item {
+            actor: f.ids[0],
+            serial: 101
+        }]
+    );
+
+    // Not held: the failure flow, no ticket and no result.
+    let (mut b, _) = f.enter(1).await;
+    ready(&f, &mut b).await;
+    let (seen, text) = talk(&mut b, npc).await;
+    assert!(seen.is_empty(), "{seen:?}");
+    assert_eq!(text, "test.fallback");
+
+    // CSS-141's refusal: its result, the failure flow, nothing consumed.
+    let (mut c, _) = f.enter(2).await;
+    ready(&f, &mut c).await;
+    let (seen, text) = talk(&mut c, npc).await;
+    let [ServerMessage::SocialResult(refused)] = seen.as_slice() else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(
+        (refused.code, text.as_str()),
+        (Code::AlreadyInClan, "test.fallback")
+    );
+    assert_eq!(held(f.ids[2], 103).await, Some(1));
+    f.world.harness.shutdown().await.unwrap();
+}
+
 /// CSS-157 (T-CSS-04, T-CSS-13): a deleted chief leaves its clan by `clans.chief_leave` with
 /// `refuse` treated as `transfer`, its friend entries go on both sides (`removed` to the online
 /// friend), and its unread sent letter stays with the receiver.

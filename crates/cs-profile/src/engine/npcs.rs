@@ -158,6 +158,7 @@ fn combat_columns() -> Vec<ColumnDef> {
         .with_default("auto"),
         integer("talk_arg", U32).with_default(0),
         text("quest_text"),
+        integer("quest_portrait", U32).with_default(0),
         text("dialogue_title"),
         integer("repair_percent", U16).with_default(100),
         integer("drop_table", U32).nullable(),

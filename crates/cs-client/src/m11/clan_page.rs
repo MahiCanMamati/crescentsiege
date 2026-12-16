@@ -397,13 +397,15 @@ impl FrontRuntime {
     }
 
     pub(super) fn clan_image(&mut self, window: &str, control: &str, asset: Option<String>) {
+        let sizes = std::sync::Arc::clone(&self.content.image_sizes);
         if let Some(id) = self.clan_node(window, control)
             && let Some(tree) = self.clan_tree(window)
             && let Some(node) = tree.node_mut(id)
-            && let NodeKind::Image { texture, .. } = &mut node.kind
+            && matches!(node.kind, NodeKind::Image { .. })
         {
             node.hidden = asset.is_none();
-            *texture = asset;
+            // LAY-022 (Q-1942): the new picture keeps the authored `uv`'s fraction of the authored texture.
+            node.set_image_texture(asset, |id| sizes.get(id).copied());
         }
     }
 

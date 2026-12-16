@@ -1,5 +1,7 @@
 //! Journal page and FAQ presentation (HLP-016, HLP-017).
 
+use std::collections::BTreeMap;
+
 use super::{Controls, Topic, descendants};
 use crate::m10::{field, profile_str, service_help, town::row_int};
 use cs_formats::layout::{HorizontalAlign, NodeKind, Text, VerticalAlign};
@@ -74,9 +76,20 @@ pub(super) struct Config<'a> {
     help: Option<View<'a>>,
     faq_page: Option<View<'a>>,
     faq: Option<View<'a>>,
+    /// The authored textures' level-0 sizes (LAY-022, Q-1942).
+    image_sizes: Option<&'a BTreeMap<String, [u32; 2]>>,
 }
 
 impl<'a> Config<'a> {
+    pub(super) fn with_image_sizes(mut self, sizes: &'a BTreeMap<String, [u32; 2]>) -> Self {
+        self.image_sizes = Some(sizes);
+        self
+    }
+
+    fn image_size(&self, id: &str) -> Option<[u32; 2]> {
+        self.image_sizes?.get(id).copied()
+    }
+
     pub(super) fn new(profile: &'a Profile, tree: &mut UiTree) -> Self {
         let config = profile.list("nqp.helper.page_view").unwrap_or_default();
         let page = |faq| {
@@ -92,6 +105,7 @@ impl<'a> Config<'a> {
                 .get("nqp.helper.faq_view")
                 .filter(|v| matches!(v, ProfileValue::Record(_)))
                 .map(|row| View { row }),
+            image_sizes: None,
         };
         for view in [&result.help, &result.faq_page, &result.faq]
             .into_iter()
@@ -360,26 +374,13 @@ impl Views {
                             }
                         }
                         Segment::Picture(asset) => {
+                            // LAY-022 (Q-1942): the picture keeps the authored `uv`'s fraction of the picture
+                            // control's authored texture; one authored without a texture counts texels of it.
                             if let Some(node) = view.control(tree, "picture")
-                                && let Some(mut quad) = tree.image_quad(node, u32::MAX)
+                                && let Some(quad) =
+                                    tree.image_quad_as(node, asset, u32::MAX, |id| config.image_size(id))
                             {
-                                let source = match &mut quad.texture {
-                                    cs_ui::draw::UiTexture::Asset(source) => source,
-                                    _ => continue,
-                                };
-                                *source = asset.to_owned();
                                 paint.picture(quad);
-                            } else if let Some(node) =
-                                view.control(tree, "picture").and_then(|id| tree.node(id))
-                                && let NodeKind::Image { uv, .. } = &node.kind
-                            {
-                                paint.picture(UiQuad {
-                                    texture: cs_ui::draw::UiTexture::Asset(asset.to_owned()),
-                                    rect: node.rect.map(|v| v as f32),
-                                    uv: *uv,
-                                    colour: u32::MAX,
-                                    filter: tree.scale().filter(),
-                                });
                             }
                         }
                     }

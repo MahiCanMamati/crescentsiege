@@ -410,10 +410,10 @@ impl FrontRuntime {
 
     fn competition_image(&mut self, name: &str, path: &str, asset: Option<String>) {
         let hidden = asset.is_none();
-        if let Some(node) = self.competition_node_mut(name, path)
-            && let NodeKind::Image { texture, .. } = &mut node.kind
-        {
-            *texture = asset;
+        let sizes = std::sync::Arc::clone(&self.content.image_sizes);
+        if let Some(node) = self.competition_node_mut(name, path) {
+            // LAY-022 (Q-1942): the new picture keeps the authored `uv`'s fraction of the authored texture.
+            node.set_image_texture(asset, |id| sizes.get(id).copied());
         }
         self.competition_hidden(name, path, hidden);
     }

@@ -375,6 +375,8 @@ mod tests {
             replay_corpse: false,
             #[cfg(feature = "test-hooks")]
             replay_feature: None,
+            #[cfg(feature = "test-hooks")]
+            replay_service: None,
         }
     }
 
