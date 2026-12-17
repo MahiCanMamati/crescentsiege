@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cs_client::capture::{run_smoke, run_smoke_without_item_spawns};
+use cs_client::capture::{run_smoke, run_smoke_front_end, run_smoke_without_item_spawns};
 use cs_formats::layout::registry;
 use cs_pack_core::{ClientVersions, Limits, ReleaseIdentity, ReleaseManifest, ReleasePackage};
 use cs_render::GpuDevice;
@@ -20,6 +20,52 @@ use tempfile::TempDir;
 #[test]
 fn t_tst_03_smoke_session() {
     with_gpu(run_cases);
+}
+
+/// TST-042A on the synthetic release: the first window opens at the profile's display defaults, and a typed login
+/// on the login screen shows the embedded server's world in the first row, hides the unused rows, and the first row
+/// and `connect` reach the character screens. Without `profile/ui/settings.toml` the first window fails, naming it.
+#[test]
+fn tst_042a_front_end_pass_logs_in_through_the_login_screen() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        let release = build_release(&input, &temp.path().join("store"));
+        let report = run_smoke_front_end(&release, &temp.path().join("report"), gpu).unwrap();
+        eprintln!("{}", serde_json::to_string_pretty(&report).unwrap());
+        assert!(report.session_error.is_none());
+        let [window, login] = report.steps.as_slice() else {
+            panic!("{report:#?}");
+        };
+        assert_eq!((window.step, window.name), (7, "first window"));
+        assert!(window.passed, "{:#}", window.measured);
+        assert_eq!(
+            window.measured["opened"],
+            json!({"mode": "windowed", "size": [1280, 720]})
+        );
+        assert_eq!((login.step, login.name), (8, "login to world"));
+        assert!(login.passed, "{:#}", login.measured);
+        assert_eq!(login.measured["typed_account"], "Smoke0");
+        assert_eq!(login.measured["flat"], false);
+        let rows = login.measured["rows"].as_array().unwrap();
+        let group = login.measured["groups_sent"][0]["group"].as_str().unwrap();
+        assert!(!group.is_empty());
+        assert_eq!(rows[0]["text"], group);
+        assert!(rows.len() > 1 && rows[1..].iter().all(|row| row["text"] == ""));
+        assert_eq!(login.measured["entries"].as_array().unwrap().len(), 1);
+        assert!(login.measured["reached"].is_string());
+
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        fs::remove_file(input.join("profile/ui/settings.toml")).unwrap();
+        let release = build_release(&input, &temp.path().join("store"));
+        let report = run_smoke_front_end(&release, &temp.path().join("report"), gpu).unwrap();
+        let window = &report.steps[0];
+        assert!(!window.passed);
+        assert_eq!(window.measured["file"], "profile/ui/settings.toml");
+    });
 }
 
 #[test]
@@ -225,7 +271,7 @@ fn tst_042_speed_step_closes_an_open_ok_box_before_its_input() {
 fn assert_only_failed_step(report: &cs_client::capture::SmokeReport, step: usize) {
     assert!(!report.passed());
     assert!(report.session_error.is_none(), "{report:#?}");
-    assert_eq!(report.steps.len(), 6);
+    assert_eq!(report.steps.len(), 13);
     for reading in &report.steps {
         assert_eq!(reading.passed, reading.step != step, "{reading:#?}");
         if reading.step != step {
@@ -831,7 +877,7 @@ fn run_cases(gpu: &GpuDevice) {
     fs::write(skill, format!("{row}\ncooldown=0.511\n")).unwrap();
     let report = run_case(gpu, &input, &baseline);
     assert!(report.passed(), "{report:#?}");
-    assert_eq!(report.steps.len(), 6);
+    assert_eq!(report.steps.len(), 13);
     assert_eq!(
         report.steps.first().unwrap().measured.as_array().unwrap().len(),
         2

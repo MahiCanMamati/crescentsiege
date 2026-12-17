@@ -21,7 +21,7 @@ use cs_engine::{
     clock::{FrameClock, FrameTime},
     frame::{FrameHost, FrameLoop, FrameStep},
 };
-use cs_formats::layout::Rect;
+use cs_formats::layout::{LayoutNode, Rect};
 use cs_platform::input::{
     ButtonState, CursorPosition, InputEvent, KeyCode, KeyEvent, LogicalKey, MouseButton, NamedKey,
     PhysicalKey,
@@ -174,8 +174,10 @@ impl Session {
             .with_world_script(script);
         let recording = stub.world_recording();
         let tables = engine::engine_tables().unwrap();
-        let profile = Profile::load(source, &schema, &tables).unwrap();
-        let content = FrontContent::load(profile, source).unwrap();
+        // A package with rule scripts loads them in the client's sandbox, as a release does.
+        let (profile, rules) = cs_engine::assets::load_item_profile(source, &schema, &tables).unwrap();
+        let mut content = FrontContent::load(profile.profile().clone(), source).unwrap();
+        content.set_skill_rule_host(rules.map(|host| std::sync::Arc::new(std::sync::Mutex::new(host))));
         let options = FrontOptions {
             language: language.into(),
             loading_wait: Duration::ZERO,
@@ -893,6 +895,159 @@ fn t_hud_17_level_changes_exp_notifications_and_effects() {
             .button_visual,
         ButtonVisual::Blinking
     );
+}
+
+/// Replaces the root of the fixture layout of HUD window `window` with `edit` applied to it.
+fn edit_layout(source: &mut MemorySource, window: &str, edit: impl FnOnce(&mut LayoutNode)) {
+    let id = format!("ui/hud/{window}.cslayout");
+    let bytes = cs_profile::ProfileSource::read(&*source, &id, cs_profile::MAX_FILE_BYTES).unwrap();
+    let mut layout = cs_formats::layout::read(&bytes).unwrap();
+    edit(&mut layout.root);
+    source.insert(id, cs_formats::layout::write(&layout).unwrap());
+}
+
+/// HUD-032 (Q-1961): the HUD fixture with a status bar that holds the experience roles under its own IDs, which the
+/// profile maps: a level bar, a tenth bar and a percent text. With `task_bar_exp` false the task bar has no
+/// experience controls and the profile leaves its roles unused.
+fn status_bar_exp_source(task_bar_exp: bool) -> MemorySource {
+    let hp_ids = r#"ids = { text_hp = "health_value", group_minimap = "nearby" }"#;
+    let task_ids = r#"ids = { progress_exp = "xp_fill" }"#;
+    assert!(fixture::HUD.contains(hp_ids) && fixture::HUD.contains(task_ids));
+    let mut hud = fixture::HUD.replace(
+        hp_ids,
+        r#"ids = { text_hp = "health_value", group_minimap = "nearby", progress_exp = "Bar_LevelP",
+  progress_exp_tenth = "Bar_LevelC", str_exp = "Label_LevelP" }"#,
+    );
+    if !task_bar_exp {
+        hud = hud.replace(task_ids, r#"ids = { progress_exp = "", str_exp = "" }"#);
+    }
+    let mut source = fixture::source(&hud, false).unwrap();
+    edit_layout(&mut source, "hp_bar", |root| {
+        let copy = |id: &str, from: &str, rect: Rect| {
+            let mut node = root.children.iter().find(|node| node.id == from).unwrap().clone();
+            node.id = id.into();
+            node.rect = rect;
+            node
+        };
+        let added = [
+            copy("Bar_LevelP", "Progress_MSP", [5, 86, 150, 92]),
+            copy("Bar_LevelC", "Progress_MSP", [5, 93, 150, 96]),
+            copy("Label_LevelP", "Text_MSP", [40, 86, 110, 98]),
+        ];
+        root.children.extend(added);
+    });
+    if !task_bar_exp {
+        fn strip(node: &mut LayoutNode) {
+            node.children
+                .retain(|child| !matches!(child.id.as_str(), "xp_fill" | "str_exp"));
+            node.children.iter_mut().for_each(strip);
+        }
+        edit_layout(&mut source, "task_bar", strip);
+    }
+    source
+}
+
+fn text(session: &Session, role: &str, path: &[&str]) -> Option<String> {
+    session.node(role, path).text.clone()
+}
+
+// TST-044 regression for HUD-032 (Q-1961): a converted status bar holds the level bar, the tenth bar and the
+// percent text under its own IDs and the task bar holds none of them. Entry, level changes and experience changes
+// show in the status bar: the level bar moves smoothly, the tenth bar is set at once.
+#[test]
+fn hud_032_q_1961_status_bar_shows_experience_without_task_bar_controls() {
+    let mut script = WorldScript::new(OWN).at(0, spawn());
+    script = reply(script, 30, vec![level(OWN, 8, Some((450, 2000)))]);
+    script = reply(script, 31, vec![stats(1, 1, 0, 0, 630, None)]);
+    script = reply(script, 32, vec![stats(1, 1, 0, 0, 810, None)]);
+    script = reply(script, 33, vec![level(OWN, 9, Some((5, 0)))]);
+    let mut session = Session::new(&status_bar_exp_source(false), script);
+    let (bar, tenth, label) = (&["Bar_LevelP"], &["Bar_LevelC"], &["Label_LevelP"]);
+    let task_bar = &session.window("task_bar").tree;
+    for variant in ["base_task00", "base_task01"] {
+        assert!(
+            task_bar.find([variant, "xp_fill"]).is_none() && task_bar.find([variant, "str_exp"]).is_none()
+        );
+    }
+    // EnterWorld: the scripted entry has no experience.
+    near(session.value("hp_bar", bar), 0.0);
+    near(session.value("hp_bar", tenth), 0.0);
+    assert_eq!(text(&session, "hp_bar", label).as_deref(), Some("0.00%"));
+    // A level change sets every bar at once: t = 200, 450 mod 200 = 50.
+    session.trigger(30);
+    near(session.value("hp_bar", bar), 2250.0);
+    near(session.value("hp_bar", tenth), 25.0);
+    assert_eq!(text(&session, "hp_bar", label).as_deref(), Some("22.50%"));
+    // An experience gain: 630 mod 200 = 30.
+    session.trigger(31);
+    near(session.value("hp_bar", bar), 2250.0);
+    near(session.value("hp_bar", tenth), 15.0);
+    assert_eq!(text(&session, "hp_bar", label).as_deref(), Some("31.50%"));
+    session.advance(2);
+    near(session.value("hp_bar", bar), 2260.0);
+    session.advance(100);
+    near(session.value("hp_bar", bar), 3150.0);
+    // Into the next tenth: 810 mod 200 = 10; the tenth bar does not run back through the whole bar.
+    session.trigger(32);
+    near(session.value("hp_bar", tenth), 5.0);
+    assert_eq!(text(&session, "hp_bar", label).as_deref(), Some("40.50%"));
+    session.advance(100);
+    near(session.value("hp_bar", bar), 4050.0);
+    // With no experience_next both bars and the percent are empty.
+    session.trigger(33);
+    near(session.value("hp_bar", bar), 0.0);
+    near(session.value("hp_bar", tenth), 0.0);
+    assert_eq!(text(&session, "hp_bar", label).as_deref(), Some("0.00%"));
+}
+
+// HUD-032 (Q-1961): with the experience roles in both windows, the task bar and the status bar show the same values
+// and move together, frame by frame. Set at once, both task-bar variants agree too; moving, only the shown variant
+// is compared, since a hidden bar does not advance (HUD-010).
+#[test]
+fn hud_032_q_1961_experience_in_both_windows_moves_together() {
+    let mut script = WorldScript::new(OWN).at(0, spawn());
+    script = reply(script, 40, vec![level(OWN, 8, Some((100, 1000)))]);
+    script = reply(script, 41, vec![stats(1, 1, 0, 0, 360, None)]);
+    let mut session = Session::new(&status_bar_exp_source(true), script);
+    let variants = ["base_task00", "base_task01"];
+    let check = |session: &Session, expected: Option<f64>, shown_only: bool, percent: &str| {
+        let value = session.value("hp_bar", &["Bar_LevelP"]);
+        if let Some(expected) = expected {
+            near(value, expected);
+        }
+        for variant in if shown_only { &variants[1..] } else { &variants[..] } {
+            near(session.value("task_bar", &[variant, "xp_fill"]), value);
+        }
+        assert_eq!(
+            text(session, "hp_bar", &["Label_LevelP"]).as_deref(),
+            Some(percent)
+        );
+        for variant in variants {
+            assert_eq!(
+                text(session, "task_bar", &[variant, "str_exp"]).as_deref(),
+                Some(percent)
+            );
+        }
+    };
+    let task_bar = &session.window("task_bar").tree;
+    assert!(task_bar.is_visible(task_bar.find(["base_task01"]).unwrap()));
+    check(&session, Some(0.0), false, "0.00%");
+    session.trigger(40);
+    check(&session, Some(1000.0), false, "10.00%");
+    near(session.value("hp_bar", &["Bar_LevelC"]), 0.0);
+    session.trigger(41);
+    near(session.value("hp_bar", &["Bar_LevelC"]), 60.0);
+    for _ in 0..140 {
+        check(&session, None, true, "36.00%");
+        session.advance(1);
+    }
+    let moving = session.value("hp_bar", &["Bar_LevelP"]);
+    assert!(
+        moving > 1000.0 && moving < 3600.0,
+        "compared while moving: {moving}"
+    );
+    session.advance(130);
+    check(&session, Some(3600.0), true, "36.00%");
 }
 
 /// The HUD fixture with WLD-094's `level.experience_mode` and the `levels` rows `rows` (level, experience).

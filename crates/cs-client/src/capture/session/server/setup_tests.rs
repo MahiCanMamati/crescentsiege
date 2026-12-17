@@ -38,6 +38,7 @@ fn release_roles(
             for part in hud.map(|_| "hud").into_iter().chain(
                 extra
                     .iter()
+                    .filter(|(path, _)| !path.starts_with("profile/tables/"))
                     .filter_map(|(path, _)| path.strip_prefix("profile/")?.strip_suffix(".toml")),
             ) {
                 // A `profile/world/<part>.toml` is the `<part>_world` part's file.
@@ -47,11 +48,20 @@ fn release_roles(
                 parts.push_str(&format!(", \"{part}\""));
             }
             let parts = parts.as_str();
+            // A `profile/tables/<name>.schema.toml` is an extension table the profile lists (TBL-010).
+            let tables: Vec<_> = extra
+                .iter()
+                .filter_map(|(path, _)| path.strip_prefix("profile/tables/")?.strip_suffix(".schema.toml"))
+                .map(|name| format!("\"{name}\""))
+                .collect();
             let manifest = files.get_mut(cs_profile::MANIFEST_ID).unwrap();
-            *manifest = std::str::from_utf8(manifest)
+            let mut text = std::str::from_utf8(manifest)
                 .unwrap()
-                .replace("\"logout\"", parts)
-                .into_bytes();
+                .replace("\"logout\"", parts);
+            if !tables.is_empty() {
+                text.push_str(&format!("\ntables = [{}]\n", tables.join(", ")));
+            }
+            *manifest = text.into_bytes();
             if let Some(hud) = hud {
                 files.insert("profile/hud.toml".into(), hud.as_bytes().to_vec());
             }
@@ -2239,6 +2249,105 @@ fn q1905_server_profile_value_turns_the_seal_on_for_the_replay() {
     );
 }
 
+/// Q-1967: a namespaced constants table of the `name`/`value` layout.
+const CONSTANTS_SCHEMA: &str = "[[column]]\nname = 'name'\ntype = 'string'\nkey = true\nmax_len = 64\n\
+                                [[column]]\nname = 'value'\ntype = 'f64'\n";
+const CONSTANTS_ROWS: &str =
+    "[[row]]\nname = 'rule.switch'\nvalue = 1.0\n[[row]]\nname = 'rule.divisor'\nvalue = 6.0\n";
+
+/// Q-1967 (REF-020A `[server]`): a key that is no profile key but names a row of a `<namespace>/constants` table
+/// replaces that row's value in the replay's copy: the replay's server loads the given value, the other rows keep
+/// theirs, and a setup note gives it with the release's. A `both` table reaches the replay's client as the same copy
+/// (`client_release`); a `server` table does not. A key that is neither, and a value that is no number, are refused.
+#[test]
+fn q1967_server_key_replaces_a_constants_row_for_the_replay() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = |server: &str| format!("{}{server}", session_start("", ""));
+    let files = [
+        ("profile/tables/rule/constants.schema.toml", CONSTANTS_SCHEMA),
+        ("tables/rule/constants.toml", CONSTANTS_ROWS),
+    ];
+    let table = |local: &Embedded, key: &str| {
+        super::super::constants::find(local.server.content(), key)
+            .unwrap()
+            .map(|row| (row.table, row.was))
+    };
+    for (name, role, client) in [
+        ("both", cs_pack_core::Role::Both, true),
+        ("server", cs_pack_core::Role::Server, false),
+    ] {
+        let root = temp.path().join(name);
+        let roles = BTreeMap::from([("tables/rule/constants.cstbl", role)]);
+        let release = release_roles(&root.join("content"), (None, "per_level"), &files, &[], &roles);
+        let local = replay_release(
+            &root,
+            &start("[session.start.server]\n\"rule.switch\" = 0\nserver_notes = 'a fixture quote'\n"),
+            &release,
+        )
+        .unwrap();
+        assert_eq!(
+            table(&local, "rule.switch"),
+            Some(("rule/constants".into(), 0.0)),
+            "{name}"
+        );
+        assert_eq!(
+            table(&local, "rule.divisor"),
+            Some(("rule/constants".into(), 6.0)),
+            "{name}"
+        );
+        let note = "session.start.server \"rule.switch\" = 0 (was 1) in rule/constants (Q-1967)";
+        assert!(local.notes.iter().any(|line| line == note), "{:?}", local.notes);
+        assert!(local.release_hash.is_some());
+        assert_eq!(local.client_release.is_some(), client, "{name}");
+        if let Some(copy) = &local.client_release {
+            let mounted = Content::open(copy).unwrap();
+            let bytes = cs_profile::ProfileSource::read(
+                mounted.as_ref(),
+                "tables/rule/constants.cstbl",
+                cs_profile::MAX_FILE_BYTES,
+            )
+            .unwrap();
+            let read = cs_formats::table::Table::from_bytes(&bytes).unwrap();
+            assert_eq!(
+                read.get(KeyRef::Str("rule.switch"))
+                    .and_then(|row| row.get("value")),
+                Some(Value::F64(0.0))
+            );
+        }
+        local.shutdown().unwrap();
+    }
+    let release = release_roles(
+        &temp.path().join("refused/content"),
+        (None, "per_level"),
+        &files,
+        &[],
+        &BTreeMap::new(),
+    );
+    for (server, expected) in [
+        (
+            "\"rule.absent\" = 0\n",
+            "session.start.server \"rule.absent\" is neither a server profile key nor a row of a constants table of \
+             the release (Q-1905, Q-1967)",
+        ),
+        (
+            "\"rule.switch\" = 'none'\n",
+            "session.start.server \"rule.switch\" is not a server profile key, and a constants row takes a number \
+             (Q-1905, Q-1967)",
+        ),
+    ] {
+        let Err(error) = replay_release(
+            &temp.path().join("refused"),
+            &start(&format!(
+                "[session.start.server]\n{server}server_notes = 'a fixture quote'\n"
+            )),
+            &release,
+        ) else {
+            panic!("{server} was not refused");
+        };
+        assert_eq!(error.to_string(), expected);
+    }
+}
+
 /// Q-1897, Q-1899 (REF-020A `[[sealed]]`): the start's sealed bag item answers the seal lookup with a copy of the
 /// start character: the server's `SealInfo` for the item's serial shows the start character's race, class, level,
 /// stats and worn items under another name. The start character still logs in and enters the world, and the copy is
@@ -4286,5 +4395,239 @@ fn q1926_warmap_events_set_the_war_info_answer_with_the_war_open() {
         own.war_info(&local, 5),
         (vec![(0, 1), (1, 2), (2, 1)], vec![(1, 40), (2, 15)])
     );
+    local.shutdown().unwrap();
+}
+
+/// The synthetic release's zones with zone 1 taxed by `tax` (such as `tax_nation = 1`, WAR-094, WAR-103).
+fn taxed_zones(tax: &str) -> String {
+    String::from_utf8(
+        cs_testdata::build_files()
+            .unwrap()
+            .remove("tables/zones.toml")
+            .unwrap(),
+    )
+    .unwrap()
+    .replacen("id = 1\n", &format!("id = 1\n{tax}\n"), 1)
+}
+
+/// A war profile with nations' tax at most 8 % and 2 % at first (WAR-094), and castle 1 of siege war 7 (zone 2),
+/// whose towns are zones 1 and 2, at most 12 % and 3 % at first (WAR-100).
+const TAX_WAR: &str = "[ruler]\ntax_max = 8\ntax_default = 2\n\
+    [[war]]\nid = 7\nname = 'war.siege'\nkind = 'siege'\nzones = [2]\nmax_minutes = 1\n\
+    [[castle.definitions]]\nid = 1\nname = 'castle.keep'\nwar = 7\nchallengers = 1\ntowns = [[1], [2]]\n\
+    rate_max = 12\nrate_default = 3\n";
+
+/// Starts `start`'s replay on a release with [`NATIONS`] and their names, [`TAX_WAR`] and zone 1 taxed by `tax`.
+fn tax_replay(root: &Path, start: &str, tax: &str) -> Result<Embedded> {
+    let (path, bytes) = nation_names();
+    let zones = taxed_zones(tax);
+    let release = release(
+        &root.join("content"),
+        None,
+        "per_level",
+        &[
+            NATIONS[0],
+            ("profile/war.toml", TAX_WAR),
+            ("tables/zones.toml", zones.as_str()),
+        ],
+        &[(&path, &bytes)],
+    );
+    replay_release(root, start, &release)
+}
+
+/// The tax rate the server gives zone 1 in the `ZoneRules` the capture's own character receives on entry.
+fn entry_tax(local: &Embedded) -> u8 {
+    local.runtime.block_on(async {
+        let (_bot, _, entry) = login_own(local).await;
+        entry.rules.expect("no ZoneRules on entry").tax_percent
+    })
+}
+
+/// The stored nation rows (WAR-130), as the server restores them when it starts.
+fn stored_nations(local: &Embedded) -> BTreeMap<u8, cs_storage::rulers::NationRows> {
+    let reply = local
+        .runtime
+        .block_on(
+            local
+                .server
+                .storage()
+                .world_request(WorldRequest::Rulers(cs_storage::rulers::Request::Load(
+                    local.world,
+                )))
+                .unwrap(),
+        )
+        .unwrap();
+    let WorldResponse::Rulers(snapshot) = reply else {
+        panic!("{reply:?}")
+    };
+    snapshot.nations
+}
+
+/// Q-1965 (REF-020A, WAR-094): a start's `nation_tax` is each nation's stored rate, which the server taxes zone 1
+/// (`tax_nation = 1`) by from entry; a nation the start makes a king of keeps its ruler, and a nation without a king
+/// gets a row with no ruler. The note naming the frame is a setup note. Without `nation_tax` the zone has
+/// `ruler.tax_default`.
+#[test]
+fn q1965_nation_tax_is_the_rate_the_server_taxes_by() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = format!(
+        "[session.start]\ncompare = 'ui'\n\
+         nation_tax = [{{ nation = 'Hill', rate = 7 }}, {{ nation = 2, rate = 5, rate_notes = 'prose' }}]\n\
+         nation_tax_notes = 'frame 3 quotes a 70 purchase at 74'\n{CHARACTER}nation = 1\nking = true\n"
+    );
+    let local = tax_replay(&temp.path().join("taxed"), &start, "tax_nation = 1").unwrap();
+    let nations = stored_nations(&local);
+    assert_eq!(nations[&1].nation.rate, 7);
+    assert_eq!(nations[&1].nation.ruler, Some(local.replay.unwrap().0));
+    assert_eq!(nations[&2].nation.rate, 5);
+    assert_eq!(nations[&2].nation.ruler, None);
+    assert!(
+        local.notes.iter().any(|note| note
+            == "nation_tax set before entry: nation 1 at 7%, nation 2 at 5% (Q-1965): frame 3 quotes a 70 purchase \
+                at 74"),
+        "{:?}",
+        local.notes
+    );
+    assert_eq!(entry_tax(&local), 7);
+    local.shutdown().unwrap();
+    let plain = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}nation = 1\n");
+    let local = tax_replay(&temp.path().join("plain"), &plain, "tax_nation = 1").unwrap();
+    assert!(stored_nations(&local).is_empty());
+    assert!(
+        !local.notes.iter().any(|note| note.contains("Q-1965")),
+        "{:?}",
+        local.notes
+    );
+    assert_eq!(entry_tax(&local), 2);
+    local.shutdown().unwrap();
+}
+
+/// Q-1965 (REF-020A): a `nation_tax` entry is refused before anything is seeded when the release does not define its
+/// nation, its rate is above `ruler.tax_max`, or it names a nation another entry names (by ID or by name).
+#[test]
+fn q1965_nation_tax_the_release_cannot_take_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    for (index, (entries, refused)) in [
+        (
+            "{ nation = 'Hills', rate = 1 }",
+            "session.start.nation_tax names nation \"Hills\", which the release does not define (Q-1965)",
+        ),
+        (
+            "{ nation = 9, rate = 1 }",
+            "session.start.nation_tax names nation 9, which the release does not define (Q-1965)",
+        ),
+        (
+            "{ nation = 'Hill', rate = 9 }",
+            "session.start.nation_tax rate 9 for nation 1 is above ruler.tax_max (8) (Q-1965)",
+        ),
+        (
+            "{ nation = 1, rate = 1 }, { nation = 'hill', rate = 2 }",
+            "session.start.nation_tax lists nation 1 twice (Q-1965)",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = format!(
+            "[session.start]\ncompare = 'ui'\nnation_tax = [{entries}]\nnation_tax_notes = 'frame 3'\n{CHARACTER}"
+        );
+        let error = tax_replay(&temp.path().join(index.to_string()), &start, "tax_nation = 1")
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), refused);
+    }
+    // At the maximum it is taken.
+    let start = format!(
+        "[session.start]\ncompare = 'ui'\nnation_tax = [{{ nation = 1, rate = 8 }}]\nnation_tax_notes = 'frame 3'\n\
+         {CHARACTER}"
+    );
+    let local = tax_replay(&temp.path().join("max"), &start, "tax_nation = 1").unwrap();
+    assert_eq!(stored_nations(&local)[&1].nation.rate, 8);
+    local.shutdown().unwrap();
+}
+
+/// Q-1966 (REF-020A, WAR-103): a start's `castle_tax` is the castle town's stored rate, whoever owns the castle (here
+/// no one), which the server taxes zone 1 (`tax_castle = 1`, `tax_town = 0`) by from entry; the castle's other town
+/// keeps `rate_default`. The note naming the frame is a setup note. Without `castle_tax` the zone has `rate_default`.
+#[test]
+fn q1966_castle_tax_is_the_town_rate_the_server_taxes_by() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = format!(
+        "[session.start]\ncompare = 'ui'\ncastle_tax = [{{ castle = 1, town = 0, rate = 10 }}]\n\
+         castle_tax_notes = 'frame 2 quotes a 70 purchase at 77'\n{CHARACTER}"
+    );
+    let taxed = "tax_castle = 1\ntax_town = 0";
+    let local = tax_replay(&temp.path().join("taxed"), &start, taxed).unwrap();
+    let castles = local
+        .runtime
+        .block_on(local.server.storage().castles(local.world).unwrap())
+        .unwrap();
+    let rows: Vec<_> = castles
+        .iter()
+        .map(|castle| (castle.id, castle.owner, castle.rates.clone()))
+        .collect();
+    assert_eq!(rows, [(1, None, vec![10, 3])]);
+    assert!(
+        local.notes.iter().any(|note| note
+            == "castle_tax set before entry: castle 1 town 0 at 10% (Q-1966): frame 2 quotes a 70 purchase at 77"),
+        "{:?}",
+        local.notes
+    );
+    assert_eq!(entry_tax(&local), 10);
+    local.shutdown().unwrap();
+    let plain = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}");
+    let local = tax_replay(&temp.path().join("plain"), &plain, taxed).unwrap();
+    assert!(
+        !local.notes.iter().any(|note| note.contains("Q-1966")),
+        "{:?}",
+        local.notes
+    );
+    assert_eq!(entry_tax(&local), 3);
+    local.shutdown().unwrap();
+}
+
+/// Q-1966 (REF-020A): a `castle_tax` entry is refused before anything is seeded when its castle is no
+/// `castle.definitions` castle, its town is no index of the castle's towns, or its rate is above the castle's
+/// `rate_max`.
+#[test]
+fn q1966_castle_tax_the_release_cannot_take_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    for (index, (entry, refused)) in [
+        (
+            "{ castle = 2, town = 0, rate = 1 }",
+            "session.start.castle_tax names castle 2, which is not a castle.definitions castle of the release (Q-1966)",
+        ),
+        (
+            "{ castle = 1, town = 2, rate = 1 }",
+            "session.start.castle_tax town 2 is not a town of castle 1, which has 2 (Q-1966)",
+        ),
+        (
+            "{ castle = 1, town = 1, rate = 13 }",
+            "session.start.castle_tax rate 13 for castle 1 town 1 is above its rate_max (12) (Q-1966)",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = format!(
+            "[session.start]\ncompare = 'ui'\ncastle_tax = [{entry}]\ncastle_tax_notes = 'frame 2'\n{CHARACTER}"
+        );
+        let error = tax_replay(&temp.path().join(index.to_string()), &start, "")
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), refused);
+    }
+    // Town 1 at the maximum is taken; town 0 keeps the default.
+    let start = format!(
+        "[session.start]\ncompare = 'ui'\ncastle_tax = [{{ castle = 1, town = 1, rate = 12 }}]\n\
+         castle_tax_notes = 'frame 2'\n{CHARACTER}"
+    );
+    let local = tax_replay(&temp.path().join("max"), &start, "").unwrap();
+    let castles = local
+        .runtime
+        .block_on(local.server.storage().castles(local.world).unwrap())
+        .unwrap();
+    assert_eq!(castles.len(), 1);
+    assert_eq!(castles[0].rates, [3, 12]);
     local.shutdown().unwrap();
 }

@@ -880,6 +880,43 @@ lines=[
     assert!(!session.window("item_info").visible());
 }
 
+// IWN-057, ISV-140 (Q-1965): with the package's shared `repair_price` rule, the live repair tooltip shows the rule's
+// price, run with the server's inputs, where the default would show 400 and 100.
+#[test]
+fn t_iwn_06_live_repair_tooltip_runs_the_shared_repair_price() {
+    let mut source = fixture_source(true, "");
+    source.insert(
+        MANIFEST_ID,
+        "name='test-info'\nversion='1.0.0'\nprofile_api='1.4'\n[parts]\nvalues=['hud','effects']\nrules=['repair_price']\n",
+    );
+    source.insert(
+        "profile/rules/prices.luau",
+        r#"
+        return { repair_price = function(character, item, instance, price_percent)
+            assert(character.money == 100 and item.price == 1000 and instance.item == item.id)
+            return 7 * (item.durability_max - instance.durability) * price_percent // 100
+        end }
+        "#,
+    );
+    let script = WorldScript::new(OWN).at(0, inventory(20)).on_send(
+        ClientMessage::Emote { action: 71 },
+        [(
+            0,
+            ServerMessage::RepairOpen {
+                npc: OTHER,
+                price_percent: 100,
+            },
+        )],
+    );
+    let mut session = Session::new(&source, script);
+    session.key(KeyCode::KeyB);
+    session.trigger(71);
+    hover(&mut session, "inventory", "inv_worn_0");
+    assert_eq!(label(&session, "repair_tip", "string_repairgold"), "Price 560");
+    hover(&mut session, "inventory", "inv_bag_0");
+    assert_eq!(label(&session, "repair_tip", "string_repairgold"), "Price 140");
+}
+
 #[test]
 fn t_iwn_07_durability_threshold_first_part_and_empty_window() {
     let source = fixture_source(

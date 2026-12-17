@@ -41,6 +41,7 @@ use crate::{
 
 use super::{
     Windows,
+    prices::{self, Prices},
     status::{PlayerValues, Presentation, Status, argument_value, holds},
 };
 
@@ -489,6 +490,9 @@ pub(crate) struct HoverFrame<'a> {
     pub loot: &'a super::loot::Loot,
     /// The client rule host whose `tooltip_extra` fills `rule = true` rows (IWN-051).
     pub rules: Option<&'a Mutex<ScriptHost>>,
+    /// The inputs of the shared `sell_price` and `repair_price` rules (ISV-140); without them the prices are the
+    /// rules' defaults.
+    pub prices: Option<Prices<'a>>,
     /// The item window under the cursor and the units its bag, storage and copy cells draw, when the item windows
     /// know its cells (IWN-001: an empty cell has no tooltip; Q-1909: `{count}` is the cell's).
     pub drawn_cells: Option<(WindowId, Vec<DrawnCell>)>,
@@ -631,6 +635,7 @@ impl Tooltip {
             inventory,
             loot,
             rules,
+            prices,
             drawn_cells,
             right_click,
         } = hover;
@@ -675,6 +680,7 @@ impl Tooltip {
                 data,
                 inventory,
                 loot,
+                prices,
             };
             let view = view_items
                 .into_iter()
@@ -729,7 +735,7 @@ impl Tooltip {
                     .fields
                     .price_percent
                     .filter(|_| !blocked)
-                    .and_then(|percent| repair_price(text.profile, hover.item, percent));
+                    .and_then(|percent| repair_price(text.profile, prices, hover.item, percent));
                 hover.fields.repair_price = price;
                 let (lines, colour) = composer.repair(&hover, player.money);
                 layout::repair(windows, ui, settings, point, lines, colour);
@@ -1549,34 +1555,34 @@ fn text_label(value: Option<Column<'_>>, strings: &mut Strings<'_, '_>) -> Optio
     }
 }
 
-// TODO(engine #9, ISV-140): route these fallbacks through the shared price projection when
-// the client can execute shared rules. The published ShopOpen quote is already authoritative.
-fn sell_price(profile: &Profile, item: Item<'_>) -> u64 {
-    let divisor = price_divisor(profile, "shop.sell_divisor", 4);
-    if item.price() == 0 {
-        0
-    } else {
-        (item.price() / divisor).max(1)
+/// IWN-051's `{sell_price}` in `shop_sell`: the shared `sell_price` rule's unit price (ISV-140), or its default
+/// without the client's price inputs or an instance.
+fn sell_price(profile: &Profile, prices: Option<Prices<'_>>, item: Item<'_>) -> u64 {
+    match (prices, item.instance) {
+        (Some(prices), Some(inst)) => prices.sell(inst),
+        _ => prices::default_sell(profile, item.price()),
     }
 }
 
-fn repair_price(profile: &Profile, item: Item<'_>, price_percent: u16) -> Option<u64> {
-    let max = item.max_durability();
-    let missing = max.saturating_sub(item.instance?.durability);
-    let denominator = u128::from(max) * 100 * u128::from(price_divisor(profile, "repair.divisor", 2));
-    let numerator = u128::from(item.price()) * u128::from(missing) * u128::from(price_percent);
-    Some(
-        u64::try_from(numerator.checked_div(denominator)? + u128::from(numerator % denominator != 0))
-            .unwrap_or(u64::MAX),
-    )
-}
-
-fn price_divisor(profile: &Profile, key: &str, default: u64) -> u64 {
-    profile
-        .int(key)
-        .and_then(|value| u64::try_from(value).ok())
-        .filter(|&value| value != 0)
-        .unwrap_or(default)
+/// IWN-057's `{repair_price}`: the shared `repair_price` rule's price (ISV-140), or its default without the client's
+/// price inputs. None for an item without an instance or a durability maximum.
+fn repair_price(
+    profile: &Profile,
+    prices: Option<Prices<'_>>,
+    item: Item<'_>,
+    price_percent: u16,
+) -> Option<u64> {
+    let inst = item.instance?;
+    match prices {
+        Some(prices) => prices.repair(inst, price_percent),
+        None => prices::default_repair(
+            profile,
+            item.price(),
+            item.max_durability(),
+            inst.durability,
+            price_percent,
+        ),
+    }
 }
 
 #[cfg(test)]

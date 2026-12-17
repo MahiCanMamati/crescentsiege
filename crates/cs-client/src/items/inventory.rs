@@ -31,6 +31,9 @@ const DESTROY_CONTROLS: &[&str] = &[
     "btn_Destroy_cancel",
 ];
 const BAG_CONTROLS: &[&str] = &["base_bag", "string_Bag", "btn_bag_ok", "btn_bag_cancel"];
+/// The roles of the destroy and bag confirm prompts, shown only while that confirmation is pending (TST-042A).
+#[cfg(feature = "dev")]
+pub(crate) const PROMPT_CONTROLS: [&[&str]; 2] = [DESTROY_CONTROLS, BAG_CONTROLS];
 
 #[derive(Debug, Default)]
 pub struct Inventory {
@@ -340,6 +343,12 @@ impl Inventory {
         }
         self.extra
             .then(|| self.selected_area.as_deref().unwrap_or(&cell.area))
+    }
+
+    /// Whether a destroy, bag or drop confirmation is pending (TST-042A reads it).
+    #[cfg(feature = "dev")]
+    pub(crate) fn confirm_pending(&self) -> bool {
+        self.pending.is_some()
     }
 
     pub fn refresh(&mut self, core: &Core, ui: &mut WindowManager, windows: &Windows, data: &Data<'_>) {
@@ -1287,17 +1296,8 @@ fn repair_price(data: &Data<'_>, copy: &core::Copy, at: Place, item: &ItemInst, 
     if !area.repair || context.flagged("no_repair") || data.matches(cannot, &context) {
         return None;
     }
-    let view = context.view?;
-    let max = view.get("durability_max")?.as_u32()?;
-    if max == 0 {
-        return None;
-    }
-    let cs_world::items::ItemValue::UInt(price) = view.get("price")? else {
-        return None;
-    };
-    let numerator = u128::from(price) * u128::from(max.saturating_sub(item.durability)) * u128::from(percent);
-    let denominator = u128::from(max) * 100 * u128::from(data.integer("repair.divisor", 2).max(1));
-    Some(u64::try_from(numerator.div_ceil(denominator)).unwrap_or(u64::MAX))
+    // ISV-140's shared `repair_price`, as the server reckons the repair (IWN-057, IWN-064).
+    super::prices::Prices { data, copy }.repair(item, percent)
 }
 
 #[cfg(test)]

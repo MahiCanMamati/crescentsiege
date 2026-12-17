@@ -10538,8 +10538,25 @@ tested = [
 
 [id."HUD-032"]
 file = "29-hud.md"
-implemented = ["crates/cs-client/src/hud/task_bar.rs::experience", "crates/cs-client/src/hud/exp.rs::percent"]
-tested = ["cs-client/tests/hud_core.rs::t_hud_02_vitals_experience_and_hidden_progress"]
+implemented = [
+    "crates/cs-client/src/hud/exp.rs::render",
+    "crates/cs-client/src/hud/exp.rs::bar",
+    "crates/cs-client/src/hud/exp.rs::tenth",
+    "crates/cs-client/src/hud/exp.rs::percent",
+    "crates/cs-client/src/hud/mod.rs::render_experience_in",
+    "crates/cs-profile/src/engine/hud/windows.rs",
+    "crates/cs-profile/src/engine/ui_bindings/hud.rs::expand_for_nation",
+]
+tested = [
+    "cs-client/tests/hud_core.rs::t_hud_02_vitals_experience_and_hidden_progress",
+    "cs-client/tests/hud_core.rs::hud_032_q_1961_status_bar_shows_experience_without_task_bar_controls",
+    "cs-client/tests/hud_core.rs::hud_032_q_1961_experience_in_both_windows_moves_together",
+    "cs-client::hud::exp::tests::hud_032_tenth_is_zero_when_next_is_at_most_ten",
+    "cs-client::hud::exp::tests::hud_032_tenth_restarts_on_exact_multiples_of_the_tenth",
+    "cs-client::hud::exp::tests::hud_032_tenth_floors_just_below_the_next_tenth",
+    "cs-client::hud::exp::tests::hud_032_tenth_of_large_values_does_not_overflow",
+    "cs-profile::engine::ui_bindings::tests::hud_032_status_bar_experience_roles_are_optional_unless_mapped",
+]
 
 [id."HUD-033"]
 file = "29-hud.md"
@@ -12853,8 +12870,8 @@ tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quot
 
 [id."IWN-051"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-client/src/items/tooltip.rs::item", "crates/cs-client/src/items/tooltip.rs::tooltip_extra", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info", "crates/cs-profile/src/engine/items_ui/rows.rs"]
-tested = ["cs-client::items::tooltip::tests::t_iwn_06_extra_uses_instance_identity_language_and_tail_order", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_051_line_breaks_in_a_row_start_new_lines", "cs-client::items::tooltip::tests::iwn_053_description_lines_are_centred_in_a_box_sized_by_the_longest_line"]
+implemented = ["crates/cs-client/src/items/tooltip.rs::item", "crates/cs-client/src/items/tooltip.rs::tooltip_extra", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info", "crates/cs-profile/src/engine/items_ui/rows.rs", "crates/cs-client/src/items/tooltip.rs::sell_price", "crates/cs-client/src/items/tooltip/source.rs::carried_item"]
+tested = ["cs-client::items::tooltip::tests::t_iwn_06_extra_uses_instance_identity_language_and_tail_order", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_051_line_breaks_in_a_row_start_new_lines", "cs-client::items::tooltip::tests::iwn_053_description_lines_are_centred_in_a_box_sized_by_the_longest_line", "cs-client::items::tooltip::tests::t_iwn_06_sell_and_repair_tooltips_quote_the_shared_price_rules"]
 
 [id."IWN-052"]
 file = "2C-item-windows.md"
@@ -12885,8 +12902,8 @@ tested = [
 
 [id."IWN-057"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-client/src/items/tooltip.rs::repair", "crates/cs-client/src/items/inventory.rs::repair_tooltip"]
-tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips"]
+implemented = ["crates/cs-client/src/items/tooltip.rs::repair", "crates/cs-client/src/items/tooltip.rs::repair_price", "crates/cs-client/src/items/inventory.rs::repair_tooltip", "crates/cs-client/src/items/inventory.rs::repair_price"]
+tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_sell_and_repair_tooltips_quote_the_shared_price_rules", "cs-client::items::inventory::tests::iwn_064_isv_140_repair_quotes_the_shared_repair_price", "cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_repair_tooltip_runs_the_shared_repair_price"]
 
 [id."IWN-060"]
 file = "2C-item-windows.md"
@@ -12925,6 +12942,7 @@ file = "2C-item-windows.md"
 implemented = [
     "crates/cs-client/src/items/npc/shop.rs::buy",
     "crates/cs-client/src/items/npc/shop.rs::sell",
+    "crates/cs-client/src/items/npc/shop.rs::sell_message",
     "crates/cs-client/src/items/npc/shop.rs::count_answer",
     "crates/cs-client/src/items/npc/shop.rs::drop_cells",
     "crates/cs-client/src/items/npc/interaction.rs::npc_item_input",
@@ -12937,6 +12955,7 @@ tested = [
     "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_bag_drop_on_a_merchant_cell_past_page_size_sells",
     "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_bag_drop_on_an_empty_merchant_cell_inside_page_size_sells",
     "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_merchant_cell_past_page_size_shows_no_entry_and_buys_nothing",
+    "cs-client::items::npc::shop::tests::iwn_063_isv_140_shop_sale_sends_and_totals_the_shared_sell_price",
     "cs-client/tests/world_session/item_windows/npc_windows.rs::ref_033_replayed_drag_from_a_bag_cell_onto_a_merchant_cell_sells",
     # Q-1844
     "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_063_bag_drop_in_the_gap_between_merchant_cells_sells",
@@ -12948,8 +12967,8 @@ tested = [
 
 [id."IWN-064"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-client/src/items/inventory.rs::observe", "crates/cs-client/src/items/inventory.rs::repair_click", "crates/cs-client/src/items/inventory.rs::end_repair"]
-tested = ["cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_menu_shop_and_repair"]
+implemented = ["crates/cs-client/src/items/inventory.rs::observe", "crates/cs-client/src/items/inventory.rs::repair_click", "crates/cs-client/src/items/inventory.rs::end_repair", "crates/cs-client/src/items/inventory.rs::repair_price"]
+tested = ["cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_menu_shop_and_repair", "cs-client::items::inventory::tests::iwn_064_isv_140_repair_quotes_the_shared_repair_price"]
 
 [id."IWN-065"]
 file = "2C-item-windows.md"
@@ -19260,8 +19279,8 @@ tested = ["cs-server/tests/chat_gm/items.rs::t_isv_14_item_commands_levels_effec
 
 [id."ISV-140"]
 file = "46-items-server.md"
-implemented = ["crates/cs-profile/src/rules", "crates/cs-server/src/inventory/prices.rs", "crates/cs-server/src/zone/rules.rs", "crates/cs-server/src/zone/ground/roll.rs", "crates/cs-server/src/zone/ground/party.rs"]
-tested = ["cs-server/tests/world/shops.rs::t_wld_16_rules_see_character_id_and_live_carried_money", "cs-server/tests/zone/m8_exit/mod.rs::t_isv_16_scripted_rules_and_spawned_shops", "cs-server/tests/zone/service.rs::t_isv_11_bot_services_commit_effects_and_secrets_atomically", "cs-server::t_isv_07_round_robin_skips_failed_members_and_money_has_remainder"]
+implemented = ["crates/cs-profile/src/rules", "crates/cs-server/src/inventory/prices.rs", "crates/cs-server/src/zone/rules.rs", "crates/cs-server/src/zone/ground/roll.rs", "crates/cs-server/src/zone/ground/party.rs", "crates/cs-client/src/items/prices.rs"]
+tested = ["cs-client::items::prices::tests::isv_140_sell_price_runs_the_shared_rule_with_the_server_inputs", "cs-client::items::prices::tests::isv_140_repair_price_runs_the_shared_rule_with_the_server_inputs", "cs-client::items::prices::tests::isv_140_price_inputs_have_the_fields_of_the_server_views", "cs-server/tests/world/shops.rs::t_wld_16_rules_see_character_id_and_live_carried_money", "cs-server/tests/zone/m8_exit/mod.rs::t_isv_16_scripted_rules_and_spawned_shops", "cs-server/tests/zone/service.rs::t_isv_11_bot_services_commit_effects_and_secrets_atomically", "cs-server::t_isv_07_round_robin_skips_failed_members_and_money_has_remainder"]
 
 [id."ISV-150"]
 file = "46-items-server.md"
@@ -22028,6 +22047,49 @@ tested = [
     "cs-client::capture::session::smoke::prepare::tests::tst_042_damage_checks_run_once_per_smoke_run",
 ]
 
+[id."TST-042A"]
+file = "60-testing.md"
+implemented = [
+    "crates/cs-client/src/capture/session/smoke/mod.rs::run_smoke_with_routes",
+    "crates/cs-client/src/capture/session/smoke/mod.rs::WalkerPass",
+    "crates/cs-client/src/capture/session/smoke/front_end.rs::first_window",
+    "crates/cs-client/src/capture/session/smoke/front_end.rs::login_to_world",
+    "crates/cs-client/src/capture/session/smoke/bottom_bar.rs::judge",
+    "crates/cs-client/src/capture/session/smoke/walk.rs::LegWatch",
+    "crates/cs-client/src/capture/session/smoke/walk.rs::route", # Q-1959: routes come from --walk-routes
+    "crates/cs-client/src/capture/session/smoke/walk.rs::walker_problem", # Q-1964: a fresh level-1 non-GM walker
+    "crates/cs-client/src/capture/session/smoke/hud_checks.rs", # Q-1964: HUD after entering (experience bar, prompts, names)
+    "crates/cs-client/src/capture/runner.rs::walk_routes",
+    "crates/cs-world/src/movement/mod.rs::Refusal",
+]
+tested = [
+    "cs-world::movement::tests::tst_042a_a_refused_step_names_its_check",
+    "cs-client::capture::session::smoke::front_end::tests::tst_042a_first_window_fails_without_the_settings_document",
+    "cs-client::capture::session::smoke::front_end::tests::tst_042a_first_window_opens_at_the_profile_display_defaults",
+    "cs-client::capture::session::smoke::front_end::tests::tst_042a_first_window_judges_mode_and_size",
+    "cs-client::capture::session::smoke::front_end::tests::tst_042a_world_list_groups_follow_the_separator",
+    "cs-client::capture::session::smoke::front_end::tests::tst_042a_world_list_rows_hold_their_names_and_a_blank_name_fails",
+    "cs-client::capture::session::smoke::front_end::tests::tst_042a_world_entries_hold_their_world_names_and_a_blank_name_fails",
+    "cs-client::capture::session::smoke::front_end::tests::tst_042a_world_entries_are_checked_only_where_the_package_has_them",
+    "cs-client::capture::session::smoke::bottom_bar::tests::tst_042a_bottom_bar_is_centred_within_one_pixel",
+    "cs-client::capture::session::smoke::bottom_bar::tests::tst_042a_bottom_bar_wider_than_the_viewport_passes_as_placed",
+    "cs-client::capture::session::smoke::bottom_bar::tests::tst_042a_bottom_bar_control_outside_the_viewport_fails",
+    "cs-client::capture::session::smoke::bottom_bar::tests::tst_042a_bottom_bar_control_one_pixel_past_an_edge_warns",
+    "cs-client::capture::session::smoke::walk::tests::tst_042a_walk_leg_passes_when_the_character_reaches_its_end_in_time",
+    "cs-client::capture::session::smoke::walk::tests::tst_042a_walk_leg_times_out_when_the_character_is_too_slow",
+    "cs-client::capture::session::smoke::walk::tests::tst_042a_walk_leg_held_before_its_end_names_the_refusing_check",
+    "cs-client::capture::session::smoke::walk::tests::tst_042a_walk_leg_held_within_two_metres_of_its_end_passes",
+    "cs-client::capture::session::smoke::walk::tests::tst_042a_walk_route_format_without_goto",
+    "cs-client::capture::session::smoke::walk::tests::tst_042a_walk_routes_folder_maps_families_through_its_index",
+    "cs-client::capture::session::smoke::walk::tests::tst_042a_walker_is_a_fresh_level_one_non_gm_character",
+    "cs-client::capture::session::smoke::walk::tests::tst_042a_displayed_z_follows_the_profile_sign",
+    "cs-client::capture::session::smoke::hud_checks::tests::tst_042a_experience_bar_resolving_in_no_window_fails",
+    "cs-client::capture::session::smoke::hud_checks::tests::tst_042a_inventory_prompt_shown_without_a_pending_confirmation_fails",
+    "cs-client::capture::session::smoke::hud_checks::tests::tst_042a_nameless_monsters_warn_and_no_name_at_all_fails",
+    "cs-client::capture::session::smoke::hud_checks::tests::tst_042a_names_check_holding_none_skips",
+    "cs-client/tests/smoke_session.rs::tst_042a_front_end_pass_logs_in_through_the_login_screen",
+]
+
 [id."TST-043"]
 file = "60-testing.md"
 # Merge gate, with no release, GPU, server or network: cargo fmt --all --check; clippy -D warnings on the
@@ -22236,6 +22298,22 @@ tested = [
     "cs-client::capture::fonts::tests::t_ref_01_tst_012_replaces_styles_in_every_role_and_preserves_settings",
 ]
 
+[id."REF-004"]
+file = "61-reference-captures.md"
+implemented = [
+    "crates/cs-client/src/capture/client_version.rs",
+    "crates/cs-client/src/capture/runner.rs::run_captures",
+    "crates/cs-engine/src/capture/model.rs::Capture",
+]
+tested = [
+    "cs-client/tests/fidelity_ui.rs::t_ref_01_ref_004_captures_of_another_client_skip_before_replay",
+    "cs-client::capture::client_version::tests::ref_004_versions_match_by_number",
+    "cs-client::capture::client_version::tests::ref_004_version_folders_carry_their_client",
+    "cs-client::capture::session::report::tests::ref_004_session_captures_may_name_their_client",
+]
+# The recordings each client version gets (the front end, the HUD and task-bar windows, a session) are reference
+# data; the runner reads every capture's client and compares only those of the release's.
+
 [id."REF-010"]
 file = "61-reference-captures.md"
 implemented = ["crates/cs-engine/src/capture/model.rs::parse", "crates/cs-client/src/capture/runner.rs::validate_manifest"]
@@ -22371,6 +22449,7 @@ reason = "The capture mode is a run of the client binary that renders off-screen
 [id."REF-020A"]
 file = "61-reference-captures.md"
 implemented = [
+    "crates/cs-client/src/capture/session/constants.rs",
     "crates/cs-client/src/capture/session/setup.rs",
     "crates/cs-client/src/capture/session/mod.rs",
     "crates/cs-client/src/capture/session/model.rs::start_fields",
@@ -22516,12 +22595,17 @@ implemented = [
     "crates/cs-client/src/capture/session/server.rs::seed_sealed", # Q-1897, Q-1899: [[sealed]], a copy of the start character sealed into the bag item
     "crates/cs-client/src/capture/session/server.rs::sealed_name", # Q-1899: the copy's name, the start's with a number added
     "crates/cs-client/src/capture/session/start.rs::ServerProfile", # Q-1905: [server], server profile values with server_notes
-    "crates/cs-client/src/capture/session/model.rs::parse_toml", # Q-1905: a start's [server] table keeps its server_notes
+    "crates/cs-client/src/capture/session/model.rs::parse_toml", # Q-1905: a start's [server] table keeps its server_notes; Q-1965, Q-1966: and a start keeps nation_tax_notes and castle_tax_notes
     "crates/cs-client/src/capture/session/server.rs::server_profile", # Q-1905: the server loads a copy of the release holding the start's values
     "crates/cs-client/src/capture/session/server.rs::check_server_profile", # Q-1905: the copy differs in the start's values alone
     "crates/cs-client/src/capture/session/live.rs::open_runtime", # Q-1905: the client accepts the copy the replay's server runs
     "crates/cs-client/src/capture/session/server.rs::Kings::add", # character king and placement king: one king per nation (WAR-090)
-    "crates/cs-client/src/capture/session/server.rs::seed_kings", # each king its nation's stored ruler, restored by the server at start
+    "crates/cs-client/src/capture/session/server.rs::seed_nations", # each king its nation's stored ruler, restored by the server at start; Q-1965: each nation_tax nation's stored rate
+    "crates/cs-client/src/capture/session/start.rs::NationTax", # Q-1965: nation_tax = [{ nation, rate }] at a start's root
+    "crates/cs-client/src/capture/session/start.rs::CastleTax", # Q-1966: castle_tax = [{ castle, town, rate }] at a start's root
+    "crates/cs-client/src/capture/session/start.rs::validate_taxes", # Q-1965, Q-1966: each key with its note, valid nations, no castle town twice
+    "crates/cs-client/src/capture/session/tax.rs::check", # Q-1965, Q-1966: nations, castles, towns and rates the release defines, checked before seeding
+    "crates/cs-client/src/capture/session/tax.rs::seed_castles", # Q-1966: each castle town's stored rate, whoever owns the castle
     "crates/cs-client/src/capture/session/server.rs::replay_war_state", # Q-1926: warmap_flags, warmap_score and warmap_flag_change also set the server's war state
     "crates/cs-client/src/capture/session/server.rs::event_war", # Q-1733: the war of a warmap event, shared by its message and its war state
     "crates/cs-server/src/server/replay.rs::set_replay_war_state_for_test", # Q-1926: owners replaced, scores set by nation
@@ -22531,6 +22615,16 @@ implemented = [
     "crates/cs-server/src/war/objectives.rs::calculate_scores", # Q-1926: the recalculation keeps the replayed scores
 ]
 tested = [
+    "cs-client::capture::session::server::setup_tests::q1967_server_key_replaces_a_constants_row_for_the_replay",
+    "cs-client::capture::session::constants::tests::q1967_rewrite_replaces_only_the_named_rows_value",
+    "cs-client::capture::session::constants::tests::q1967_rewrite_and_values_refuse_what_the_row_cannot_take",
+    "cs-client::capture::session::start::tests::q1965_q1966_nation_and_castle_tax_read_with_their_notes", # Q-1965, Q-1966
+    "cs-client::capture::session::start::tests::q1965_nation_tax_needs_its_note_and_valid_nations", # Q-1965
+    "cs-client::capture::session::start::tests::q1966_castle_tax_needs_its_note_and_distinct_towns", # Q-1966
+    "cs-client::capture::session::server::setup_tests::q1965_nation_tax_is_the_rate_the_server_taxes_by", # Q-1965: ZoneRules tax on entry
+    "cs-client::capture::session::server::setup_tests::q1965_nation_tax_the_release_cannot_take_is_refused", # Q-1965
+    "cs-client::capture::session::server::setup_tests::q1966_castle_tax_is_the_town_rate_the_server_taxes_by", # Q-1966: ZoneRules tax on entry
+    "cs-client::capture::session::server::setup_tests::q1966_castle_tax_the_release_cannot_take_is_refused", # Q-1966
     "cs-client::capture::session::start::tests::q1905_server_reads_profile_values_with_their_note", # Q-1905
     "cs-client::capture::session::start::tests::q1905_server_refuses_values_without_a_note_unknown_keys_and_wrong_types", # Q-1905
     "cs-client::capture::session::server::setup_tests::q1905_server_profile_value_turns_the_seal_on_for_the_replay", # Q-1905
@@ -22827,6 +22921,7 @@ tested = [
     "cs-client::capture::session::report::tests::q1884_unmasked_log_lines_keep_the_track_scored",
     "cs-client::capture::session::report::tests::q1884_only_the_window_with_masked_lines_gets_the_track_mask",
     "cs-client::capture::session::report::tests::q1884_report_lists_log_scroll_masks",
+    "cs-client::capture::session::report::tests::q1965_report_masks_log_text_unless_the_capture_scores_it",
     "cs-client::hud::chat::window::log_tests::q1884_log_geometry_is_the_output_and_the_track_between_the_buttons",
 ]
 

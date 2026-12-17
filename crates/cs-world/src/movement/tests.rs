@@ -395,6 +395,66 @@ fn t_inp_09_wall_slide_slope_map_edge_and_indoor_limits() {
     );
 }
 
+/// TST-042A: a refused step names the check that refused it, on the outcome and on the mover, whether the start of a
+/// move or a later frame was refused; a step that moves clears it.
+#[test]
+fn tst_042a_a_refused_step_names_its_check() {
+    let (mut settings, mut mover, mut step) = setup();
+    let wall = [
+        Vec3::new(-2.0, -2.0, 0.2),
+        Vec3::new(0.0, 3.0, 0.2),
+        Vec3::new(2.0, -2.0, 0.2),
+    ];
+    let blocked = Ground {
+        walls: &[wall],
+        ..flat()
+    };
+    let outcome = mover.command(Command::Forward, &blocked, &settings, step, true);
+    assert_eq!(outcome.refusal, Some(Refusal::ObjectFace));
+    assert_eq!(mover.refusal, Some(Refusal::ObjectFace));
+
+    let outcome = mover.command(Command::Forward, &flat(), &settings, step, true);
+    assert!(outcome.start && outcome.refusal.is_none());
+    mover.advance(&flat(), &settings, step);
+    assert_eq!(mover.refusal, None);
+
+    mover.place(Vec3::ZERO, 0.0, false);
+    let slope = Ground {
+        height: |point| point.y,
+        uphill_refused: true,
+        ..flat()
+    };
+    let outcome = mover.advance(&slope, &settings, step);
+    assert_eq!(outcome.refusal, Some(Refusal::TerrainSlope));
+    assert_eq!(mover.refusal, Some(Refusal::TerrainSlope));
+
+    mover.place(Vec3::ZERO, 0.0, false);
+    assert!(
+        mover
+            .command(Command::Forward, &flat(), &settings, step, true)
+            .start
+    );
+    let edge = Ground {
+        edge: Some(0.2),
+        ..flat()
+    };
+    assert_eq!(
+        mover.advance(&edge, &settings, step).refusal,
+        Some(Refusal::ZoneEdge)
+    );
+
+    mover.place(Vec3::ZERO, 0.0, false);
+    settings.indoor_zones.push(u32::from(step.zone));
+    step.gm = false;
+    let stair = Ground {
+        height: |point| if point.y > 0.0 { 0.7 } else { 0.0 },
+        ..flat()
+    };
+    let outcome = mover.command(Command::Forward, &stair, &settings, step, true);
+    assert_eq!(outcome.refusal, Some(Refusal::GroundStep));
+    assert_eq!(Refusal::GroundStep.name(), "ground step");
+}
+
 #[test]
 fn t_inp_09_surface_height_ledge_and_standing_fall() {
     let (mut settings, _, mut step) = setup();

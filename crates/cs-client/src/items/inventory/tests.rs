@@ -530,3 +530,18 @@ fn t_iwn_020_opening_the_inventory_hides_its_closes_windows() {
     plain.toggle();
     assert!(plain.shown(plain.id) && plain.shown(skills));
 }
+
+// IWN-057, IWN-064, ISV-140 (Q-1965): the repair tooltip's price and the price `Repair` sends are the shared
+// `repair_price` rule's with the window's percent; without a scripted rule, ISV-140's default.
+#[test]
+fn iwn_064_isv_140_repair_quotes_the_shared_repair_price() {
+    use crate::items::prices::tests::{BAG, Fixture, ITEM, RULES, inst};
+
+    for (script, expected) in [(Some(RULES), 300), (None, 90)] {
+        let fixture = Fixture::new(script);
+        let options = Options::from_profile(fixture.profile.profile());
+        let data = fixture.data(&options);
+        let price = repair_price(&data, &fixture.copy, (BAG, 0), &inst(19, ITEM, 2, 40), 50);
+        assert_eq!(price, Some(expected), "scripted {}", script.is_some());
+    }
+}

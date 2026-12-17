@@ -83,6 +83,107 @@ pub(super) struct Start {
     pub mail_capacity: Option<u16>,
     /// Q-1905 (REF-020A): server profile values the replay's server runs with in place of the release's.
     pub server: Option<ServerProfile>,
+    /// Q-1965 (REF-020A, WAR-094): nations' tax rates the replay sets before entry.
+    #[serde(default)]
+    pub nation_tax: Vec<NationTax>,
+    /// Q-1965: the note naming the frame that shows the taxed price; required with `nation_tax`.
+    nation_tax_notes: Option<toml::Value>,
+    /// Q-1966 (REF-020A, WAR-103): castles' town rates the replay sets before entry, whoever owns the castle.
+    #[serde(default)]
+    pub castle_tax: Vec<CastleTax>,
+    /// Q-1966: the note naming the frame that shows the taxed price; required with `castle_tax`.
+    castle_tax_notes: Option<toml::Value>,
+}
+
+/// Q-1965, Q-1966 (REF-020A): the `*_notes` keys of a start's root the reader keeps, as the notes the start must give
+/// with `nation_tax` and `castle_tax`; every other `*_notes` key is prose (Q-1728).
+pub(super) const TAX_NOTES: [&str; 2] = ["nation_tax_notes", "castle_tax_notes"];
+
+/// Q-1965 (REF-020A): one `nation_tax` entry: a nation (its ID or name, as the character's `nation`) and its tax rate
+/// in percent (WAR-094).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NationTax {
+    pub nation: Nation,
+    pub rate: u8,
+}
+
+/// Q-1966 (REF-020A): one `castle_tax` entry: a `castle.definitions` castle's ID, the index of one of its towns and
+/// that town's rate in percent (WAR-103).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CastleTax {
+    pub castle: u8,
+    pub town: u8,
+    pub rate: u8,
+}
+
+impl Start {
+    /// Q-1965 (REF-020A): the start's `nation_tax_notes`, the note naming the frame that shows the taxed price.
+    pub fn nation_tax_note(&self) -> Option<&str> {
+        self.nation_tax_notes.as_ref().and_then(toml::Value::as_str)
+    }
+
+    /// Q-1966 (REF-020A): the start's `castle_tax_notes`, as [`Self::nation_tax_note`].
+    pub fn castle_tax_note(&self) -> Option<&str> {
+        self.castle_tax_notes.as_ref().and_then(toml::Value::as_str)
+    }
+
+    /// Q-1965, Q-1966 (REF-020A): what can be checked without the release: each key given with entries carries its
+    /// note, a non-empty string; each `nation_tax` nation is a valid nation; and no castle town is listed twice. That
+    /// the release defines each nation and castle town, and that each rate is within its maximum, is checked when the
+    /// replay seeds them.
+    fn validate_taxes(&self) -> Result<()> {
+        for (key, given, notes, question) in [
+            (
+                "nation_tax",
+                !self.nation_tax.is_empty(),
+                &self.nation_tax_notes,
+                "Q-1965",
+            ),
+            (
+                "castle_tax",
+                !self.castle_tax.is_empty(),
+                &self.castle_tax_notes,
+                "Q-1966",
+            ),
+        ] {
+            match notes {
+                Some(toml::Value::String(note)) if !note.trim().is_empty() => {}
+                Some(_) => {
+                    return Err(
+                        format!("session.start.{key}_notes must be a non-empty string ({question})").into(),
+                    );
+                }
+                None if given => {
+                    return Err(format!(
+                        "session.start.{key} needs {key}_notes, naming the frame that shows the taxed price \
+                         ({question})"
+                    )
+                    .into());
+                }
+                None => {}
+            }
+        }
+        if let Some(entry) = self.nation_tax.iter().find(|entry| !entry.nation.is_valid()) {
+            return Err(format!(
+                "session.start.nation_tax names nation {}, which is no valid nation ID or name (Q-1965)",
+                entry.nation
+            )
+            .into());
+        }
+        let mut towns = BTreeSet::new();
+        for entry in &self.castle_tax {
+            if !towns.insert((entry.castle, entry.town)) {
+                return Err(format!(
+                    "session.start.castle_tax lists castle {} town {} twice (Q-1966)",
+                    entry.castle, entry.town
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Q-1905 (REF-020A): a start's `[server]` table: quoted dotted keys of the server profile with the values the
@@ -128,9 +229,18 @@ impl ServerProfile {
             None => {}
         }
         for (key, value) in &self.values {
-            let entry = schema.entry(key).ok_or_else(|| {
-                format!("session.start.server {key:?} is not a server profile key (Q-1905)")
-            })?;
+            let Some(entry) = schema.entry(key) else {
+                // Q-1967: a key that is no profile key may name a `<namespace>/constants` row, given as its encoded
+                // number; that the release has the row is checked when the replay copies it.
+                if !matches!(value, toml::Value::Integer(_) | toml::Value::Float(_)) {
+                    return Err(format!(
+                        "session.start.server {key:?} is not a server profile key, and a constants row takes a number \
+                         (Q-1905, Q-1967)"
+                    )
+                    .into());
+                }
+                continue;
+            };
             entry
                 .ty
                 .from_toml(value)
@@ -1121,6 +1231,7 @@ impl Start {
                 &cs_profile::engine::profile_schema().map_err(|error| format!("profile schema: {error}"))?,
             )?;
         }
+        self.validate_taxes()?;
         Ok(())
     }
 
@@ -1383,11 +1494,13 @@ equipment = [{ slot = "right_hand", item = 1002 }]
             ),
             (
                 "\"char_seal.opened\" = true\nserver_notes = 'a fixture note'\n",
-                "session.start.server \"char_seal.opened\" is not a server profile key (Q-1905)",
+                "session.start.server \"char_seal.opened\" is not a server profile key, and a constants row takes a number \
+                 (Q-1905, Q-1967)",
             ),
             (
                 "notes = 'a fixture note'\nserver_notes = 'a fixture note'\n",
-                "session.start.server \"notes\" is not a server profile key (Q-1905)",
+                "session.start.server \"notes\" is not a server profile key, and a constants row takes a number \
+                 (Q-1905, Q-1967)",
             ),
             (
                 "\"mall.enabled\" = true\nserver_notes = 'a fixture note'\n",
@@ -1399,6 +1512,15 @@ equipment = [{ slot = "right_hand", item = 1002 }]
                     .err()
                     .as_deref(),
                 Some(expected),
+                "{table}"
+            );
+        }
+        // Q-1967: a number under a key that is no profile key may name a constants row; the release check comes
+        // when the replay copies it.
+        for value in ["0", "2.5"] {
+            let table = format!("\"rule.switch\" = {value}\nserver_notes = 'a fixture note'\n");
+            assert!(
+                session_form("", &format!("[session.start.server]\n{table}")).is_ok(),
                 "{table}"
             );
         }
@@ -2172,6 +2294,154 @@ tracker = { quests = [101], minimized = true }
                 "{}",
                 eye_distance(&camera)
             );
+        }
+    }
+
+    /// Q-1965, Q-1966 (REF-020A): `nation_tax` and `castle_tax` at a start's root read each entry, nations by ID or
+    /// name, with `nation_tax_notes` and `castle_tax_notes` kept as the start's notes (an entry's own `*_notes` key is
+    /// prose); in the published `[session.start]` form too. A start without them sets no tax.
+    #[test]
+    fn q1965_q1966_nation_and_castle_tax_read_with_their_notes() {
+        let taxes = "nation_tax = [{ nation = 'Hill', rate = 7 }, { nation = 2, rate = 5, rate_notes = 'prose' }]\n\
+                     nation_tax_notes = 'frame 3 quotes a 70 purchase at 74'\n\
+                     castle_tax = [{ castle = 1, town = 0, rate = 10 }]\n\
+                     castle_tax_notes = 'frame 2 quotes a 70 purchase at 77'\n";
+        for start in [
+            parse(&format!("{taxes}{MACHINE}")).unwrap(),
+            session_form(taxes, "").unwrap(),
+        ] {
+            let nations: Vec<_> = start
+                .nation_tax
+                .iter()
+                .map(|entry| (entry.nation.to_string(), entry.rate))
+                .collect();
+            assert_eq!(nations, [("\"Hill\"".to_owned(), 7), ("2".to_owned(), 5)]);
+            assert_eq!(
+                start.nation_tax_note(),
+                Some("frame 3 quotes a 70 purchase at 74")
+            );
+            let castles: Vec<_> = start
+                .castle_tax
+                .iter()
+                .map(|entry| (entry.castle, entry.town, entry.rate))
+                .collect();
+            assert_eq!(castles, [(1, 0, 10)]);
+            assert_eq!(
+                start.castle_tax_note(),
+                Some("frame 2 quotes a 70 purchase at 77")
+            );
+        }
+        let start = parse(MACHINE).unwrap();
+        assert!(start.nation_tax.is_empty() && start.castle_tax.is_empty());
+        assert_eq!((start.nation_tax_note(), start.castle_tax_note()), (None, None));
+        // Under the character the keys are no start keys.
+        let nested = MACHINE.replace("heading = 270\n", "heading = 270\nnation_tax = []\n");
+        assert!(parse(&nested).is_err());
+    }
+
+    /// Q-1965 (REF-020A): `nation_tax` needs `nation_tax_notes`, a non-empty string, and valid nations; an entry has
+    /// only `nation` and a percent `rate`.
+    #[test]
+    fn q1965_nation_tax_needs_its_note_and_valid_nations() {
+        let entry = "nation_tax = [{ nation = 1, rate = 7 }]\n";
+        for (root, refused) in [
+            (
+                entry.to_owned(),
+                "session.start.nation_tax needs nation_tax_notes, naming the frame that shows the taxed price \
+                 (Q-1965)",
+            ),
+            (
+                format!("{entry}nation_tax_notes = ' '\n"),
+                "session.start.nation_tax_notes must be a non-empty string (Q-1965)",
+            ),
+            (
+                format!("{entry}nation_tax_notes = 3\n"),
+                "session.start.nation_tax_notes must be a non-empty string (Q-1965)",
+            ),
+            (
+                "nation_tax = [{ nation = 0, rate = 7 }]\nnation_tax_notes = 'frame 3'\n".to_owned(),
+                "session.start.nation_tax names nation 0, which is no valid nation ID or name (Q-1965)",
+            ),
+            (
+                "nation_tax = [{ nation = ' - ', rate = 7 }]\nnation_tax_notes = 'frame 3'\n".to_owned(),
+                "session.start.nation_tax names nation \" - \", which is no valid nation ID or name (Q-1965)",
+            ),
+        ] {
+            assert_eq!(
+                parse(&format!("{root}{MACHINE}"))
+                    .err()
+                    .map(|error| error.to_string())
+                    .as_deref(),
+                Some(refused),
+                "{root}"
+            );
+            assert_eq!(session_form(&root, "").err().as_deref(), Some(refused), "{root}");
+        }
+        // A note alone is prose; an empty list needs none.
+        assert!(parse(&format!("nation_tax_notes = 'frame 3'\n{MACHINE}")).is_ok());
+        assert!(parse(&format!("nation_tax = []\n{MACHINE}")).is_ok());
+        for entry in [
+            "{ nation = 1, rate = 256 }",
+            "{ nation = 1, rate = -1 }",
+            "{ nation = 1 }",
+            "{ rate = 7 }",
+            "{ nation = 1, rate = 7, town = 0 }",
+        ] {
+            let root = format!("nation_tax = [{entry}]\nnation_tax_notes = 'frame 3'\n");
+            assert!(parse(&format!("{root}{MACHINE}")).is_err(), "{entry}");
+        }
+    }
+
+    /// Q-1966 (REF-020A): `castle_tax` needs `castle_tax_notes`, a non-empty string, and lists each castle town once;
+    /// an entry has only `castle`, `town` and a percent `rate`.
+    #[test]
+    fn q1966_castle_tax_needs_its_note_and_distinct_towns() {
+        let entry = "castle_tax = [{ castle = 1, town = 0, rate = 10 }]\n";
+        for (root, refused) in [
+            (
+                entry.to_owned(),
+                "session.start.castle_tax needs castle_tax_notes, naming the frame that shows the taxed price \
+                 (Q-1966)",
+            ),
+            (
+                format!("{entry}castle_tax_notes = ''\n"),
+                "session.start.castle_tax_notes must be a non-empty string (Q-1966)",
+            ),
+            (
+                format!("{entry}castle_tax_notes = ['frame 2']\n"),
+                "session.start.castle_tax_notes must be a non-empty string (Q-1966)",
+            ),
+            (
+                "castle_tax = [{ castle = 1, town = 0, rate = 10 }, { castle = 1, town = 0, rate = 4 }]\n\
+                 castle_tax_notes = 'frame 2'\n"
+                    .to_owned(),
+                "session.start.castle_tax lists castle 1 town 0 twice (Q-1966)",
+            ),
+        ] {
+            assert_eq!(
+                parse(&format!("{root}{MACHINE}"))
+                    .err()
+                    .map(|error| error.to_string())
+                    .as_deref(),
+                Some(refused),
+                "{root}"
+            );
+            assert_eq!(session_form(&root, "").err().as_deref(), Some(refused), "{root}");
+        }
+        // Another town of the castle, or the same town of another castle, is no repeat.
+        let towns = "castle_tax = [{ castle = 1, town = 0, rate = 10 }, { castle = 1, town = 1, rate = 4 }, \
+                     { castle = 2, town = 0, rate = 4 }]\ncastle_tax_notes = 'frame 2'\n";
+        assert_eq!(parse(&format!("{towns}{MACHINE}")).unwrap().castle_tax.len(), 3);
+        assert!(parse(&format!("castle_tax_notes = 'frame 2'\n{MACHINE}")).is_ok());
+        for entry in [
+            "{ castle = 1, town = 0, rate = 256 }",
+            "{ castle = 1, town = -1, rate = 1 }",
+            "{ castle = 1, rate = 1 }",
+            "{ town = 0, rate = 1 }",
+            "{ castle = 1, town = 0, rate = 1, nation = 1 }",
+        ] {
+            let root = format!("castle_tax = [{entry}]\ncastle_tax_notes = 'frame 2'\n");
+            assert!(parse(&format!("{root}{MACHINE}")).is_err(), "{entry}");
         }
     }
 }

@@ -58,6 +58,7 @@ Options:
   --content <dir>|<release>     mount content (developer builds, folders repeatable)
   --dev --ui-test               open the entry and IME test screen (developer build)
   --dev --smoke                 playtest a release with --content and --report <dir>
+                                [--walk-routes <dir>: the walk routes folder]
   --dev --run-captures <dir>    compare front captures with --content and --report <dir>
   --dev --capture <file>        render one front capture with --content and --report <dir>
   --report <path>               capture report directory or UI test JSON file

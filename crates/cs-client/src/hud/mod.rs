@@ -19,6 +19,10 @@ mod server_notice;
 pub(crate) mod target;
 mod task_bar;
 pub(crate) mod windows;
+
+/// The task bar's two variant groups, for TST-042A's experience check.
+#[cfg(feature = "dev")]
+pub(crate) const TASK_BAR_VARIANTS: [&str; 2] = task_bar::VARIANTS;
 pub(crate) use windows::find_control;
 
 use std::{
@@ -539,9 +543,10 @@ impl Hud {
             self.init_mail_icons(ui, text);
             self.render_identity(ui, text, name, level);
             self.render_vitals(ui, text, [Some(Update::Immediate); 2]);
+            self.render_experience_in(ui, text, Update::Immediate, [WindowRole::HpBar]);
         }
         if task != roots[1] {
-            self.render_experience(ui, text, Update::Immediate);
+            self.render_experience_in(ui, text, Update::Immediate, [WindowRole::TaskBar]);
         }
         self.windows.diagnose(ui, text.profile, tables, self.class);
         self.chat.bind(ui, &self.windows, text);
@@ -1237,8 +1242,30 @@ impl Hud {
     }
 
     fn render_experience(&self, ui: &mut WindowManager, text: Text<'_>, update: Update) {
-        if let Some(tree) = self.windows.tree_mut(ui, WindowRole::TaskBar) {
-            self.task.experience(tree, text, self.experience, update);
+        self.render_experience_in(ui, text, update, [WindowRole::TaskBar, WindowRole::HpBar]);
+    }
+
+    /// HUD-032 (Q-1961): every window in which the experience roles resolve shows the same values, moved the same way.
+    fn render_experience_in(
+        &self,
+        ui: &mut WindowManager,
+        text: Text<'_>,
+        update: Update,
+        roles: impl IntoIterator<Item = WindowRole>,
+    ) {
+        for role in roles {
+            let Some(tree) = self.windows.tree_mut(ui, role) else {
+                continue;
+            };
+            let variants: &[Option<&str>] = match role {
+                WindowRole::TaskBar => &[Some(task_bar::VARIANTS[0]), Some(task_bar::VARIANTS[1])],
+                _ => &[None],
+            };
+            for &variant in variants {
+                let lookup = Lookup::new(text.profile, role, tree, variant);
+                self.experience
+                    .render(tree, &lookup, text, update, role == WindowRole::HpBar);
+            }
         }
     }
 

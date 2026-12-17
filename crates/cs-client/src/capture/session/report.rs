@@ -13,7 +13,7 @@ use cs_engine::{
     capture::{
         front::{At, Event, Loading, State},
         images,
-        model::{MAX_CAPTURE_BYTES, MAX_TICKS, Rect, Tolerance},
+        model::{LogText, MAX_CAPTURE_BYTES, MAX_TICKS, Rect, Tolerance},
     },
 };
 use cs_render::{
@@ -117,6 +117,9 @@ pub(super) const UI_MISSING: &str = "UI_MISSING";
 /// REF-032 (Q-1884): the mask reason of a log window's scroll track when the checkpoint's masks cover any of its
 /// lines, as the thumb follows the line count the masked lines hide.
 pub(super) const LOG_SCROLL: &str = "LOG_SCROLL";
+/// REF-032 (Q-1965): the mask reason of a log window's line area, which holds history the capture did not record (the
+/// start log), unless the capture sets `log_text = "scored"`.
+pub(super) const LOG_TEXT: &str = "LOG_TEXT";
 /// Q-1769: the least coverage byte of a scored UI pixel, UI alpha at least 0.9: `a / 255 >= 0.9` holds from
 /// `a = ceil(229.5) = 230` (229 / 255 is about 0.898, 230 / 255 about 0.902).
 const SCORED: u8 = 230;
@@ -484,6 +487,21 @@ fn write_ui_coverage(out: &Path, coverage: &UiCoverageImage) -> Result<()> {
                 .collect(),
         },
     )
+}
+
+/// REF-032 (Q-1965): the [`LOG_TEXT`] masks of a frame: the line area of each log window, clipped to the frame, with
+/// the window's name. The frame, tabs, buttons and the rest of each window stay scored.
+fn log_text_masks([width, height]: [u32; 2], logs: &[LogWindow]) -> Vec<(Rect, &str)> {
+    logs.iter()
+        .filter_map(|log| {
+            let [left, top, right, bottom] = log.lines;
+            let clip = |coordinate: i32, limit: u32| (coordinate.max(0) as u32).min(limit);
+            let (left, top) = (clip(left, width), clip(top, height));
+            let (right, bottom) = (clip(right, width), clip(bottom, height));
+            (left < right && top < bottom)
+                .then(|| (Rect([left, top, right - left, bottom - top]), log.name.as_str()))
+        })
+        .collect()
 }
 
 /// REF-032 (Q-1884): the [`LOG_SCROLL`] masks of a frame: the scroll track of each log window whose lines any of the
@@ -1185,6 +1203,14 @@ impl<'a> Report<'a> {
             images::drop_alpha(&mut actual);
         }
         let mut masks: Vec<_> = sample.masks.iter().map(|&(rect, _)| rect).collect();
+        // REF-032 (Q-1965): the log windows' line area is masked unless the capture scores it, and then masks the
+        // scroll track as the checkpoint's own masks over the lines do.
+        let log_text = if matches!(self.recording.manifest.log_text, Some(LogText::Scored)) {
+            Vec::new()
+        } else {
+            log_text_masks([reference.width, reference.height], logs)
+        };
+        masks.extend(log_text.iter().map(|&(rect, _)| rect));
         // REF-032 (Q-1884): the checkpoint's own masks over a log window's lines mask its scroll track, in every
         // compare mode.
         let log_scroll = log_scroll_masks([reference.width, reference.height], &masks, logs);
@@ -1245,6 +1271,12 @@ impl<'a> Report<'a> {
                         pixels: None,
                     })
                 })
+                .chain(log_text.iter().map(|&(rect, window)| MaskReason {
+                    rect: rect.0,
+                    reason: LOG_TEXT.into(),
+                    window: Some(window.into()),
+                    pixels: None,
+                }))
                 .chain(log_scroll.iter().map(|&(rect, window)| MaskReason {
                     rect: rect.0,
                     reason: LOG_SCROLL.into(),
@@ -2248,7 +2280,8 @@ mod tests {
         let coverage = q1767_coverage([255; 8]);
         for start in ["", "compare = 'ui'\n"] {
             for (mask, listed) in [("[1, 1, 1, 1]", true), ("[3, 0, 1, 1]", false)] {
-                let (folder, _) = q1767_session(start)?;
+                // Q-1965: a capture that scores its log text keeps Q-1884's rule.
+                let (folder, _) = q1771_session("log_text = 'scored'\n", start)?;
                 fs::write(
                     folder.path().join("steps.toml"),
                     format!(
@@ -2301,6 +2334,75 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// REF-032 (Q-1965): without `log_text = "scored"` the report masks each log window's line area as `LOG_TEXT`
+    /// and its scroll track as `LOG_SCROLL`, in every compare mode, so text and thumb differences pass; with it both
+    /// are scored and the same frame fails.
+    #[test]
+    fn q1965_report_masks_log_text_unless_the_capture_scores_it() -> Result<()> {
+        let windows = q1767_window();
+        // A 4 × 2 frame: the lines in the first three columns, the track the last.
+        let logs = [LogWindow {
+            name: "panel".into(),
+            lines: [0, 0, 3, 2],
+            track: [3, 0, 4, 2],
+        }];
+        let mut image = q1767_black();
+        // One differing pixel in the lines (column 1, row 0) and one in the track (column 3, row 1).
+        image.rgba[4] = 200;
+        image.rgba[7 * 4] = 200;
+        let coverage = q1767_coverage([255; 8]);
+        for start in ["", "compare = 'ui'\n"] {
+            for (root, masked) in [("", true), ("log_text = 'scored'\n", false)] {
+                let (folder, _) = q1771_session(root, start)?;
+                let recording = Recording::read(folder.path(), false)?;
+                let out = tempfile::tempdir()?;
+                let mut report = Report::new(&recording, out.path())?;
+                for tick in 0..12 {
+                    if report.observe("world", &windows, tick)? {
+                        let run = Run {
+                            image: &image,
+                            categories: None,
+                            ui_coverage: report.wants_ui_coverage().then_some(&coverage),
+                            windows: &windows,
+                            logs: &logs,
+                            vary: &[],
+                        };
+                        report.frame(tick, run)?;
+                    }
+                }
+                assert_eq!(report.finish(&[], None)?, masked, "{start:?} {root:?}");
+                let scores: serde_json::Value =
+                    serde_json::from_slice(&fs::read(out.path().join("rest/scores.json"))?)?;
+                let frame = &scores["frames"][0];
+                let reasons: Vec<_> = frame["mask_reasons"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|reason| reason["reason"] == LOG_TEXT || reason["reason"] == LOG_SCROLL)
+                    .cloned()
+                    .collect();
+                let expected = if masked {
+                    vec![
+                        serde_json::json!({"rect": [0, 0, 3, 2], "reason": "LOG_TEXT", "window": "panel"}),
+                        serde_json::json!({"rect": [3, 0, 1, 2], "reason": "LOG_SCROLL", "window": "panel"}),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(reasons, expected, "{start:?} {root:?} {frame}");
+            }
+        }
+        Ok(())
+    }
+
+    /// REF-004 (Q-1960): a session capture may name its client; the runner reads it, and the replay's manifest
+    /// accepts it.
+    #[test]
+    fn ref_004_session_captures_may_name_their_client() -> Result<()> {
+        q1771_session("client = 'client-1298'\n", "")?;
         Ok(())
     }
 

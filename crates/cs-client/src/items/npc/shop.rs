@@ -19,6 +19,7 @@ use super::{
         core::{Cell, Core, CountPrompt, Data, Hand, Place, Source, pos},
         inventory::Effect,
         moves::{self, AreaKind},
+        prices::Prices,
     },
     controls,
 };
@@ -811,7 +812,12 @@ fn sell_message(
         .get(&at)
         .filter(|item| item.serial == serial && count <= item.count)
         .ok_or(ItemCode::Stale)?;
-    let price = sell_price(data, item.item);
+    // ISV-140's shared `sell_price`, as the server reckons the sale (IWN-063).
+    let price = Prices {
+        data,
+        copy: &core.copy,
+    }
+    .sell(item);
     let total = price
         .checked_mul(count.into())
         .filter(|&total| total <= controls::money_max(data).saturating_sub(core.copy.money))
@@ -834,12 +840,40 @@ fn sell_message(
     ))
 }
 
-fn sell_price(data: &Data<'_>, number: u32) -> u64 {
-    let price = match data.item(number).and_then(|view| view.get("price")) {
-        Some(cs_world::items::ItemValue::UInt(price)) => price,
-        _ => 0,
-    };
-    // TODO(engine #9, ISV-140, Q-816): call the shared pricing rule when available.
-    let divisor = u64::from(data.integer("shop.sell_divisor", 4).max(1));
-    (price / divisor).max(u64::from(price != 0))
+#[cfg(test)]
+mod tests {
+    use cs_profile::engine::items_ui::Options;
+
+    use super::*;
+    use crate::items::prices::tests::{BAG, Fixture, ITEM, RULES};
+
+    // IWN-063, ISV-140 (Q-1965): `ShopSell` sends the shared `sell_price` rule's unit price, and the confirmed order
+    // totals it; without a scripted rule both keep the default `price ÷ shop.sell_divisor`.
+    #[test]
+    fn iwn_063_isv_140_shop_sale_sends_and_totals_the_shared_sell_price() {
+        for (script, unit) in [(Some(RULES), 100), (None, 150)] {
+            let mut fixture = Fixture::new(script);
+            let mut core = Core::default();
+            core.copy = std::mem::take(&mut fixture.copy);
+            let options = Options::from_profile(fixture.profile.profile());
+            let data = fixture.data(&options);
+            let session = Session {
+                npc: 40,
+                shop: 3,
+                currency: 0,
+                tax_percent: 0,
+                pages: 1,
+                page_size: 4,
+                grant: None,
+                entries: BTreeMap::new(),
+            };
+            let (message, order) = sell_message(&session, &core, &data, 5, (BAG, 0), 19, 2).unwrap();
+            let ClientMessage::ShopSell { price, count, .. } = message else {
+                panic!("expected a sale, got {message:?}")
+            };
+            assert_eq!((price, count), (unit, 2), "scripted {}", script.is_some());
+            assert_eq!((order.item, order.count, order.total), (ITEM, 2, unit * 2));
+            assert!(!order.bought);
+        }
+    }
 }

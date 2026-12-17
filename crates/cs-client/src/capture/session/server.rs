@@ -71,6 +71,9 @@ pub(super) struct Embedded {
     /// Q-1905 (REF-020A): the PKG-042 digest of the release the server runs, where the start's `[server]` values made
     /// it a copy of the client's; `None` when the server runs the client's release.
     pub release_hash: Option<[u8; 32]>,
+    /// Q-1967: the copy of the release the replay's client mounts, when a replaced constants table is the client's
+    /// too (role `both`).
+    pub client_release: Option<PathBuf>,
 }
 
 impl Embedded {
@@ -196,6 +199,7 @@ impl Embedded {
         // Q-1905 (REF-020A): the start's `[server]` values replace the release's in the profile the server loads,
         // through a copy of the release that holds them; the seeding below reads that profile too.
         let mut release_hash = None;
+        let mut client_release = None;
         let mut profile_notes = Vec::new();
         if let Some(server) = start
             .and_then(|start| start.server.as_ref())
@@ -211,8 +215,12 @@ impl Embedded {
             config.content.path = copy.release;
             let loaded = content::load_content(&config.content)?;
             check_server_profile(&content.profile, &loaded.profile, &copy.values)?;
+            check_constants(&loaded, &copy.constants)?;
             content = loaded;
             release_hash = Some(*copy.hash.as_bytes());
+            if copy.client {
+                client_release = Some(config.content.path.clone());
+            }
             profile_notes = copy.notes;
         }
         if let Some(start) = start {
@@ -225,6 +233,11 @@ impl Embedded {
                 placement_service(&content, placement)?;
             }
         }
+        // Q-1965, Q-1966: and a `nation_tax` or `castle_tax` entry the release has no nation, castle or rate for.
+        let taxes = start
+            .map(|start| super::tax::check(&content, source, start))
+            .transpose()?
+            .unwrap_or_default();
         let war_opens = start
             .map(|start| war_opens(&content, &start.server_events))
             .transpose()?
@@ -295,7 +308,16 @@ impl Embedded {
                 (&hash, terrain.as_ref(), clan.as_ref()),
                 (&mut notes, &mut kings),
             )?;
-            seed_kings(&storage, &content, character.world, &kings, clock.now_unix_secs())?;
+            seed_nations(
+                &storage,
+                &content,
+                character.world,
+                (&kings, &taxes.nations),
+                clock.now_unix_secs(),
+            )?;
+            // Q-1966: the castles' town rates, whoever owns them.
+            super::tax::seed_castles(&storage, character.world, &taxes)?;
+            notes.extend(taxes.notes);
             if let Some(mark) = start.character.rank_mark {
                 super::rankings::seed(
                     &storage,
@@ -456,6 +478,7 @@ impl Embedded {
             character_name,
             notes,
             release_hash,
+            client_release,
             endpoint: Endpoint {
                 host: addr.ip().to_string(),
                 port: addr.port(),
@@ -2736,26 +2759,29 @@ impl Kings {
 
 /// REF-020A: each king becomes its nation's ruler in the stored ruler state (WAR-090, WAR-130), which the server
 /// restores when it starts, so its ruler checks (WAR-093's `not_ruler`) and the ruler's title (WAR-073) take the
-/// character as king. The nation's other values are a new nation's: `ruler.tax_default`, an empty treasury and fund,
-/// and a term starting now.
-fn seed_kings(
+/// character as king; and (Q-1965) each nation of the start's `nation_tax` gets its rate there (WAR-094). The
+/// nation's other values are a new nation's: the start's rate or `ruler.tax_default`, an empty treasury and fund, and
+/// for a king a term starting now.
+fn seed_nations(
     storage: &SqliteStorage,
     content: &ContentBundle,
     world: u16,
-    kings: &Kings,
+    (kings, rates): (&Kings, &BTreeMap<u8, u8>),
     now: i64,
 ) -> Result<()> {
     use cs_storage::{
         rulers,
         world::{WorldRequest, WorldResponse},
     };
-    let rate = u8::try_from(content.profile.int("ruler.tax_default").unwrap_or_default())?;
-    for (&nation, &(_, ruler)) in &kings.0 {
+    let default = u8::try_from(content.profile.int("ruler.tax_default").unwrap_or_default())?;
+    let nations: std::collections::BTreeSet<u8> = kings.0.keys().chain(rates.keys()).copied().collect();
+    for nation in nations {
+        let ruler = kings.0.get(&nation).map(|&(_, ruler)| ruler);
         let rows = rulers::NationRows {
             nation: rulers::Nation {
-                ruler: Some(ruler),
-                rate,
-                term_started: now,
+                ruler,
+                rate: rates.get(&nation).copied().unwrap_or(default),
+                term_started: if ruler.is_some() { now } else { 0 },
                 ..Default::default()
             },
             ..Default::default()
@@ -2769,7 +2795,7 @@ fn seed_kings(
             Box::new(change),
         )))?;
         if !matches!(reply, WorldResponse::Done) {
-            return Err(format!("king setup for nation {nation} refused: {reply:?}").into());
+            return Err(format!("nation setup for nation {nation} refused: {reply:?}").into());
         }
     }
     Ok(())
@@ -3292,7 +3318,11 @@ fn terrain(content: &ContentBundle, source: &Content, id: u16) -> Result<cs_worl
 
 /// Q-1733: a nation's ID, given directly or by its name (its text key, or the text in the profile's default language),
 /// compared ignoring case, whitespace and ASCII punctuation.
-fn nation_id(content: &cs_server::content::ContentBundle, source: &Content, nation: &Nation) -> Option<u8> {
+pub(super) fn nation_id(
+    content: &cs_server::content::ContentBundle,
+    source: &Content,
+    nation: &Nation,
+) -> Option<u8> {
     if let Some(id) = nation.id() {
         return Some(id);
     }
@@ -3494,6 +3524,10 @@ struct ProfileCopy {
     hash: cs_pack_core::BlobHash,
     /// The start's values as the profile reads them, by key.
     values: BTreeMap<String, cs_profile::ProfileValue>,
+    /// Q-1967: the constants rows replaced: table, row name and value.
+    constants: Vec<(String, String, f64)>,
+    /// Q-1967: whether a replaced table is the client's too, so the replay's client mounts the copy.
+    client: bool,
     /// A setup note per key.
     notes: Vec<String>,
 }
@@ -3511,12 +3545,28 @@ fn server_profile(
 ) -> Result<ProfileCopy> {
     let schema = profile_schema()?;
     let mut files: BTreeMap<String, Vec<(&str, &toml::Value)>> = BTreeMap::new();
+    let mut tables: BTreeMap<String, Vec<(&str, f64)>> = BTreeMap::new();
+    let mut constants = Vec::new();
     let mut values = BTreeMap::new();
     let mut notes = Vec::new();
     for (key, value) in &server.values {
-        let entry = schema
-            .entry(key)
-            .ok_or_else(|| format!("session.start.server {key:?} is not a server profile key (Q-1905)"))?;
+        let Some(entry) = schema.entry(key) else {
+            // Q-1967: a key that is no profile key replaces the value of the `<namespace>/constants` row it names.
+            let row = super::constants::find(content, key)?.ok_or_else(|| {
+                format!(
+                    "session.start.server {key:?} is neither a server profile key nor a row of a constants table of \
+                     the release (Q-1905, Q-1967)"
+                )
+            })?;
+            let given = super::constants::given(key, value)?;
+            notes.push(format!(
+                "session.start.server {key:?} = {given} (was {}) in {} (Q-1967)",
+                row.was, row.table
+            ));
+            tables.entry(row.asset.clone()).or_default().push((key, given));
+            constants.push((row.table, key.clone(), given));
+            continue;
+        };
         let given = entry
             .ty
             .from_toml(value)
@@ -3551,25 +3601,32 @@ fn server_profile(
     let source = cs_pack_core::BlobStore::new(source_root, *limits);
     let store = cs_pack_core::BlobStore::new(dir, *limits);
     let mut packages = Vec::new();
+    // Q-1967: whether a rewritten constants table reaches the client (role `both`), so the client mounts the copy.
+    let mut client = false;
     for package in manifest.packages() {
         let mut package = package.clone();
         let parsed = cs_pack_core::PackageManifest::read(&source, package.manifest_hash)?;
         let mut json: Option<serde_json::Value> = None;
         for (index, asset) in parsed.assets().iter().enumerate() {
-            let Some(edits) = files.remove(asset.id.as_str()) else {
+            let bytes = if let Some(edits) = files.remove(asset.id.as_str()) {
+                let mut doc: toml::Table = toml::from_slice(&source.read_asset(asset)?)?;
+                for (key, value) in edits {
+                    if !set_profile_value(&mut doc, key, value.clone()) {
+                        return Err(format!(
+                            "session.start.server {key:?}: {} does not hold it (Q-1905)",
+                            asset.id.as_str()
+                        )
+                        .into());
+                    }
+                }
+                toml::to_string(&doc)?.into_bytes()
+            } else if let Some(edits) = tables.remove(asset.id.as_str()) {
+                client |= matches!(asset.role, cs_pack_core::Role::Both | cs_pack_core::Role::Client);
+                super::constants::rewrite(&source.read_asset(asset)?, &edits)?
+            } else {
                 continue;
             };
-            let mut doc: toml::Table = toml::from_slice(&source.read_asset(asset)?)?;
-            for (key, value) in edits {
-                if !set_profile_value(&mut doc, key, value.clone()) {
-                    return Err(format!(
-                        "session.start.server {key:?}: {} does not hold it (Q-1905)",
-                        asset.id.as_str()
-                    )
-                    .into());
-                }
-            }
-            let blob = store.write(toml::to_string(&doc)?.as_bytes(), false)?;
+            let blob = store.write(&bytes, false)?;
             let rewritten = cs_pack_core::AssetEntry {
                 hash: blob.hash,
                 size: blob.size,
@@ -3592,8 +3649,8 @@ fn server_profile(
         }
         packages.push(package);
     }
-    if let Some(file) = files.keys().next() {
-        return Err(format!("session.start.server: the release has no {file} (Q-1905)").into());
+    if let Some(file) = files.keys().chain(tables.keys()).next() {
+        return Err(format!("session.start.server: the release has no {file} (Q-1905, Q-1967)").into());
     }
     let identity = manifest.identity();
     let path = dir.join("channels").join(format!("{}.release", identity.channel));
@@ -3611,6 +3668,8 @@ fn server_profile(
         release: path,
         hash: cs_pack_core::BlobHash::digest(&bytes),
         values,
+        constants,
+        client,
         notes,
     })
 }
@@ -3647,6 +3706,21 @@ fn check_server_profile(
             return Err(format!(
                 "session.start.server: the replay's profile gives {key:?} = {value}, not {} (Q-1905)",
                 expected.map_or_else(|| "unset".to_owned(), ToString::to_string)
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Q-1967: the server loaded from the copy reads each replaced constants row as given.
+fn check_constants(loaded: &ContentBundle, constants: &[(String, String, f64)]) -> Result<()> {
+    for (table, key, given) in constants {
+        let row = super::constants::find(loaded, key)?;
+        if row.as_ref().map(|row| (&row.table, row.was)) != Some((table, *given)) {
+            return Err(format!(
+                "session.start.server {key:?}: the replay's {table} gives {:?}, not {given} (Q-1967)",
+                row.map(|row| row.was)
             )
             .into());
         }

@@ -12,15 +12,15 @@ use cs_engine::{
     capture::{
         front::{At, Loading, State, Vary},
         model::{
-            Capture, FilePattern, FrameMask, MAX_CAPTURE_BYTES, MAX_TICKS, MaskRect, Milestone, Rect,
-            TextFace, Tolerance,
+            Capture, FilePattern, FrameMask, LogText, MAX_CAPTURE_BYTES, MAX_TICKS, MaskRect, Milestone,
+            Rect, TextFace, Tolerance,
         },
     },
 };
 use serde::{Deserialize, Serialize};
 
 use super::setup::{Placement, PlacementKind};
-use super::start::{LegacyWeather, Start, WeatherChange};
+use super::start::{LegacyWeather, Start, TAX_NOTES, WeatherChange};
 
 pub(super) const VIEWPORT: [u32; 2] = [1024, 768];
 const WIDTH: i32 = 1024;
@@ -32,6 +32,9 @@ const CSV_LIMIT: usize = 64 * MAX_CAPTURE_BYTES;
 #[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
     pub id: String,
+    /// REF-004 (Q-1960): the client version the capture recorded; the runner reads it before the replay.
+    #[serde(rename = "client")]
+    _client: Option<String>,
     kind: SessionKind,
     viewport: Option<Viewport>,
     #[serde(rename = "zone")]
@@ -54,6 +57,8 @@ pub(super) struct Manifest {
     /// REF-034 (Q-1771): the registry windows every frame of the recording shows, for `compare = "ui"`'s
     /// `UI_MISSING`, where `recording.json` does not list the frame.
     pub windows: Option<Vec<String>>,
+    /// REF-032 (Q-1965): whether the log windows' line area is scored rather than masked as `LOG_TEXT`.
+    pub log_text: Option<LogText>,
     pub milestone: Option<Milestone>,
     pub vary: Option<Vary>,
 }
@@ -638,6 +643,7 @@ impl Recording {
         };
         let manifest = Manifest {
             id,
+            _client: capture.client,
             kind: SessionKind::Session,
             viewport: capture.viewport.map(|v| Viewport {
                 width: v.width,
@@ -675,6 +681,7 @@ impl Recording {
             tolerance: capture.tolerance,
             text_face: capture.text_face,
             windows: capture.windows,
+            log_text: capture.log_text,
             milestone: capture.milestone,
             vary: capture.vary,
         };
@@ -1467,7 +1474,9 @@ pub(super) fn parse_toml<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result
     fn strip_notes(value: &mut toml::Value, start: bool) {
         match value {
             toml::Value::Table(table) => {
-                table.retain(|key, _| !comment_key(key));
+                // Q-1965, Q-1966 (REF-020A): a start's `nation_tax_notes` and `castle_tax_notes` are the notes the
+                // start must give with those keys, so they are read, not dropped.
+                table.retain(|key, _| !comment_key(key) || (start && TAX_NOTES.contains(&key)));
                 for (key, field) in table.iter_mut() {
                     // Q-1905 (REF-020A): a start's `[server]` table is read whole: its keys are server profile keys,
                     // and its `server_notes` is the note the start must give with them.

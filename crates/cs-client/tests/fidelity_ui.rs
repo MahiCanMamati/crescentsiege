@@ -303,6 +303,54 @@ mod dev {
     }
 
     #[test]
+    fn t_ref_01_ref_004_captures_of_another_client_skip_before_replay() {
+        let root = tempfile::tempdir().unwrap();
+        let content = root.path().join("content");
+        let references = root.path().join("reference");
+        let report = root.path().join("report");
+        fixture::write_content(&content).unwrap();
+        let screenshot = "kind = 'screenshot'\nviewport = { width = 32, height = 24 }";
+        // The fixture package has no client table, so it is of the default client.
+        recording(
+            &references,
+            "named",
+            &format!("client = 'client-1298'\n{screenshot}"),
+        );
+        recording(&references, "v1298/hud/default", screenshot);
+        recording(
+            &references,
+            "v1298/hud/pinned",
+            &format!("client = 'client-1534'\n{screenshot}"),
+        );
+        recording(
+            &references,
+            "hud/default",
+            &format!("client = 'client-1534'\n{screenshot}"),
+        );
+        let output = command("--run-captures", &references, &content, &report);
+        assert!(output.status.success(), "{}", describe(&output));
+        let result = load_report(&report);
+        assert_eq!(result["failed"], 0, "{result:#}");
+        assert_eq!(result["skipped"], 4, "{result:#}");
+        let entries = result["captures"].as_array().unwrap();
+        let reasons: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry["file"].as_str().unwrap(), entry["reason"].as_str().unwrap()))
+            .collect();
+        let other = "other client: the capture is client-1298, the release client-1534 (no client table)";
+        assert_eq!(
+            reasons,
+            [
+                ("hud/default/capture.toml", "no setup"),
+                ("named/capture.toml", other),
+                ("v1298/hud/default/capture.toml", other),
+                // A capture naming the release's client is compared wherever it lives, as a `hud/` capture.
+                ("v1298/hud/pinned/capture.toml", "no setup"),
+            ]
+        );
+    }
+
+    #[test]
     fn t_gst_16_large_viewport_replays_named_action_and_reports_placement() {
         let root = tempfile::tempdir().unwrap();
         let content = root.path().join("content");

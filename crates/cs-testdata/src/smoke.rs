@@ -41,6 +41,10 @@ ids={text_hp='health_value',group_minimap='nearby'}
 ids={btn_globalmap='btn_02',btn_clan='btn_03',btn_minimap='btn_04',btn_hotkey='btn_05',progress_exp='xp_fill'}
 ";
 
+/// TST-042A: the profile settings document of the playtest release. Its first window is windowed at a size other
+/// than 1024 x 768, so the bottom bar check runs at two sizes.
+pub const SETTINGS: &str = "[defaults]\n'video.window_mode' = 'windowed'\n'video.resolution' = [1280, 720]\n";
+
 #[derive(Debug)]
 pub enum DropScenario {
     Never,
@@ -231,6 +235,7 @@ fn generate_fixture(folder: &Path, drops: Option<DropScenario>) -> Result<(), Bo
     }
     put(&mut files, SCREENS_FILE, &screens);
     put(&mut files, "profile/hud.toml", TASKBAR);
+    put(&mut files, cs_profile::engine::settings::FILE, SETTINGS);
     put(
         &mut files,
         CONTROLS_FILE,

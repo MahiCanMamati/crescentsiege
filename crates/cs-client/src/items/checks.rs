@@ -8,7 +8,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
 use cs_formats::table::Value as Column;
@@ -38,14 +38,22 @@ pub(crate) struct CheckInputs {
     pub mp_max: u32,
     pub zone: u16,
     pub social: Option<SocialTag>,
+    /// The own entity's name: the view's `name`, nil while empty.
+    pub name: String,
+    /// Whether a shared price rule call has already been refused and logged at warning level.
+    pub(super) prices_warned: AtomicBool,
 }
 
 impl CheckInputs {
-    /// Takes the own entity's state bits and clan and rank marks (party and clan duty).
+    /// Takes the own entity's name, state bits and clan and rank marks (party and clan duty).
     pub(crate) fn observe_own(&mut self, own: Option<&Entity>) {
         self.own = own.map_or(0, |own| own.id);
         self.state = own.map_or(0, |own| own.state);
         self.social = own.and_then(|own| own.social.clone());
+        match own {
+            Some(own) => self.name.clone_from(&own.name),
+            None => self.name.clear(),
+        }
     }
 }
 
@@ -66,12 +74,8 @@ impl Data<'_> {
     ) -> Option<bool> {
         let view = self.item(inst.item)?;
         let output = self.call_shared(CAN_EQUIP, || {
-            let equipment = worn.filter_map(|(slot, worn)| {
-                let key = self.table_key("equipment_slots", slot)?;
-                Some((key, self.check_item(self.item(worn.item)?, worn)))
-            });
             [
-                self.check_character(Some(Value::map(equipment))),
+                self.check_character(Some(self.check_equipment(worn))),
                 self.check_item(view, inst),
                 Value::Int(slot.into()),
             ]
@@ -106,9 +110,17 @@ impl Data<'_> {
         }
     }
 
+    /// The server's `equipment`: slot key → item view of each worn item, for the worn places given.
+    pub(super) fn check_equipment<'a>(&self, worn: impl Iterator<Item = (u16, &'a ItemInst)>) -> Value {
+        Value::map(worn.filter_map(|(slot, worn)| {
+            let key = self.table_key("equipment_slots", slot)?;
+            Some((key, self.check_item(self.item(worn.item)?, worn)))
+        }))
+    }
+
     /// The character as a rule view (WLD-110): the client's own values, stats and base stats by key, and the
-    /// equipment when the caller has a candidate.
-    fn check_character(&self, equipment: Option<Value>) -> Value {
+    /// equipment when the caller has one.
+    pub(super) fn check_character(&self, equipment: Option<Value>) -> Value {
         let player = self.player;
         let inputs = &player.checks;
         let bits = inputs.state;
@@ -149,6 +161,14 @@ impl Data<'_> {
             });
         Value::View(View::new([
             ("id", Value::Int(inputs.own.into())),
+            (
+                "name",
+                if inputs.name.is_empty() {
+                    Value::Nil
+                } else {
+                    Value::str(&inputs.name)
+                },
+            ),
             ("kind", Value::enum_name("player")),
             ("level", Value::Int(player.level.into())),
             ("nation", Value::Int(player.nation.into())),
@@ -193,19 +213,23 @@ impl Data<'_> {
         ]))
     }
 
-    /// The item as the server's `item_view`: its columns, numbers, instance values, props by key and the
-    /// item and state flags.
-    fn check_item(&self, view: ItemView<'_>, inst: &ItemInst) -> Value {
-        let mut fields: BTreeMap<String, Value> = view
-            .columns()
-            .filter_map(|(key, value)| Some((key.to_owned(), item_field(value)?)))
-            .collect();
-        let props = inst.props.iter().map(|prop| {
+    /// The instance's props by `item_props` key, or by the decimal prop ID without a row, as the server keys them.
+    pub(super) fn check_props(&self, inst: &ItemInst) -> Value {
+        Value::map(inst.props.iter().map(|prop| {
             let key = self
                 .table_key("item_props", prop.id)
                 .map_or_else(|| prop.id.to_string(), str::to_owned);
             (key, Value::Int(prop.value.into()))
-        });
+        }))
+    }
+
+    /// The item as the server's `item_view`: its columns, numbers, instance values, props by key and the
+    /// item and state flags.
+    pub(super) fn check_item(&self, view: ItemView<'_>, inst: &ItemInst) -> Value {
+        let mut fields: BTreeMap<String, Value> = view
+            .columns()
+            .filter_map(|(key, value)| Some((key.to_owned(), item_field(value)?)))
+            .collect();
         let mut flags: Vec<String> = match view.get("flags") {
             Some(ItemValue::Flags(flags)) => flags.names().map(str::to_owned).collect(),
             _ => Vec::new(),
@@ -224,7 +248,7 @@ impl Data<'_> {
             ("count".to_owned(), Value::Int(inst.count.into())),
             ("durability".to_owned(), Value::Int(inst.durability.into())),
             ("state".to_owned(), Value::Int(inst.state.into())),
-            ("props".to_owned(), Value::map(props)),
+            ("props".to_owned(), self.check_props(inst)),
             ("flags".to_owned(), Value::Flags(flags.into_iter().collect())),
         ]);
         Value::View(View::new(fields))

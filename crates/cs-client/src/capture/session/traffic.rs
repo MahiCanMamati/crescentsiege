@@ -36,6 +36,8 @@ pub(super) struct Link {
     /// it (REF-033, Q-1924).
     sent_heading: Option<f32>,
     pub suppress_item_spawns: bool,
+    /// The last world list the login server sent, as sent (TST-042A compares the list's rows with it).
+    pub server_list: Option<Vec<crate::front::messages::WorldSummary>>,
 }
 
 impl Link {
@@ -52,6 +54,7 @@ impl Link {
             sent_attacks: 0,
             sent_heading: None,
             suppress_item_spawns: false,
+            server_list: None,
         }))
     }
 
@@ -168,7 +171,12 @@ impl Link {
     fn receive(&mut self) -> Option<SessionEvent> {
         let event = self.port.poll()?;
         match &event {
-            SessionEvent::Message { message, .. } => self.observe(Direction::In, message),
+            SessionEvent::Message { message, .. } => {
+                self.observe(Direction::In, message);
+                if let crate::front::messages::ServerMessage::ServerList { worlds, .. } = message {
+                    self.server_list = Some(worlds.clone());
+                }
+            }
             SessionEvent::WorldMessage(message) => {
                 self.observe(Direction::In, message);
                 if let Some(sample) = &mut self.world_sample {

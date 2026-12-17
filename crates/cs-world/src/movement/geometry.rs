@@ -1,5 +1,5 @@
 use super::settings::BlockPlayers;
-use super::{Blocked, MovementSettings, Step, Vec2, Vec3, steep};
+use super::{Blocked, MovementSettings, Refusal, Step, Vec2, Vec3, steep};
 use crate::{
     collision::{
         CollisionSettings, FaceTest, GroundPick, Hit, MovementObject, MovementObjects, Ray, ZoneCollision,
@@ -279,7 +279,7 @@ pub(super) fn check_characters(
                     settings.max_slope
                 };
                 if steep(hit.normal, along, limit) {
-                    return Err(Blocked::Other);
+                    return Err(Blocked::Other(Refusal::Character));
                 }
                 return Ok(Some(hit.point.y));
             }
@@ -304,7 +304,7 @@ pub(super) fn check_characters(
             && range < settings.block_factor * (step.body.height + character.height)
             && to.distance(character.position) < range
         {
-            return Err(Blocked::Other);
+            return Err(Blocked::Other(Refusal::Character));
         }
     }
     Ok(None)

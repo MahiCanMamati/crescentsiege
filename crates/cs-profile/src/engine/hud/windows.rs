@@ -40,7 +40,7 @@ windows! {
     HpBar, "hp_bar", ["root", "group_minimap"], [
         "Progress_HP", "Progress_MSP", "Progress_HP_slow", "Progress_HP_drop", "Progress_HP_lasting",
         "Text_HP", "Text_MSP", "text_level", "text_id", "img_mail_normal", "img_mail_on", "group_minimap",
-        "btn_maximize", "area_HPBar", "text_zoneid", "text_position"
+        "btn_maximize", "area_HPBar", "text_zoneid", "text_position", "progress_exp", "progress_exp_tenth", "str_exp"
     ];
     TaskBar, "task_bar", ["root", "base_task00", "base_task01", "base_right", "base_menu"], [
         "base_task00", "base_task01", "btn_change", "base_right", "btn_00", "btn_01", "btn_02", "btn_03",

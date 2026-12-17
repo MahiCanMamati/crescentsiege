@@ -2,8 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cs_formats::strings::format::{Formatter, Value};
-use cs_profile::engine::hud::{HudString, TaskbarButton, WindowRole};
+use cs_profile::engine::hud::{TaskbarButton, WindowRole};
 use cs_ui::{
     NodeId, UiEvent, UiFrame,
     controls::ControlState,
@@ -13,13 +12,11 @@ use cs_ui::{
 
 use super::{
     Text,
-    bars::{self, Update},
-    exp::Experience,
     hp_bar::scaled,
-    windows::{Lookup, Windows, set_text},
+    windows::{Lookup, Windows},
 };
 
-const VARIANTS: [&str; 2] = ["base_task00", "base_task01"];
+pub(super) const VARIANTS: [&str; 2] = ["base_task00", "base_task01"];
 const ROLE: WindowRole = WindowRole::TaskBar;
 
 #[derive(Debug)]
@@ -86,22 +83,6 @@ impl TaskBar {
                 exp.rect[0] = centre.saturating_sub(half);
                 exp.rect[2] = centre.saturating_add(half);
             }
-        }
-    }
-
-    pub fn experience(&self, tree: &mut UiTree, text: Text<'_>, experience: Experience, update: Update) {
-        for variant in VARIANTS {
-            let lookup = Lookup::new(text.profile, ROLE, tree, Some(variant));
-            let progress = lookup.find(tree, "progress_exp");
-            let value = bars::ratio(experience.value, experience.next, 10_000);
-            bars::update(tree, progress, 10_000, value, update);
-            let template = text.catalog.resolve(text.language, HudString::ExpValue.id());
-            let label = Formatter::new(template.language)
-                .with_default_float_precision(2)
-                .format(&template.text, |name| {
-                    (name == "percent").then_some(Value::Float(experience.percent()))
-                });
-            set_text(tree, lookup.find(tree, "str_exp"), label);
         }
     }
 

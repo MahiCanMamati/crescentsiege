@@ -1,8 +1,12 @@
 //! TST-042 player input and measurements on the capture session's live runtime.
 
+mod bottom_bar;
+mod front_end;
 mod heading;
+mod hud_checks;
 mod motion;
 mod prepare;
+mod walk;
 mod warnings;
 mod windows;
 
@@ -36,7 +40,7 @@ pub(super) const RATE: f64 = 30.0;
 
 const CREATE: &str = "character_create";
 const SELECT: &str = "character_select";
-const STEPS: [(&str, &str); 6] = [
+const STEPS: [(&str, &str); 13] = [
     (
         "create",
         "One character per offered race: the creation model within 10° of the slot's create_heading and the select model within 10° of facing the camera",
@@ -58,7 +62,39 @@ const STEPS: [(&str, &str); 6] = [
         "Window actions open their windows and player input closes them before the next attempt. Oversized axes start at 0. Other axes fit the viewport, item icons fill their cells, previews fit their areas, and all required controls resolve",
     ),
     ("quit", "The platform close request completes with exit code 0"),
+    (
+        "first window",
+        "The package has profile/ui/settings.toml, and with no settings file the first start opens at the profile's video.resolution in its video.window_mode",
+    ),
+    (
+        "login to world",
+        "Typed login on the login screen; each used world-list row shows its group's name (each open entry its world's), no name is empty, unused rows show none, and the first row and connect reach the character screens",
+    ),
+    (
+        "bottom bar",
+        "At 1024 × 768 and at the default window size a bottom-anchored task_bar root is centred within 1 px and no visible task-bar control lies outside the viewport by more than 1 px (1 px past an edge warns; a wider centred root by its own overhang)",
+    ),
+    (
+        "walk",
+        "A fresh level-1 non-GM character walks the family's route from the profile's start point: each leg ends within 2 m of its end within 1.5 × leg length ÷ speed, not held before it; a family without a route, or a run without --walk-routes, skips",
+    ),
+    (
+        "experience bar",
+        "After entering the world progress_exp resolves in at least one window (a task-bar variant or the status bar)",
+    ),
+    (
+        "inventory prompts",
+        "With the inventory open and no confirmation pending no destroy or bag confirm prompt is shown",
+    ),
+    (
+        "names",
+        "At least one monster or NPC the client holds has a display name; each nameless template is a warning",
+    ),
 ];
+/// The order the steps run in, by index: the front end and the walk before creation, the world checks after
+/// entering, the bottom bar and the names before quitting (the names step may bring a monster in, which must not
+/// change the attack step's preparation).
+const ORDER: [usize; 13] = [6, 7, 9, 0, 1, 10, 2, 3, 4, 11, 8, 12, 5];
 
 #[derive(Debug, Default, Serialize)]
 pub struct SmokeReport {
@@ -68,6 +104,15 @@ pub struct SmokeReport {
 }
 
 impl SmokeReport {
+    fn recorded(&self, index: usize) -> bool {
+        self.steps.iter().any(|step| step.step == index + 1)
+    }
+
+    /// The step running now: the first in [`ORDER`] not yet recorded.
+    fn next_step(&self) -> Option<usize> {
+        ORDER.into_iter().find(|&index| !self.recorded(index))
+    }
+
     pub fn passed(&self) -> bool {
         self.session_error.is_none()
             && self.steps.len() == STEPS.len()
@@ -78,6 +123,9 @@ impl SmokeReport {
         let Some(&(name, expected)) = STEPS.get(index) else {
             return;
         };
+        if self.recorded(index) {
+            return;
+        }
         if !reading.passed {
             eprintln!(
                 "step {} ({name}) failed. Expected {expected}. Measured {}",
@@ -143,13 +191,55 @@ fn capture_frame(live: &mut Live<'_>, dir: &Path, step: usize, reading: &mut Rea
 }
 
 pub fn run_smoke(release: &Path, dir: &Path, gpu: &GpuDevice) -> Result<SmokeReport> {
-    run_smoke_session(release, dir, gpu, false)
+    run_smoke_session(release, dir, gpu, false, None)
+}
+
+/// The smoke session with the walk routes folder the integration runner passes as `--walk-routes` (Q-1959).
+pub fn run_smoke_with_routes(
+    release: &Path,
+    dir: &Path,
+    gpu: &GpuDevice,
+    walk_routes: Option<&Path>,
+) -> Result<SmokeReport> {
+    run_smoke_session(release, dir, gpu, false, walk_routes)
 }
 
 /// Exercises the smoke session with ground item spawns withheld from the client.
 #[doc(hidden)]
 pub fn run_smoke_without_item_spawns(release: &Path, dir: &Path, gpu: &GpuDevice) -> Result<SmokeReport> {
-    run_smoke_session(release, dir, gpu, true)
+    run_smoke_session(release, dir, gpu, true, None)
+}
+
+/// Runs only TST-042A's first window and login to world against an embedded server, for tests; the steps it does
+/// not run are left out of the report.
+#[doc(hidden)]
+pub fn run_smoke_front_end(release: &Path, dir: &Path, gpu: &GpuDevice) -> Result<SmokeReport> {
+    fs::create_dir_all(dir)?;
+    let warnings = Warnings::default();
+    let dispatch = warnings.dispatch(dir)?;
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    let mut report = SmokeReport::default();
+    let start = Instant::now();
+    let source = Content::open(release)?;
+    let profile = source.profile()?;
+    first_window_step(source.as_ref(), &profile, dir, start, &mut report, &warnings)?;
+    let account = "Smoke0".to_owned();
+    let server = Embedded::start_smoke(&source, release, std::slice::from_ref(&account))?;
+    let mut live = Live::open_smoke(source.clone(), &server.endpoint, gpu)?;
+    let password = server
+        .endpoint
+        .password
+        .clone()
+        .ok_or("missing smoke account password")?;
+    run_step(&mut live, dir, &mut report, &warnings, 7, |live| {
+        front_end::login_to_world(live, &account, &password)
+    });
+    drop(live);
+    server.shutdown()?;
+    report.elapsed_seconds = start.elapsed().as_secs_f64();
+    report.steps.sort_by_key(|step| step.step);
+    fs::write(dir.join("report.json"), serde_json::to_vec_pretty(&report)?)?;
+    Ok(report)
 }
 
 fn run_smoke_session(
@@ -157,6 +247,7 @@ fn run_smoke_session(
     dir: &Path,
     gpu: &GpuDevice,
     suppress_item_spawns: bool,
+    walk_routes: Option<&Path>,
 ) -> Result<SmokeReport> {
     fs::create_dir_all(dir)?;
     let warnings = Warnings::default();
@@ -170,13 +261,15 @@ fn run_smoke_session(
         gpu,
         start,
         &mut report,
-        suppress_item_spawns,
+        Choices {
+            suppress_item_spawns,
+            walk_routes,
+        },
         &warnings,
     );
     if let Err(error) = run {
-        let index = report.steps.len();
         report.session_error = Some(error.to_string());
-        if index < STEPS.len() {
+        if let Some(index) = report.next_step() {
             let mut reading = Reading::error(error);
             warnings.finish_step(|| {}).apply(&mut reading);
             report.record(index, start, reading, None);
@@ -184,17 +277,25 @@ fn run_smoke_session(
             eprintln!("smoke session shutdown failed: {error}");
         }
     }
-    while report.steps.len() < STEPS.len() {
+    while let Some(index) = report.next_step() {
         report.record(
-            report.steps.len(),
+            index,
             Instant::now(),
             Reading::error("session could not start this step"),
             None,
         );
     }
+    report.steps.sort_by_key(|step| step.step);
     report.elapsed_seconds = start.elapsed().as_secs_f64();
     fs::write(dir.join("report.json"), serde_json::to_vec_pretty(&report)?)?;
     Ok(report)
+}
+
+/// The session's choices beside the release: whether item spawns are suppressed, and the walk routes folder.
+#[derive(Clone, Copy)]
+struct Choices<'a> {
+    suppress_item_spawns: bool,
+    walk_routes: Option<&'a Path>,
 }
 
 fn run_release(
@@ -203,19 +304,36 @@ fn run_release(
     gpu: &GpuDevice,
     start: Instant,
     report: &mut SmokeReport,
-    suppress_item_spawns: bool,
+    choices: Choices<'_>,
     warnings: &Warnings,
 ) -> Result<()> {
+    let Choices {
+        suppress_item_spawns,
+        walk_routes,
+    } = choices;
     let source = Content::open(release)?;
     let profile = source.profile()?;
+    let default_size = first_window_step(source.as_ref(), &profile, dir, start, report, warnings)?;
     let races = profile.front_data().creation.race_ids();
-    if races.is_empty() {
+    let Some(&first_race) = races.first() else {
         return Err("the profile has no races".into());
-    }
-    // Fresh accounts let every race use its own nation and make no assumption about slot capacity.
-    let accounts: Vec<_> = (0..races.len()).map(|index| format!("Smoke{index}")).collect();
+    };
+    // Fresh accounts let every race use its own nation and make no assumption about slot capacity. The last one
+    // is the walker's (TST-042A): it logs in through the login screen and, for a family with a route, walks.
+    let accounts: Vec<_> = (0..=races.len()).map(|index| format!("Smoke{index}")).collect();
     let server = Embedded::start_smoke(&source, release, &accounts)?;
     let endpoint = server.endpoint.clone();
+    let walker_account = accounts.get(races.len()).ok_or("the walker has no account")?;
+    let walker = WalkerPass {
+        source: &source,
+        endpoint: &endpoint,
+        gpu,
+        account: walker_account,
+        race: first_race,
+        name_index: races.len(),
+        walk_routes,
+    };
+    walker.run(dir, report, warnings)?;
     let mut player = None;
     let mut creations = Vec::new();
     let mut frame = None;
@@ -258,20 +376,39 @@ fn run_release(
     report.record(0, start, reading, frame);
     live.link.borrow_mut().suppress_item_spawns = suppress_item_spawns;
     let mut state = motion::Measurements::default();
-    run_step(&mut live, dir, report, warnings, |live| {
+    run_step(&mut live, dir, report, warnings, 1, |live| {
         motion::walk_and_run(live, &mut state)
     });
-    run_step(&mut live, dir, report, warnings, |live| {
+    run_step(&mut live, dir, report, warnings, 10, |live| {
+        hud_checks::experience(live)
+    });
+    run_step(&mut live, dir, report, warnings, 2, |live| {
         motion::attack(live, &server)
     });
-    run_step(&mut live, dir, report, warnings, |live| {
+    run_step(&mut live, dir, report, warnings, 3, |live| {
         motion::speed_skill(live, &server, &state)
     });
-    run_step(&mut live, dir, report, warnings, |live| {
+    run_step(&mut live, dir, report, warnings, 4, |live| {
         windows::open(live, &source, dir)
     });
+    run_step(
+        &mut live,
+        dir,
+        report,
+        warnings,
+        11,
+        hud_checks::open_inventory_and_check,
+    );
+    run_step(&mut live, dir, report, warnings, 8, |live| {
+        let mut sizes = vec![bottom_bar::DESIGN];
+        sizes.extend(default_size);
+        bottom_bar::check(live, &sizes)
+    });
+    run_step(&mut live, dir, report, warnings, 12, |live| {
+        hud_checks::names(live)
+    });
     let mut stopped = Ok(());
-    run_step(&mut live, dir, report, warnings, |live| {
+    run_step(&mut live, dir, report, warnings, 5, |live| {
         let reading = quit(live);
         stopped = server.shutdown();
         reading
@@ -279,14 +416,101 @@ fn run_release(
     stopped
 }
 
+/// TST-042A's first window, which needs no client: recorded as step 7. Returns the size the window opened at.
+fn first_window_step(
+    source: &Content,
+    profile: &Profile,
+    dir: &Path,
+    start: Instant,
+    report: &mut SmokeReport,
+    warnings: &Warnings,
+) -> Result<Option<[u32; 2]>> {
+    let (mut reading, size) =
+        front_end::first_window(source, profile, dir).unwrap_or_else(|error| (Reading::error(error), None));
+    warnings.finish_step(|| {}).apply(&mut reading);
+    report.record(6, start, reading, None);
+    Ok(size)
+}
+
+/// TST-042A's walker: a fresh account that logs in through the login screen (step 8) and, for a release family
+/// with a walk route, creates a level-1 character, enters the world and walks the route (step 10).
+struct WalkerPass<'a> {
+    source: &'a std::sync::Arc<Content>,
+    endpoint: &'a super::Endpoint,
+    gpu: &'a GpuDevice,
+    account: &'a str,
+    race: u32,
+    name_index: usize,
+    walk_routes: Option<&'a Path>,
+}
+
+impl WalkerPass<'_> {
+    fn run(&self, dir: &Path, report: &mut SmokeReport, warnings: &Warnings) -> Result<()> {
+        let family = walk::family(self.source.as_ref(), &self.source.profile()?);
+        // A run without a routes folder, or a family the folder has no route for, skips; a broken folder fails.
+        let plan = match self.walk_routes.map(|folder| walk::route(folder, &family.name)) {
+            None => Err(Ok(format!(
+                "no --walk-routes folder was given; release family {:?} ({})",
+                family.name, family.from
+            ))),
+            Some(Ok(None)) => Err(Ok(format!(
+                "the walk routes folder names no route for release family {:?} ({})",
+                family.name, family.from
+            ))),
+            Some(Ok(Some(route))) => Ok(route),
+            Some(Err(error)) => Err(Err(format!("walk routes: {error}"))),
+        };
+        let mut live = Live::open_smoke(self.source.clone(), self.endpoint, self.gpu)?;
+        let password = self
+            .endpoint
+            .password
+            .clone()
+            .ok_or("missing smoke account password")?;
+        run_step(&mut live, dir, report, warnings, 7, |live| {
+            front_end::login_to_world(live, self.account, &password)
+        });
+        let (file, route) = match plan {
+            Ok(route) => route,
+            Err(Ok(reason)) => {
+                let mut reading = walk::skipped(Some(&family), reason);
+                warnings.finish_step(|| {}).apply(&mut reading);
+                report.record(9, Instant::now(), reading, None);
+                return Ok(());
+            }
+            Err(Err(error)) => {
+                let mut reading = Reading::new(false, json!({"family": family, "error": error}));
+                warnings.finish_step(|| {}).apply(&mut reading);
+                report.record(9, Instant::now(), reading, None);
+                return Ok(());
+            }
+        };
+        run_step(&mut live, dir, report, warnings, 9, |live| {
+            if !matches!(
+                live.front.screen(),
+                Screen::NationSelect | Screen::CharacterSelect
+            ) {
+                return Err("the login pass did not reach the character screens".into());
+            }
+            create_character(live, self.name_index, self.race, false)?;
+            motion::enter_world(live)?;
+            let mut reading = walk::walk(live, &family, &route)?;
+            if let Some(fields) = reading.measured.as_object_mut() {
+                fields.insert("route_file".into(), json!(file));
+            }
+            Ok(reading)
+        });
+        Ok(())
+    }
+}
+
 fn run_step(
     live: &mut Live<'_>,
     dir: &Path,
     report: &mut SmokeReport,
     warnings: &Warnings,
+    index: usize,
     step: impl FnOnce(&mut Live<'_>) -> Result<Reading>,
 ) {
-    let index = report.steps.len();
     let start = Instant::now();
     let mut reading = step(live).unwrap_or_else(Reading::error);
     if index == 4 {
@@ -334,6 +558,11 @@ fn create(
     will_enter_world: bool,
 ) -> Result<Reading> {
     live.connect_smoke(account)?;
+    create_character(live, index, race, will_enter_world)
+}
+
+/// Creates a character of `race` from the nation or character screens after login (TST-042 step 1).
+fn create_character(live: &mut Live<'_>, index: usize, race: u32, will_enter_world: bool) -> Result<Reading> {
     let classes = if will_enter_world {
         motion::speed_skill_classes(&live.front)
     } else {

@@ -141,7 +141,7 @@ impl Fixture {
             ("fr-ca", "Prime {value:int:grouped}"),
         ] {
             let content = format!(
-                "'items.bonus'={bonus:?}\n'items.detail'='Last'\n'items.test_name'='Test armour'\n'items.extra_name'='{language}'\n'items.test_race'='Sample Race'\n'items.test_class'='Sample Class'\n'items.attack_power'='Attack Power : {{value:int}}'\n'items.required_dex'='Required Dexterity : {{value:int}} '\n"
+                "'items.bonus'={bonus:?}\n'items.detail'='Last'\n'items.test_name'='Test armour'\n'items.extra_name'='{language}'\n'items.test_race'='Sample Race'\n'items.test_class'='Sample Class'\n'items.attack_power'='Attack Power : {{value:int}}'\n'items.required_dex'='Required Dexterity : {{value:int}} '\n'items.repair.price'='Price {{repair_price}}'\n"
             );
             let table = strings::parse_source(language, "items", content.as_bytes()).unwrap();
             let bytes = strings::write(&table).unwrap();
@@ -254,6 +254,7 @@ lines = [
         data,
         inventory: &inventory,
         loot: &Loot::default(),
+        prices: None,
     };
     let registry = registry::read(b"[inventory]\nlayout='ui/inv'").unwrap();
     let mut ui = WindowManager::new(registry.clone(), [100, 100], UiScale::default()).unwrap();
@@ -760,6 +761,7 @@ fn t_iwn_12_loot_cell_tooltips_follow_the_money_cell_shift() {
                 },
                 inventory: &inventory,
                 loot: &loot,
+                prices: None,
             };
             let hovered = (0..4)
                 .map(|cell| {
@@ -1497,13 +1499,15 @@ fn present_lines(
 
 /// What the item windows draw this frame, as the tooltip reads it.
 #[derive(Default)]
-struct Drawn {
+struct Drawn<'a> {
     /// The window under the cursor and the units its cells draw, none where they show no item (IWN-001, Q-1909).
     cells: Option<(WindowId, Vec<DrawnCell>)>,
     /// The pages the paged windows show (IWN-062, IWN-070).
     pages: source::Pages,
     /// Whether the right button was pressed or released this frame (IWN-050, Q-1908).
     right_click: bool,
+    /// The shared price rules' inputs (ISV-140).
+    prices: Option<Prices<'a>>,
 }
 
 /// [present_lines] with what the item windows draw: the cells of the window under the cursor (IWN-001, Q-1909) and
@@ -1519,7 +1523,8 @@ fn present_drawn(
         cells,
         pages,
         right_click,
-    }: Drawn,
+        prices,
+    }: Drawn<'_>,
 ) -> Vec<(String, u32)> {
     let profile = fixture.profile.profile();
     let status = Status::default();
@@ -1554,6 +1559,7 @@ fn present_drawn(
             inventory,
             loot: &Loot::default(),
             rules,
+            prices,
             drawn_cells: cells,
             right_click,
         },
@@ -2856,5 +2862,211 @@ lines = [{text='{ctx} {name} {count:int}'}]
             Some(expected),
             "{step}: {lines:?}"
         );
+    }
+}
+
+/// Prices the fixture's item at 600 with a durability maximum of 100.
+fn price_item(fixture: &mut Fixture) {
+    let definitions = engine_tables().unwrap();
+    let mut items = TableBuilder::new(definitions.get("items").unwrap());
+    assert!(
+        items.push_row(
+            RowInput::new(())
+                .with("id", ITEM)
+                .with("name", "items.test_name")
+                .with("category", "armour")
+                .with("price", 600u64)
+                .with("durability_max", 100u32)
+        )
+    );
+    let items = items.finish(&NoResolver).unwrap();
+    let items = fixture
+        .profile
+        .profile()
+        .tables()
+        .open("items", items.bytes())
+        .unwrap();
+    fixture.tables.insert("items".into(), items);
+}
+
+// T-IWN-06 (IWN-051, IWN-057, ISV-140, Q-1965): a shop's bag copy shows `{sell_price}` from the package's shared
+// `sell_price` rule and repair mode shows `{repair_price}` from its shared `repair_price`, each run with the item and
+// instance the server would pass; with no rule in the package, or without the client's price inputs, both are
+// ISV-140's defaults (600 ÷ 4, and ⌈600 × 60 ÷ 100 × 50 ÷ 100 ÷ 2⌉).
+#[test]
+fn t_iwn_06_sell_and_repair_tooltips_quote_the_shared_price_rules() {
+    use crate::items::{
+        checks::CheckInputs,
+        core::{Copy, Player},
+    };
+    let mut fixture = Fixture::new(
+        r#"
+[iwn]
+area_kinds = [
+    {kind='bag_cells', role='inv', area=1, window='inventory'},
+    {kind='bag_copy', role='inv', area=1, window='shop'},
+]
+[tooltip]
+lines = [{text='{name}', style='title'}, {when='ctx = shop_sell', text='Sell {sell_price}'}]
+"#,
+    );
+    price_item(&mut fixture);
+    let mut slot = entry(BAG, 19);
+    slot.inst.durability = 40;
+    let mut tooltip = Tooltip::new(fixture.profile.profile());
+    tooltip.observe(&ServerMessage::Inventory {
+        money: 5_000,
+        weight: 0,
+        capacity: 0,
+        areas: vec![],
+        slots: vec![slot.clone()],
+    });
+    let registry = registry_for(&["inventory", "shop", "item_info", "repair_tip"]);
+    let mut ui = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
+    for (name, kind) in [("inventory", "bag_cells"), ("shop", "bag_copy")] {
+        let text = format!(
+            "format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,100,100]\n\
+             [[root.children]]\nid='cell_0'\nkind='area'\narea_kind='{kind}'\nrect=[0,0,40,40]\n"
+        );
+        ui.insert_layout(format!("ui/{name}"), layout::read(text.as_bytes()).unwrap());
+    }
+    ui.insert_layout("ui/item_info".into(), item_info_layout());
+    let mut repair =
+        String::from("format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,130,90]\n");
+    for (index, id) in [
+        "string_title",
+        "string_dur_max",
+        "string_dur_current",
+        "string_repairgold",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let top = index * 17;
+        repair += &format!(
+            "[[root.children]]\nid='{id}'\nkind='text'\nfont={{role='ui',size=11}}\nrect=[0,{top},120,{}]\n",
+            top + 17
+        );
+    }
+    ui.insert_layout("ui/repair_tip".into(), layout::read(repair.as_bytes()).unwrap());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |name| fixture.tables.get(name)),
+        1,
+        &registry,
+    );
+    let inventory = Inventory::default();
+    let rules = std::sync::Arc::new(client_host(
+        r#"
+        return {
+            sell_price = function(character, item, instance)
+                assert(item.id == 91 and instance.serial == 19 and instance.durability == 40)
+                return item.price // 6
+            end,
+            repair_price = function(character, item, instance, price_percent)
+                assert(item.id == 91 and instance.serial == 19 and character.money == 5000)
+                return (item.durability_max - instance.durability) * price_percent // 10
+            end,
+        }
+        "#,
+    ));
+    let other_rule = std::sync::Arc::new(client_host(
+        "return { attack_distance = function(attacker, target) return 7 end }",
+    ));
+    let copy = Copy {
+        money: 5_000,
+        money_known: true,
+        areas: BTreeMap::from([(BAG.area, 4)]),
+        slots: [((BAG.area, BAG.index), slot.inst.clone())].into(),
+        ..Copy::default()
+    };
+    let options = Options::from_profile(fixture.profile.profile());
+    let player = |host: &std::sync::Arc<Mutex<ScriptHost>>| Player {
+        checks: CheckInputs {
+            host: Some(host.clone()),
+            ..CheckInputs::default()
+        },
+        ..Player::default()
+    };
+    let scripted = player(&rules);
+    let unscripted = player(&other_rule);
+    let shown = |ui: &mut WindowManager, name: &str| {
+        for other in ["inventory", "shop"] {
+            let id = windows.id(other).unwrap();
+            if other == name {
+                ui.show(id, true);
+            } else {
+                ui.hide_immediately(id);
+            }
+        }
+    };
+
+    shown(&mut ui, "shop");
+    tooltip.observe(&ServerMessage::ShopOpen {
+        npc: 40,
+        shop: 3,
+        currency: 0,
+        tax_percent: 0,
+        pages: 1,
+        page_size: 4,
+        entries: vec![],
+        grant: None,
+    });
+    for (case, player, expected) in [
+        ("scripted", Some(&scripted), "Sell 100"),
+        ("no rule", Some(&unscripted), "Sell 150"),
+        ("no price inputs", None, "Sell 150"),
+    ] {
+        let data = player.map(|player| item_data(&fixture, player, &options));
+        let lines = present_drawn(
+            &mut tooltip,
+            (&windows, &mut ui),
+            &fixture,
+            &inventory,
+            (20., 20.),
+            None,
+            Drawn {
+                prices: data.as_ref().map(|data| Prices { data, copy: &copy }),
+                ..Drawn::default()
+            },
+        );
+        let lines: Vec<_> = lines.into_iter().map(|(text, _)| text).collect();
+        assert_eq!(lines, ["Test armour", expected], "{case}");
+    }
+
+    shown(&mut ui, "inventory");
+    tooltip.observe(&ServerMessage::RepairOpen {
+        npc: 40,
+        price_percent: 50,
+    });
+    let repair_tip = windows.id("repair_tip").unwrap();
+    for (case, player, expected) in [
+        ("scripted", Some(&scripted), "Price 300"),
+        ("no rule", Some(&unscripted), "Price 90"),
+        ("no price inputs", None, "Price 90"),
+    ] {
+        ui.hide_immediately(repair_tip);
+        let data = player.map(|player| item_data(&fixture, player, &options));
+        present_drawn(
+            &mut tooltip,
+            (&windows, &mut ui),
+            &fixture,
+            &inventory,
+            (20., 20.),
+            None,
+            Drawn {
+                prices: data.as_ref().map(|data| Prices { data, copy: &copy }),
+                ..Drawn::default()
+            },
+        );
+        let window = ui.window(repair_tip).filter(|window| window.visible());
+        let price = window
+            .and_then(|window| {
+                let node = windows.control(&ui, "repair_tip", "string_repairgold")?;
+                window.tree.node(node)?.text.clone()
+            })
+            .unwrap_or_default();
+        assert_eq!(price, expected, "{case}");
     }
 }

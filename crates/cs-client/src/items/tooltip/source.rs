@@ -18,6 +18,7 @@ use crate::session::messages::{
 };
 
 use super::{Item, Kind, WindowFields, sell_price};
+use crate::items::prices::Prices;
 use crate::items::{
     Windows,
     core::Source,
@@ -358,6 +359,8 @@ pub(super) struct View<'a> {
     pub inventory: &'a Inventory,
     /// Which entry, or the money, each loot cell shows (IWN-095).
     pub loot: &'a Loot,
+    /// The inputs of the shared `sell_price` rule (ISV-140) for `{sell_price}`; without them, its default.
+    pub prices: Option<Prices<'a>>,
 }
 
 impl<'a> View<'a> {
@@ -529,7 +532,7 @@ impl<'a> View<'a> {
             hovered.fields.sell_price = self
                 .data
                 .profile
-                .map(|profile| sell_price(profile.profile(), item));
+                .map(|profile| sell_price(profile.profile(), self.prices, item));
         }
         Some(hovered)
     }

@@ -1,5 +1,7 @@
 //! Developer UI capture and fidelity runner (REF-020, REF-021).
 
+#[cfg(feature = "dev")]
+mod client_version;
 mod content;
 #[cfg(feature = "dev")]
 mod fonts;
@@ -25,7 +27,9 @@ pub use session::input::{play_step, step_input};
 #[cfg(feature = "dev")]
 pub(crate) use session::smoke::observe_item_icon;
 #[cfg(feature = "dev")]
-pub use session::smoke::{SmokeReport, run_smoke, run_smoke_without_item_spawns};
+pub use session::smoke::{
+    SmokeReport, run_smoke, run_smoke_front_end, run_smoke_with_routes, run_smoke_without_item_spawns,
+};
 
 pub use {content::Content, scene::Scene};
 

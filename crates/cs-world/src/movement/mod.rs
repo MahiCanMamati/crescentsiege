@@ -71,6 +71,35 @@ pub struct Outcome {
     pub movement_command: bool,
     pub merchant_question: bool,
     pub blocked: bool,
+    /// The check that refused the step when `blocked` (TST-042A names it); movement does not read it.
+    pub refusal: Option<Refusal>,
+}
+
+/// Which of the mover's checks refused a step. Reported only: no movement decision depends on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A probe met an object face: the forward probe, the radial turn probe, or the low probe over a character.
+    ObjectFace,
+    /// TER-034's slope test (INP-092), or an object surface too steep to climb.
+    TerrainSlope,
+    /// An indoor rise or drop beyond the step limits.
+    GroundStep,
+    /// A character that blocks the player (INP-090), or the steep surface of one it walks on.
+    Character,
+    /// The zone's edge, or a point without terrain.
+    ZoneEdge,
+}
+
+impl Refusal {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ObjectFace => "object face",
+            Self::TerrainSlope => "terrain slope",
+            Self::GroundStep => "ground step",
+            Self::Character => "character",
+            Self::ZoneEdge => "zone edge",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -84,6 +113,8 @@ pub struct Mover {
     pub locks: Locks,
     pub form: Form,
     pub destination: Option<Vec3>,
+    /// The check that refused the last step the mover tried, `None` when it moved (TST-042A reads it).
+    pub refusal: Option<Refusal>,
     target_height: f32,
     fall_speed: f32,
     placement_pending: bool,
@@ -101,6 +132,7 @@ impl Mover {
             locks: Locks::default(),
             form: Form::default(),
             destination: None,
+            refusal: None,
             target_height: position.y,
             fall_speed: 0.0,
             placement_pending: false,
@@ -315,12 +347,14 @@ impl Mover {
             Command::Stop => Mode::Stopped,
         };
         let start = start || command == Command::AutoRun;
-        if start && self.next_ground(world, settings, step).is_none() {
+        if start && let Err(refusal) = self.next_ground(world, settings, step) {
             self.mode = Mode::Stopped;
             if command == Command::AutoRun {
                 self.auto_run = false;
             }
             outcome.blocked = true;
+            outcome.refusal = Some(refusal);
+            self.refusal = Some(refusal);
             return outcome;
         }
         if command == Command::AutoRun {
@@ -349,17 +383,23 @@ impl Mover {
                 self.stop();
                 outcome.stop = true;
             } else if !self.locks.awaiting_placement && !self.locks.merchant && !self.form.move_locked {
-                if let Some(ground) = self.next_ground(world, settings, step) {
-                    self.position.x = ground.x;
-                    self.position.z = ground.z;
-                    self.target_height = ground.y;
-                } else {
-                    // INP-093: the blocked stop ends a click move, as any stop does (Q-1593).
-                    self.mode = Mode::Stopped;
-                    self.destination = None;
-                    self.auto_run &= settings.auto_run_stays_after_block;
-                    outcome.stop = true;
-                    outcome.blocked = true;
+                match self.next_ground(world, settings, step) {
+                    Ok(ground) => {
+                        self.position.x = ground.x;
+                        self.position.z = ground.z;
+                        self.target_height = ground.y;
+                        self.refusal = None;
+                    }
+                    Err(refusal) => {
+                        // INP-093: the blocked stop ends a click move, as any stop does (Q-1593).
+                        self.mode = Mode::Stopped;
+                        self.destination = None;
+                        self.auto_run &= settings.auto_run_stays_after_block;
+                        outcome.stop = true;
+                        outcome.blocked = true;
+                        outcome.refusal = Some(refusal);
+                        self.refusal = Some(refusal);
+                    }
                 }
             }
         }
@@ -398,14 +438,14 @@ impl Mover {
         world: &impl MovementWorld,
         settings: &MovementSettings,
         step: Step,
-    ) -> Option<Vec3> {
+    ) -> Result<Vec3, Refusal> {
         let speed = self.speed(settings, step);
         let distance = step
             .travel_limit
             .unwrap_or(f32::INFINITY)
             .min(speed.abs() * step.dt);
         if distance == 0.0 {
-            return Some(Vec3::new(self.position.x, self.target_height, self.position.z));
+            return Ok(Vec3::new(self.position.x, self.target_height, self.position.z));
         }
         let direction = facing(self.heading) * speed.signum();
         let probe = GroundStep {
@@ -413,19 +453,22 @@ impl Mover {
             step,
             speed,
         };
+        // A refused slide names the check that refused the slide.
         match self.try_step(world, probe, direction, distance) {
-            Ok(ground) => Some(ground),
+            Ok(ground) => Ok(ground),
             Err(Blocked::Object(hit)) if settings.slide => {
-                let normal = Vec3::new(hit.normal.x, 0.0, hit.normal.z).try_normalize()?;
+                let normal = Vec3::new(hit.normal.x, 0.0, hit.normal.z)
+                    .try_normalize()
+                    .ok_or(Refusal::ObjectFace)?;
                 let slide = direction - direction.dot(normal) * normal;
                 let length = slide.length();
                 if length == 0.0 || length < settings.slide_min {
-                    return None;
+                    return Err(Refusal::ObjectFace);
                 }
                 self.try_step(world, probe, slide / length, distance * length)
-                    .ok()
+                    .map_err(Blocked::refusal)
             }
-            Err(_) => None,
+            Err(blocked) => Err(blocked.refusal()),
         }
     }
 
@@ -445,9 +488,11 @@ impl Mover {
         let mut next = pos + direction * distance;
         let point = xz(next);
         if !world.inside(point) {
-            return Err(Blocked::Other);
+            return Err(Blocked::Other(Refusal::ZoneEdge));
         }
-        let terrain = world.terrain_height(point).ok_or(Blocked::Other)?;
+        let terrain = world
+            .terrain_height(point)
+            .ok_or(Blocked::Other(Refusal::ZoneEdge))?;
         let along = if world
             .terrain_height(xz(pos))
             .is_some_and(|height| pos.y <= height)
@@ -472,7 +517,7 @@ impl Mover {
                     .probe(pos, along, reach, Some(0.6))
                     .is_some_and(|hit| hit.t < f64::from(reach))
                 {
-                    return Err(Blocked::Other);
+                    return Err(Blocked::Other(Refusal::ObjectFace));
                 }
             } else {
                 let probe_distance = (distance + speed.abs() * settings.probe_lead * scale) / level;
@@ -482,7 +527,7 @@ impl Mover {
                     return Err(Blocked::Object(hit));
                 }
                 if self.radial_hit(world, step, self.heading, distance, height) {
-                    return Err(Blocked::Other);
+                    return Err(Blocked::Other(Refusal::ObjectFace));
                 }
             }
         }
@@ -503,7 +548,7 @@ impl Mover {
         }
         if indoor {
             if next.y - pos.y > step_up || pos.y - next.y > settings.indoor_step_down {
-                return Err(Blocked::Other);
+                return Err(Blocked::Other(Refusal::GroundStep));
             }
         } else if character_height.is_none_or(|height| height < surface_height) {
             let allowed = if let Some(hit) = surface {
@@ -514,7 +559,7 @@ impl Mover {
                 world.terrain_allows(point, point + xz(direction) * 0.001)
             };
             if !allowed {
-                return Err(Blocked::Other);
+                return Err(Blocked::Other(Refusal::TerrainSlope));
             }
         }
         Ok(next)
@@ -553,7 +598,16 @@ struct GroundStep<'a> {
 
 enum Blocked {
     Object(Hit),
-    Other,
+    Other(Refusal),
+}
+
+impl Blocked {
+    fn refusal(self) -> Refusal {
+        match self {
+            Self::Object(_) => Refusal::ObjectFace,
+            Self::Other(refusal) => refusal,
+        }
+    }
 }
 
 pub fn facing(heading: f32) -> Vec3 {

@@ -69,6 +69,31 @@ impl Travel {
 
 pub(super) fn walk_and_run(live: &mut Live<'_>, measurements: &mut Measurements) -> Result<Reading> {
     live.link.borrow_mut().sample_world();
+    enter_world(live)?;
+    let stat = move_speed_stat(&live.front);
+    let initial = live.front.world_player().and_then(|player| {
+        player
+            .character
+            .stats
+            .iter()
+            .find(|(id, _)| Some(u32::from(*id)) == stat)
+            .map(|(_, value)| *value)
+    });
+    measurements.stat = received_stat(live, stat).or(initial);
+    let factor = measurements.stat.map_or(1.0, |value| value as f32 / 100.0);
+    let settings = MovementSettings::from_profile(&live.front.content.profile);
+    let walk = travel(live, false, 5, settings.walk_speed * factor)?;
+    let run = travel(live, true, 5, settings.run_speed * factor)?;
+    measurements.run_mps = Some(run.measured_metres / run.seconds);
+    Ok(Reading::new(
+        walk.passed() && run.passed(),
+        json!({"move_speed": measurements.stat, "walk": walk, "run": run}),
+    ))
+}
+
+/// Enters the world from character select with the selected character, as a player would: `start`, then past the
+/// entry overlays and story windows, until the own model has loaded.
+pub(super) fn enter_world(live: &mut Live<'_>) -> Result<()> {
     click_role(live, SELECT, "start")?;
     live.until("world entry", super::super::live::world_ready)?;
     // Entry may display a profile-authored overlay before the player can move.
@@ -93,25 +118,7 @@ pub(super) fn walk_and_run(live: &mut Live<'_>, measurements: &mut Measurements)
         story_frames += 1;
     }
     await_own_model(live)?;
-    let stat = move_speed_stat(&live.front);
-    let initial = live.front.world_player().and_then(|player| {
-        player
-            .character
-            .stats
-            .iter()
-            .find(|(id, _)| Some(u32::from(*id)) == stat)
-            .map(|(_, value)| *value)
-    });
-    measurements.stat = received_stat(live, stat).or(initial);
-    let factor = measurements.stat.map_or(1.0, |value| value as f32 / 100.0);
-    let settings = MovementSettings::from_profile(&live.front.content.profile);
-    let walk = travel(live, false, 5, settings.walk_speed * factor)?;
-    let run = travel(live, true, 5, settings.run_speed * factor)?;
-    measurements.run_mps = Some(run.measured_metres / run.seconds);
-    Ok(Reading::new(
-        walk.passed() && run.passed(),
-        json!({"move_speed": measurements.stat, "walk": walk, "run": run}),
-    ))
+    Ok(())
 }
 
 /// The expected clips come from the own model, which loads off the frame and first shows a placeholder that binds

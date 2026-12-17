@@ -14,10 +14,14 @@ pub const MAX_TICKS: u32 = 1_000_000;
 pub const TICKS_PER_SECOND: u32 = 30;
 pub const DEFAULT_SEQUENCE_STEP: f64 = 0.033333333;
 const MAX_FRAMES: u32 = 100_000;
+/// REF-004: the client of every capture without a `client` field (the captures recorded before Q-1960).
+pub const DEFAULT_CLIENT: &str = "client-1534";
 
 #[derive(Debug, Deserialize)]
 pub struct Capture {
     pub id: Option<String>,
+    /// REF-004 (Q-1960): the client version the capture recorded; absent means [`DEFAULT_CLIENT`].
+    pub client: Option<String>,
     pub kind: Option<Kind>,
     pub zone: Option<String>,
     pub zone_row: Option<u32>,
@@ -43,6 +47,9 @@ pub struct Capture {
     /// REF-034 (Q-1771): the registry windows every frame of the capture shows, for a `compare = "ui"` replay's
     /// `UI_MISSING`; without the list the replay's own open windows stand in.
     pub windows: Option<Vec<String>>,
+    /// REF-032 (Q-1965): `"scored"` keeps the log windows' line area scored, for a capture whose start log is empty
+    /// and whose steps produce every line it shows; absent, the report masks it as `LOG_TEXT`.
+    pub log_text: Option<LogText>,
     pub milestone: Option<Milestone>,
     pub frames: Option<Vec<Frame>>,
     pub tolerance: Option<Tolerance>,
@@ -60,6 +67,14 @@ pub struct Capture {
     frame: Option<f32>,
     time: Option<f64>,
     pose: Option<BindPose>,
+}
+
+/// REF-032 (Q-1965): a capture's `log_text`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogText {
+    /// The line area of the chat and information-box logs is scored.
+    Scored,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]

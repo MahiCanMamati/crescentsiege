@@ -9,6 +9,7 @@ pub mod loot;
 pub mod moves;
 pub mod npc;
 pub mod preview;
+pub(crate) mod prices;
 pub(crate) mod request;
 pub mod service;
 pub mod status;

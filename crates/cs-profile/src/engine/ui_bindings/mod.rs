@@ -1479,6 +1479,65 @@ btn_cancel='fixture_cancel'
         assert_eq!(unresolved.get("Text_HP"), None);
     }
 
+    // HUD-007 and HUD-032 (Q-1961): the status bar's experience roles are optional, required once the profile maps
+    // them, and bound to the mapped controls; the task bar's stay required.
+    #[test]
+    fn hud_032_status_bar_experience_roles_are_optional_unless_mapped() {
+        use crate::engine::hud::WindowRole::{HpBar, TaskBar};
+        let plain = profile(&[("profile/hud.toml", "")], "'hud'");
+        let mapped = profile(
+            &[(
+                "profile/hud.toml",
+                "[windows.hp_bar.ids]\nprogress_exp='bar_level'\nprogress_exp_tenth='bar_step'\n\
+                 str_exp='label_level'\n",
+            )],
+            "'hud'",
+        );
+        let root = fixture(&format!(
+            "{}{}{}",
+            fixture_control("bar_level", "progress"),
+            fixture_control("bar_step", "progress"),
+            fixture_control("label_level", "text"),
+        ));
+        let tree = LayoutTree::new(&root);
+        let mark = |profile: &Profile, role, path: &str| {
+            let expanded = hud::expand_for_nation(&tree, profile, role, 1);
+            let entry = expanded.bindings.iter().find(|entry| entry.path == path);
+            entry.map(|entry| (entry.requirement, entry.node.is_some()))
+        };
+        let optional = Requirement::Optional { rule: "HUD-032" };
+        for (path, control) in [
+            ("progress_exp", "bar_level"),
+            ("progress_exp_tenth", "bar_step"),
+            ("str_exp", "label_level"),
+        ] {
+            assert_eq!(mark(&plain, HpBar, path), Some((optional, false)), "{path}");
+            assert_eq!(
+                mark(&mapped, HpBar, path),
+                Some((Requirement::Required, true)),
+                "{path}"
+            );
+            let controls = hud::expand_for_nation(&tree, &mapped, HpBar, 1).controls();
+            assert_eq!(controls.get(path), tree.find([control]).as_ref(), "{path}");
+        }
+        assert_eq!(
+            mark(&plain, TaskBar, "progress_exp"),
+            Some((Requirement::Required, false))
+        );
+        assert_eq!(
+            mark(&plain, TaskBar, "str_exp"),
+            Some((Requirement::Required, false))
+        );
+        assert_eq!(mark(&plain, TaskBar, "progress_exp_tenth"), None);
+        let expanded = hud::expand_for_nation(&tree, &plain, HpBar, 1);
+        let roles = ["progress_exp", "progress_exp_tenth", "str_exp"];
+        assert!(
+            expanded
+                .unresolved_required()
+                .all(|(path, _)| !roles.contains(&path))
+        );
+    }
+
     #[test]
     fn world_map_note_kinds_resolve_inside_their_popup_or_at_an_explicit_path() {
         let profile = profile(

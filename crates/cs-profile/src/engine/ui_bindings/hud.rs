@@ -148,6 +148,10 @@ pub fn expand_for_nation<T: Tree>(
             "text_level" if role == WindowRole::TargetBar => Optional { rule: "HUD-054" },
             "Progress_HP_slow" | "Progress_HP_drop" | "Progress_HP_lasting" => Optional { rule: "HUD-021" },
             "img_mail_normal" | "img_mail_on" => Optional { rule: "HUD-057" },
+            // HUD-032 (Q-1961): a status bar may hold the experience roles; the task bar's stay required.
+            "progress_exp" | "progress_exp_tenth" | "str_exp" if role == WindowRole::HpBar => {
+                Optional { rule: "HUD-032" }
+            }
             "base_menu" | "btn_menu" | "btn_powerup" => Optional { rule: "HUD-033" },
             "base_chat" | "base_area" => Optional { rule: "HUD-106" },
             "base_option" | "base_msgwnd" => Optional { rule: "HUD-107" },

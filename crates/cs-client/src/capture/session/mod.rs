@@ -2,6 +2,7 @@
 
 mod arrive;
 mod bots;
+mod constants;
 pub(super) mod input;
 mod live;
 mod model;
@@ -11,6 +12,7 @@ mod server;
 mod setup;
 pub(super) mod smoke;
 mod start;
+mod tax;
 mod traffic;
 
 use std::{
@@ -128,6 +130,11 @@ pub(super) fn execute_reference(
         return Err(super::runner::LaterMilestone(milestone).into());
     }
     let local = server::Embedded::start(&recording, &source, release, root)?;
+    // Q-1967: a replaced constants table that is the client's too reaches it as the same copy of the release.
+    let source = match &local.client_release {
+        Some(copy) => Content::open(copy)?,
+        None => source,
+    };
     let run = execute_recording(recording, source, Target::Embedded(&local), root, out, gpu, false);
     let stopped = local.shutdown();
     if run? {

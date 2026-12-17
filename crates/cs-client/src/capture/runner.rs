@@ -36,6 +36,7 @@ use crate::front::{
 };
 
 use super::{
+    client_version,
     content::Content,
     fonts::{FontOverride, MissingFont},
     options::{self, Route},
@@ -78,12 +79,15 @@ pub(super) struct Command {
     report: PathBuf,
     server: Option<Endpoint>,
     record: bool,
+    /// TST-042A (Q-1959): the walk routes folder the integration runner passes to `--smoke`.
+    walk_routes: Option<PathBuf>,
 }
 
 impl Command {
     pub fn parse(args: &[OsString]) -> std::result::Result<Self, String> {
         let (mut mode, mut input, mut report, mut source, mut server, mut realm) =
             (None, None, None, None, None, None);
+        let mut walk_routes = None;
         let (mut dev, mut record) = (false, false);
         let mut args = args.iter().peekable();
         while let Some(arg) = args.next() {
@@ -127,6 +131,7 @@ impl Command {
                 "--report" => &mut report,
                 "--server" => &mut server,
                 "--realm" => &mut realm,
+                "--walk-routes" => &mut walk_routes,
                 _ => return Err(format!("unknown or repeated capture option {name}")),
             };
             if path.is_some() {
@@ -151,6 +156,7 @@ impl Command {
         if (record && mode != Mode::Session)
             || (matches!(mode, Mode::Capture | Mode::Smoke) && server.is_some())
             || (realm.is_some() && server.is_none())
+            || (walk_routes.is_some() && mode != Mode::Smoke)
         {
             return Err("incompatible session options".into());
         }
@@ -175,6 +181,7 @@ impl Command {
             report: report.ok_or("capture mode requires --report <dir>")?,
             server,
             record,
+            walk_routes,
         })
     }
 
@@ -215,7 +222,13 @@ impl Command {
             Mode::Smoke => {
                 let gpu = GpuDevice::headless()?;
                 let release = self.source.ok_or("missing --content")?;
-                Ok(session::smoke::run_smoke(&release, &self.report, &gpu)?.passed())
+                Ok(session::smoke::run_smoke_with_routes(
+                    &release,
+                    &self.report,
+                    &gpu,
+                    self.walk_routes.as_deref(),
+                )?
+                .passed())
             }
             Mode::Session => session::execute(
                 &self.input.ok_or("missing session directory")?,
@@ -343,13 +356,24 @@ fn run_captures(
     };
     let files = discover(root)?;
     let mount = Content::open(source)?;
+    let release = client_version::release_client(mount.as_ref());
     let mut gpu = None;
     for (index, file) in files.iter().enumerate() {
-        let path = file.strip_prefix(root)?;
-        let mut entry = EntryReport::new(path.display().to_string());
+        let full = file.strip_prefix(root)?;
+        // REF-004: a version folder has the root's own layout.
+        let path = client_version::within_version(full);
+        let mut entry = EntryReport::new(full.display().to_string());
         let out = report_dir.join(format!("capture-{index:04}"));
         let result = (|| {
             let folder = file.parent().ok_or("capture manifest has no parent directory")?;
+            let client = client_version::capture_client(client_version::client_field(file).as_deref(), full);
+            if !client_version::same_client(&client, &release.value) {
+                return Err(client_version::OtherClient {
+                    capture: client,
+                    release: release.clone(),
+                }
+                .into());
+            }
             if path.starts_with("session") {
                 if let Some(server) = server {
                     return session::execute(folder, Arc::clone(&mount), server, report_dir, &mut gpu, false)
@@ -449,6 +473,7 @@ fn missing(mut error: &(dyn std::error::Error + 'static)) -> bool {
             || error.is::<PlacementOnly>()
             || error.is::<LaterMilestone>()
             || error.is::<NeedsSession>()
+            || error.is::<client_version::OtherClient>()
             || error.is::<MissingFont>()
             || matches!(
                 error.downcast_ref::<SourceError>(),
@@ -732,7 +757,7 @@ fn folder_milestone(root: &Path, file: &Path) -> Milestone {
     root.file_name()
         .and_then(|name| category(name.to_str()?))
         .or_else(|| {
-            let relative = file.parent()?.strip_prefix(root).ok()?;
+            let relative = client_version::within_version(file.parent()?.strip_prefix(root).ok()?);
             category(relative.components().next()?.as_os_str().to_str()?)
         })
         .unwrap_or(Milestone(4))

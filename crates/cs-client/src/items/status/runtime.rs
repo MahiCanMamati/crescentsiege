@@ -1,12 +1,16 @@
 //! Connects the status, tooltip and durability views to the existing HUD lifecycle.
 
-use cs_profile::engine::front::{MessageBehaviour, MessageStyle};
+use cs_profile::engine::{
+    front::{MessageBehaviour, MessageStyle},
+    items_ui::Options,
+};
 use cs_ui::UiFrame;
 
 use crate::{
     front::{FrontRuntime, Screen, roles::PostedBox},
     hud::Text,
     items::{
+        prices::Prices,
         status::{Presentation, Status, Warning},
         tooltip::{
             HoverFrame,
@@ -152,6 +156,14 @@ impl FrontRuntime {
                 .track_drag(hud.items.core.hand.is_some(), frame.input.cursor);
             let cursor = frame.input.cursor.filter(|_| self.boxes.is_empty());
             let merchant = cursor.and_then(|point| hud.items.merchants.hover(&hud.items.core, ui, point));
+            let options = Options::from_profile(&self.content.profile);
+            let item_data = crate::front::item_runtime::data(
+                &self.content,
+                &self.options.language,
+                &hud.items.player,
+                &hud.items.rows,
+                &options,
+            );
             info.tooltip.present(
                 windows,
                 ui,
@@ -178,6 +190,10 @@ impl FrontRuntime {
                     inventory: &hud.items.inventory,
                     loot: &hud.items.npc_windows.loot,
                     rules: self.content.rules.as_deref(),
+                    prices: Some(Prices {
+                        data: &item_data,
+                        copy: &hud.items.core.copy,
+                    }),
                     drawn_cells,
                     right_click: frame.input.right.press || frame.input.right.release,
                 },
