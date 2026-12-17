@@ -14,7 +14,12 @@ use cs_storage::{CharId, GmLevel};
 use cs_world::entities::EntityId;
 use serde::Serialize;
 
-use super::{Embedded, Live, motion::nearest_monster, paced_frame, uint};
+use super::{
+    Embedded, Live,
+    heading::{PathBlock, RunMover},
+    motion::nearest_monster,
+    paced_frame, uint,
+};
 use crate::session::{
     messages::{ClientMessage, ServerMessage},
     skills::SkillPointsReason,
@@ -22,6 +27,8 @@ use crate::session::{
 
 const SPAWN_STANDOFF_METRES: f32 = 10.0;
 const SPAWN_WAIT: Duration = Duration::from_secs(20);
+/// The directions around a spawn centre the standoff tries when the point on the line is not clear (Q-1990).
+const STANDOFF_DIRECTIONS: usize = 8;
 
 #[derive(Serialize)]
 pub(super) struct CommandResult {
@@ -39,6 +46,90 @@ pub(super) struct MonsterSpawn {
     template_level: u16,
     centre_xz: [f32; 2],
     distance_metres: f32,
+    /// Where the session prepared from: the standoff point it chose and the points it checked (Q-1990).
+    standoff: Option<Standoff>,
+    /// Why the session spawned the monster, when it did: no clear standoff point, or no monster within 40 m 20 s
+    /// after the `goto`.
+    spawn_reason: Option<&'static str>,
+}
+
+/// A standoff point the preparation checked (Q-1990): its direction from the spawn centre (a heading, 0° along +z,
+/// as the client's own), the point and what keeps a character from standing there (nothing when it is clear).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(super) struct StandoffCheck {
+    pub direction_degrees: f32,
+    pub point_xz: [f32; 2],
+    pub blocked_by: Vec<PathBlock>,
+}
+
+/// The preparation's standoff 10 m from a spawn centre (TST-042 step 3, Q-1990): the point on the line from the
+/// character when it is clear, else the first clear one of 8 directions around the centre, 45° apart, starting
+/// from the character's side; none when none is clear.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(super) struct Standoff {
+    /// The point chosen, or null when none is clear (the session spawns the monster).
+    pub point_xz: Option<[f32; 2]>,
+    /// The chosen point's direction from the centre.
+    pub direction_degrees: Option<f32>,
+    /// Whether the point on the line from the character was clear.
+    pub line_point_clear: bool,
+    /// Whether the zone's movement geometry was there to check the points against; without it the point on the
+    /// line is taken unchecked.
+    pub static_checked: bool,
+    /// Each point checked, in order: the point on the line first, then the other directions.
+    pub checks: Vec<StandoffCheck>,
+}
+
+/// Chooses the standoff [`SPAWN_STANDOFF_METRES`] from `centre` for a character at `from` (Q-1990): the point on the
+/// line from the character, then the other of [`STANDOFF_DIRECTIONS`] directions around the centre, 45° apart, the
+/// first being the character's side (the line's own direction, already checked) and turning the way the client's
+/// headings increase (from +z towards +x, as `facing` and the mover's own radial probes step). `blocks` names what
+/// keeps a character from standing at a point; the first point with none is chosen. A character at the centre
+/// itself takes the line along +z.
+pub(super) fn standoff(
+    centre: [f32; 2],
+    from: [f32; 2],
+    mut blocks: impl FnMut([f32; 2]) -> Vec<PathBlock>,
+) -> Standoff {
+    let [cx, cz] = centre;
+    let (dx, dz) = (from[0] - cx, from[1] - cz);
+    let distance = dx.hypot(dz);
+    let (ux, uz) = if distance > 0.0 {
+        (dx / distance, dz / distance)
+    } else {
+        (0.0, 1.0)
+    };
+    let mut checks = Vec::new();
+    for index in 0..STANDOFF_DIRECTIONS {
+        let (sin, cos) = (index as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        // The line's unit direction turned by index × 45° the way headings increase: facing(h + a).
+        let (x, z) = (ux * cos + uz * sin, uz * cos - ux * sin);
+        let point = [cx + x * SPAWN_STANDOFF_METRES, cz + z * SPAWN_STANDOFF_METRES];
+        let blocked_by = blocks(point);
+        let clear = blocked_by.is_empty();
+        let direction = x.atan2(z).to_degrees().rem_euclid(360.0);
+        checks.push(StandoffCheck {
+            direction_degrees: direction,
+            point_xz: point,
+            blocked_by,
+        });
+        if clear {
+            return Standoff {
+                point_xz: Some(point),
+                direction_degrees: Some(direction),
+                line_point_clear: index == 0,
+                static_checked: true,
+                checks,
+            };
+        }
+    }
+    Standoff {
+        point_xz: None,
+        direction_degrees: None,
+        line_point_clear: false,
+        static_checked: true,
+        checks,
+    }
 }
 
 /// The templates of the monsters an attack may fight: every one, or the qualifying ones.
@@ -46,16 +137,18 @@ pub(super) type Qualifies<'a> = Box<dyn Fn(u32) -> bool + 'a>;
 
 /// The monster the attack step fights next, with its distance and the templates it may fight: the nearest live one
 /// (TST-042 step 3), or with `qualifying_only` (after a kill) or when none is within 40 m, the nearest of a
-/// qualifying template, after moving to its spawn area or spawning it when needed.
+/// qualifying template, after moving to a clear standoff from its spawn area or spawning it when needed. A
+/// `skipped` monster (one the client could not reach, Q-1990) is never chosen again.
 pub(super) fn monster<'a>(
     live: &mut Live<'_>,
     server: &'a Embedded,
     qualifying_only: bool,
+    skipped: &BTreeSet<EntityId>,
     checks: &mut DamageChecks,
     chosen: &mut Option<MonsterSpawn>,
     prepared: &mut Vec<CommandResult>,
 ) -> Result<(EntityId, f32, Qualifies<'a>)> {
-    if !qualifying_only && let Some((target, distance)) = nearest_monster(&live.front, |_| true)? {
+    if !qualifying_only && let Some((target, distance)) = nearest_monster(&live.front, skipped, |_| true)? {
         return Ok((target, distance, Box::new(|_| true)));
     }
     let player = live
@@ -88,7 +181,7 @@ pub(super) fn monster<'a>(
                 .npc(id)
                 .is_some_and(|npc| npc.template.kind == NpcKind::Monster && npc.template.level <= max_level)
     };
-    if qualifying_only && let Some((target, distance)) = nearest_monster(&live.front, &qualifies)? {
+    if qualifying_only && let Some((target, distance)) = nearest_monster(&live.front, skipped, &qualifies)? {
         return Ok((target, distance, Box::new(qualifies)));
     }
     let spawn = (0..hosted.data.spawns.len())
@@ -104,6 +197,8 @@ pub(super) fn monster<'a>(
                 template_level: row.npc.template.level,
                 centre_xz: [cx, cz],
                 distance_metres: (cx - x).hypot(cz - z),
+                standoff: None,
+                spawn_reason: None,
             })
         })
         .min_by(|a, b| a.distance_metres.total_cmp(&b.distance_metres))
@@ -113,34 +208,43 @@ pub(super) fn monster<'a>(
                 hosted.asset_id
             )
         })?;
-    let [cx, cz] = spawn.centre_xz;
-    let distance = spawn.distance_metres;
-    let fraction = if distance > 0.0 {
-        (distance - SPAWN_STANDOFF_METRES) / distance
-    } else {
-        0.0
-    };
-    let (x, z) = (x + (cx - x) * fraction, z + (cz - z) * fraction);
-    let displayed_z = z * f32::from(HudSettings::from_profile(&live.front.content.profile).coords_z_sign);
     let template = spawn.template;
-    *chosen = Some(spawn);
-    gm(
-        live,
-        server,
-        GmLevel::GameMaster,
-        format!("goto {zone} {x} {displayed_z}"),
-        prepared,
-    )?;
-
-    let deadline = Instant::now() + SPAWN_WAIT;
-    loop {
-        if let Some((target, distance)) = nearest_monster(&live.front, &qualifies)? {
-            return Ok((target, distance, Box::new(qualifies)));
+    // Q-1990: the point must be clear by the walk's own collision test, from the character's side around.
+    let mover = RunMover::from_live(live)?;
+    let checked = live.renderer.scene.with_movement_geometry(|world| {
+        standoff(spawn.centre_xz, [x, z], |point| mover.stand_blocks(world, point))
+    });
+    let standoff = checked.unwrap_or_else(|| Standoff {
+        static_checked: false,
+        ..standoff(spawn.centre_xz, [x, z], |_| Vec::new())
+    });
+    let point = standoff.point_xz;
+    let chosen = chosen.insert(MonsterSpawn {
+        standoff: Some(standoff),
+        ..spawn
+    });
+    if let Some([x, z]) = point {
+        let displayed_z = z * f32::from(HudSettings::from_profile(&live.front.content.profile).coords_z_sign);
+        gm(
+            live,
+            server,
+            GmLevel::GameMaster,
+            format!("goto {zone} {x} {displayed_z}"),
+            prepared,
+        )?;
+        let deadline = Instant::now() + SPAWN_WAIT;
+        loop {
+            if let Some((target, distance)) = nearest_monster(&live.front, skipped, &qualifies)? {
+                return Ok((target, distance, Box::new(qualifies)));
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            paced_frame(live)?;
         }
-        if Instant::now() >= deadline {
-            break;
-        }
-        paced_frame(live)?;
+        chosen.spawn_reason = Some("no qualifying monster within 40 m 20 s after the goto");
+    } else {
+        chosen.spawn_reason = Some("no clear standoff point around the spawn centre");
     }
     gm(
         live,
@@ -150,10 +254,10 @@ pub(super) fn monster<'a>(
         prepared,
     )?;
     live.until("a qualifying live monster within 40 m after spawn", |front| {
-        nearest_monster(front, &qualifies).is_ok_and(|target| target.is_some())
+        nearest_monster(front, skipped, &qualifies).is_ok_and(|target| target.is_some())
     })?;
     let (target, distance) =
-        nearest_monster(&live.front, &qualifies)?.ok_or("spawned monster unavailable")?;
+        nearest_monster(&live.front, skipped, &qualifies)?.ok_or("spawned monster unavailable")?;
     Ok((target, distance, Box::new(qualifies)))
 }
 
@@ -463,5 +567,84 @@ mod tests {
         }
         assert_eq!(runs, 2, "the failed check and one successful check");
         Ok(())
+    }
+
+    fn blocked() -> Vec<PathBlock> {
+        vec![PathBlock {
+            kind: super::super::heading::BlockKind::Static,
+            entity: None,
+            metres: 0.0,
+        }]
+    }
+
+    fn near(a: [f32; 2], b: [f32; 2]) -> bool {
+        (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-3
+    }
+
+    /// Q-1990: when the point on the line is not clear, the 8 directions around the spawn centre start from the
+    /// character's side and step 45° the way the client's headings increase (from +z towards +x); with none clear
+    /// there is no point, and the session spawns the monster.
+    #[test]
+    fn q1990_tst_042_standoff_directions_start_from_the_characters_side() {
+        // The character stands 30 m from the centre along −x: its side is heading 270°.
+        let centre = [100.0, -40.0];
+        let mut tried = Vec::new();
+        let chosen = standoff(centre, [70.0, -40.0], |point| {
+            tried.push(point);
+            blocked()
+        });
+        assert_eq!(chosen.point_xz, None, "{chosen:?}");
+        assert_eq!(chosen.direction_degrees, None);
+        assert!(!chosen.line_point_clear);
+        let directions: Vec<_> = chosen
+            .checks
+            .iter()
+            .map(|check| check.direction_degrees.round() as i32 % 360)
+            .collect();
+        assert_eq!(directions, [270, 315, 0, 45, 90, 135, 180, 225]);
+        let expected = [
+            [90.0, -40.0],
+            [92.929, -32.929],
+            [100.0, -30.0],
+            [107.071, -32.929],
+            [110.0, -40.0],
+            [107.071, -47.071],
+            [100.0, -50.0],
+            [92.929, -47.071],
+        ];
+        assert_eq!(tried.len(), 8);
+        for ((point, check), want) in tried.iter().zip(&chosen.checks).zip(expected) {
+            assert!(near(*point, want), "{point:?} != {want:?}");
+            assert_eq!(check.point_xz, *point);
+            assert_eq!(check.blocked_by, blocked());
+        }
+
+        // The first clear direction wins, and nothing after it is checked.
+        let mut count = 0;
+        let chosen = standoff(centre, [70.0, -40.0], |_| {
+            count += 1;
+            if count < 4 { blocked() } else { Vec::new() }
+        });
+        assert_eq!(chosen.checks.len(), 4);
+        assert!(near(chosen.point_xz.unwrap(), [107.071, -32.929]), "{chosen:?}");
+        assert_eq!(chosen.direction_degrees.map(f32::round), Some(45.0));
+        assert!(!chosen.line_point_clear);
+    }
+
+    /// Q-1990: a clear point on the line from the character is the point the preparation always took, 10 m short of
+    /// the centre, and only it is checked.
+    #[test]
+    fn q1990_tst_042_clear_line_point_is_unchanged() {
+        let (centre, from): ([f32; 2], [f32; 2]) = ([40.0, 78.0], [3.5, 12.25]);
+        let distance = (centre[0] - from[0]).hypot(centre[1] - from[1]);
+        let fraction = (distance - SPAWN_STANDOFF_METRES) / distance;
+        let line = [
+            from[0] + (centre[0] - from[0]) * fraction,
+            from[1] + (centre[1] - from[1]) * fraction,
+        ];
+        let chosen = standoff(centre, from, |_| Vec::new());
+        assert!(near(chosen.point_xz.unwrap(), line), "{chosen:?} != {line:?}");
+        assert!(chosen.line_point_clear && chosen.static_checked);
+        assert_eq!(chosen.checks.len(), 1);
     }
 }

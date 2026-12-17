@@ -10,7 +10,10 @@ use std::{
 
 use cs_engine::{
     assets::{PrerequisiteMissing, Result},
-    capture::front::{Loading, State},
+    capture::{
+        front::{Loading, State},
+        model::CaptureDate,
+    },
     clock::{FrameClock, FrameTime},
     frame::{FrameHost, FrameLoop, FrameStep},
 };
@@ -549,6 +552,9 @@ impl<'a> Live<'a> {
         if matches!(self.target, Target::External(_)) {
             self.setup_external(recording, zone)?;
         }
+        if let Some((line, date)) = start.start_clock() {
+            self.set_start_date(&line, date)?;
+        }
         if let Some(hour) = self.hour {
             self.environment_command(&format!("time {hour}"))?;
         }
@@ -966,8 +972,41 @@ impl<'a> Live<'a> {
     }
 
     fn environment_command(&mut self, line: &str) -> Result<()> {
+        let (ok, text) = self.environment_reply(line)?;
+        if !ok {
+            self.notes.push(format!("GM {line} refused: {text}"));
+        }
+        Ok(())
+    }
+
+    /// REF-030 `[session.start]` (Q-1986): sets the start's game date on the server with the GM `clock` line, as the
+    /// start's hour is set with `time`. The server sends its new time to the client; the replay waits for it and runs
+    /// one more update, so the client scene takes the date (moon phase, ENV-002, ENV-041) before the replay fixes the
+    /// scene's clock, after which server times no longer reach it. A refused line is noted, as a refused `time` is.
+    fn set_start_date(&mut self, line: &str, date: CaptureDate) -> Result<()> {
+        let before = self.front.world_clock().map(|clock| clock.serial);
+        let (ok, text) = self.environment_reply(line)?;
+        if !ok {
+            self.notes.push(format!("GM {line} refused: {text}"));
+            return Ok(());
+        }
+        let CaptureDate { year, month, day } = date;
+        let wanted = cs_world::environment::Date { year, month, day };
+        self.until(
+            &format!("the start date {year:04}-{month:02}-{day:02}"),
+            |front| {
+                front
+                    .world_clock()
+                    .is_some_and(|clock| Some(clock.serial) != before && clock.date == wanted)
+            },
+        )?;
+        self.step()
+    }
+
+    /// Sends an environment GM line (the embedded server's character briefly a GM) and returns the server's reply.
+    fn environment_reply(&mut self, line: &str) -> Result<(bool, String)> {
         let Target::Embedded(server) = self.target else {
-            return self.gm(line);
+            return self.gm_reply(line);
         };
         let zone = self
             .front
@@ -977,9 +1016,9 @@ impl<'a> Live<'a> {
         // GM accounts can be immune to damage and ignored by NPCs. Scope the elevated
         // privilege to the environment command so the script can play as a normal character.
         server.gm_level(zone, true)?;
-        let sent = self.gm(line);
+        let sent = self.gm_reply(line);
         let restored = server.gm_level(zone, false);
-        sent.and(restored)
+        sent.and_then(|reply| restored.map(|()| reply))
     }
 
     fn gm(&mut self, line: &str) -> Result<()> {

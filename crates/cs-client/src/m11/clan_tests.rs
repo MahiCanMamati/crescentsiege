@@ -1465,6 +1465,64 @@ clans.title_symbols=[{title=4,texture="ui/title_four.ktx2"}]
     assert_eq!(symbols(&f, 2), [at(&crate::m11::symbols::texture_id(9), 10.0)]);
 }
 
+/// HUD-078, CSC-012 (Q-1985): every symbol beside the name, in the clan symbol's place (`hud.plate.symbol_offset`,
+/// 10 px) or the rank mark's (26 px, 27 for a wide mark), is placed from the name's left edge where it stands with no
+/// symbol: that point minus the offset is the symbol's left edge, its top the name line's top. The name then moves
+/// 8 px right per symbol drawn, and the symbols do not follow it.
+#[test]
+fn t_hud_078_plate_symbols_are_placed_from_the_unmoved_name() {
+    let mut f = fixture(
+        r#"
+clans.symbol.size=[8,8]
+clans.symbol.draw_size=[16,16]
+clans.symbol.placeholder="ui/symbol_wait.ktx2"
+rankings.mark_textures=[{mark=5,texture="ui/mark_five.ktx2"},{mark=6,texture="ui/mark_six.ktx2"}]
+rankings.mark_wide=[6]
+clans.title_symbols=[{title=4,texture="ui/title_four.ktx2"}]
+"#,
+    );
+    // Tier 3 has the feature `symbol`, tier 2 does not; symbol version 0 has no clan symbol.
+    f.spawn(2, "Mica", 1, [0.0; 3], Some(tag(9, 3, 3, 0, 2, 0)));
+    f.spawn(3, "Elm", 1, [0.0; 3], Some(tag(9, 3, 3, 0, 2, 5)));
+    f.spawn(4, "Briar", 1, [0.0; 3], Some(tag(9, 3, 3, 0, 2, 6)));
+    f.spawn(5, "Ash", 1, [0.0; 3], Some(tag(11, 3, 2, 0, 2, 5)));
+    f.spawn(6, "Fern", 1, [0.0; 3], Some(tag(12, 3, 3, 0, 0, 0)));
+    f.reply(Reply::EntityStanding(p::EntityStanding {
+        id: 6,
+        standing: p::Standing { title: 4, flags: 0 },
+    }));
+    // The unmoved name row's top-left at (100, 50), a 12 px line.
+    let place = |f: &Fixture, id| {
+        let entity = f.front.world_entities().unwrap().get(id).unwrap();
+        let symbols = clan::plate_symbols(
+            &f.front.content.profile,
+            &f.front.content.tables,
+            entity,
+            0,
+            10.0,
+            false,
+            |clan, version| f.front.plate_symbol(clan, version),
+        );
+        let (name, rects) =
+            cs_render::hud::world_text::place_name_symbols([100.0, 50.0], 12.0, &symbols, 1.0);
+        let rects: Vec<_> = rects
+            .into_iter()
+            .map(|(symbol, rect)| (symbol.offset, rect))
+            .collect();
+        (rects, name)
+    };
+    let at = |offset: f32| (offset, [100.0 - offset, 50.0, 116.0 - offset, 66.0]);
+    // One symbol in the clan symbol's place: its left edge 10 px left of the unmoved name, 18 px left of the name as
+    // drawn, 8 px right.
+    assert_eq!(place(&f, 2), (vec![at(10.0)], [108.0, 50.0]));
+    // A clan symbol and a rank mark, 26 px or 27 for a wide mark, both from the unmoved name; the name moves 16 px.
+    assert_eq!(place(&f, 3), (vec![at(10.0), at(26.0)], [116.0, 50.0]));
+    assert_eq!(place(&f, 4), (vec![at(10.0), at(27.0)], [116.0, 50.0]));
+    // Without a clan symbol the rank mark, or the title symbol where a rank mark would go, takes its place.
+    assert_eq!(place(&f, 5), (vec![at(10.0)], [108.0, 50.0]));
+    assert_eq!(place(&f, 6), (vec![at(10.0)], [108.0, 50.0]));
+}
+
 fn title_symbols(f: &Fixture, id: u32) -> Vec<String> {
     let entity = f.front.world_entities().unwrap().get(id).unwrap();
     clan::plate_symbols(

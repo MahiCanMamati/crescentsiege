@@ -135,19 +135,15 @@ pub fn append_labels(
                     .name_symbols
                     .iter()
                     .filter(|symbol| symbol.line == line_index);
-                origin[0] += 8.0 * scale * symbols.clone().count() as f32;
-                for symbol in symbols {
-                    let [width, icon_height] = symbol
-                        .size
-                        .map_or([height; 2], |size| size.map(|value| value * scale));
-                    let right = origin[0] - symbol.offset * scale;
-                    let top = origin[1] + (height - icon_height) * 0.5;
+                let (moved, rects) = place_name_symbols(origin, height, symbols, scale);
+                origin = moved;
+                for (symbol, rect) in rects {
                     frame.draw_list().quads.push(UiQuad {
                         texture: UiTexture::MappedAsset {
                             id: symbol.asset.clone(),
                             angle: 0.0,
                         },
-                        rect: [right - width, top, right, top + icon_height],
+                        rect,
                         uv: [0.0, 0.0, 1.0, 1.0],
                         colour: 0xffffffff,
                         filter: UiFilter::Point,
@@ -195,6 +191,33 @@ pub fn append_labels(
         }
     }
     Ok(())
+}
+
+/// HUD-078 (Q-1985): places the symbols drawn beside a name row whose left edge and top are `origin` where the row
+/// stands with no symbol (centred, before any move) and whose line is `height` tall. Every symbol's offset is measured
+/// from that unmoved left edge and gives the symbol's left edge, `origin.x − offset`, with its top at the row's top; a
+/// symbol without a size is a square as tall as the line. The name then moves 8 px right for each symbol drawn, and
+/// the symbols do not follow it. Returns the name's drawn origin and each symbol's `[left, top, right, bottom]`, all
+/// at UI scale `scale`.
+pub fn place_name_symbols<'a>(
+    origin: [f32; 2],
+    height: f32,
+    symbols: impl IntoIterator<Item = &'a NameSymbol>,
+    scale: f32,
+) -> ([f32; 2], Vec<(&'a NameSymbol, [f32; 4])>) {
+    let [left, top] = origin;
+    let rects: Vec<_> = symbols
+        .into_iter()
+        .map(|symbol| {
+            let [width, icon_height] = symbol
+                .size
+                .map_or([height; 2], |size| size.map(|value| value * scale));
+            let x = left - symbol.offset * scale;
+            (symbol, [x, top, x + width, top + icon_height])
+        })
+        .collect();
+    let moved = [left + 8.0 * scale * rects.len() as f32, top];
+    (moved, rects)
 }
 
 /// One row of a label's line, placed on screen (HUD-071).
@@ -362,5 +385,70 @@ mod tests {
         assert_eq!(placed[0].width, 42.0);
         let single = place_label(&mut Fixed, [100.0, 300.0], &odd, 1.0);
         assert_eq!(single[0].origin, [100.0 - 10.0, 300.0 - 12.0 - 5.0]);
+    }
+
+    fn symbol(offset: f32, size: Option<[f32; 2]>) -> NameSymbol {
+        NameSymbol {
+            line: 0,
+            asset: format!("symbol-{offset}"),
+            offset,
+            size,
+        }
+    }
+
+    // HUD-078 (Q-1985): every symbol offset is measured from the name's left edge where it would stand with no symbol
+    // (centred, before any move) and gives the symbol's left edge, its top at the name line's top. The name's 8 px
+    // moves per symbol come after, and the symbols do not follow them.
+    #[test]
+    fn t_hud_078_symbol_offsets_give_left_edges_from_the_unmoved_name() {
+        let label = Label {
+            entity: 1,
+            position: Vec3::ZERO,
+            anchor: Vec3::ZERO,
+            lines: vec![line("Name", 12.0, None)],
+            gap: 5.0,
+            name_symbols: vec![symbol(10.0, Some([16.0, 16.0]))],
+            name_decoration: None,
+        };
+        // The unmoved name: 28 px wide, left 100 − 14, top 300 − 12 − 5, a 12 px line.
+        let row = place_label(&mut Fixed, [100.0, 300.0], &label, 1.0).remove(0);
+        assert_eq!((row.origin, row.height), ([86.0, 283.0], 12.0));
+
+        // One 16 px symbol in the clan symbol's place: its top-left at (86 − 10, the line's top); the name drawn at
+        // 86 + 8, so the symbol starts 18 px left of the drawn name.
+        let (name, rects) = place_name_symbols(row.origin, row.height, &label.name_symbols, 1.0);
+        assert_eq!(rects.len(), 1);
+        assert_eq!(rects[0].1, [76.0, 283.0, 92.0, 299.0]);
+        assert_eq!(name, [94.0, 283.0]);
+        assert_eq!(name[0] - rects[0].1[0], 18.0);
+
+        // A clan symbol and a rank mark (26 px, or 27 for a wide mark): both from the unmoved left edge, both tops at
+        // the line's top; the name moves 16 px.
+        for mark in [26.0, 27.0] {
+            let both = [symbol(10.0, Some([18.0, 14.0])), symbol(mark, Some([18.0, 14.0]))];
+            let (name, rects) = place_name_symbols(row.origin, row.height, &both, 1.0);
+            let rects: Vec<_> = rects
+                .into_iter()
+                .map(|(symbol, rect)| (symbol.offset, rect))
+                .collect();
+            assert_eq!(
+                rects,
+                [
+                    (10.0, [76.0, 283.0, 94.0, 297.0]),
+                    (mark, [86.0 - mark, 283.0, 104.0 - mark, 297.0]),
+                ],
+                "mark {mark}"
+            );
+            assert_eq!(name, [102.0, 283.0], "mark {mark}");
+        }
+
+        // A symbol without a size is a square as tall as the line, its top at the line's top; offsets and moves scale
+        // with the UI.
+        let square = [symbol(10.0, None)];
+        let (name, rects) = place_name_symbols([86.0, 283.0], 24.0, &square, 2.0);
+        assert_eq!(rects[0].1, [66.0, 283.0, 90.0, 307.0]);
+        assert_eq!(name, [102.0, 283.0]);
+        // No symbol: the name stays where it stands.
+        assert_eq!(place_name_symbols([86.0, 283.0], 12.0, &[], 1.0).0, [86.0, 283.0]);
     }
 }

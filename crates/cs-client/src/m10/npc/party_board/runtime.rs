@@ -1364,4 +1364,198 @@ mod tests {
             );
         }
     }
+
+    /// NQS-062's join as the joiner receives it: `PartyInfo`, the leader's `PartyMember` (marked leader), then every
+    /// other member's in join order, the player's own among them.
+    fn join(front: &mut FrontRuntime, party: u32, leader: CharId, others: &[CharId]) {
+        front.observe_party(&info(party, leader));
+        front.observe_party(&member(leader, "Leader", true));
+        for &id in others {
+            front.observe_party(&member(id, &format!("Member {id}"), false));
+        }
+    }
+
+    fn self_first(on: bool) -> String {
+        format!("[nqp.party]\njoin_self_first = {on}\n")
+    }
+
+    /// NQP-066 (Q-1982, Q-1983): with `nqp.party.join_self_first`, a player who joins as a member gets its own row
+    /// right after the leader's, wherever its `PartyMember` comes in join order; the others keep their order.
+    #[test]
+    fn q1982_join_self_first_lists_the_leader_the_player_then_the_rest() {
+        for (others, order) in [
+            (&[OWN][..], &[70, OWN][..]),
+            (&[71, OWN][..], &[70, OWN, 71][..]),
+            (&[71, 72, OWN][..], &[70, OWN, 71, 72][..]),
+        ] {
+            let (mut front, _) = front("", &self_first(true), &[]);
+            join(&mut front, 8, 70, others);
+            assert_eq!(front.nqp.party.order(), order, "joining after {others:?}");
+            assert!(!front.party_is_leader(), "joining after {others:?}");
+        }
+    }
+
+    /// NQP-066: with `nqp.party.join_self_first` false or absent, the joiner's own row is placed like any other
+    /// member's: the leader first and the rest, the player included, in join order.
+    #[test]
+    fn q1982_without_join_self_first_the_joiner_takes_the_last_row() {
+        for journal in [self_first(false), String::new()] {
+            for (others, order) in [
+                (&[OWN][..], &[70, OWN][..]),
+                (&[71, 72, OWN][..], &[70, 71, 72, OWN][..]),
+                (&[71, OWN, 72][..], &[70, 71, OWN, 72][..]),
+            ] {
+                let (mut front, _) = front("", &journal, &[]);
+                join(&mut front, 8, 70, others);
+                assert_eq!(
+                    front.nqp.party.order(),
+                    order,
+                    "{journal:?}, joining after {others:?}"
+                );
+            }
+        }
+    }
+
+    /// NQP-066 (Q-1983): a reconnect within the grace gets the party again as on a join (NQS-064), with the player's
+    /// `PartyMember` in its join-order place; with `nqp.party.join_self_first` the player is still listed after the
+    /// leader, and a copy sent again over a kept copy keeps its display order.
+    #[test]
+    fn q1983_a_reconnect_lists_the_player_after_the_leader() {
+        use crate::session::messages::CharState;
+        for on in [true, false] {
+            let (mut front, _) = front("", &self_first(on), &[]);
+            let order: &[CharId] = if on {
+                &[70, OWN, 71, 72]
+            } else {
+                &[70, 71, OWN, 72]
+            };
+            join(&mut front, 8, 70, &[71, OWN]);
+            front.observe_party(&member(72, "Member 72", false));
+            assert_eq!(front.nqp.party.order(), order, "self first {on}: before");
+            // The same copy sent again over the kept one replaces rows in place.
+            join(&mut front, 8, 70, &[71, OWN, 72]);
+            assert_eq!(front.nqp.party.order(), order, "self first {on}: sent again");
+            // Entering the world again starts from an empty copy.
+            let character = front.player.as_ref().unwrap().character.as_ref().clone();
+            front.observe_nqp(&ServerMessage::EnterWorld {
+                zone: 14,
+                position: [0.0; 3],
+                heading: 0.0,
+                character: Box::new(CharState::from(character)),
+                tick: 0,
+                tick_rate: 20,
+                time_of_day: 12.0,
+                entity: 1,
+            });
+            assert!(front.nqp.party.order().is_empty(), "self first {on}: entered");
+            join(&mut front, 8, 70, &[71, OWN, 72]);
+            assert_eq!(front.nqp.party.order(), order, "self first {on}: reconnected");
+            assert!(!front.party_is_leader(), "self first {on}");
+        }
+    }
+
+    /// NQP-066 (Q-1983): with `nqp.party.join_self_first`, a member who joins later takes the last row on the joiner's
+    /// client and on the leader's, and the leader's own client keeps itself first.
+    #[test]
+    fn q1983_later_members_and_the_leaders_copy_keep_the_last_row_rule() {
+        let (mut joiner, _) = front("", &self_first(true), &[]);
+        join(&mut joiner, 8, 70, &[71, OWN]);
+        joiner.observe_party(&member(72, "Member 72", false));
+        joiner.observe_party(&member(73, "Member 73", false));
+        assert_eq!(
+            joiner.nqp.party.order(),
+            [70, OWN, 71, 72, 73],
+            "the joiner's copy"
+        );
+        // The player forms a party as its leader (NQS-062: `PartyInfo`, the leader, the joiner), then two more join.
+        let (mut leader, _) = front("", &self_first(true), &[]);
+        leader.observe_party(&info(9, OWN));
+        leader.observe_party(&member(OWN, "Player", true));
+        for id in [70, 71, 72] {
+            leader.observe_party(&member(id, &format!("Member {id}"), false));
+        }
+        assert_eq!(leader.nqp.party.order(), [OWN, 70, 71, 72], "the leader's copy");
+        assert!(leader.party_is_leader());
+    }
+
+    /// NQP-064, NQP-066 (Q-1983): `nqp.party.provisional_row` is as before with `nqp.party.join_self_first`: the
+    /// inviter's own provisional row gives way to the party it forms, to a party it joins instead, where the joiner's
+    /// rule places it, and to a refusal.
+    #[test]
+    fn q1983_the_provisional_row_is_unchanged_by_join_self_first() {
+        let invited = |name: &str| {
+            let (mut front, _) = front(
+                "",
+                "[nqp.party]\njoin_self_first = true\nprovisional_row = true\n",
+                &[],
+            );
+            front.party_invite_name(name.into());
+            assert_eq!(front.nqp.party.order(), [OWN], "provisional");
+            assert!(!front.nqp.party.established(), "provisional");
+            front
+        };
+        let mut formed = invited("Member 70");
+        formed.observe_party(&info(8, OWN));
+        formed.observe_party(&member(OWN, "Player", true));
+        formed.observe_party(&member(70, "Member 70", false));
+        assert_eq!(formed.nqp.party.order(), [OWN, 70], "formed");
+        assert!(formed.party_is_leader());
+        let mut joined = invited("Member 71");
+        join(&mut joined, 9, 80, &[81, OWN]);
+        assert_eq!(joined.nqp.party.order(), [80, OWN, 81], "joined");
+        assert!(!joined.party_is_leader());
+        let mut refused = invited("Member 72");
+        refused.observe_party(&ServerMessage::PartyRefused {
+            name: "Member 72".into(),
+            code: PartyCode::Declined,
+            detail: None,
+        });
+        assert!(refused.nqp.party.order().is_empty(), "refused");
+    }
+
+    /// NQP-066 (Q-1983): leadership reads the leader id, never the display order. With `nqp.party.join_self_first`,
+    /// a joiner listed first (its row arrived before the leader's) is not leader, and `recruit_at` reached then opens
+    /// the party dialog only through `nqp.party.join_recruit`, as a joined member's.
+    #[test]
+    fn q1983_display_order_does_not_make_the_joiner_leader() {
+        for join_recruit in [false, true] {
+            let what = format!("join_recruit {join_recruit}");
+            let (mut front, sent) = front_with(
+                "",
+                &format!(
+                    "[nqp.party]\nrecruit_at = 2\njoin_self_first = true\njoin_recruit = {join_recruit}\n"
+                ),
+                &[],
+                &[(PARTY_DIALOG, DIALOG)],
+                "",
+            );
+            front.ui.windows.create(PARTY_DIALOG, 1).unwrap();
+            front.observe_party(&info(8, 70));
+            front.observe_party(&member(OWN, "Player", false));
+            front.observe_party(&member(71, "Member 71", false));
+            assert_eq!(
+                front.nqp.party.order(),
+                [OWN, 71],
+                "{what}: the leader's row not yet arrived"
+            );
+            assert!(!front.party_is_leader(), "{what}: listed first");
+            assert_eq!(
+                queries(&sent),
+                usize::from(join_recruit),
+                "{what}: recruit_at reached"
+            );
+            assert_eq!(
+                front.nqp.board.dialog.as_ref().map(|dialog| dialog.joined),
+                join_recruit.then_some(true),
+                "{what}: opened as a joined member"
+            );
+            front.observe_party(&member(70, "Leader", true));
+            assert_eq!(
+                front.nqp.party.order(),
+                [70, OWN, 71],
+                "{what}: the leader's row first"
+            );
+            assert!(!front.party_is_leader(), "{what}");
+        }
+    }
 }

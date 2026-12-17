@@ -240,6 +240,9 @@ struct State {
     world: Option<WeatherState>,
     zones: BTreeMap<ZoneId, WeatherState>,
     checkpoint: u64,
+    /// Counts `clock` sets (a GM's or a replay's), so that a day they change is not taken for a midnight the
+    /// running clock crossed (Q-1988).
+    sets: u64,
 }
 
 impl State {
@@ -367,6 +370,7 @@ impl WorldClock {
                 world,
                 zones,
                 checkpoint: 0,
+                sets: 0,
             }),
             checkpoint_ready: Notify::new(),
             writer: tokio::sync::Mutex::new(()),
@@ -505,6 +509,7 @@ impl WorldClock {
             state.clock = Clock::new(self.settings, now, time, state.clock.date())?;
             state.hour = hour(time, self.settings);
             state.checkpoint = state.checkpoint.wrapping_add(1);
+            state.sets = state.sets.wrapping_add(1);
         }
         self.publish(zones, |_| true);
         self.checkpoint_ready.notify_one();
@@ -516,6 +521,14 @@ impl WorldClock {
         let _ = clock.advance(self.elapsed());
         let minutes = (clock.time() * 1440.0 / f64::from(self.settings.day_length)) as u16;
         (clock.date(), (minutes / 60) as u8, (minutes % 60) as u8)
+    }
+
+    /// The game day and the number of `clock` sets so far, read together.
+    pub(crate) fn ranking_day(&self) -> (Date, u64) {
+        let state = self.state();
+        let mut clock = state.clock.clone();
+        let _ = clock.advance(self.elapsed());
+        (clock.date(), state.sets)
     }
 
     pub(crate) async fn set_date(
@@ -548,6 +561,7 @@ impl WorldClock {
             state.clock = Clock::new(self.settings, self.elapsed(), time, date)?;
             state.hour = hour as u8;
             state.checkpoint = state.checkpoint.wrapping_add(1);
+            state.sets = state.sets.wrapping_add(1);
         }
         self.publish(zones, |_| true);
         self.checkpoint_ready.notify_one();

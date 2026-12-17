@@ -157,12 +157,13 @@ impl StaticPose {
         })
     }
 
-    fn visible_parts<'a>(
-        &'a self,
-        view: &'a ShapeRenderView,
+    /// MESH-045 steps 1 and 2: the shape's distance and frustum tests.
+    fn shape_visible(
+        &self,
+        view: &ShapeRenderView,
         fov: f32,
         cull: CullSettings,
-    ) -> Result<impl Iterator<Item = VisiblePart> + 'a, EvaluationError> {
+    ) -> Result<bool, EvaluationError> {
         let fov = f64::from(fov);
         if !view.valid || !(0.0 < fov && fov < std::f64::consts::PI) {
             return Err(EvaluationError::Camera);
@@ -181,7 +182,20 @@ impl StaticPose {
         let culled = distance(eye, self.origin) > far + self.radius * scale * far_factor
             || (!cull.never_culled
                 && view.outside(self.pose.bounds_center(), self.pose.frustum_radius(cull)));
-        Ok((!culled)
+        Ok(!culled)
+    }
+
+    fn visible_parts<'a>(
+        &'a self,
+        view: &'a ShapeRenderView,
+        fov: f32,
+        cull: CullSettings,
+    ) -> Result<impl Iterator<Item = VisiblePart> + 'a, EvaluationError> {
+        let visible = self.shape_visible(view, fov, cull)?;
+        let fov = f64::from(fov);
+        let eye = view.camera.eye.to_array().map(f64::from);
+        let scale = self.pose.largest_scale();
+        Ok(visible
             .then_some(self.pose.parts())
             .into_iter()
             .flatten()
@@ -219,8 +233,13 @@ pub(in crate::world) struct ShapeInstance<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::world) enum ShapeVisibility {
+    /// Skipped by MESH-045 step 1 or 2.
     Culled,
+    /// Passed MESH-045 steps 1 and 2, but no part passed step 3 or its mesh has not loaded.
+    Passed,
+    /// A part passed step 3.
     Visible,
+    /// A visible part has triangles to submit.
     Drawable,
 }
 
@@ -306,19 +325,25 @@ impl<'a> ShapeInstance<'a> {
             never_culled,
         };
 
-        // A turned part can move its mesh centre. Use shape culling alone first for a moving
-        // placement, then test the posed part spheres below. Other shapes share the evaluator's
-        // complete MESH-045 traversal with the viewer.
+        // MESH-045 steps 1 and 2 decide `Culled` alone, whatever the parts do (WRN-052's `drawn` effect clock).
+        let static_pose = self.static_pose.as_ref().filter(|_| fixed);
+        let shape_visible = match (static_pose, dynamic.as_ref()) {
+            (Some(pose), _) => pose.shape_visible(render, settings.vertical_fov, cull)?,
+            (None, Some(pose)) => pose.shape_visible(view, cull)?,
+            (None, None) => false,
+        };
+        if !shape_visible {
+            return Ok(ShapeVisibility::Culled);
+        }
+        // A turned part can move its mesh centre. A moving placement has passed the shape tests above; its posed
+        // part spheres are tested below. Other shapes share the evaluator's complete MESH-045 traversal with the
+        // viewer.
         let movable = object.filter(|object| object.placement().flags.movable);
-        let view = if let Some(pose) = dynamic.as_ref().filter(|_| movable.is_some()) {
-            if !pose.shape_visible(view, cull)? {
-                return Ok(ShapeVisibility::Culled);
-            }
+        let view = if movable.is_some() && dynamic.is_some() {
             CullView { frustum: &[], ..view }
         } else {
             view
         };
-        let static_pose = self.static_pose.as_ref().filter(|_| fixed);
         let static_parts = static_pose
             .map(|pose| pose.visible_parts(render, settings.vertical_fov, cull))
             .transpose()?;
@@ -331,11 +356,11 @@ impl<'a> ShapeInstance<'a> {
             .flatten()
             .chain(dynamic_parts.into_iter().flatten());
         let Some(asset) = self.asset.mesh.asset() else {
-            return Ok(ShapeVisibility::Culled);
+            return Ok(ShapeVisibility::Passed);
         };
         self.mesh_settings = settings.mesh;
 
-        let mut visibility = ShapeVisibility::Culled;
+        let mut visibility = ShapeVisibility::Passed;
         for visible in visible {
             let index = visible.part;
             let Some(part) = shape.parts().get(index) else {
@@ -388,7 +413,7 @@ impl<'a> ShapeInstance<'a> {
             }
             if let Some(state) = self.parts.get_mut(index) {
                 state.model = Some((model, normal));
-                if visibility == ShapeVisibility::Culled {
+                if visibility == ShapeVisibility::Passed {
                     visibility = ShapeVisibility::Visible;
                 }
                 if state.progressive.is_empty() {

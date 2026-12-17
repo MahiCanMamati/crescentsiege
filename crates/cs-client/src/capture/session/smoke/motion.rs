@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use cs_engine::assets::Result;
 use cs_formats::table::{KeyPart, Value};
@@ -255,19 +258,27 @@ fn within(actual: f32, expected: f32) -> bool {
 /// [`fights`] accepts; with its distance.
 pub(super) fn nearest_monster(
     front: &FrontRuntime,
+    skipped: &BTreeSet<EntityId>,
     qualifies: impl Fn(u32) -> bool,
 ) -> Result<Option<(EntityId, f32)>> {
     let keys = front
         .world_key_targets()
         .ok_or("world entities or controls unavailable")?;
-    Ok(keys.nearest(|entity, distance| fights(entity, distance, &qualifies)))
+    Ok(keys.nearest(|entity, distance| fights(entity, distance, skipped, &qualifies)))
 }
 
-/// The attack step's criteria for a monster to fight: a live monster of a template `qualifies` accepts, within 40 m.
-fn fights(entity: &Entity, distance: f32, qualifies: impl Fn(u32) -> bool) -> bool {
+/// The attack step's criteria for a monster to fight: a live monster of a template `qualifies` accepts, within 40 m,
+/// that the step has not `skipped` as unreachable (Q-1990).
+fn fights(
+    entity: &Entity,
+    distance: f32,
+    skipped: &BTreeSet<EntityId>,
+    qualifies: impl Fn(u32) -> bool,
+) -> bool {
     entity.kind == Kind::Monster
         && entity.life == Life::Alive
         && distance <= MONSTER_RADIUS_METRES
+        && !skipped.contains(&entity.id)
         && qualifies(entity.template)
 }
 
@@ -275,50 +286,137 @@ pub(super) fn attack(live: &mut Live<'_>, server: &Embedded) -> Result<Reading> 
     let mut outcomes = server
         .subscribe_drop_outcomes()
         .ok_or("embedded server has no drop outcome feed")?;
+    let mut checks = prepare::DamageChecks::default();
+    Ok(attempts(|attempt, skipped| {
+        let mut prepared = Vec::new();
+        let mut area = None;
+        let (reading, end) = prepare::monster(
+            live,
+            server,
+            attempt > 0,
+            skipped,
+            &mut checks,
+            &mut area,
+            &mut prepared,
+        )
+        .and_then(|(target, distance, qualifies)| {
+            fight(live, target, distance, skipped, &qualifies, &mut outcomes)
+        })
+        .unwrap_or_else(|error| {
+            (
+                Reading::error(error),
+                End::Fought {
+                    died: false,
+                    outcome: None,
+                },
+            )
+        });
+        Attempt {
+            reading,
+            end,
+            prepared,
+            area,
+        }
+    }))
+}
+
+/// How one of the attack step's attempts ended.
+#[derive(Debug, Clone, Copy)]
+enum End {
+    /// The monster was fought: whether it died, and the server's drop outcome for it.
+    Fought {
+        died: bool,
+        outcome: Option<DropOutcome>,
+    },
+    /// The client reported the monster cannot be reached and sent no attack request in the 10 s after (Q-1990).
+    Skipped(EntityId),
+}
+
+/// One of the attack step's attempts: its reading, how it ended, and its preparation.
+struct Attempt {
+    reading: Reading,
+    end: End,
+    prepared: Vec<prepare::CommandResult>,
+    area: Option<prepare::MonsterSpawn>,
+}
+
+/// TST-042 step 3's attempts, up to 5 (Q-1240): `attempt` fights the next monster, given its index and the monsters
+/// skipped so far, which it must not take again. A kill that rolled no drop is followed by another attempt; a
+/// skipped monster (Q-1990) is too, and counts against the 5. The step's reading is the last attempt's, with the
+/// preparation, kills, skipped monsters and warnings of them all. When the attempts run out without a drop, the
+/// step passes with a warning naming the kills and the skipped monsters, if there was at least one kill; when every
+/// attempt was skipped it fails, having no kill to check.
+fn attempts(mut attempt: impl FnMut(usize, &BTreeSet<EntityId>) -> Attempt) -> Reading {
     let mut prepared = Vec::new();
     let mut spawn_area = None;
     let mut kills = Vec::new();
+    let mut skips = Vec::new();
+    let mut skipped = BTreeSet::new();
     let mut no_drops = Vec::new();
     let mut result = Reading::new(false, json!({}));
-    let mut checks = prepare::DamageChecks::default();
-    for attempt in 0..MAX_KILLS {
-        let mut commands = Vec::new();
-        let mut area = None;
-        let (mut reading, died, outcome) =
-            prepare::monster(live, server, attempt > 0, &mut checks, &mut area, &mut commands)
-                .and_then(|(target, distance, qualifies)| {
-                    fight(live, target, distance, &qualifies, &mut outcomes)
-                })
-                .unwrap_or_else(|error| (Reading::error(error), false, None));
-        if (died || outcome.is_some())
+    for index in 0..MAX_KILLS {
+        let Attempt {
+            mut reading,
+            end,
+            prepared: mut commands,
+            area,
+        } = attempt(index, &skipped);
+        let kept = match end {
+            End::Skipped(_) => Some(&mut skips),
+            End::Fought { died, outcome } => (died || outcome.is_some()).then_some(&mut kills),
+        };
+        if let Some(list) = kept
             && let Some(fields) = reading.measured.as_object_mut()
         {
             fields.insert("prepared".into(), json!(commands));
             fields.insert("spawn_area".into(), json!(area));
-            kills.push(reading.measured.clone());
+            list.push(reading.measured.clone());
         }
         prepared.append(&mut commands);
         if area.is_some() {
             spawn_area = area;
         }
         result = reading;
-        let Some(no_drop) = outcome.filter(|outcome| result.passed && outcome.bundle.is_none()) else {
-            break;
-        };
-        no_drops.push(json!({"target": no_drop.victim, "template": no_drop.template}));
+        match end {
+            End::Skipped(target) => {
+                skipped.insert(target);
+                // A skip fails nothing by itself: the kills before it decide, as below.
+                result.passed = !no_drops.is_empty();
+            }
+            End::Fought { outcome, .. } => {
+                let Some(no_drop) = outcome.filter(|outcome| result.passed && outcome.bundle.is_none())
+                else {
+                    break;
+                };
+                no_drops.push(json!({"target": no_drop.victim, "template": no_drop.template}));
+            }
+        }
     }
     let warnings = if no_drops.len() == MAX_KILLS {
         json!([{"warning": "no loot dropped in five kills", "kills": no_drops}])
+    } else if !no_drops.is_empty() && no_drops.len() + skips.len() == MAX_KILLS {
+        let skipped: Vec<_> = skips
+            .iter()
+            .map(|skip| json!({"target": skip["target"], "template": skip["template"]}))
+            .collect();
+        json!([{"warning": "no loot dropped in five attempts", "kills": no_drops, "skipped": skipped}])
     } else {
         json!([])
     };
     if let Some(fields) = result.measured.as_object_mut() {
+        if kills.is_empty() && skips.len() == MAX_KILLS {
+            fields.insert(
+                "error".into(),
+                json!("every monster tried was skipped: the client could not reach it"),
+            );
+        }
         fields.insert("prepared".into(), json!(prepared));
         fields.insert("spawn_area".into(), json!(spawn_area));
         fields.insert("kills".into(), json!(kills));
+        fields.insert("skipped".into(), json!(skips));
         fields.insert("warnings".into(), warnings);
     }
-    Ok(result)
+    result
 }
 
 #[derive(Default)]
@@ -393,9 +491,10 @@ fn fight(
     live: &mut Live<'_>,
     target: EntityId,
     distance: f32,
+    skipped: &BTreeSet<EntityId>,
     qualifies: &dyn Fn(u32) -> bool,
     outcomes: &mut Receiver<DropOutcome>,
-) -> Result<(Reading, bool, Option<DropOutcome>)> {
+) -> Result<(Reading, End)> {
     let own_id = own(&live.front)?.id;
     let monster = |front: &FrontRuntime, target: EntityId| -> Result<_> {
         let monster = front
@@ -413,7 +512,7 @@ fn fight(
     live.link.borrow_mut().take_world_sample();
     let sent_before = live.link.borrow().sent_attacks();
     let mut selecting = TargetSelection::default();
-    let input = select_target(live, target, qualifies, &mut selecting);
+    let input = select_target(live, target, skipped, qualifies, &mut selecting);
     let context =
         json!({"zone": zone, "target": target, "template": template, "initial_distance_metres": distance});
     let (adopted, input) = match input {
@@ -422,7 +521,13 @@ fn fight(
     };
     let (target, distance) = adopted.unwrap_or((target, distance));
     if let Some(failed) = selection_failure(target, live.front.world_target(), &selecting, input, context) {
-        return Ok((failed, false, None));
+        return Ok((
+            failed,
+            End::Fought {
+                died: false,
+                outcome: None,
+            },
+        ));
     }
     let (template, initial_hp, reach_radius) = match adopted {
         Some(_) => monster(&live.front, target)?,
@@ -452,6 +557,10 @@ fn fight(
         .transpose()?;
     let start = Instant::now();
     let deadline = start + KILL_TIMEOUT;
+    let mut unreachable = UnreachableWatch::new(
+        live.front.world_unreachable_reports(),
+        live.link.borrow().sent_attacks(),
+    );
     press_action(live, "auto_attack")?;
     let mut walking = false;
     let mut struck = false;
@@ -465,6 +574,7 @@ fn fight(
     let mut moving_after_strike = false;
     let mut frames = 0;
     let mut error = None;
+    let mut skip = None;
     let mut now = Instant::now();
     while if death_at.is_some() {
         loot.waiting_after_death(now, deadline, target)
@@ -489,11 +599,14 @@ fn fight(
                 .world_controls()
                 .is_some_and(|controls| controls.mover.mode != cs_world::movement::Mode::Stopped);
         }
+        let mut separation = None;
         if let Some(store) = live.front.world_entities()
             && let (Some(player), Some(monster)) = (store.own_entity(), store.get(target))
         {
             let delta = player.motion.displayed.position - monster.motion.displayed.position;
-            closest = closest.min(delta.x.hypot(delta.z));
+            let metres = delta.x.hypot(delta.z);
+            closest = closest.min(metres);
+            separation = Some(metres);
         }
         for message in live.link.borrow_mut().take_world_sample() {
             match message {
@@ -530,6 +643,15 @@ fn fight(
             error = Some(failure.to_string());
             break;
         }
+        // Q-1990, Q-1991: 10 s without progress after the client reported the target cannot be reached skips it.
+        let reports = live.front.world_unreachable_reports();
+        let requests = live.link.borrow().sent_attacks();
+        if let Some(waited) = unreachable.frame(reports, requests, separation, now)
+            && death_at.is_none()
+        {
+            skip = Some(waited);
+            break;
+        }
     }
     let cleanup = stop_fight(live, forward.as_ref().filter(|_| walking));
     let error = error.or_else(|| cleanup.err().map(|failure| failure.to_string()));
@@ -541,7 +663,7 @@ fn fight(
     let server_outcome = loot.outcome.map(|(outcome, _)| outcome);
     let no_drop = server_outcome.is_some_and(|outcome| outcome.bundle.is_none());
     let died = death_at.is_some();
-    let reading = Reading::new(
+    let mut reading = Reading::new(
         error.is_none()
             && max_damage > 0
             && lowest_hp < initial_hp
@@ -559,7 +681,95 @@ fn fight(
         "moving_after_strike": moving_after_strike, "selection": selecting,
         "seconds": death_at.unwrap_or(now).duration_since(start).as_secs_f64(), "error": error}),
     );
-    Ok((reading, died, server_outcome))
+    if let Some(waited) = skip
+        && error.is_none()
+    {
+        if let Some(fields) = reading.measured.as_object_mut() {
+            fields.insert(
+                "skipped".into(),
+                json!({"reason": "the client reported the target cannot be reached, and in the 10 s after it sent no attack request and came no nearer",
+                    "seconds_without_progress": waited.as_secs_f64(),
+                    "unreachable_reports": unreachable.reports}),
+            );
+        }
+        return Ok((reading, End::Skipped(target)));
+    }
+    Ok((
+        reading,
+        End::Fought {
+            died,
+            outcome: server_outcome,
+        },
+    ))
+}
+
+/// How long an attack may make no progress after the client reports its target cannot be reached before the step
+/// skips that monster (Q-1990, Q-1991).
+const UNREACHABLE_WAIT: Duration = Duration::from_secs(10);
+/// A fall in the distance to the target this large or larger is progress, and restarts the wait (Q-1991).
+const PROGRESS_METRES: f32 = 0.5;
+
+/// Watches a fight for the client's report that the target cannot be reached (INP-063's `attack_unreachable`)
+/// followed by no progress for [`UNREACHABLE_WAIT`] (TST-042 step 3, Q-1990, Q-1991): no attack request
+/// (`AttackStart`), and the horizontal distance from the character to the target has not fallen by
+/// [`PROGRESS_METRES`] or more since the report or the last such fall. Each such fall restarts the wait; a request
+/// sent after a report, in the same frame or later, ends it; a later report starts it again.
+#[derive(Debug)]
+struct UnreachableWatch {
+    /// The client's reports so far.
+    reports: usize,
+    /// The attack requests sent so far.
+    requests: usize,
+    /// When the wait started: the last report not yet followed by a request, or the last fall of the distance.
+    since: Option<Instant>,
+    /// The distance to the target when the wait started (or first known after it), which progress is measured from.
+    from_metres: Option<f32>,
+}
+
+impl UnreachableWatch {
+    /// Starts from the client's report and request counts before the fight.
+    fn new(reports: usize, requests: usize) -> Self {
+        Self {
+            reports,
+            requests,
+            since: None,
+            from_metres: None,
+        }
+    }
+
+    /// Takes a frame's report and request counts and the distance to the target (when the client holds both) at
+    /// `now`: how long the step has waited without progress, once that is [`UNREACHABLE_WAIT`] or more.
+    fn frame(
+        &mut self,
+        reports: usize,
+        requests: usize,
+        metres: Option<f32>,
+        now: Instant,
+    ) -> Option<Duration> {
+        let requested = requests != self.requests;
+        self.requests = requests;
+        if reports != self.reports {
+            self.reports = reports;
+            self.since = (!requested).then_some(now);
+            self.from_metres = metres;
+        } else if requested {
+            self.since = None;
+        } else if self.since.is_some()
+            && let Some(metres) = metres
+        {
+            match self.from_metres {
+                Some(from) if from - metres >= PROGRESS_METRES => {
+                    self.since = Some(now);
+                    self.from_metres = Some(metres);
+                }
+                None => self.from_metres = Some(metres),
+                Some(_) => {}
+            }
+        }
+        self.since
+            .map(|since| now.duration_since(since))
+            .filter(|waited| *waited >= UNREACHABLE_WAIT)
+    }
 }
 
 /// How the attack step selected its target, recorded in each fight's reading as `selection` (TST-042), so that a
@@ -615,6 +825,7 @@ struct TargetSelection {
 fn select_target(
     live: &mut Live<'_>,
     target: EntityId,
+    skipped: &BTreeSet<EntityId>,
     qualifies: &dyn Fn(u32) -> bool,
     selecting: &mut TargetSelection,
 ) -> Result<Option<(EntityId, f32)>> {
@@ -635,7 +846,7 @@ fn select_target(
         }
         let adopted = live.front.world_key_targets().and_then(|keys| {
             keys.adopt(target, key, |entity, distance| {
-                fights(entity, distance, qualifies)
+                fights(entity, distance, skipped, qualifies)
             })
         });
         if adopted.is_some() {
@@ -1236,6 +1447,207 @@ mod tests {
 
     fn monster(id: EntityId, life: &str) -> Json {
         json!({"entity": id, "kind": "Monster", "life": life, "template": 1, "distance_metres": 4.0})
+    }
+
+    /// Q-1990, Q-1991: the client's `attack_unreachable` report followed by 10 s with no attack request while the
+    /// character stands 12 m from the target skips it; a request after the report, in its frame or later, ends the
+    /// wait, and a later report starts it again.
+    #[test]
+    fn q1990_tst_042_unreachable_target_without_a_request_for_ten_seconds_is_skipped() {
+        let start = Instant::now();
+        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+        const STILL: Option<f32> = Some(12.0);
+        // Two reports and three requests before the fight.
+        let mut watch = UnreachableWatch::new(2, 3);
+        assert_eq!(watch.frame(2, 3, STILL, at(0.0)), None);
+        // Switch-on reports the target cannot be reached; nothing goes out.
+        assert_eq!(watch.frame(3, 3, STILL, at(0.5)), None);
+        assert_eq!(watch.frame(3, 3, STILL, at(10.4)), None);
+        assert_eq!(
+            watch.frame(3, 3, STILL, at(10.5)),
+            Some(Duration::from_secs(10)),
+            "10 s after the report"
+        );
+        assert!(watch.frame(3, 3, STILL, at(12.0)).is_some());
+
+        // An attack request within the 10 s ends the wait for good.
+        let mut watch = UnreachableWatch::new(0, 0);
+        assert_eq!(watch.frame(1, 0, STILL, at(0.0)), None);
+        assert_eq!(watch.frame(1, 1, STILL, at(9.0)), None);
+        assert_eq!(watch.frame(1, 1, STILL, at(30.0)), None);
+        // A new report starts it again.
+        assert_eq!(watch.frame(2, 1, STILL, at(31.0)), None);
+        assert_eq!(watch.frame(2, 1, STILL, at(40.9)), None);
+        assert!(watch.frame(2, 1, STILL, at(41.0)).is_some());
+
+        // A request in the report's own frame (an automatic skill attack sends one at switch-on) counts.
+        let mut watch = UnreachableWatch::new(0, 0);
+        assert_eq!(watch.frame(1, 1, STILL, at(0.0)), None);
+        assert_eq!(watch.frame(1, 1, STILL, at(20.0)), None);
+
+        // No report, no skip, however long no request goes out.
+        let mut watch = UnreachableWatch::new(0, 0);
+        assert_eq!(watch.frame(0, 0, STILL, at(59.0)), None);
+    }
+
+    /// Q-1991: a character walking toward the target at walk speed (1.5 m/s) after `attack_unreachable` at
+    /// switch-on makes progress, so it is not skipped however long the approach takes; once it stops coming nearer,
+    /// the 10 s run from its last fall of 0.5 m or more.
+    #[test]
+    fn q1991_tst_042_walking_toward_an_unreachable_target_is_not_skipped() {
+        let start = Instant::now();
+        let mut watch = UnreachableWatch::new(0, 0);
+        // 30 m away at switch-on, walking in at 1.5 m/s, a frame each 1/30 s, for 18 s.
+        let frames = 18 * 30;
+        for frame in 0..=frames {
+            let seconds = f64::from(frame) / 30.0;
+            let metres = 30.0 - 1.5 * seconds as f32;
+            let now = start + Duration::from_secs_f64(seconds);
+            assert_eq!(
+                watch.frame(1, 0, Some(metres), now),
+                None,
+                "skipped at {seconds:.2} s, {metres:.2} m away"
+            );
+        }
+        // It stops 3 m away, short of its reach, and stands: skipped 10 s after its last fall of 0.5 m.
+        let last_fall = watch.since.unwrap();
+        let stop = start + Duration::from_secs(18);
+        assert_eq!(watch.frame(1, 0, Some(3.0), stop + Duration::from_secs(1)), None);
+        assert_eq!(
+            watch.frame(1, 0, Some(3.0), last_fall + Duration::from_millis(9_990)),
+            None
+        );
+        assert_eq!(
+            watch.frame(1, 0, Some(3.0), last_fall + UNREACHABLE_WAIT),
+            Some(UNREACHABLE_WAIT)
+        );
+    }
+
+    /// Q-1991: standing still, or creeping in by less than 0.5 m over the 10 s, is no progress: skipped as before.
+    #[test]
+    fn q1991_tst_042_standing_or_creeping_under_half_a_metre_is_skipped() {
+        let start = Instant::now();
+        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+        for (label, end_metres) in [("standing", 8.0_f32), ("creeping", 7.6)] {
+            let mut watch = UnreachableWatch::new(0, 0);
+            assert_eq!(watch.frame(1, 0, Some(8.0), at(0.0)), None, "{label}");
+            for step in 1..100 {
+                let seconds = f64::from(step) / 10.0;
+                let metres = 8.0 - (8.0 - end_metres) * seconds as f32 / 10.0;
+                assert_eq!(
+                    watch.frame(1, 0, Some(metres), at(seconds)),
+                    None,
+                    "{label} at {seconds} s"
+                );
+            }
+            assert_eq!(
+                watch.frame(1, 0, Some(end_metres), at(10.0)),
+                Some(UNREACHABLE_WAIT),
+                "{label}"
+            );
+        }
+        // Without the target's distance (the client no longer holds it) nothing counts as progress either.
+        let mut watch = UnreachableWatch::new(0, 0);
+        assert_eq!(watch.frame(1, 0, None, at(0.0)), None);
+        assert_eq!(watch.frame(1, 0, None, at(10.0)), Some(UNREACHABLE_WAIT));
+    }
+
+    /// Q-1991: a fall of exactly 0.5 m restarts the 10 s; a fall of 0.49 m does not.
+    #[test]
+    fn q1991_tst_042_a_half_metre_fall_restarts_the_wait() {
+        let start = Instant::now();
+        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+        let mut watch = UnreachableWatch::new(0, 0);
+        assert_eq!(watch.frame(1, 0, Some(10.0), at(0.0)), None);
+        assert_eq!(watch.frame(1, 0, Some(9.5), at(6.0)), None);
+        // 10 s after the report, but only 4 s after the 0.5 m fall.
+        assert_eq!(watch.frame(1, 0, Some(9.5), at(10.0)), None);
+        assert_eq!(watch.frame(1, 0, Some(9.5), at(15.9)), None);
+        assert_eq!(watch.frame(1, 0, Some(9.5), at(16.0)), Some(UNREACHABLE_WAIT));
+
+        let mut watch = UnreachableWatch::new(0, 0);
+        assert_eq!(watch.frame(1, 0, Some(10.0), at(0.0)), None);
+        assert_eq!(watch.frame(1, 0, Some(9.51), at(6.0)), None);
+        assert_eq!(watch.frame(1, 0, Some(9.51), at(10.0)), Some(UNREACHABLE_WAIT));
+    }
+
+    fn kill(target: EntityId, bundle: Option<EntityId>) -> Attempt {
+        Attempt {
+            reading: Reading::new(true, json!({"target": target, "template": 1, "died": true})),
+            end: End::Fought {
+                died: true,
+                outcome: Some(DropOutcome {
+                    zone: 1,
+                    victim: target,
+                    template: 1,
+                    bundle,
+                }),
+            },
+            prepared: Vec::new(),
+            area: None,
+        }
+    }
+
+    fn skip(target: EntityId) -> Attempt {
+        Attempt {
+            reading: Reading::new(
+                false,
+                json!({"target": target, "template": 2, "died": false, "skipped": {"seconds_without_progress": 10.0}}),
+            ),
+            end: End::Skipped(target),
+            prepared: Vec::new(),
+            area: None,
+        }
+    }
+
+    /// Q-1990: a skipped monster is not taken again (the next attempt is given it as skipped), and the skip counts
+    /// against the 5 attempts: four kills without a drop and one skip pass with the warning naming both.
+    #[test]
+    fn q1990_tst_042_skipped_monster_counts_against_the_five_and_the_next_is_taken() {
+        let mut given = Vec::new();
+        let reading = attempts(|index, skipped| {
+            given.push(skipped.clone());
+            match index {
+                1 => skip(41),
+                index => kill(50 + index as EntityId, None),
+            }
+        });
+        assert_eq!(given.len(), MAX_KILLS, "the skip used one of the 5 attempts");
+        assert!(given[..2].iter().all(BTreeSet::is_empty), "{given:?}");
+        assert!(
+            given[2..].iter().all(|skipped| skipped == &BTreeSet::from([41])),
+            "{given:?}"
+        );
+        assert!(reading.passed, "{:#}", reading.measured);
+        let measured = &reading.measured;
+        assert_eq!(measured["kills"].as_array().map(Vec::len), Some(4));
+        assert_eq!(measured["skipped"].as_array().map(Vec::len), Some(1));
+        assert_eq!(measured["skipped"][0]["target"], 41);
+        assert_eq!(
+            measured["warnings"],
+            json!([{"warning": "no loot dropped in five attempts",
+                "kills": [{"target": 50, "template": 1}, {"target": 52, "template": 1}, {"target": 53, "template": 1},
+                    {"target": 54, "template": 1}],
+                "skipped": [{"target": 41, "template": 2}]}])
+        );
+
+        // A skip, then a kill with a drop: the step passes on the kill without a warning.
+        let reading = attempts(|index, _| if index == 0 { skip(7) } else { kill(8, Some(90)) });
+        assert!(reading.passed, "{:#}", reading.measured);
+        assert_eq!(reading.measured["target"], 8);
+        assert_eq!(reading.measured["warnings"], json!([]));
+
+        // Every attempt skipped: no kill to check, the step fails.
+        let mut calls = 0;
+        let reading = attempts(|index, skipped| {
+            calls += 1;
+            assert_eq!(skipped.len(), index);
+            skip(100 + index as EntityId)
+        });
+        assert_eq!(calls, MAX_KILLS);
+        assert!(!reading.passed, "{:#}", reading.measured);
+        assert_eq!(reading.measured["skipped"].as_array().map(Vec::len), Some(5));
+        assert!(reading.measured["error"].is_string(), "{:#}", reading.measured);
     }
 
     fn selection_fields(reading: &Reading) -> Vec<&str> {

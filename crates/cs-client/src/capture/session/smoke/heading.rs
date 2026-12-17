@@ -11,7 +11,9 @@ use cs_engine::assets::Result;
 use cs_profile::{Profile, ProfileValue};
 use cs_world::{
     entities::EntityId,
-    movement::{Form, Mode, MovementSettings, MovementWorld, Mover, Step, Vec3, angle_delta, facing, xz},
+    movement::{
+        Form, Mode, MovementSettings, MovementWorld, Mover, Step, Vec2, Vec3, angle_delta, facing, xz,
+    },
 };
 use serde::Serialize;
 
@@ -27,6 +29,9 @@ const REACHED_RADIANS: f32 = 0.001;
 const FULL_STRIDE: f32 = 0.999;
 /// How far past a blocked stride the probe looks when naming what blocked it.
 const NAMING_REACH_METRES: f32 = 1.0;
+/// How far the standing test (Q-1990) runs the mover from a point in each direction: a stride and the body's
+/// clearance around it.
+const STAND_METRES: f32 = 1.0;
 /// A displayed step shorter than this is no movement (as the step's speed frames count it).
 const MOVING_METRES: f32 = 0.0001;
 /// A candidate this close to the heading of a run that stopped short is that run's heading.
@@ -251,6 +256,64 @@ pub(super) struct RunMover {
 }
 
 impl RunMover {
+    /// The local player's movement step as the frame step builds it (`WorldControls::step`), for a held
+    /// `move_forward` without GM turbo.
+    pub fn from_live(live: &Live<'_>) -> Result<Self> {
+        let profile = &live.front.content.profile;
+        let controls = live.front.world_controls().ok_or("world controls unavailable")?;
+        let gm = i64::from(live.front.input.world.gm_level) >= profile.int("controls.gm_level").unwrap_or(1);
+        Ok(Self {
+            settings: MovementSettings::from_profile(profile),
+            step: Step {
+                dt: (1.0 / RATE) as f32,
+                travel_limit: None,
+                zone: controls.zone(),
+                gm,
+                speed_factor: controls.speed_factor(),
+                gm_turbo: false,
+                free_move_factor: 0.0,
+                body: controls.body,
+            },
+            form: controls.mover.form.clone(),
+        })
+    }
+
+    /// What keeps a character from standing at `point` by the walk's own collision test (TST-042 step 3, Q-1990):
+    /// a point outside the zone or without terrain is the zone's edge; otherwise a copy of the mover, placed there as
+    /// a `goto` places the character (on the terrain, or a surface the placement takes), runs [`STAND_METRES`] in
+    /// each of 8 directions (45° apart, as the mover's own radial probes) with the mover's own step as a player
+    /// without GM privileges, and each collision ([`BlockKind::Static`]) or zone edge it meets is a block. Ground the
+    /// mover refuses (a slope) does not keep a character from standing there. Empty when the point is clear.
+    pub fn stand_blocks(&self, world: &impl MovementWorld, [x, z]: [f32; 2]) -> Vec<PathBlock> {
+        let edge = PathBlock {
+            kind: BlockKind::ZoneEdge,
+            entity: None,
+            metres: 0.0,
+        };
+        let point = Vec2::new(x, z);
+        let Some(terrain) = world.terrain_height(point).filter(|_| world.inside(point)) else {
+            return vec![edge];
+        };
+        let player = Self {
+            step: Step {
+                gm: false,
+                ..self.step
+            },
+            ..self.clone()
+        };
+        let mut placed = Mover::new(Vec3::new(x, terrain, z), 0.0, &player.settings);
+        placed.place(placed.position, 0.0, false);
+        placed.ground_placement(world, &player.settings, player.step.zone, true);
+        (0..8)
+            .filter_map(|index| {
+                let heading = index as f32 * std::f32::consts::FRAC_PI_4;
+                player
+                    .first_block(world, placed.position, heading, STAND_METRES)
+                    .filter(|block| matches!(block.kind, BlockKind::Static | BlockKind::ZoneEdge))
+            })
+            .collect()
+    }
+
     /// The first static block on a straight run of `metres` from `origin` along `heading`: a copy of the local
     /// mover runs the path over `world` frame by frame with the mover's own step (its forward and radial probes,
     /// the slide along collision, step-up and step-down, the slope rule and the zone's edge), and the path is
@@ -356,22 +419,7 @@ pub(super) fn face_clear_heading(
         controls.mover.heading,
         controls.body.height,
     );
-    // As the frame step builds it (`WorldControls::step`), for a held `move_forward` without GM turbo.
-    let gm = i64::from(live.front.input.world.gm_level) >= profile.int("controls.gm_level").unwrap_or(1);
-    let mover = RunMover {
-        settings: MovementSettings::from_profile(profile),
-        step: Step {
-            dt: (1.0 / RATE) as f32,
-            travel_limit: None,
-            zone: controls.zone(),
-            gm,
-            speed_factor: controls.speed_factor(),
-            gm_turbo: false,
-            free_move_factor: 0.0,
-            body: controls.body,
-        },
-        form: controls.mover.form.clone(),
-    };
+    let mover = RunMover::from_live(live)?;
     let entities = live
         .front
         .world_entities
@@ -521,7 +569,7 @@ mod tests {
     use cs_profile::engine::{engine_tables, profile_schema};
     use cs_world::{
         collision::{FaceTest, Hit, segment_hit},
-        movement::{Body, Vec2},
+        movement::Body,
     };
 
     use super::*;
@@ -674,6 +722,22 @@ mod tests {
                 refuses_from_z: None,
                 edge_z: None,
             }
+        }
+
+        /// Adds a solid block, 4 m high, over the square of half-width `half` around `[x, z]`: its four walls.
+        fn solid(mut self, [x, z]: [f32; 2], half: f32) -> Self {
+            let corner = |dx: f32, dz: f32, y: f32| Vec3::new(x + dx * half, y, z + dz * half);
+            for [(ax, az), (bx, bz)] in [
+                [(-1.0, -1.0), (1.0, -1.0)],
+                [(1.0, -1.0), (1.0, 1.0)],
+                [(1.0, 1.0), (-1.0, 1.0)],
+                [(-1.0, 1.0), (-1.0, -1.0)],
+            ] {
+                let (a, b) = (corner(ax, az, -1.0), corner(bx, bz, -1.0));
+                let (c, d) = (corner(ax, az, 4.0), corner(bx, bz, 4.0));
+                self.walls.extend([[a, c, b], [b, c, d]]);
+            }
+            self
         }
 
         /// A wall across the whole field at `z`, facing −z, 4 m high.
@@ -845,6 +909,82 @@ mod tests {
         assert_eq!(watch.stop(), None);
         watch.frame(0.0, false, 0, Vec3::ZERO, 0.0);
         assert_eq!(watch.stop().map(|stop| stop.frame), Some(1));
+    }
+
+    /// Q-1990 (TST-042 step 3): in a synthetic zone whose point 10 m short of the spawn centre, on the line from the
+    /// character, lies inside a solid block, the standoff is the first direction around the centre, from the
+    /// character's side, where the mover's own step lets a character stand; with every direction inside a block there
+    /// is none (the session spawns the monster). An open point on the line is kept.
+    #[test]
+    fn q1990_tst_042_standoff_avoids_points_inside_solid_scenery() {
+        let mover = run_mover();
+        let (centre, from) = ([0.0, 0.0], [0.0, 50.0]);
+        let stand = |field: &Field| {
+            super::super::prepare::standoff(centre, from, |point| mover.stand_blocks(field, point))
+        };
+        let directions = |chosen: &super::super::prepare::Standoff| -> Vec<(i32, bool)> {
+            chosen
+                .checks
+                .iter()
+                .map(|check| {
+                    (
+                        check.direction_degrees.round() as i32 % 360,
+                        check.blocked_by.is_empty(),
+                    )
+                })
+                .collect()
+        };
+        let near = |point: Option<[f32; 2]>, [x, z]: [f32; 2]| {
+            point.is_some_and(|[px, pz]| (px - x).hypot(pz - z) < 1e-3)
+        };
+
+        // The open field keeps the point on the line, 10 m from the centre towards the character.
+        let chosen = stand(&Field::open());
+        assert!(near(chosen.point_xz, [0.0, 10.0]), "{chosen:?}");
+        assert!(chosen.line_point_clear, "{chosen:?}");
+        assert_eq!(directions(&chosen), [(0, true)]);
+
+        // A block around the line point, and another around the next direction (45°, towards +x): the third, 90°.
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2 * 10.0;
+        let field = Field::open()
+            .solid([0.0, 10.0], 0.6)
+            .solid([diagonal, diagonal], 0.6);
+        let chosen = stand(&field);
+        assert!(near(chosen.point_xz, [10.0, 0.0]), "{chosen:?}");
+        assert!(!chosen.line_point_clear, "{chosen:?}");
+        assert_eq!(chosen.direction_degrees.map(f32::round), Some(90.0));
+        assert_eq!(directions(&chosen), [(0, false), (45, false), (90, true)]);
+        assert!(
+            chosen.checks[..2].iter().all(|check| check
+                .blocked_by
+                .iter()
+                .all(|block| block.kind == BlockKind::Static)),
+            "{chosen:?}"
+        );
+
+        // Every direction inside a block: no point.
+        let field = (0..8).fold(Field::open(), |field, index| {
+            let heading = (index as f32 * 45.0).to_radians();
+            field.solid([heading.sin() * 10.0, heading.cos() * 10.0], 0.6)
+        });
+        let chosen = stand(&field);
+        assert_eq!(chosen.point_xz, None, "{chosen:?}");
+        assert_eq!(chosen.checks.len(), 8);
+        assert!(chosen.checks.iter().all(|check| !check.blocked_by.is_empty()));
+
+        // A point past the zone's edge is not clear either.
+        let edge = Field {
+            edge_z: Some(5.0),
+            ..Field::open()
+        };
+        assert_eq!(
+            mover.stand_blocks(&edge, [0.0, 10.0]),
+            [PathBlock {
+                kind: BlockKind::ZoneEdge,
+                entity: None,
+                metres: 0.0
+            }]
+        );
     }
 
     /// #77: a retry avoids the heading of a run that stopped short even when nothing else blocks it.

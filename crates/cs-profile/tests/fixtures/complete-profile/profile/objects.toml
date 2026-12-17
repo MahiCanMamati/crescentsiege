@@ -1,1 +1,2 @@
 cell_range = ["exclusive_high", "exclusive_low"]
+effect_clock = "drawn"

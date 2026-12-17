@@ -6677,8 +6677,26 @@ reason = "The per-candidate loop runs in ZoneObjects::prepare, which prepares GP
 
 [id."WRN-052"]
 file = "22-world-rendering.md"
-implemented = ["crates/cs-render/src/world/objects/effect_pass.rs", "crates/cs-engine/src/scene/world/effects.rs", "crates/cs-render/src/passes/mod.rs"]
-tested = ["cs-engine::scene::world::effects::tests::t_wrn_11_blended_effect_draws_after_opaque_shapes_at_its_offset"]
+implemented = [
+    "crates/cs-render/src/world/objects/effect_pass.rs",
+    "crates/cs-engine/src/scene/world/effects.rs",
+    "crates/cs-render/src/passes/mod.rs",
+    "crates/cs-profile/src/engine/zone.rs::OBJECT_EFFECT_CLOCK", # Q-1989: `objects.effect_clock`, always or drawn
+    "crates/cs-engine/src/scene/world/effects.rs::ObjectEffectClock", # Q-1989
+    "crates/cs-engine/src/scene/world/effects.rs::note_object_culling", # Q-1989: shown objects passing steps 1 and 2
+    "crates/cs-engine/src/scene/world/effects.rs::update", # Q-1989: `drawn` advances only those objects' effects
+    "crates/cs-engine/src/scene/world.rs::prepare_frame", # Q-1989: notes the objects' culling before the update
+    "crates/cs-render/src/world/objects.rs::shape_passed_indices", # Q-1989: candidates passing MESH-045 steps 1 and 2
+    "crates/cs-render/src/world/objects/shape.rs::prepare", # Q-1989: `Passed` when only the shape tests pass
+]
+tested = [
+    "cs-engine::scene::world::effects::tests::q1989_wrn_052_shape_tests_alone_decide_the_drawn_clock", # Q-1989 (gpu): the shape tests alone decide the drawn clock
+    "cs-engine::scene::world::effects::tests::t_wrn_11_blended_effect_draws_after_opaque_shapes_at_its_offset",
+    "cs-engine::scene::world::effects::tests::q1989_wrn_052_drawn_clock_advances_only_while_the_object_passes_culling", # Q-1989
+    "cs-engine::scene::world::effects::tests::q1989_wrn_052_always_clock_advances_culled_object_effects", # Q-1989
+    "cs-engine::scene::world::effects::tests::q1989_wrn_052_drawn_clock_holds_a_hidden_objects_effect", # Q-1989
+    "cs-engine::scene::world::effects::tests::q1989_wrn_052_effect_clock_profile_key", # Q-1989
+]
 
 [id."WRN-055"]
 file = "22-world-rendering.md"
@@ -10808,8 +10826,15 @@ tested = [
 
 [id."HUD-078"]
 file = "29-hud.md"
-implemented = ["crates/cs-client/src/hud/plates.rs::labels", "crates/cs-client/src/hud/plates.rs::name_line", "crates/cs-profile/src/engine/hud/rows.rs::plate_hide_social_zones"]
+implemented = [
+    "crates/cs-client/src/hud/plates.rs::labels",
+    "crates/cs-client/src/hud/plates.rs::name_line",
+    "crates/cs-profile/src/engine/hud/rows.rs::plate_hide_social_zones",
+    "crates/cs-render/src/hud/world_text.rs::place_name_symbols", # Q-1985: offsets from the unmoved name, left edges, tops at the line's top
+]
 tested = [
+    "cs-render::hud::world_text::tests::t_hud_078_symbol_offsets_give_left_edges_from_the_unmoved_name", # Q-1985
+    "cs-client::m11::clan_runtime::tests::t_hud_078_plate_symbols_are_placed_from_the_unmoved_name", # Q-1985
     "cs-client/tests/world_session/m11_clans.rs::t_hud_078_other_nation_in_hidden_social_zone_keeps_name_and_balloon",
     "cs-client/tests/world_session/m11_clans.rs::t_hud_078_party_leader_symbol_comes_from_the_profile",
     "cs-client/tests/world_session/m11_clans.rs::t_hud_22_duty_marks_decorate_the_name_and_own_clan_lines_are_green",
@@ -14176,17 +14201,23 @@ tested = ["cs-client/tests/world_session/m10/party.rs::t_nqp_party_01_07_invitat
 [id."NQP-066"]
 file = "2E-npc-quest-party.md"
 implemented = [
-    "crates/cs-client/src/m10/npc/party/runtime.rs::observe_party",
+    "crates/cs-client/src/m10/npc/party/runtime.rs::observe_party", # Q-1982, Q-1983: join_self_first puts the player's own row after the leader's
     "crates/cs-client/src/m10/npc/party_board/runtime.rs::board_maybe_recruit", # Q-1974, Q-1976: a member's join opens it only with join_recruit, once
     "crates/cs-client/src/m10/npc/party_board/runtime.rs::show_board_dialog", # Q-1976: the joiner's dialog stays open though it does not lead
     "crates/cs-client/src/m10/npc/party_board/runtime.rs::board_party_cleared", # Q-1976: leaving or the party's end resets the once
-    "crates/cs-profile/src/engine/c6_client/profile/quests_party.rs", # Q-1976: nqp.party.join_recruit, default false
+    "crates/cs-profile/src/engine/c6_client/profile/quests_party.rs", # Q-1976: nqp.party.join_recruit, default false; Q-1982, Q-1983: nqp.party.join_self_first, default false
 ]
 tested = [
     "cs-client/tests/world_session/m10/party.rs::t_nqp_07_party_leader_moves_and_promotion_of_self_is_silent",
     "cs-client/tests/world_session/m10/party.rs::t_nqp_08_kind_and_zone_filters_columns_and_auto_entry_interval_and_stops",
     "cs-client::front::nqp_runtime::party_board::tests::q1974_joining_as_a_member_at_recruit_at_opens_nothing", # Q-1974
     "cs-client::front::nqp_runtime::party_board::tests::q1976_join_recruit_opens_the_party_dialog_once_per_join", # Q-1976
+    "cs-client::front::nqp_runtime::party_board::tests::q1982_join_self_first_lists_the_leader_the_player_then_the_rest", # Q-1982, Q-1983
+    "cs-client::front::nqp_runtime::party_board::tests::q1982_without_join_self_first_the_joiner_takes_the_last_row", # Q-1982, Q-1983
+    "cs-client::front::nqp_runtime::party_board::tests::q1983_a_reconnect_lists_the_player_after_the_leader", # Q-1982, Q-1983
+    "cs-client::front::nqp_runtime::party_board::tests::q1983_later_members_and_the_leaders_copy_keep_the_last_row_rule", # Q-1982, Q-1983
+    "cs-client::front::nqp_runtime::party_board::tests::q1983_the_provisional_row_is_unchanged_by_join_self_first", # Q-1982, Q-1983
+    "cs-client::front::nqp_runtime::party_board::tests::q1983_display_order_does_not_make_the_joiner_leader", # Q-1982, Q-1983
 ]
 
 [id."NQP-067"]
@@ -14383,6 +14414,7 @@ tested = [
     "cs-client::m11::clan_runtime::tests::t_csc_012_first_matching_title_symbol_row_draws",
     "cs-client::m11::clan_runtime::tests::t_csc_012_plate_symbols_take_size_placeholder_duty_rank_and_title_places",
     "cs-client::m11::clan_runtime::tests::t_csc_012_state_bit_title_symbol_follows_the_entity_state",
+    "cs-client::m11::clan_runtime::tests::t_hud_078_plate_symbols_are_placed_from_the_unmoved_name", # Q-1985
     "cs-profile::engine::c6_client::profile::social::tests::t_csc_012_title_symbol_rows_name_a_title_or_a_state_bit",
 ]
 
@@ -22026,6 +22058,11 @@ implemented = [
     "crates/cs-client/src/capture/session/smoke/prepare.rs",
     "crates/cs-client/src/capture/session/live.rs",
     "crates/cs-client/src/world/press_point.rs",
+    "crates/cs-client/src/capture/session/smoke/prepare.rs::standoff", # Q-1990
+    "crates/cs-client/src/capture/session/smoke/heading.rs::RunMover::stand_blocks", # Q-1990
+    "crates/cs-client/src/capture/session/smoke/motion.rs::attempts", # Q-1990
+    "crates/cs-client/src/capture/session/smoke/motion.rs::UnreachableWatch::frame", # Q-1990, Q-1991
+    "crates/cs-client/src/world/pick.rs::world_unreachable_reports", # Q-1990, Q-1991
 ]
 tested = [
     "cs-client::capture::session::smoke::tests::step_five_fails_when_the_first_run_cell_is_missing",
@@ -22064,6 +22101,14 @@ tested = [
     # #106: the attack step's content check runs once per run, while the client steps frames.
     "cs-client::capture::session::smoke::prepare::tests::tst_042_frames_advance_while_the_content_check_runs",
     "cs-client::capture::session::smoke::prepare::tests::tst_042_damage_checks_run_once_per_smoke_run",
+    "cs-client::capture::session::smoke::prepare::tests::q1990_tst_042_standoff_directions_start_from_the_characters_side", # Q-1990
+    "cs-client::capture::session::smoke::prepare::tests::q1990_tst_042_clear_line_point_is_unchanged", # Q-1990
+    "cs-client::capture::session::smoke::heading::tests::q1990_tst_042_standoff_avoids_points_inside_solid_scenery", # Q-1990
+    "cs-client::capture::session::smoke::motion::tests::q1990_tst_042_unreachable_target_without_a_request_for_ten_seconds_is_skipped", # Q-1990, Q-1991
+    "cs-client::capture::session::smoke::motion::tests::q1991_tst_042_walking_toward_an_unreachable_target_is_not_skipped", # Q-1990, Q-1991
+    "cs-client::capture::session::smoke::motion::tests::q1991_tst_042_standing_or_creeping_under_half_a_metre_is_skipped", # Q-1990, Q-1991
+    "cs-client::capture::session::smoke::motion::tests::q1991_tst_042_a_half_metre_fall_restarts_the_wait", # Q-1990, Q-1991
+    "cs-client::capture::session::smoke::motion::tests::q1990_tst_042_skipped_monster_counts_against_the_five_and_the_next_is_taken", # Q-1990
 ]
 
 [id."TST-042A"]
@@ -22892,8 +22937,11 @@ implemented = [
     "crates/cs-server/src/zone/events/quests/state.rs::kill_readiness", # Q-1937: a kill's readiness on the counters as they are
     "crates/cs-client/src/capture/session/server.rs::replay_character_name", # Q-1980: the start's character.name, checked as creation checks a name
     "crates/cs-client/src/capture/session/server.rs::CreationNames", # Q-1980: the release's name rule, byte bounds and word filter
+    "crates/cs-client/src/capture/session/start.rs::start_clock", # Q-1986: `date` read as capture.toml's, set with the GM clock line at the start's time
+    "crates/cs-client/src/capture/session/live.rs::set_start_date", # Q-1986: the server's date, then the client scene's before its clock is fixed
 ]
 tested = [
+    "cs-client::capture::session::server::rank_mark_tests::q1987_seeded_midnight_ranking_mark_survives_the_start_date", # Q-1987, Q-1988: the seeded mark survives the start date
     "cs-client::capture::session::model::tests::q1931_menu_server_is_accepted_on_a_click_naming_an_npc_placement", # Q-1931
     "cs-client::capture::session::live::tests::q1931_server_menu_click_presses_nothing", # Q-1931
     "cs-client/tests/net_session/reference.rs::q1931_server_menu_click_step_opens_the_npc_menu_without_a_selection", # Q-1931
@@ -22932,6 +22980,7 @@ tested = [
     "cs-client::capture::session::server::setup_tests::q1934_seeded_auto_ready_quest_with_its_needs_in_the_bag_starts_ready", # Q-1934
     "cs-client::capture::session::start::tests::q1980_character_name_is_optional_and_refused_blank", # Q-1980
     "cs-client::capture::session::server::setup_tests::q1980_replay_character_takes_the_start_name", # Q-1980
+    "cs-client::capture::session::start::tests::q1986_start_date_is_read_as_the_capture_date_and_set_at_the_start_time", # Q-1986
 ]
 
 [id."REF-031"]

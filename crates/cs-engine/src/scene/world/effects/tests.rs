@@ -227,6 +227,7 @@ fn effects() -> WorldEffects {
         gameplay_projectiles: ProjectileSettings::default(),
         bundles: BTreeMap::from([(FX.into(), bundle)]),
         objects: BTreeMap::new(),
+        object_clock: ObjectEffectClock::Always,
         drawable: Vec::new(),
         look_plugs: BTreeMap::new(),
         outfit_plugs: BTreeMap::new(),
@@ -443,6 +444,210 @@ fn zon_035_effect_tracks_placed_root_and_keeps_world_offset() {
     assert_eq!(effect.placement.position, Vec3::new(4.4, 1.0, -3.0));
     assert_eq!(effect.serial(), serial);
     assert!(effect.placement.direction().abs_diff_eq(Vec3::X, 1e-6));
+}
+
+/// The placed objects' effects with WRN-052's clock, their board part starting `start` seconds into the effect.
+fn clocked_effects(clock: ObjectEffectClock, start: f32) -> WorldEffects {
+    let mut effects = effects();
+    effects.object_clock = clock;
+    let mut bundle = Effect::clone(&effects.bundles[FX]);
+    bundle.parts[0].common.start_time = start;
+    effects.bundles.insert(FX.into(), Arc::new(bundle));
+    effects
+}
+
+/// Each placed object's effect, by object: its clock and whether its part has started.
+fn object_clocks(effects: &WorldEffects) -> Vec<(usize, f32, bool)> {
+    effects
+        .objects
+        .iter()
+        .map(|(&index, object)| {
+            let state = EffectState::of(&object.instance);
+            (index, state.clock, state.active_parts > 0)
+        })
+        .collect()
+}
+
+/// WRN-052 (Q-1989): with `objects.effect_clock = "drawn"` an effect advances only on updates whose frame found its
+/// object passing MESH-045 steps 1 and 2. One culled since the zone loaded is still at its start, its part unstarted,
+/// when its object comes into view; it then advances while in view and freezes again when culled.
+#[test]
+fn q1989_wrn_052_drawn_clock_advances_only_while_the_object_passes_culling() {
+    let zone = zone();
+    let shape = ShapeAsset::from_slice(&shape_bytes()).unwrap();
+    let mut objects = PlacedObjects::new(&zone, |_| Some(&shape)).unwrap();
+    let mut effects = clocked_effects(ObjectEffectClock::Drawn, 0.5);
+    effects.start_objects(objects.drain_effect_starts()).unwrap();
+    let camera = simulation_camera();
+    for _ in 0..4 {
+        effects.note_object_culling(&objects, []);
+        effects.update(0.25, frame(&camera));
+    }
+    assert_eq!(object_clocks(&effects), [(0, 0.0, false), (3, 0.0, false)]);
+
+    // Object 0 comes into view: its effect starts from its beginning, the part at 0.5 s of in-view time.
+    effects.note_object_culling(&objects, [0]);
+    effects.update(0.25, frame(&camera));
+    assert_eq!(object_clocks(&effects), [(0, 0.25, false), (3, 0.0, false)]);
+    effects.note_object_culling(&objects, [0]);
+    effects.update(0.25, frame(&camera));
+    assert_eq!(object_clocks(&effects), [(0, 0.5, true), (3, 0.0, false)]);
+
+    // Culled again, it freezes where it was.
+    for _ in 0..3 {
+        effects.note_object_culling(&objects, [3]);
+        effects.update(0.25, frame(&camera));
+    }
+    assert_eq!(object_clocks(&effects), [(0, 0.5, true), (3, 0.75, true)]);
+}
+
+/// WRN-052: `always`, the default, advances every object's effect on every update, culled or not.
+#[test]
+fn q1989_wrn_052_always_clock_advances_culled_object_effects() {
+    let zone = zone();
+    let shape = ShapeAsset::from_slice(&shape_bytes()).unwrap();
+    let mut objects = PlacedObjects::new(&zone, |_| Some(&shape)).unwrap();
+    let mut effects = clocked_effects(ObjectEffectClock::Always, 0.5);
+    effects.start_objects(objects.drain_effect_starts()).unwrap();
+    let camera = simulation_camera();
+    effects.note_object_culling(&objects, []);
+    effects.update(0.25, frame(&camera));
+    assert_eq!(object_clocks(&effects), [(0, 0.25, false), (3, 0.25, false)]);
+    effects.note_object_culling(&objects, [3]);
+    effects.update(0.25, frame(&camera));
+    assert_eq!(object_clocks(&effects), [(0, 0.5, true), (3, 0.5, true)]);
+}
+
+/// WRN-052, ZON-031: with `drawn`, an object hidden by its link is skipped before culling, so its effect does not
+/// advance even if listed as passing.
+#[test]
+fn q1989_wrn_052_drawn_clock_holds_a_hidden_objects_effect() {
+    let zone = zone();
+    let shape = ShapeAsset::from_slice(&shape_bytes()).unwrap();
+    let mut objects = PlacedObjects::new(&zone, |_| Some(&shape)).unwrap();
+    let mut effects = clocked_effects(ObjectEffectClock::Drawn, 0.0);
+    effects.start_objects(objects.drain_effect_starts()).unwrap();
+    objects.link(7, 91, 1, |_, _| None).unwrap();
+    effects.start_objects(objects.drain_effect_starts()).unwrap();
+    let camera = simulation_camera();
+    effects.note_object_culling(&objects, [0, 2]);
+    effects.update(0.25, frame(&camera));
+    assert_eq!(effects.objects[&2].instance.clock(), 0.25);
+
+    objects
+        .link(7, 91, 0, |_, _| {
+            Some(ObjectMotion {
+                visible: false,
+                rate: 1.0,
+                parts: &[],
+            })
+        })
+        .unwrap();
+    assert!(!objects.objects()[2].is_visible());
+    effects.note_object_culling(&objects, [0, 2]);
+    effects.update(0.25, frame(&camera));
+    assert_eq!(effects.objects[&2].instance.clock(), 0.25);
+    assert_eq!(effects.objects[&0].instance.clock(), 0.5);
+}
+
+/// WRN-052: the profile's `objects.effect_clock` takes `always` or `drawn`, defaults to `always` and refuses other
+/// values.
+#[test]
+fn q1989_wrn_052_effect_clock_profile_key() {
+    let load = |values: Option<&str>| {
+        let parts = if values.is_some() {
+            "[parts]\nvalues = ['objects']"
+        } else {
+            ""
+        };
+        let mut source = MemorySource::new().with(
+            "profile/profile.toml",
+            format!("name = 'object-clock-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n{parts}"),
+        );
+        if let Some(values) = values {
+            source.insert("profile/objects.toml", values);
+        }
+        Profile::load(
+            &source,
+            &engine::profile_schema().unwrap(),
+            &engine::engine_tables().unwrap(),
+        )
+    };
+    let clock = |values| ObjectEffectClock::from_profile(&load(values).unwrap());
+    assert_eq!(clock(None), ObjectEffectClock::Always);
+    assert_eq!(clock(Some("effect_clock = 'always'")), ObjectEffectClock::Always);
+    assert_eq!(clock(Some("effect_clock = 'drawn'")), ObjectEffectClock::Drawn);
+    for refused in ["'culled'", "'Drawn'", "true", "1"] {
+        assert!(
+            load(Some(&format!("effect_clock = {refused}"))).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+/// WRN-052 (Q-1989) through the objects' prepare: the effect clock counts the shown candidates that pass MESH-045
+/// steps 1 and 2, including one whose shape sphere is in view while its part's sphere is not; a distance-culled
+/// object and a hidden one in view do not count.
+#[cfg(feature = "gpu")]
+#[test]
+fn q1989_wrn_052_shape_tests_alone_decide_the_drawn_clock() {
+    let gpu = GpuDevice::headless().unwrap();
+    let mut zone = zone();
+    // 1.4 m outside the right frustum plane: inside the shape sphere (2 × 0.92 m), outside the part sphere (0.92 m).
+    zone.objects[1].position = [3.23, 0.0, -3.0];
+    let bytes = shape_bytes();
+    let shape = ShapeAsset::from_slice(&bytes).unwrap();
+    let mut meshes = MeshCache::new(gpu.clone(), MeshCacheConfig::default(), move |_| {
+        Ok::<_, Infallible>(bytes.clone())
+    })
+    .unwrap();
+    let mesh = meshes.load(SHAPE.parse().unwrap());
+    meshes.finish(&mesh, LOAD_TIMEOUT).unwrap();
+    let mut textures = TextureCache::new(gpu.clone(), TextureCacheConfig::default(), |_| {
+        Ok::<_, Infallible>(Vec::new())
+    })
+    .unwrap();
+    let shape = ShapeResources::new(shape, mesh, &mut textures).unwrap();
+    let mut objects = ZoneObjects::new(&zone, |_| Some(&shape)).unwrap();
+    let mut effects = clocked_effects(ObjectEffectClock::Drawn, 0.0);
+    effects.start_objects(objects.drain_effect_starts()).unwrap();
+    objects.link(7, 91, 1, |_, _| None).unwrap();
+    effects.start_objects(objects.drain_effect_starts()).unwrap();
+    objects.unlink(7, 91);
+    let camera = simulation_camera();
+    let view = Camera::perspective(
+        camera.eye,
+        camera.look_at,
+        Vec3::Y,
+        camera.vertical_fov,
+        1.0,
+        camera.near,
+        16.0,
+    )
+    .unwrap();
+    objects
+        .prepare(
+            &gpu,
+            view,
+            Duration::ZERO,
+            [CellRange::Inclusive; 2],
+            ShapeRenderSettings::default(),
+            &mut || 0,
+        )
+        .unwrap();
+    assert_eq!(objects.drawable_indices(), [0]);
+    assert_eq!(objects.shape_passed_indices(), [0, 1]);
+    effects.note_object_culling(
+        objects.placements(),
+        objects.shape_passed_indices().iter().copied(),
+    );
+    effects.update(0.25, frame(&camera));
+    let clocks = effects
+        .objects
+        .iter()
+        .map(|(&index, object)| (index, object.instance.clock()))
+        .collect::<Vec<_>>();
+    assert_eq!(clocks, [(0, 0.25), (2, 0.0), (3, 0.0)]);
 }
 
 #[cfg(feature = "gpu")]

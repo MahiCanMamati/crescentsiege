@@ -30,6 +30,10 @@ time_of_day = "12:00"
 Use game time in `HH:MM` and a weather timeline such as
 `weather = [{ t = 0, type = 1, amount = 20 }, { t = 12, type = 2, amount = 60 }]`.
 Time `t` is in replay seconds, the type is the package's weather preset, and amount is a percentage.
+Set `date = "YYYY-MM-DD"` to give the game date at the session's start. It is read as `capture.toml`'s `date`.
+The replay sets it with the GM `clock` command, together with the start's time of day, before it sets the hour.
+It then waits for the server's new time to reach the client, so the client scene takes the date (and its moon phase).
+A refused command is noted. Without `date` the replay keeps the server's date.
 Set `cloud_offset = [u1, v1, u2, v2]` to give both cloud UV sets' offsets at the session's t = 0. Without it
 the replay sets `[0, 0, 0, 0]` and notes the default, so the clouds never depend on how long the setup ran.
 Set `camera = "default"` or `camera = { yaw = 15, pitch = 25, distance = 7 }`. The angles
@@ -126,7 +130,7 @@ and the frame lists such windows under `closed`. An empty name in `windows` is r
 | --- | --- |
 | `account`, `character`, `money`, `inventory`, `equipment`, `skills`, `skill_points` | The disposable server database supplies the character's profile, pose, possessions and skill points. Learned skills follow the release's rules. Equipment accepts the release's slot keys, including `upper`, `belt`, `lower`, `hands` and `feet` where defined. |
 | `character.zone` in a war zone | A start in a war zone with no war open at login is sent home by the server (WAR-022). No war is open when the start's `war` names none that holds the zone. The replay logs in where the server places the character. Before the first step it moves to the start's zone and position with the GM `goto` command, the same on the embedded and an external server. It then waits for that zone's first world frame and records a setup note. The move keeps the placed heading, so a different start heading is noted. A refused move, or one that does not bring the character into the start's zone, fails the replay with a setup error. |
-| `screen`, `camera`, `hotkey_page`, `hotkeys`, `time_of_day`, `weather` | The replay selects the initial screen, sets the camera and hotkeys in the client, and applies time and weather through ordinary GM requests. |
+| `screen`, `camera`, `hotkey_page`, `hotkeys`, `time_of_day`, `date`, `weather` | The replay selects the initial screen, sets the camera and hotkeys in the client, and applies time, date and weather through ordinary GM requests. |
 | `clan.grade`, `clan.role` | The database is seeded before world startup. A `member` starts alongside a seeded offline chief. Use `chief` or `leader` for the replay character to lead. |
 | `letters` | Public mail storage seeds each `from`, `title`, `text`, `coins` and `read`. `coins_taken` leaves the letter with no remaining coins. |
 | `party.size`, player placement `party` | The replay character invites the selected player bots and the bots accept over the world connection. The size includes the replay character. The replay seeds additional members when there are too few selected placements. The character invites them in placement order, seeded members last, spaced by the server's `party.invite_interval`, so the client lists the character first and then the members in that order (Q-1894). |

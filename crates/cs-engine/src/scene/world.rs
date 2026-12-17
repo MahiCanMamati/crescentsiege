@@ -864,6 +864,11 @@ impl WorldScene {
                 if !draw_only {
                     effects.start_objects(stages.objects.drain_effect_starts())?;
                     effects.sync_object_positions(stages.objects.placements());
+                    // WRN-052: the objects' own culling this frame times their effects in the update below.
+                    effects.note_object_culling(
+                        stages.objects.placements(),
+                        stages.objects.shape_passed_indices().iter().copied(),
+                    );
                     environment.advance_with_weather_sounds(now, env_camera, |event| {
                         if let Some(audio) = audio {
                             audio.queue_weather(event);

@@ -64,6 +64,10 @@ fn hp_bar_with(without: &[&str], extra: Vec<N>) -> String {
         C("Progress_HP_slow", "progress"),
         C("Progress_HP_drop", "progress"),
         C("Progress_HP_lasting", "progress"),
+        // HUD-032 (Q-1961): the status bar's optional experience controls.
+        C("progress_exp", "progress"),
+        C("progress_exp_tenth", "progress"),
+        C("str_exp", "text"),
         C("Text_HP", "text"),
         C("Text_MSP", "text"),
         C("text_level", "text"),

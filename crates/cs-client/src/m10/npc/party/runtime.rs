@@ -116,6 +116,12 @@ impl State {
     pub(super) fn contains(&self, id: CharId) -> bool {
         self.members.iter().any(|row| row.member.id == id)
     }
+
+    /// The party copy's member ids in display order.
+    #[cfg(test)]
+    pub(super) fn order(&self) -> Vec<CharId> {
+        self.members.iter().map(|row| row.member.id).collect()
+    }
 }
 
 impl FrontRuntime {
@@ -292,6 +298,22 @@ impl FrontRuntime {
                 } else if self.nqp.party.len() < 64 {
                     let index = if self.nqp.party.leader == Some(member.id) {
                         0
+                    } else if Some(member.id) == own
+                        && self
+                            .content
+                            .profile
+                            .bool("nqp.party.join_self_first")
+                            .unwrap_or(false)
+                    {
+                        // NQP-066 (Q-1982, Q-1983): a non-leader player's own row goes right after the leader's, or
+                        // first while the leader's row has not arrived (that row then takes the first row itself).
+                        let leader = self.nqp.party.leader;
+                        self.nqp
+                            .party
+                            .members
+                            .iter()
+                            .position(|row| Some(row.member.id) == leader)
+                            .map_or(0, |index| index + 1)
                     } else {
                         self.nqp.party.len()
                     };

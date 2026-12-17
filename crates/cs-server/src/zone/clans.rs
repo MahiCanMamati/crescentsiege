@@ -187,7 +187,7 @@ impl Zone {
         };
         service.tick(Instant::now());
         if service.has_rankings() {
-            service.tick_rankings(self.time.game_stamp().0, self.time.ranking_now());
+            service.tick_rankings(self.time.ranking_day(), self.time.ranking_now());
         }
         let room_tags_dirty = std::mem::take(&mut self.rooms.tags_dirty);
         if self.clan_revision != service.revision() || room_tags_dirty {

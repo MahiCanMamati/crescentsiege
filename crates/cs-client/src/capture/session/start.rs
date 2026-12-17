@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cs_engine::{assets::Result, capture::model::Weather};
+use cs_engine::{
+    assets::Result,
+    capture::model::{CaptureDate, Weather},
+};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use super::{model::tick, setup};
@@ -21,6 +24,9 @@ pub(super) struct Start {
     pub skills: Vec<Id>,
     #[serde(default, deserialize_with = "read_time")]
     pub time_of_day: Option<u32>,
+    /// Q-1986 (REF-030): the game date at the session's start, `"YYYY-MM-DD"`, read as `capture.toml`'s `date`; see
+    /// [`Start::start_clock`].
+    pub date: Option<CaptureDate>,
     #[serde(default, deserialize_with = "read_weather")]
     pub weather: Vec<WeatherChange>,
     /// Q-1880 (REF-030): both cloud UV sets' offsets at the session's t = 0, `[u1, v1, u2, v2]` (ENV-043); see
@@ -920,6 +926,17 @@ impl Start {
                 Some("time_of_day not given: the replay sets 12:00 (Q-1768)".into()),
             ),
         }
+    }
+
+    /// Q-1986 (REF-030 `[session.start]`): the GM `clock` line that sets the stated `date` at the session's start, with
+    /// the start's game time ([`Self::start_time`]) as its hour and minute, and that date; `None` without a `date`, so
+    /// the replay keeps its default date.
+    pub fn start_clock(&self) -> Option<(String, CaptureDate)> {
+        let date = self.date?;
+        let CaptureDate { year, month, day } = date;
+        let minutes = self.start_time().0 / 60;
+        let (hour, minute) = (minutes / 60, minutes % 60);
+        Some((format!("clock {year} {month} {day} {hour} {minute}"), date))
     }
 
     /// Q-1880 (REF-030 `[session.start]`): both cloud UV sets' offsets the replay sets at the session's t = 0, so the
@@ -2059,6 +2076,61 @@ tracker = { quests = [101], minimized = true }
         for (stated, seconds) in [("00:00", 0), ("12:00", 43_200), ("23:59", 86_340)] {
             let start = parse(&MACHINE.replace("14:37", stated))?;
             assert_eq!(start.start_time(), (seconds, None), "{stated}");
+        }
+        Ok(())
+    }
+
+    /// Q-1986 (REF-030 `[session.start]`): `date = "YYYY-MM-DD"` is read as `capture.toml`'s `date`, year 0001
+    /// included; the replay sets it with the GM `clock` line at the start's game time. Without it the start sets no
+    /// date, so the replay keeps its default, and a date not in that form is refused.
+    #[test]
+    fn q1986_start_date_is_read_as_the_capture_date_and_set_at_the_start_time() -> Result<()> {
+        let absent = parse(MACHINE)?;
+        assert_eq!(absent.date, None);
+        assert_eq!(absent.start_clock(), None);
+
+        let stated = parse(&format!(
+            "date = \"2120-05-30\"\ndate_notes = \"read off the frame\"\n{MACHINE}"
+        ))?;
+        let date = CaptureDate {
+            year: 2120,
+            month: 5,
+            day: 30,
+        };
+        assert_eq!(stated.date, Some(date));
+        assert_eq!(stated.start_clock(), Some(("clock 2120 5 30 14 37".into(), date)));
+
+        // Year 0001; without `time_of_day` the line carries the default 12:00.
+        let first = parse(&format!(
+            "date = \"0001-01-02\"\n{}",
+            MACHINE.replace(
+                "time_of_day = \"14:37\"\ntime_of_day_notes = \"an observation\"\n",
+                ""
+            )
+        ))?;
+        let date = CaptureDate {
+            year: 1,
+            month: 1,
+            day: 2,
+        };
+        assert_eq!(first.date, Some(date));
+        assert_eq!(first.start_clock(), Some(("clock 1 1 2 12 0".into(), date)));
+
+        for (bad, message) in [
+            ("\"2120-5-30\"", "YYYY-MM-DD"),
+            ("\"21200-05-30\"", "YYYY-MM-DD"),
+            ("\"2120-05-30-01\"", "YYYY-MM-DD"),
+            ("\"2120/05/30\"", "YYYY-MM-DD"),
+            ("\"\"", "YYYY-MM-DD"),
+            ("2120", "string"),
+        ] {
+            let error = parse(&format!("date = {bad}\n{MACHINE}"))
+                .err()
+                .map(|error| error.to_string());
+            assert!(
+                error.as_deref().is_some_and(|error| error.contains(message)),
+                "{bad}: {error:?}"
+            );
         }
         Ok(())
     }

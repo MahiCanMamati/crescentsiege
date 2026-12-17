@@ -66,6 +66,8 @@ pub(super) struct State {
     rank_running: bool,
     rank_clan_write: bool,
     rank_days: BTreeMap<u8, cs_world::environment::Date>,
+    /// The world clock's `clock` set count `rank_days` was last based on (Q-1988).
+    rank_clock_sets: Option<u64>,
     reservations: BTreeMap<CharId, u32>,
     invites: BTreeMap<u32, Invite>,
     invite_counts: BTreeMap<u32, usize>,

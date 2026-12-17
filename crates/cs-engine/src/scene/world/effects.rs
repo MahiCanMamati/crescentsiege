@@ -17,6 +17,7 @@ use cs_formats::{
     table::{Nullable, Str},
 };
 use cs_pack_core::{AssetKind, Resolver};
+use cs_profile::engine::zone::OBJECT_EFFECT_CLOCK;
 use cs_render::{
     GpuDevice, RenderError,
     effects::{
@@ -68,6 +69,8 @@ pub struct WorldEffects {
     pub(in crate::scene) pending_gameplay_effects: Vec<EffectRequest>,
     bundles: BTreeMap<String, Arc<Effect>>,
     objects: BTreeMap<usize, ObjectEffect>,
+    /// WRN-052's `objects.effect_clock`.
+    object_clock: ObjectEffectClock,
     drawable: Vec<bool>,
     look_plugs: BTreeMap<String, Arc<EffectPlug>>,
     outfit_plugs: BTreeMap<String, Arc<EffectPlug>>,
@@ -394,6 +397,29 @@ struct StatusAttachment {
 struct ObjectEffect {
     instance: Instance,
     batch: EffectBatch,
+    /// Whether its object was shown and passed MESH-045 steps 1 and 2 in the frame's objects prepare
+    /// ([`WorldEffects::note_object_culling`]).
+    shape_passed: bool,
+}
+
+/// WRN-052 (Q-1989): when a placed object's effect time advances, from the profile's `objects.effect_clock`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ObjectEffectClock {
+    /// Every update, culled or not.
+    #[default]
+    Always,
+    /// Only on updates whose frame found its object a shown candidate that passed MESH-045 steps 1 and 2; a
+    /// culled object's effect stays where it was, its parts unstarted and unfaded.
+    Drawn,
+}
+
+impl ObjectEffectClock {
+    pub fn from_profile(profile: &cs_profile::Profile) -> Self {
+        match profile.str(OBJECT_EFFECT_CLOCK) {
+            Some("drawn") => Self::Drawn,
+            _ => Self::Always,
+        }
+    }
 }
 
 /// Shapes the part factories resolve by asset ID. Shared with the factories so that effects loaded after the
@@ -496,6 +522,7 @@ impl WorldEffects {
             settings: EffectSettings::for_profile(profile),
             mesh_settings: MeshProfileSettings::from_profile(profile),
             objects: BTreeMap::new(),
+            object_clock: ObjectEffectClock::from_profile(profile),
             drawable: Vec::new(),
             owner: Arc::new(()),
             character_batch: EffectBatch::default(),
@@ -1504,6 +1531,7 @@ impl WorldEffects {
                 ObjectEffect {
                     instance,
                     batch: EffectBatch::default(),
+                    shape_passed: false,
                 },
             );
         }
@@ -1743,7 +1771,33 @@ impl WorldEffects {
         }
     }
 
-    /// Starts the waiting point effects that can start, then advances the scene's effects by `dt`.
+    /// WRN-052: records the frame's culling of the placed objects for the next [`Self::update`], after the objects'
+    /// prepare: `passed` lists the candidates that passed MESH-045 steps 1 and 2 (distance and frustum), and an
+    /// object hidden by ZON-031 never counts. With `objects.effect_clock = "drawn"` only these objects' effects
+    /// advance.
+    pub(super) fn note_object_culling(
+        &mut self,
+        placements: &PlacedObjects<'_>,
+        passed: impl IntoIterator<Item = usize>,
+    ) {
+        for effect in self.objects.values_mut() {
+            effect.shape_passed = false;
+        }
+        for index in passed {
+            if let Some(effect) = self.objects.get_mut(&index)
+                && placements
+                    .objects()
+                    .get(index)
+                    .is_some_and(|owner| owner.is_visible())
+            {
+                effect.shape_passed = true;
+            }
+        }
+    }
+
+    /// Starts the waiting point effects that can start, then advances the scene's effects by `dt`. A placed
+    /// object's effect advances only if `objects.effect_clock` is `always` or [`Self::note_object_culling`] last
+    /// found its object passing (WRN-052).
     pub(super) fn update(&mut self, dt: f32, frame: EffectFrame<'_>) {
         self.start_waiting_points();
         self.runtime.update_requests(dt, frame, |_| {});
@@ -1753,8 +1807,11 @@ impl WorldEffects {
             }
             attached.instance.update(dt, frame, f32::INFINITY);
         }
+        let every_update = self.object_clock == ObjectEffectClock::Always;
         self.objects.retain(|_, object| {
-            object.instance.update(dt, frame, f32::INFINITY);
+            if every_update || object.shape_passed {
+                object.instance.update(dt, frame, f32::INFINITY);
+            }
             object.instance.life() != InstanceLife::Dead
         });
     }

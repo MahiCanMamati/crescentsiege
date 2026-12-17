@@ -14,6 +14,7 @@ pub const AREA_STOP_EFFECT: &str = "areas.stop_effect";
 pub const AREA_NOTICE_COLOUR: &str = "areas.notice_colour";
 pub const BIRD_RATE_KEYS: [&str; 4] = ["birds.rate_x", "birds.rate_z", "birds.rate_y1", "birds.rate_y2"];
 pub const OBJECT_CELL_RANGE: &str = "objects.cell_range";
+pub const OBJECT_EFFECT_CLOCK: &str = "objects.effect_clock";
 pub const FLAG_CULL_FAR: &str = "flags.cull_far";
 pub const FLAG_CULL_RADIUS: &str = "flags.cull_radius";
 pub const FLAG_PASS: &str = "flags.pass";
@@ -109,6 +110,12 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
             &["first_frame", "zone_change"][..],
             "first_frame",
             "When the arrival notice timer starts.",
+        ),
+        (
+            OBJECT_EFFECT_CLOCK,
+            &["always", "drawn"][..],
+            "always",
+            "When a placed object's effect time advances: every update, or only while its object passes culling.",
         ),
     ] {
         schema.register(Entry::switch(

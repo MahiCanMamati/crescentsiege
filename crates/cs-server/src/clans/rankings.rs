@@ -195,16 +195,23 @@ impl ClanService {
         !self.0.settings.ranks.rows.is_empty()
     }
 
-    pub(crate) fn tick_rankings(&self, day: Date, now: i64) {
+    /// `sets` counts the world clock's `clock` sets: only a midnight the running clock crosses computes an
+    /// `at_midnight` ranking, and a set re-bases the remembered day without computing (Q-1988).
+    pub(crate) fn tick_rankings(&self, (day, sets): (Date, u64), now: i64) {
         let mut state = self.0.lock();
-        if state.rank_running {
-            return;
-        }
-        // At startup midnight rankings wait for the next game day.
+        // At startup midnight rankings wait for the next game day; after a clock set, for the day after the set one.
+        let rebase = state.rank_clock_sets.replace(sets) != Some(sets);
         for (&id, row) in &self.0.settings.ranks.rows {
             if row.at_midnight {
-                state.rank_days.entry(id).or_insert(day);
+                if rebase {
+                    state.rank_days.insert(id, day);
+                } else {
+                    state.rank_days.entry(id).or_insert(day);
+                }
             }
+        }
+        if state.rank_running {
+            return;
         }
         let Some((&id, row)) = self.0.settings.ranks.rows.iter().find(|&(&id, row)| {
             if row.at_midnight {

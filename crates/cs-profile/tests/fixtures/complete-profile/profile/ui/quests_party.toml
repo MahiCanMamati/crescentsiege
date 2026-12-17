@@ -94,6 +94,7 @@ provisional_row = false
 invite_zone_close = false
 recruit_at = 0
 join_recruit = false
+join_self_first = false
 leader_button = "disband"
 leader_symbol = ""
 class_icons = []

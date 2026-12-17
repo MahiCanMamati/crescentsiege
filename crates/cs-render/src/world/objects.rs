@@ -132,6 +132,7 @@ pub struct ZoneObjects<'a> {
     candidates: Vec<usize>,
     active: Vec<usize>,
     object_pass: Vec<(usize, ShapeVisibility)>,
+    shape_passed: Vec<usize>,
 }
 
 impl<'a> ZoneObjects<'a> {
@@ -171,6 +172,7 @@ impl<'a> ZoneObjects<'a> {
             candidates: Vec::new(),
             active: Vec::new(),
             object_pass: Vec::new(),
+            shape_passed: Vec::new(),
         })
     }
 
@@ -216,6 +218,7 @@ impl<'a> ZoneObjects<'a> {
     ) -> Result<(), ZoneObjectError> {
         self.active.clear();
         self.object_pass.clear();
+        self.shape_passed.clear();
         let [mode_x, mode_z] = cell_range;
         let bounds = self.cells.bounds(camera.eye, camera.far, mode_x, mode_z);
         if bounds != self.candidate_bounds {
@@ -248,6 +251,9 @@ impl<'a> ZoneObjects<'a> {
                 (*transform, Some(object)),
                 sway_random,
             )?;
+            if visibility != ShapeVisibility::Culled {
+                self.shape_passed.push(index);
+            }
             match visibility {
                 ShapeVisibility::Drawable => {
                     self.active.push(index);
@@ -271,6 +277,12 @@ impl<'a> ZoneObjects<'a> {
     /// Candidates for object-effect rendering, including visible placements without drawable geometry.
     pub fn effect_owner_indices(&self) -> impl Iterator<Item = usize> + '_ {
         self.object_pass.iter().map(|&(index, _)| index)
+    }
+
+    /// The shown candidates that passed MESH-045 steps 1 and 2 (distance and frustum) in the last prepare, in
+    /// candidate order, whether or not any of their parts did (WRN-052's `drawn` object effect clock).
+    pub fn shape_passed_indices(&self) -> &[usize] {
+        &self.shape_passed
     }
 
     /// Visits the prepared shape triangles at their active progressive detail.

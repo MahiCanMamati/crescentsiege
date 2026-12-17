@@ -659,6 +659,9 @@ pub(crate) struct Targeting {
     stall_since: Option<f64>,
     /// A cleared target switched auto-attack off and its `attack_stop` line is due (Q-1606).
     loss_line: bool,
+    /// How many times switching auto-attack on reported the target cannot be reached (INP-063's
+    /// `attack_unreachable`), whether or not the profile prints a line for it; tools watching an attack read it.
+    unreachable_reports: usize,
     pub party: Vec<EntityId>,
     pub aim: Option<GroundAim>,
 }
@@ -990,6 +993,7 @@ impl WorldEntities {
             self.targeting.battle_music = true;
             effects.lines.push(("attack_start", Some(target)));
             if !attackable {
+                self.targeting.unreachable_reports += 1;
                 effects.lines.push(("attack_unreachable", None));
             }
             if rules.automatic_skill_attack(&self.store) {
@@ -1865,6 +1869,14 @@ impl FrontRuntime {
         self.world_entities
             .as_ref()
             .is_some_and(|entities| entities.targeting.attacking)
+    }
+
+    /// How many times switching auto-attack on has reported the target cannot be reached (INP-063's
+    /// `attack_unreachable`) in this world; 0 outside one.
+    pub fn world_unreachable_reports(&self) -> usize {
+        self.world_entities
+            .as_ref()
+            .map_or(0, |entities| entities.targeting.unreachable_reports)
     }
 
     /// Returns the last rules for the active zone, falling back to its authored rules.

@@ -1125,5 +1125,99 @@ async fn t_css_10_three_changes_share_one_tick() {
     f.server.shutdown().await.unwrap();
 }
 
+/// Q-1988 (specs/49 `rankings.at_midnight`): only a midnight the running clock crosses computes an
+/// `at_midnight` ranking; a `clock` set to another day re-bases the remembered day without computing.
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+async fn q_1988_a_clock_set_rebases_at_midnight_rankings_and_a_crossing_computes() {
+    use cs_server::server::{CombatTestCommand, CombatTestReply};
+
+    async fn gm(bot: &mut Bot, line: &str) -> String {
+        bot.gm_command(line).unwrap();
+        let result = receive(bot, |message| match message {
+            ServerMessage::GmResult(result) => Some(result),
+            _ => None,
+        })
+        .await;
+        assert!(result.ok, "{line}: {result:?}");
+        result.text
+    }
+
+    let release = build_synthetic_release(ReleaseOverrides {
+        extra_files: BTreeMap::from([(
+            "tables/rankings.toml",
+            "[[row]]\nid=1\nsubject='character'\nscore='level'\nevery=0\nat_midnight=true\n",
+        )]),
+        ..Default::default()
+    });
+    let f = Fixture::launch_release(
+        &release,
+        &[("Keeper", 1, 1)],
+        |db, ids, _| {
+            let account = db.load_character(ids[0]).unwrap().unwrap().account_id.unwrap();
+            db.set_gm_level(account, cs_storage::GmLevel::GameMaster).unwrap();
+        },
+        |config| config.manual_zone_ticks_for_test = true,
+        None,
+    )
+    .await;
+    let (mut keeper, _) = f.enter("Keeper", 0).await;
+    let clans = f.server.clans(WORLD).unwrap();
+    advance_ticks(&f.server, 2).await;
+    let today = gm(&mut keeper, "clock").await;
+    let [year, month, day]: [u16; 3] = today
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .split('-')
+        .map(|part| part.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let year = year + 1;
+
+    // A set to another day, at noon and then a minute before midnight: no computation.
+    for time in ["12 0", "23 59"] {
+        gm(&mut keeper, &format!("clock {year} {month} {day} {time}")).await;
+        advance_ticks(&f.server, 3).await;
+        sleep(Duration::from_millis(300)).await;
+        advance_ticks(&f.server, 1).await;
+        assert_eq!(
+            clans.ranking_computed_for_test(1),
+            None,
+            "computed after `clock … {time}`"
+        );
+    }
+
+    // The running clock crosses midnight: the ranking computes.
+    assert!(matches!(
+        f.server
+            .test_combat(
+                WORLD,
+                1,
+                CombatTestCommand::AdvanceClock {
+                    elapsed: Duration::ZERO,
+                    game: Duration::from_secs(3600),
+                }
+            )
+            .await,
+        Some(CombatTestReply::ClockAdvanced(_))
+    ));
+    let crossed = gm(&mut keeper, "clock").await;
+    assert!(
+        !crossed.starts_with(&format!("{year:04}-{month:02}-{day:02}")),
+        "{crossed}"
+    );
+    timeout(WAIT, async {
+        while clans.ranking_computed_for_test(1).is_none() {
+            advance_ticks(&f.server, 1).await;
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the midnight crossing computes the ranking");
+    f.server.shutdown().await.unwrap();
+}
+
 #[path = "clans/extensions.rs"]
 mod extensions;
