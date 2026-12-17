@@ -45,9 +45,7 @@ window, headless batch rendering, and captures all use the same adjustment.
   `"frame-%02d.png"`). Frame numbering starts at zero and sampling is at
   `start + index / rate`.
 - For an uneven **sequence**, supply `[[frames]]` in nondecreasing time order,
-  each with a relative `file` and a time `t` in seconds. Each entry may include a
-  `mask` list of `[x, y, width, height]` rectangles or tables containing `rect`
-  and an optional `reason`.
+  each with a relative `file` and a time `t` in seconds.
 - For animation **timing**, supply `[timing]` with a description of `start`,
   a relative CSV `file`, `tolerance` in seconds, and
   `columns = ["t", "event", "frame_before", "frame_after"]`. The CSV header
@@ -206,8 +204,7 @@ may be loaded at different mip levels when its groups request different
 qualities.
 
 CS seeds its presentation effects for repeatable runs. Use a tolerance for
-random content spread across the view, such as rain and snow, and masks for
-localised content, such as object effects. Companion captures can also list
+random content, such as rain, snow and object effects. Companion captures can also list
 `omit = ["object_effects", "weather_particles"]`. The weather particle systems
 still update and consume random draws when their drawing is omitted.
 `object_effects` is accepted for M2 captures. The M3 object pass will use it
@@ -215,9 +212,9 @@ when submitting effects after each object's parts.
 
 ## Comparison and reports
 
-A global `[[mask]]` entry has a viewport-bounded `rect = [x, y, width, height]`
-and a `reason`. A frame’s mask is added to the global mask. Masked pixels are
-excluded from the comparison. An image with no comparable pixels fails.
+Nothing is masked: every pixel of every image is compared (REF-032).
+`[[mask]]`, a frame's `mask`, `vary`, `log_text` and `compare` are unknown
+keys, and a capture that has them fails to load with an error naming the key.
 
 The TST-010 default requires at least 99% of compared pixels within 8/255 in
 every channel and a mean absolute difference of at most 2/255 in each RGBA
@@ -248,7 +245,7 @@ always draw assets at full detail as required by REF-013.
 ```sh
 cargo test -p cs-viewer --test integration t_ref_01_runner_matches_synthetic_screenshots_sequences_and_timing
 cargo test -p cs-viewer --test integration t_ref_01_runner_matches_synthetic_world
-cargo test -p cs-viewer --test integration t_ref_01_effect_sequences_apply_masks_and_omit_particle_draws
+cargo test -p cs-viewer --test integration t_ref_01_effect_sequences_score_every_pixel_and_omit_particle_draws
 cargo test -p cs-viewer --test integration sound_timing_exit_check
 cargo test -p cs-engine
 cargo test -p cs-viewer --test fidelity

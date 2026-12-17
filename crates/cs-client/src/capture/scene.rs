@@ -88,8 +88,6 @@ pub struct Scene {
     omit: Vec<Omit>,
     slots: Vec<Option<CharacterSummary>>,
     nation: Option<u8>,
-    loop_phase: f64,
-    clock_offset: Duration,
     /// The presentation random source's seed (ENG-100), which the scenes' assets carry.
     presentation_seed: u64,
     expect_scene: bool,
@@ -158,8 +156,6 @@ impl Scene {
             omit: Vec::new(),
             slots: Vec::new(),
             nation: None,
-            loop_phase: 0.0,
-            clock_offset: Duration::ZERO,
             presentation_seed: 0,
             expect_scene: false,
             options_player: None,
@@ -198,9 +194,7 @@ impl Scene {
     }
 
     #[cfg(feature = "dev")]
-    pub(super) fn configure(&mut self, loop_phase: f64, seed: u64, capture: &Capture) -> Result<()> {
-        self.loop_phase = loop_phase;
-        self.clock_offset = Duration::from_secs_f64(loop_phase * 10.0);
+    pub(super) fn configure(&mut self, seed: u64, capture: &Capture) -> Result<()> {
         self.set_presentation_seed(seed);
         self.expect_scene = capture.zone.is_some();
         self.world_input = world::setup(capture, self.video.view_distance)?;
@@ -550,22 +544,12 @@ impl Scene {
                 .collect();
             // ENG-067: the character-selection scene, its textures and meshes, is `blocking` in its loading context.
             let (options, size, video) = (self.options, self.size, self.video);
-            let mut scene = assets.with_request_class(TaskClass::Blocking, |assets| {
+            let scene = assets.with_request_class(TaskClass::Blocking, |assets| {
                 SelectScene::load(assets, camera.clone(), &summaries, options, size, video)
             })?;
             self.slots = state.slots;
             self.nation = Some(nation);
-            scene.phase_capture(self.loop_phase)?;
             self.select_undrawn = Duration::ZERO;
-            if !step.is_zero() {
-                let mut remaining = self.clock_offset;
-                while !remaining.is_zero() && !step.is_zero() {
-                    let dt = remaining.min(step);
-                    scene.update(self.size, assets, dt, self.video)?;
-                    self.select_undrawn += dt;
-                    remaining -= dt;
-                }
-            }
             self.create_preview = CreatePreview::default();
             if let Some(mut old) = self.select.replace(scene) {
                 old.stop_sound_areas(front.mixer());
@@ -578,17 +562,12 @@ impl Scene {
             return Ok(());
         };
         let chosen_started = scene.camera().chosen().is_none() && camera.chosen().is_some();
-        scene.advance_capture_with_camera(
-            camera,
-            if chosen_started { Duration::ZERO } else { step },
-            self.loop_phase,
-        )?;
+        scene.advance_with_camera(camera, if chosen_started { Duration::ZERO } else { step })?;
         let clip_ended = scene.chosen_clip_ended();
         if let Err(error) = scene.update_sound_areas(front.mixer()) {
             tracing::warn!(%error, "select sound area update failed");
         }
-        self.create_preview
-            .update(front, scene, assets, step, self.loop_phase)?;
+        self.create_preview.update(front, scene, assets, step)?;
         // ENG-012 (Q-1655): the scene's update (F6); the draw only draws.
         scene.update(self.size, assets, step, self.video)?;
         self.select_undrawn += step;
@@ -722,12 +701,6 @@ impl Scene {
                     for _ in 0..input.settle.frames {
                         update_options_preview(world, self.size, assets, &mut self.view, objects, settle)?;
                     }
-                }
-                let mut remaining = self.clock_offset;
-                while !remaining.is_zero() && !step.is_zero() {
-                    let dt = remaining.min(step);
-                    update_options_preview(world, self.size, assets, &mut self.view, objects, dt)?;
-                    remaining -= dt;
                 }
             }
             return Ok(());

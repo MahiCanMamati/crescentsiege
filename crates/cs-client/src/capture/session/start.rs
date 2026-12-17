@@ -33,6 +33,9 @@ pub(super) struct Start {
     /// [`Start::notices_at`].
     #[serde(rename = "notices_at")]
     notices_delay: Option<f64>,
+    /// Q-1972 (REF-020A): the text id of the tip the notice window shows in place of the client's random pick
+    /// (HUD-141); the client's tip list (`hud.notice.tips`) must hold it.
+    pub notice_tip: Option<u32>,
     /// Q-1735 (REF-020A): the event strip's entry items, sent as WAR-112's entry `StripItems`.
     #[serde(default)]
     pub strip: Vec<StripEntry>,
@@ -53,7 +56,6 @@ pub(super) struct Start {
     #[serde(default)]
     pub storage: Vec<Inventory>,
     pub storage_gold: Option<u64>,
-    pub compare: Option<Compare>,
     pub premium: Option<u8>,
     pub king: Option<bool>,
     pub clan: Option<setup::Clan>,
@@ -708,12 +710,6 @@ impl TryFrom<toml::Value> for Inventory {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum Compare {
-    Ui,
-}
-
-#[derive(Deserialize)]
 #[serde(try_from = "toml::Value")]
 pub(super) enum Camera {
     Default(DefaultCamera),
@@ -968,13 +964,16 @@ impl Start {
             return Err("session.start.account needs a name and valid login options".into());
         }
         let c = &self.character;
-        if c.name.as_ref().is_some_and(|name| name.trim().is_empty())
-            || c.race == 0
+        // REF-030 (Q-1980): the replay's setup checks the name against the release's character creation rules.
+        if c.name.as_ref().is_some_and(|name| name.trim().is_empty()) {
+            return Err("session.start.character.name must not be empty (REF-030, Q-1980)".into());
+        }
+        if c.race == 0
             || c.class == 0
             || c.level == 0
             || c.nation.as_ref().is_some_and(|nation| !nation.is_valid())
         {
-            return Err("session.start.character needs a valid name, race, class, level and nation".into());
+            return Err("session.start.character needs a valid race, class, level and nation".into());
         }
         c.zone
             .validate()
@@ -1302,6 +1301,37 @@ equipment = [{ slot = "right_hand", item = 1002 }]
         let input = format!("notices = ['Welcome', '', '#Event', 'Today']\n{MACHINE}");
         assert_eq!(parse(&input).unwrap().notices, ["Welcome", "", "#Event", "Today"]);
         assert!(parse(MACHINE).unwrap().notices.is_empty());
+    }
+
+    /// Q-1972 (REF-020A): `notice_tip` is the text id of the tip the notice window shows; without it the client picks.
+    #[test]
+    fn q1972_notice_tip_is_an_optional_text_id() {
+        let input = format!("notices = ['Welcome']\nnotice_tip = 5002\n{MACHINE}");
+        assert_eq!(parse(&input).unwrap().notice_tip, Some(5002));
+        assert_eq!(parse(MACHINE).unwrap().notice_tip, None);
+        assert!(parse(&format!("notice_tip = 'a tip'\n{MACHINE}")).is_err());
+        assert!(parse(&format!("notice_tip = -1\n{MACHINE}")).is_err());
+    }
+
+    /// REF-030 (Q-1980): `character.name` is optional; a blank or non-string one is refused naming the key.
+    #[test]
+    fn q1980_character_name_is_optional_and_refused_blank() {
+        assert_eq!(parse(MACHINE).unwrap().character.name.as_deref(), Some("Fixture"));
+        let without = MACHINE.replace("name = \"Fixture\"\nnation", "nation");
+        assert_ne!(without, MACHINE);
+        assert_eq!(parse(&without).unwrap().character.name, None);
+        for name in ["''", "'   '"] {
+            let error = parse(&without.replace("nation = 2", &format!("name = {name}\nnation = 2")))
+                .err()
+                .unwrap_or_else(|| panic!("{name} must be refused"))
+                .to_string();
+            assert!(error.contains("session.start.character.name"), "{name}: {error}");
+        }
+        let error = parse(&without.replace("nation = 2", "name = 7\nnation = 2"))
+            .err()
+            .expect("a non-string name must be refused")
+            .to_string();
+        assert!(error.contains("name"), "{error}");
     }
 
     #[test]

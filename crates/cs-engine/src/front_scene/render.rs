@@ -180,27 +180,18 @@ impl SelectScene {
     /// Update paths, spot and poses once per shown frame before preparing a draw.
     pub fn advance(&mut self, dt: Duration) -> Result<()> {
         self.camera.advance(dt);
-        self.advance_slot_clips(dt, 0.0)
+        self.advance_slot_clips(dt)
     }
 
     /// Use the screen controller's F6 camera state and advance the slot animation clocks.
     pub fn advance_with_camera(&mut self, camera: &SelectCamera, dt: Duration) -> Result<()> {
-        self.advance_capture_with_camera(camera, dt, 0.0)
-    }
-
-    pub fn advance_capture_with_camera(
-        &mut self,
-        camera: &SelectCamera,
-        dt: Duration,
-        loop_phase: f64,
-    ) -> Result<()> {
         self.camera.clone_from(camera);
-        self.advance_slot_clips(dt, loop_phase)
+        self.advance_slot_clips(dt)
     }
 
-    fn advance_slot_clips(&mut self, dt: Duration, loop_phase: f64) -> Result<()> {
+    fn advance_slot_clips(&mut self, dt: Duration) -> Result<()> {
         for (actor, object) in self.actors.iter_mut().zip(&mut self.objects) {
-            actor.update(object, &self.camera, dt, loop_phase)?;
+            actor.update(object, &self.camera, dt)?;
         }
         Ok(())
     }

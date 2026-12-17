@@ -906,7 +906,6 @@ pub(super) fn draw(
     id: NodeId,
     focus: &Focus,
     settings: ControlSettings,
-    loop_phase: f64,
 ) -> Result<(), TextError> {
     let Some((spec, state, value)) = editor(tree, id) else {
         return Ok(());
@@ -992,7 +991,7 @@ pub(super) fn draw(
     let period = period(settings);
     let cycle = 2.0 * period;
     if focused
-        && (composition.is_some() || (focus.blink + cycle * loop_phase).rem_euclid(cycle) < period)
+        && (composition.is_some() || focus.blink.rem_euclid(cycle) < period)
         && let Some(index) = display.caret
     {
         let rect = clipped_caret(layout.caret(index, state.scroll), layout.height, viewport.rect);

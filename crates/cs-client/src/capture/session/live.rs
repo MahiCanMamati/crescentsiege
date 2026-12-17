@@ -10,10 +10,7 @@ use std::{
 
 use cs_engine::{
     assets::{PrerequisiteMissing, Result},
-    capture::{
-        front::{Loading, State},
-        model::Rect,
-    },
+    capture::front::{Loading, State},
     clock::{FrameClock, FrameTime},
     frame::{FrameHost, FrameLoop, FrameStep},
 };
@@ -64,7 +61,7 @@ use super::{
     bots::PlayerBot,
     input,
     model::{self, Action, ArrivalKind, Direction, Recording},
-    report::{LogWindow, Report, Run, Window},
+    report::{Report, Run, Window},
     server::{Embedded, EventContext, InvitePacing, Placed},
     setup::{self, Event, PlacementKind, TimedEvent},
     start::{Camera, Equipment, Hotkey, Slot, Start, StartScreen, WeatherChange, Zone, clockwise_radians},
@@ -348,47 +345,6 @@ impl<'a> Live<'a> {
         ));
     }
 
-    /// REF-032 (Q-1884): the log windows the run shows (chat and information box) with their lines and scroll
-    /// tracks, from the live UI tree, in screen pixels.
-    fn log_windows(&self) -> Vec<LogWindow> {
-        let Some(hud) = self.front.hud.as_ref() else {
-            return Vec::new();
-        };
-        let ui = &self.front.ui.windows;
-        hud.chat
-            .log_geometry(ui, &hud.windows, &self.front.content.profile)
-            .into_iter()
-            .filter_map(|log| {
-                Some(LogWindow {
-                    name: ui.window(log.window)?.name().into(),
-                    lines: log.lines,
-                    track: log.track,
-                })
-            })
-            .collect()
-    }
-
-    /// Q-1002: the HP and MP gauges and numbers, as report masks.
-    fn vital_masks(&self) -> Vec<Rect> {
-        let Some(hud) = self.front.hud.as_ref() else {
-            return Vec::new();
-        };
-        hud.vital_rects(&self.front.ui.windows, &self.front.content.profile)
-            .into_iter()
-            .filter_map(|[left, top, right, bottom]| {
-                let x = u32::try_from(left.max(0)).ok()?;
-                let y = u32::try_from(top.max(0)).ok()?;
-                let width = u32::try_from(right.saturating_sub(left.max(0)))
-                    .ok()
-                    .filter(|&w| w > 0)?;
-                let height = u32::try_from(bottom.saturating_sub(top.max(0)))
-                    .ok()
-                    .filter(|&h| h > 0)?;
-                Some(Rect([x, y, width, height]))
-            })
-            .collect()
-    }
-
     fn login(&mut self, recording: &Recording, local_password: Option<&str>) -> Result<()> {
         let start = &recording.manifest.session.start;
         let (account, password, world) = start.login();
@@ -536,6 +492,15 @@ impl<'a> Live<'a> {
     /// Applies the start state when the character is in the world at recorded time `t`.
     fn setup(&mut self, recording: &Recording, t: f64) -> Result<()> {
         let start = &recording.manifest.session.start;
+        // Q-1972: the start's `notice_tip` replaces the client's random tip pick, before any notice arrives.
+        if let Some(id) = start.notice_tip {
+            self.front
+                .hud
+                .as_mut()
+                .ok_or("session.start.notice_tip needs the client's HUD")?
+                .replay_notice_tip(&self.front.content.profile, id)
+                .map_err(|error| format!("session.start.{error}"))?;
+        }
         if let Target::Embedded(server) = self.target
             && !start.notices.is_empty()
         {
@@ -690,6 +655,17 @@ impl<'a> Live<'a> {
                 }
                 // NQP-066: the client lists the leader first and each member who joins after it last.
                 let wanted: Vec<(String, bool)> = match server.party_leader.as_deref() {
+                    Some(leader) if !server.party_character => {
+                        // Q-1975: the placements' party without the character, which joins it through an invitation
+                        // in its steps or server events; until then its client lists no party.
+                        server.form_placed_party(&mut pacing)?;
+                        self.front.hold_replay_recruit(false);
+                        self.notes.push(format!(
+                            "party.leader {leader:?} leads the start's party of {party} placements, without the \
+                             character (Q-1975)"
+                        ));
+                        Vec::new()
+                    }
                     None => {
                         // Q-1894: the character invites in the setup's placement order, as a placed leader does.
                         for bot in server.party_invitees() {
@@ -736,7 +712,7 @@ impl<'a> Live<'a> {
                             .collect()
                     }
                 };
-                if party > 0 {
+                if party > 0 && server.party_character {
                     // The client has the party once it lists every member and itself. It takes the queued party
                     // messages on network steps, which play no frame.
                     let formed = self.receive_until(|front| front.hud_party().0 > party);
@@ -1428,8 +1404,6 @@ impl<'a> Live<'a> {
             .fold(0.0, f64::max);
         let weather_end = self.weather.as_slice().last().map(|change| change.t);
         let mut setup_on_arrival = self.front.screen() == Screen::CharacterSelect;
-        let character = &recording.manifest.session.start.character;
-        let no_start_stats = character.stats.is_empty() && character.free_stat_points.is_none();
         let mut entry_scene_deadline = if setup_on_arrival {
             None
         } else {
@@ -1636,24 +1610,14 @@ impl<'a> Live<'a> {
                     report.held_loading(),
                     ReportPasses {
                         world_categories: report.wants_categories(),
-                        ui_coverage: report.wants_ui_coverage(),
                     },
                 )?;
-                let vary = if no_start_stats {
-                    self.vital_masks()
-                } else {
-                    Vec::new()
-                };
-                let logs = self.log_windows();
                 report.frame(
                     tick,
                     Run {
                         image: &rendered.image,
                         categories: rendered.categories.as_ref(),
-                        ui_coverage: rendered.ui_coverage.as_ref(),
                         windows: &windows,
-                        logs: &logs,
-                        vary: &vary,
                     },
                 )?;
             }
@@ -1926,7 +1890,7 @@ impl<'a> Live<'a> {
             &mut self.front,
             held.map(State::Loading),
             time,
-            (time, 0.0),
+            time,
             false,
             passes,
         )
@@ -1934,7 +1898,7 @@ impl<'a> Live<'a> {
 
     fn render(&mut self, time: f64, passes: ReportPasses) -> Result<super::super::render::Rendered> {
         self.renderer
-            .frame_with_categories(&mut self.front, None, time, (time, 0.0), false, passes)
+            .frame_with_categories(&mut self.front, None, time, time, false, passes)
     }
 }
 
@@ -2075,7 +2039,7 @@ fn apply_window_order(windows: &mut WindowManager, names: &[String]) -> Vec<Stri
     notes
 }
 
-/// The visible registry windows drawn from a layout: the UI layer the report scores (REF-034).
+/// The visible registry windows drawn from a layout: the UI regions the report scores (REF-034).
 fn layout_windows(front: &FrontRuntime) -> Vec<Window> {
     front
         .visible_windows()

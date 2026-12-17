@@ -100,6 +100,10 @@ pub(super) struct Party {
     /// Q-1890 (REF-020A): the member leading the party, a placement `id` of a party member, or `"character"` (the
     /// default).
     pub leader: Option<String>,
+    /// Q-1975 (REF-020A): whether the start's party holds the character (the default). Without it the party is the
+    /// placements' alone, led by the placement `leader` names, and the character joins it through an invitation in
+    /// its steps or server events.
+    pub character: Option<bool>,
 }
 
 impl Party {
@@ -108,9 +112,21 @@ impl Party {
         self.leader.as_deref().filter(|id| !is_own(id))
     }
 
+    /// Q-1975: whether the start's party holds the character; `character`, default true.
+    pub fn character(&self) -> bool {
+        self.character.unwrap_or(true)
+    }
+
     /// Q-1890: `leader` is `"character"` or the ID of a player placement in the world with `party = true`.
+    /// Q-1975: a party without the character needs such a placement to lead it.
     pub fn validate(&self, placements: &[Placement]) -> Result<()> {
         let Some(leader) = self.leader() else {
+            if !self.character() {
+                return Err(
+                    "party.character = false needs party.leader to name a player placement with party = true (Q-1975)"
+                        .into(),
+                );
+            }
             return Ok(());
         };
         let placement = placements
@@ -981,7 +997,6 @@ equipment = [["upper", 1], ["belt", 0], ["lower", 0], ["hands", 0], ["feet", 0]]
 "#;
 
     const SCENARIO: &str = r#"
-compare = "ui"
 premium = 5
 server_notes = "Rates captured in the test realm"
 clan = { grade = 2, role = "leader" }
@@ -1215,6 +1230,40 @@ entity = "guard"
         }
     }
 
+    /// Q-1975 (REF-020A): `party.character` is true by default; false needs `leader` to name a player placement in
+    /// the world with `party = true`, which leads the placements' party.
+    #[test]
+    fn q1975_party_character_defaults_to_true_and_false_needs_a_placed_leader() {
+        const PARTY: &str = "party = { size = 2 }";
+        let party = |keys: &str| SCENARIO.replace(PARTY, &format!("party = {{ size = 2{keys} }}"));
+        assert!(SCENARIO.contains(PARTY));
+        assert!(parse(SCENARIO).unwrap().party.unwrap().character());
+        assert!(
+            parse(&party(", character = true"))
+                .unwrap()
+                .party
+                .unwrap()
+                .character()
+        );
+        let start = parse(&party(", leader = 'friend', character = false")).unwrap();
+        let placed = start.party.unwrap();
+        assert_eq!((placed.character(), placed.leader()), (false, Some("friend")));
+        for keys in [", character = false", ", leader = 'character', character = false"] {
+            assert_eq!(
+                parse(&party(keys)).err().unwrap().to_string(),
+                "party.character = false needs party.leader to name a player placement with party = true (Q-1975)",
+                "{keys}"
+            );
+        }
+        assert_eq!(
+            parse(&party(", leader = 'guard', character = false"))
+                .err()
+                .unwrap()
+                .to_string(),
+            "party.leader \"guard\" must be a player placement in the world with party = true (Q-1890)"
+        );
+    }
+
     #[test]
     fn t_ref_02_refuses_malformed_scenario_fields() {
         for (valid, invalid, error) in [
@@ -1271,7 +1320,7 @@ entity = "guard"
                 "name = \"Friendly Bot\"",
                 "name = \"Friendly Bot\"\nrace_name = \"Synthetic\"\nclass_name = \"Tester\"\nnotes = \"x\"",
             )
-            .replace("compare = \"ui\"", "compare = \"ui\"\nnotes = \"setup prose\"");
+            .replace("premium = 5", "premium = 5\nnotes = \"setup prose\"");
         let start = parse(&format!(
             "{scenario}\n[[server_events]]\nt = 4\nevent = \"die\"\ncause_notes = \"a fall\""
         ))

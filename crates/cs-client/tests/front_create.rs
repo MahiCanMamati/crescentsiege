@@ -1269,7 +1269,7 @@ fn t_gst_11_preview_and_synthetic_dressing() {
     let mut preview = CreatePreview::default();
     let mut tick = |driver: &Driver, scene: &mut SelectScene, assets: &mut Assets| {
         preview
-            .update(&driver.front, scene, assets, Duration::from_millis(23), 0.0)
+            .update(&driver.front, scene, assets, Duration::from_millis(23))
             .unwrap();
     };
     tick(&driver, &mut scene, &mut assets);

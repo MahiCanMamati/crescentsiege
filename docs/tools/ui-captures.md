@@ -15,7 +15,7 @@ The runner discovers `capture.toml` recursively and reads replay data from `[fro
 
 `[align]`, frame-local `align` and screenshot `[front].at` select simulation ticks relative to launch, the last scripted action, the first frame of a screen, or the first visible frame of a window. `start` is accepted as an alias for `launch`. Action alignment uses the completed tick that handles the last input gesture or named action. A push button's action runs on mouse release. An input-only pointer move uses the tick when it ran. For an interval, the report records the best candidate and its run timestamp. A screenshot uses `image.png`, `expected.png` or the only PNG in its folder. A screenshot without `at` uses the last action, or the first login frame for an empty script. A frame with `state` uses the first frame of its applicable screen or window with the recorded state applied to the draw. Splash states use the supplied group and measured opacity, including partial fades. On those recordings the per-frame state carries the opacity measurements used for comparison.
 
-`milestone = "M6"` on a capture or `[[frames]]` entry gives the first milestone that can draw it (REF-010, REF-021). For an evenly spaced `[sequence]`, identify the frame by its generated `file` and supply its `milestone`, `mask`, or both. The runner is at M4 and uses the coverage folder's milestone when the capture omits it. It reports a later capture as `skipped` and a later frame as `not_compared`, with the milestone as the reason. A frame that reaches `state = { intro = { chars = 172 } }` at M4 is reported as `not_compared` with the reason `state not supported`. The character count includes line breaks.
+`milestone = "M6"` on a capture or `[[frames]]` entry gives the first milestone that can draw it (REF-010, REF-021). For an evenly spaced `[sequence]`, identify the frame by its generated `file` and supply its `milestone`. The runner is at M4 and uses the coverage folder's milestone when the capture omits it. It reports a later capture as `skipped` and a later frame as `not_compared`, with the milestone as the reason. A frame that reaches `state = { intro = { chars = 172 } }` at M4 is reported as `not_compared` with the reason `state not supported`. The character count includes line breaks.
 
 ### Comparison fonts
 
@@ -57,9 +57,7 @@ For create slide frames, supply
 the lead group stops. Other groups can stop short of their margins. When
 `counter` is omitted, the comparing run derives the position from `lead_x`.
 
-`vary` repeats the run with independent effect seeds and phase offsets, leaving the scripted clock in place. Run `k` offsets each known loop by
-`k × period ÷ runs` and offsets free-running environment and effects clocks by
-`k × 10 ÷ runs` seconds. The report includes the tiles masked by measured variation. Authored masks and variation masks also exclude pixels inside `opaque` regions. A frame with no pixels left after masking has status `not_compared`. A capture with no compared frames fails.
+Nothing else is masked: every pixel outside the TST-013 world band is compared (REF-032). The run uses effect seed 0 (or the capture's `effects.seed` setting) and starts every loop at phase 0. `[[mask]]`, a frame's `mask`, `vary`, `log_text` and `compare` are unknown keys, and a capture that has them fails to load with an error naming the key. A frame whose every pixel is in the world band has status `not_compared`. A capture with no compared frames fails.
 
 The report directory holds `report.json` and, for failed image comparisons, `expected.png`, `actual.png` and `difference.png`. Failures on frames without a camera also write `ui-black.png` and `ui-white.png`. Entries missing their replay script or content prerequisites are marked `skipped` with a reason. The command exits with code 1 for a failed comparison or runtime error, and code 2 for invalid arguments.
 

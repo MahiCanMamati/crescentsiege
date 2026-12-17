@@ -1,4 +1,4 @@
-//! PNG I/O and masked reference image comparisons (TST-010).
+//! PNG I/O and reference image comparisons over every pixel (TST-010, Q-1978).
 
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
@@ -15,7 +15,6 @@ use crate::capture::model::{Rect, Tolerance};
 #[derive(Debug, Default)]
 pub struct Stats {
     pixels: u64,
-    masked_pixels: u64,
     world_pixels: u64,
     within_8: u64,
     within_limit: u64,
@@ -26,7 +25,6 @@ pub struct Stats {
 #[derive(Debug, Serialize)]
 pub struct Metrics {
     pub pixels: u64,
-    pub masked_pixels: u64,
     pub share_within_8: f64,
     pub share_within_tolerance: f64,
     pub mean_absolute_difference: [f64; 4],
@@ -35,7 +33,6 @@ pub struct Metrics {
 impl Stats {
     pub fn add(&mut self, other: &Self) {
         self.pixels += other.pixels;
-        self.masked_pixels += other.masked_pixels;
         self.world_pixels += other.world_pixels;
         self.within_8 += other.within_8;
         self.within_limit += other.within_limit;
@@ -44,15 +41,10 @@ impl Stats {
         }
     }
 
-    pub fn masked_pixels(&self) -> u64 {
-        self.masked_pixels
-    }
-
     pub fn metrics(&self) -> Option<Metrics> {
         let pixels = self.pixels as f64;
         (self.pixels != 0).then(|| Metrics {
             pixels: self.pixels,
-            masked_pixels: self.masked_pixels,
             share_within_8: self.within_8 as f64 / pixels,
             share_within_tolerance: self.within_limit as f64 / pixels,
             mean_absolute_difference: self.sums.map(|sum| sum as f64 / pixels),
@@ -69,14 +61,9 @@ impl Stats {
     }
 }
 
-/// Compares two RGBA frames, excluding masked pixels. Returns `None` for mismatched sizes.
-pub fn compare(
-    expected: &RgbaImage,
-    actual: &RgbaImage,
-    mask: &[Rect],
-    tolerance: &Tolerance,
-) -> Option<Stats> {
-    compare_pixels(expected, actual, mask, tolerance, None)
+/// Compares every pixel of two RGBA frames (Q-1978). Returns `None` for mismatched sizes.
+pub fn compare(expected: &RgbaImage, actual: &RgbaImage, tolerance: &Tolerance) -> Option<Stats> {
+    compare_pixels(expected, actual, &[], tolerance, None)
 }
 
 /// TST-013's renders of the same UI over solid black and white.
@@ -140,10 +127,11 @@ fn pixel_difference(
     Some([r.abs_diff(rr), g.abs_diff(gg), b.abs_diff(bb), a.abs_diff(aa)])
 }
 
+/// Compares the pixels outside `excluded`, which [`compare_ui`] uses to score its text regions apart (TST-012).
 fn compare_pixels(
     expected: &RgbaImage,
     actual: &RgbaImage,
-    mask: &[Rect],
+    excluded: &[Rect],
     tolerance: &Tolerance,
     world: Option<WorldBounds<'_>>,
 ) -> Option<Stats> {
@@ -164,7 +152,7 @@ fn compare_pixels(
     let observed = actual.rgba.chunks_exact(stride);
     let mut spans = Vec::new();
     for (y, (reference, observed)) in reference.zip(observed).enumerate() {
-        mask_spans(mask, y, &mut spans);
+        excluded_spans(excluded, y, &mut spans);
         let world = world.and_then(|world| world.row(y, stride));
         let reference = reference.as_chunks::<4>().0;
         let observed = observed.as_chunks::<4>().0;
@@ -192,13 +180,12 @@ fn compare_pixels(
             start = start.max(span.end);
         }
     }
-    stats.masked_pixels = u64::from(actual.width) * u64::from(actual.height) - stats.pixels;
     Some(stats)
 }
 
-fn mask_spans(mask: &[Rect], y: usize, spans: &mut Vec<Range<usize>>) {
+fn excluded_spans(excluded: &[Rect], y: usize, spans: &mut Vec<Range<usize>>) {
     spans.clear();
-    spans.extend(mask.iter().filter_map(|&Rect([x, top, width, height])| {
+    spans.extend(excluded.iter().filter_map(|&Rect([x, top, width, height])| {
         (top as usize..top.saturating_add(height) as usize)
             .contains(&y)
             .then_some(x as usize..x.saturating_add(width) as usize)
@@ -206,27 +193,15 @@ fn mask_spans(mask: &[Rect], y: usize, spans: &mut Vec<Range<usize>>) {
     spans.sort_unstable_by_key(|s| s.start);
 }
 
-fn difference(
-    expected: &RgbaImage,
-    actual: &RgbaImage,
-    mask: &[Rect],
-    world: Option<WorldBounds<'_>>,
-) -> RgbaImage {
+/// The per-pixel difference heat map; grey where TST-013's world band leaves a pixel unknown.
+fn difference(expected: &RgbaImage, actual: &RgbaImage, world: Option<WorldBounds<'_>>) -> RgbaImage {
     let mut rgba = Vec::with_capacity(actual.rgba.len());
     let mut rows = expected.rgba.chunks_exact(expected.width as usize * 4);
-    let mut spans = Vec::new();
     for (y, row) in actual.rgba.chunks_exact(actual.width as usize * 4).enumerate() {
-        mask_spans(mask, y, &mut spans);
         let world = world.and_then(|world| world.row(y, actual.width as usize * 4));
-        let mut spans = spans.iter().peekable();
         let reference = rows.next().map_or(&[][..], |row| row.as_chunks::<4>().0);
         for (x, &observed) in row.as_chunks::<4>().0.iter().enumerate() {
-            while spans.peek().is_some_and(|span| span.end <= x) {
-                spans.next();
-            }
-            if spans.peek().is_some_and(|span| span.contains(&x)) {
-                rgba.extend([128, 128, 128, 255]);
-            } else if let Some(&reference) = reference.get(x) {
+            if let Some(&reference) = reference.get(x) {
                 let pixel = pixel_difference(x, reference, observed, world.as_ref())
                     .map_or([128, 128, 128, 255], |[r, g, b, a]| {
                         [r.max(a), g.max(a), b.max(a), 255]
@@ -240,15 +215,9 @@ fn difference(
     RgbaImage { rgba, ..*actual }
 }
 
-/// Writes the reference, rendered frame and masked difference for a failed comparison.
-pub fn write_artifacts(
-    dir: &Path,
-    source: &Path,
-    expected: &RgbaImage,
-    actual: &RgbaImage,
-    mask: &[Rect],
-) -> Result<()> {
-    write_ui_artifacts(dir, source, expected, actual, mask, None)
+/// Writes the reference, rendered frame and difference for a failed comparison.
+pub fn write_artifacts(dir: &Path, source: &Path, expected: &RgbaImage, actual: &RgbaImage) -> Result<()> {
+    write_ui_artifacts(dir, source, expected, actual, None)
 }
 
 pub fn write_ui_artifacts(
@@ -256,16 +225,12 @@ pub fn write_ui_artifacts(
     source: &Path,
     expected: &RgbaImage,
     actual: &RgbaImage,
-    mask: &[Rect],
     world: Option<WorldBounds<'_>>,
 ) -> Result<()> {
     fs::create_dir_all(dir)?;
     fs::copy(source, dir.join("expected.png"))?;
     write_png(&dir.join("actual.png"), actual)?;
-    write_png(
-        &dir.join("difference.png"),
-        &difference(expected, actual, mask, world),
-    )?;
+    write_png(&dir.join("difference.png"), &difference(expected, actual, world))?;
     if let Some(world) = world {
         write_png(&dir.join("ui-black.png"), world.black)?;
         write_png(&dir.join("ui-white.png"), world.white)?;
@@ -273,8 +238,9 @@ pub fn write_ui_artifacts(
     Ok(())
 }
 
-/// Reads a reference PNG. The flag says whether it has an alpha channel: a capture without one
-/// (REF-011's 24-bit screenshots) is compared on RGB only.
+/// Reads a reference PNG. The flag says whether its alpha is compared: `false` for a capture without an alpha
+/// channel (REF-011's 24-bit screenshots) and for one whose alpha is 255 in every pixel, as a screen grab's alpha
+/// carries nothing (REF-034, Q-1970); either is compared on RGB only.
 pub fn read_png(path: &Path) -> Result<(RgbaImage, bool)> {
     let mut decoder = png::Decoder::new(BufReader::new(File::open(path)?));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -289,7 +255,7 @@ pub fn read_png(path: &Path) -> Result<(RgbaImage, bool)> {
         return Err("invalid decoded PNG size".into());
     }
     buffer.truncate(info.buffer_size());
-    let has_alpha = matches!(
+    let alpha_channel = matches!(
         info.color_type,
         png::ColorType::Rgba | png::ColorType::GrayscaleAlpha
     );
@@ -310,6 +276,12 @@ pub fn read_png(path: &Path) -> Result<(RgbaImage, bool)> {
         png::ColorType::Grayscale => buffer.iter().flat_map(|&v| [v, v, v, 255]).collect(),
         png::ColorType::Indexed => return Err("reference PNG palette could not be expanded".into()),
     };
+    let has_alpha = alpha_channel
+        && rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|&[_, _, _, alpha]| alpha != 255);
     Ok((RgbaImage { width, height, rgba }, has_alpha))
 }
 
@@ -348,38 +320,31 @@ mod tests {
         actual.rgba[0] = 192;
         actual.rgba[4] = 8;
         let default = Tolerance::default();
-        let stats = compare(&expected, &actual, &[], &default).unwrap();
+        let stats = compare(&expected, &actual, &default).unwrap();
         let metrics = stats.metrics().unwrap();
         assert_eq!(metrics.share_within_8, 0.99);
         assert_eq!(metrics.mean_absolute_difference, [2.0, 0.0, 0.0, 0.0]);
         assert!(stats.matches(&default));
 
         actual.rgba[0] = 193;
-        assert!(
-            !compare(&expected, &actual, &[], &default)
-                .unwrap()
-                .matches(&default)
-        );
+        assert!(!compare(&expected, &actual, &default).unwrap().matches(&default));
         actual.rgba[0] = 9;
         actual.rgba[4] = 9;
-        assert!(
-            !compare(&expected, &actual, &[], &default)
-                .unwrap()
-                .matches(&default)
-        );
+        assert!(!compare(&expected, &actual, &default).unwrap().matches(&default));
         let looser = Tolerance {
             within: 1.0,
             channel: 9,
             mean: 0.18,
             ..Tolerance::default()
         };
-        let stats = compare(&expected, &actual, &[], &looser).unwrap();
+        let stats = compare(&expected, &actual, &looser).unwrap();
         assert!(stats.matches(&looser));
         assert_eq!(stats.metrics().unwrap().share_within_8, 0.98);
     }
 
+    /// TST-010 (Q-1978): every pixel is compared, alpha included; nothing is left out of the count.
     #[test]
-    fn tst_010_masks_exclude_overlaps_and_alpha_counts() {
+    fn tst_010_every_pixel_is_compared_alpha_included() {
         let expected = RgbaImage {
             width: 4,
             height: 2,
@@ -390,21 +355,15 @@ mod tests {
         actual.rgba[7] = 0;
         actual.rgba[31] = 253;
         let tolerance = Tolerance::default();
-        let masks = [Rect([0, 0, 2, 1]), Rect([1, 0, 2, 1])];
-        let stats = compare(&expected, &actual, &masks, &tolerance).unwrap();
-        assert!(stats.matches(&tolerance));
+        let stats = compare(&expected, &actual, &tolerance).unwrap();
+        assert!(!stats.matches(&tolerance));
         let metrics = stats.metrics().unwrap();
-        assert_eq!(metrics.pixels, 5);
-        assert_eq!(metrics.masked_pixels, 3);
-        assert_eq!(metrics.mean_absolute_difference, [0.0, 0.0, 0.0, 0.4]);
+        assert_eq!(metrics.pixels, 8);
+        assert_eq!(metrics.share_within_8, 0.75);
+        assert_eq!(metrics.mean_absolute_difference, [0.0, 0.0, 2.375, 32.125]);
         assert_eq!(
-            &difference(&expected, &actual, &masks, None).rgba[..4],
-            &[128, 128, 128, 255]
-        );
-        assert!(
-            !compare(&expected, &actual, &[Rect([0, 0, 4, 2])], &tolerance)
-                .unwrap()
-                .matches(&tolerance)
+            difference(&expected, &actual, None).rgba[..8],
+            [0, 0, 19, 255, 255, 255, 255, 255]
         );
     }
 }
@@ -454,7 +413,6 @@ impl UiComparison {
 pub fn compare_ui(
     expected: &RgbaImage,
     actual: &RgbaImage,
-    masks: &[Rect],
     text: &[Rect],
     tolerance: &Tolerance,
     cap_exception: bool,
@@ -465,10 +423,8 @@ pub fn compare_ui(
     }) {
         return None;
     }
-    let stats = compare_pixels(expected, actual, masks, tolerance, world)?;
-    let mut text_mask = masks.to_vec();
-    text_mask.extend_from_slice(text);
-    let strict = compare_pixels(expected, actual, &text_mask, tolerance, world)?;
+    let stats = compare_pixels(expected, actual, &[], tolerance, world)?;
+    let strict = compare_pixels(expected, actual, text, tolerance, world)?;
     let mut failure = None;
     if !cap_exception && (stats.pixels - strict.pixels) * 5 > stats.pixels {
         failure = Some("font tolerance over cap");
@@ -484,16 +440,15 @@ pub fn compare_ui(
         reason: FONT_REASON.into(),
     };
     let mut regions = Vec::new();
-    let mut region_mask = masks.to_vec();
     for &Rect([x, y, w, h]) in text {
-        region_mask.truncate(masks.len());
-        region_mask.extend([
+        // The region alone: everything around it is left to the frame's strict comparison.
+        let outside = [
             Rect([0, 0, expected.width, y]),
             Rect([0, y + h, expected.width, expected.height - y - h]),
             Rect([0, y, x, h]),
             Rect([x + w, y, expected.width - x - w, h]),
-        ]);
-        let stats = compare_pixels(expected, actual, &region_mask, &font, world)?;
+        ];
+        let stats = compare_pixels(expected, actual, &outside, &font, world)?;
         let passed = stats.pixels == 0 || stats.matches(&font);
         if !passed && failure.is_none() {
             failure = Some("font tolerance exceeded");
@@ -515,54 +470,6 @@ pub fn compare_ui(
             reason: "world behind the UI",
         }),
     })
-}
-
-/// Counts pixels whose widest channel range across the runs exceeds the threshold.
-pub fn variation_masks(images: &[&RgbaImage], vary: &super::front::Vary, channel: u8) -> Vec<Rect> {
-    let Some(first) = images.first() else {
-        return Vec::new();
-    };
-    let tile = vary.tile;
-    if tile == 0
-        || images.iter().any(|image| {
-            (image.width, image.height, image.rgba.len()) != (first.width, first.height, first.rgba.len())
-        })
-    {
-        return Vec::new();
-    }
-    let mut masks = Vec::new();
-    for y in (0..first.height).step_by(tile as usize) {
-        for x in (0..first.width).step_by(tile as usize) {
-            let w = tile.min(first.width - x);
-            let h = tile.min(first.height - y);
-            let mut changed = 0;
-            'tile: for row in y..y + h {
-                for col in x..x + w {
-                    let start = (row as usize * first.width as usize + col as usize) * 4;
-                    let mut lo = [255; 4];
-                    let mut hi = [0; 4];
-                    for sample in images.iter().filter_map(|image| image.rgba.get(start..start + 4)) {
-                        for ((low, high), &value) in lo.iter_mut().zip(&mut hi).zip(sample) {
-                            *low = (*low).min(value);
-                            *high = (*high).max(value);
-                        }
-                    }
-                    if lo
-                        .into_iter()
-                        .zip(hi)
-                        .any(|(low, high)| high.saturating_sub(low) > channel)
-                    {
-                        changed += 1;
-                        if changed >= vary.pixels {
-                            masks.push(Rect([x, y, w, h]));
-                            break 'tile;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    masks
 }
 
 #[cfg(test)]
@@ -588,7 +495,7 @@ mod ui_tests {
         let observed = frame(100, 1, |x, _| if x < 2 { 30 } else { 0 });
         let font = [Rect([0, 0, 15, 1]), Rect([0, 0, 15, 1])];
         let tolerance = Tolerance::default();
-        let report = compare_ui(&reference, &observed, &[], &font, &tolerance, false, None).unwrap();
+        let report = compare_ui(&reference, &observed, &font, &tolerance, false, None).unwrap();
         assert!(report.passed());
         assert_eq!(report.strict.unwrap().pixels, 85);
         assert_eq!(report.text.len(), 2);
@@ -597,14 +504,13 @@ mod ui_tests {
             "text in a substitute font (STR-020, REF-003)"
         );
         assert!(
-            !compare_ui(&reference, &observed, &[], &[], &tolerance, false, None)
+            !compare_ui(&reference, &observed, &[], &tolerance, false, None)
                 .unwrap()
                 .passed()
         );
         let report = compare_ui(
             &reference,
             &observed,
-            &[],
             &[Rect([0, 0, 21, 1])],
             &tolerance,
             false,
@@ -612,24 +518,13 @@ mod ui_tests {
         )
         .unwrap();
         assert_eq!(report.failure, Some("font tolerance over cap"));
-        let report = compare_ui(
-            &reference,
-            &observed,
-            &[Rect([0, 0, 100, 1])],
-            &font,
-            &tolerance,
-            false,
-            None,
-        )
-        .unwrap();
-        assert!(report.metrics.is_none() && report.failure.is_none());
     }
 
     #[test]
-    fn tst_013_interval_distance_respects_authored_masks_and_text_thresholds() {
+    fn tst_013_interval_distance_respects_the_world_band_and_text_thresholds() {
         let expected = frame(10, 1, |x, _| match x {
             0 => 9,  // Pure world.
-            1 => 30, // Authored mask.
+            1 => 30, // Pure world too.
             2 => 25, // Within the interval.
             3 => 44, // Above the interval by 4.
             4 => 19, // Below the interval by 1.
@@ -656,12 +551,10 @@ mod ui_tests {
             white: &white,
             opaque: &[Rect([6, 0, 1, 1])],
         };
-        let masks = [Rect([1, 0, 1, 1])];
         let tolerance = Tolerance::default();
         let report = compare_ui(
             &expected,
             &actual,
-            &masks,
             &[Rect([3, 0, 1, 1])],
             &tolerance,
             false,
@@ -673,10 +566,10 @@ mod ui_tests {
             report.metrics.unwrap().mean_absolute_difference,
             [1.0, 0.0, 0.0, 0.0]
         );
-        assert_eq!(report.world_mask.unwrap().pixels, 1);
+        assert_eq!(report.world_mask.unwrap().pixels, 2);
         let text = report.text.first().unwrap().metrics.as_ref().unwrap();
         assert_eq!(text.mean_absolute_difference, [4.0, 0.0, 0.0, 0.0]);
-        let diagnostic = difference(&expected, &actual, &masks, Some(world));
+        let diagnostic = difference(&expected, &actual, Some(world));
         assert_eq!(
             diagnostic.rgba.as_chunks::<4>().0,
             [
@@ -694,24 +587,6 @@ mod ui_tests {
         );
     }
 
-    #[test]
-    fn ref_019_counts_any_pair_once_per_pixel_including_partial_tiles() {
-        let base = frame(5, 1, |_, _| 8);
-        let low = frame(5, 1, |x, _| if x >= 3 { 2 } else { 8 });
-        let high = frame(5, 1, |x, _| if x >= 3 { 13 } else { 8 });
-        let vary = super::super::front::Vary {
-            runs: 3,
-            tile: 3,
-            pixels: 2,
-            why: "fixture".into(),
-        };
-        let rects = variation_masks(&[&base, &low, &high], &vary, 8);
-        assert_eq!(
-            rects.into_iter().map(|rect| rect.0).collect::<Vec<_>>(),
-            [[3, 0, 2, 1]]
-        );
-    }
-
     // TST-011: a failed comparison writes the expected, actual and difference images next to its report.
     #[test]
     fn tst_011_failed_comparison_writes_expected_actual_and_difference_images() {
@@ -726,14 +601,14 @@ mod ui_tests {
         let source = root.path().join("reference.png");
         write_png(&source, &expected).unwrap();
         let report = root.path().join("report/frame");
-        write_artifacts(&report, &source, &expected, &actual, &[Rect([1, 0, 1, 1])]).unwrap();
+        write_artifacts(&report, &source, &expected, &actual).unwrap();
         assert_eq!(
             read_png(&report.join("expected.png")).unwrap().0.rgba,
             expected.rgba
         );
         assert_eq!(read_png(&report.join("actual.png")).unwrap().0.rgba, actual.rgba);
         let (difference, _) = read_png(&report.join("difference.png")).unwrap();
-        assert_eq!(difference.rgba, [200, 0, 0, 255, 128, 128, 128, 255]);
+        assert_eq!(difference.rgba, [200, 0, 0, 255, 0, 0, 0, 255]);
     }
 
     // REF-011: a 24-bit screenshot PNG reads as opaque RGBA and says it has no alpha channel.
@@ -751,9 +626,43 @@ mod ui_tests {
         assert!(!has_alpha);
         assert_eq!((image.width, image.height), (2, 1));
         assert_eq!(image.rgba, [10, 20, 30, 255, 40, 50, 60, 255]);
+    }
 
-        let rgba = root.path().join("rgba.png");
-        write_png(&rgba, &image).unwrap();
-        assert!(read_png(&rgba).unwrap().1);
+    // REF-034 (Q-1970): an RGBA reference whose alpha is 255 in every pixel is compared on RGB only, as a 24-bit
+    // screenshot is, so a run whose alpha is 198 under a translucent area compares equal; a reference with any alpha
+    // below 255 keeps its alpha, and the same run fails on it.
+    #[test]
+    fn q1970_opaque_rgba_reference_is_compared_on_rgb_only() {
+        let root = tempfile::tempdir().unwrap();
+        let reference = frame(4, 1, |x, _| 40 * x as u8);
+        let mut run = reference.clone();
+        // The run's framebuffer alpha under a translucent area.
+        for [_, _, _, alpha] in &mut run.rgba.as_chunks_mut::<4>().0[1..3] {
+            *alpha = 198;
+        }
+        let compared = |reference: &RgbaImage| {
+            let path = root.path().join("reference.png");
+            write_png(&path, reference).unwrap();
+            let (expected, has_alpha) = read_png(&path).unwrap();
+            assert_eq!(expected.rgba, reference.rgba);
+            let mut actual = run.clone();
+            if !has_alpha {
+                drop_alpha(&mut actual);
+            }
+            let stats = compare(&expected, &actual, &Tolerance::default()).unwrap();
+            (has_alpha, stats.matches(&Tolerance::default()))
+        };
+        // Compared on all four channels, the alpha fails.
+        assert!(
+            !compare(&reference, &run, &Tolerance::default())
+                .unwrap()
+                .matches(&Tolerance::default())
+        );
+        assert_eq!(compared(&reference), (false, true));
+
+        // One pixel at 254: the alpha channel carries something and is compared.
+        let mut translucent = reference.clone();
+        translucent.rgba[3] = 254;
+        assert_eq!(compared(&translucent), (true, false));
     }
 }

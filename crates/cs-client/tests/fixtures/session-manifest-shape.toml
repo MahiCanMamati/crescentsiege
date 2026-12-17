@@ -78,21 +78,6 @@ weapon_effects = true
 [settings.interface]
 cursor = "text"
 
-[[mask]]
-rect = [864, 0, 160, 72]
-reason = "text"
-
-[[mask]]
-rect = [756, 580, 250, 125]
-reason = "text"
-t = [15.0, 104.0]
-
 [[checkpoint]]
 name = "text"
-mask = [[1, 1, 1, 1], [1, 1, 1, 1]]
-reason = "text"
-
-[[checkpoint]]
-name = "text"
-mask = [[1, 1, 1, 1], [1, 1, 1, 1]]
-reason = "text"
+align = { event = "action", dt = 0.0 }

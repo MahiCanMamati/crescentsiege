@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use cs_engine::assets::{PrerequisiteMissing, Result, RuntimeProfile};
 use cs_engine::capture::images;
-use cs_engine::capture::model::{self as model, Capture, FilePattern, Kind, Rect, Tolerance};
+use cs_engine::capture::model::{self as model, Capture, FilePattern, Kind, Tolerance};
 use cs_pack_core::Resolver;
 use cs_render::RenderSettings;
 use cs_render::timing::FrameTimer;
@@ -281,35 +281,23 @@ fn run_capture(
         folder,
         scene: Scene::new(capture, Arc::clone(resolver), profile.clone(), &settings)?,
         tolerance: capture.tolerance.as_ref().unwrap_or(&default),
-        masks: capture.mask.iter().map(|mask| mask.rect.rect()).collect(),
         stats: images::Stats::default(),
         artifacts,
         frames: &mut entry.frames,
     };
     let result = if let Some(sequence) = &capture.sequence {
         let pattern = FilePattern::parse(&sequence.files)?;
-        let masks: BTreeMap<_, _> = capture
-            .frames
-            .iter()
-            .flatten()
-            .map(|frame| (frame.file.as_str(), frame.masks()))
-            .collect();
-        (0..sequence.count).try_for_each(|i| {
-            let file = pattern.file(i);
-            let mask = masks.get(file.as_str()).copied().unwrap_or_default();
-            images.compare(&file, sequence.time(i), mask.iter().map(model::FrameMask::rect))
-        })
+        (0..sequence.count).try_for_each(|i| images.compare(&pattern.file(i), sequence.time(i)))
     } else if let Some(frames) = &capture.frames {
         frames.iter().try_for_each(|frame| {
             images.compare(
                 &frame.file,
                 frame.t.ok_or("frames without sequence require a time t")?,
-                frame.masks().iter().map(model::FrameMask::rect),
             )
         })
     } else {
         let file = screenshot_file(folder)?;
-        images.compare(&file, 0.0, std::iter::empty())
+        images.compare(&file, 0.0)
     };
     entry.image = images.stats.metrics();
     result?;
@@ -318,18 +306,9 @@ fn run_capture(
         .iter()
         .filter(|frame| frame.failure.is_some())
         .count();
-    let compared = entry
-        .frames
-        .iter()
-        .filter(|frame| !matches!(frame.status, Status::Skipped))
-        .count();
     if failed != 0 {
         entry.status = Status::Fail;
         entry.reason = Some(format!("{failed} of {} image(s) differ", entry.frames.len()));
-    } else if compared == 0 && !entry.frames.is_empty() {
-        // A capture must compare at least one pixel somewhere (spec#46 default).
-        entry.status = Status::Fail;
-        entry.reason = Some("every frame is fully masked: nothing was compared".into());
     }
     Ok(())
 }
@@ -343,14 +322,14 @@ struct ImageRun<'a> {
     folder: &'a Path,
     scene: Scene<'a>,
     tolerance: &'a Tolerance,
-    masks: Vec<Rect>,
     stats: images::Stats,
     artifacts: Artifacts<'a>,
     frames: &'a mut Vec<FrameReport>,
 }
 
 impl ImageRun<'_> {
-    fn compare(&mut self, file: &str, t: f64, frame_mask: impl Iterator<Item = Rect>) -> Result<()> {
+    /// Compares every pixel of `file` with the render at `t` (Q-1978: nothing is masked).
+    fn compare(&mut self, file: &str, t: f64) -> Result<()> {
         let path = side_file(self.folder, file).map_err(|error| format!("reading {file:?}: {error}"))?;
         let (expected, has_alpha) =
             images::read_png(&path).map_err(|error| format!("reading {file:?}: {error}"))?;
@@ -361,15 +340,12 @@ impl ImageRun<'_> {
         if !has_alpha {
             images::drop_alpha(&mut actual);
         }
-        let mask = self.masks.iter().copied().chain(frame_mask).collect::<Vec<_>>();
-        let stats = images::compare(&expected, &actual, &mask, self.tolerance);
+        let stats = images::compare(&expected, &actual, self.tolerance);
         let failure = match &stats {
             None => Some(format!(
                 "expected {}x{}, rendered {}x{}",
                 expected.width, expected.height, actual.width, actual.height
             )),
-            // spec#46 default: a fully masked frame is not compared (see `fully_masked` below).
-            Some(stats) if stats.metrics().is_none() => None,
             Some(stats) if !stats.matches(self.tolerance) => Some(format!(
                 "need at least {}% of pixels within {}/255 per channel and a mean error at most {}/255 per channel",
                 self.tolerance.within * 100.0,
@@ -379,22 +355,13 @@ impl ImageRun<'_> {
             Some(_) => None,
         };
         let metrics = stats.as_ref().and_then(images::Stats::metrics);
-        let masked_pixels = stats.as_ref().map(images::Stats::masked_pixels);
-        // spec#46 default (REF-010, TST-010): a frame whose every pixel is masked is not compared, not failed.
-        let fully_masked = failure.is_none() && stats.is_some() && metrics.is_none();
         if let Some(stats) = stats {
             self.stats.add(&stats);
         }
         let mut folder = None;
         if failure.is_some() {
             let relative = format!("{}/frame-{:04}", self.artifacts.relative, self.frames.len());
-            images::write_artifacts(
-                &self.artifacts.root.join(&relative),
-                &path,
-                &expected,
-                &actual,
-                &mask,
-            )?;
+            images::write_artifacts(&self.artifacts.root.join(&relative), &path, &expected, &actual)?;
             folder = Some(relative);
         }
         self.frames.push(FrameReport {
@@ -402,12 +369,9 @@ impl ImageRun<'_> {
             t,
             status: if failure.is_some() {
                 Status::Fail
-            } else if fully_masked {
-                Status::Skipped
             } else {
                 Status::Pass
             },
-            masked_pixels,
             metrics,
             failure,
             artifacts: folder,
@@ -1131,8 +1095,6 @@ struct FrameReport {
     file: String,
     t: f64,
     status: Status,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    masked_pixels: Option<u64>,
     metrics: Option<images::Metrics>,
     failure: Option<String>,
     artifacts: Option<String>,
@@ -1190,14 +1152,6 @@ impl Report {
                 writeln!(md, "\n{}", image_summary(image))?;
             }
             for frame in &entry.frames {
-                if let Some(masked) = frame.masked_pixels.filter(|&count| count > 0) {
-                    writeln!(
-                        md,
-                        "\n- {} at {:.6}s had {masked} masked pixels.",
-                        markdown(&frame.file),
-                        frame.t
-                    )?;
-                }
                 if let Some(failure) = &frame.failure {
                     writeln!(
                         md,
@@ -1250,10 +1204,9 @@ impl Report {
 fn image_summary(metrics: &images::Metrics) -> String {
     let [r, g, b, a] = metrics.mean_absolute_difference;
     format!(
-        "{:.4}% of {} compared pixels within 8/255 in every channel, with {} pixels masked ({:.4}% within the capture limit). Mean absolute RGBA differences in units of 1/255 are {:.4}, {:.4}, {:.4}, {:.4}.",
+        "{:.4}% of {} compared pixels within 8/255 in every channel ({:.4}% within the capture limit). Mean absolute RGBA differences in units of 1/255 are {:.4}, {:.4}, {:.4}, {:.4}.",
         metrics.share_within_8 * 100.0,
         metrics.pixels,
-        metrics.masked_pixels,
         metrics.share_within_tolerance * 100.0,
         r,
         g,

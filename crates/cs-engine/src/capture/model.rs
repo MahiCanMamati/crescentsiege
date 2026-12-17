@@ -7,7 +7,7 @@ use std::path::{Component, Path};
 use cs_formats::font::raster_settings::RasterSettings;
 use serde::Deserialize;
 
-use super::front::{self, Align, At, Front, State, Vary};
+use super::front::{self, Align, At, Front, State};
 
 pub const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
 pub const MAX_TICKS: u32 = 1_000_000;
@@ -40,16 +40,11 @@ pub struct Capture {
     #[serde(default)]
     pub scene: Scene,
     #[serde(default)]
-    pub mask: Vec<Mask>,
-    #[serde(default)]
     pub opaque: Vec<Opaque>,
     pub text_face: Option<TextFace>,
-    /// REF-034 (Q-1771): the registry windows every frame of the capture shows, for a `compare = "ui"` replay's
-    /// `UI_MISSING`; without the list the replay's own open windows stand in.
+    /// REF-034 (Q-1771): the registry windows every frame of the capture shows, the UI regions of the report; without
+    /// the list the replay's own open windows stand in.
     pub windows: Option<Vec<String>>,
-    /// REF-032 (Q-1965): `"scored"` keeps the log windows' line area scored, for a capture whose start log is empty
-    /// and whose steps produce every line it shows; absent, the report masks it as `LOG_TEXT`.
-    pub log_text: Option<LogText>,
     pub milestone: Option<Milestone>,
     pub frames: Option<Vec<Frame>>,
     pub tolerance: Option<Tolerance>,
@@ -60,7 +55,6 @@ pub struct Capture {
     pub timing: Option<Timing>,
     pub front: Option<Front>,
     pub align: Option<Align>,
-    pub vary: Option<Vary>,
     // Legacy single-object shorthand for developer screenshots.
     asset: Option<String>,
     clip: Option<ClipRef>,
@@ -69,12 +63,15 @@ pub struct Capture {
     pose: Option<BindPose>,
 }
 
-/// REF-032 (Q-1965): a capture's `log_text`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LogText {
-    /// The line area of the chat and information-box logs is scored.
-    Scored,
+/// Q-1979: keys captures no longer carry (Q-1978: nothing is masked; no UI-only compare), refused as unknown keys
+/// rather than warned about, at the root and in a `[[frames]]` entry.
+const REFUSED: [&str; 4] = ["mask", "vary", "log_text", "compare"];
+
+fn refused(key: &str) -> Result<(), String> {
+    if REFUSED.contains(&key) {
+        return Err(format!("unknown field `{key}` (Q-1979: nothing is masked)"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -422,41 +419,6 @@ pub struct EquipmentOverrides {
 #[serde(transparent)]
 pub struct Rect(pub [u32; 4]);
 
-/// A manifest mask can extend beyond the viewport. Parse signed coordinates
-/// and normalize them before handing rectangles to the image comparator.
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(transparent)]
-pub struct MaskRect(pub [i64; 4]);
-
-impl MaskRect {
-    pub fn clip(&mut self, [width, height]: [u32; 2]) -> Result<bool, String> {
-        let [x, y, w, h] = self.0;
-        if w <= 0 || h <= 0 {
-            return Err("mask rectangle needs positive width and height".into());
-        }
-        let width = i64::from(width);
-        let height = i64::from(height);
-        let left = x.clamp(0, width);
-        let top = y.clamp(0, height);
-        let right = x.saturating_add(w).clamp(0, width);
-        let bottom = y.saturating_add(h).clamp(0, height);
-        let clipped = [left, top, right - left, bottom - top];
-        let changed = clipped != self.0;
-        self.0 = clipped;
-        Ok(changed)
-    }
-
-    pub fn rect(self) -> Rect {
-        Rect(self.0.map(|value| u32::try_from(value).unwrap_or_default()))
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Mask {
-    pub rect: MaskRect,
-    pub reason: String,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Opaque {
@@ -468,38 +430,11 @@ pub struct Opaque {
 pub struct Frame {
     pub file: String,
     pub t: Option<f64>,
-    pub mask: Option<Vec<FrameMask>>,
     pub align: Option<At>,
     pub state: Option<State>,
     pub milestone: Option<Milestone>,
     #[serde(flatten)]
     unknown: BTreeMap<String, toml::Value>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub enum FrameMask {
-    Rect(MaskRect),
-    Named {
-        rect: MaskRect,
-        reason: Option<String>,
-        #[serde(flatten)]
-        unknown: BTreeMap<String, toml::Value>,
-    },
-}
-
-impl FrameMask {
-    pub fn clip(&mut self, viewport: [u32; 2]) -> Result<bool, String> {
-        match self {
-            Self::Rect(rect) | Self::Named { rect, .. } => rect.clip(viewport),
-        }
-    }
-
-    pub fn rect(&self) -> Rect {
-        match self {
-            Self::Rect(rect) | Self::Named { rect, .. } => rect.rect(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -655,6 +590,9 @@ pub fn parse(bytes: &[u8]) -> Result<(Capture, Vec<String>), String> {
         warnings.push(format!("unknown field {}", path.to_string().replace(".?.", ".")));
     })
     .map_err(|error| error.to_string())?;
+    for warning in &warnings {
+        refused(warning.trim_start_matches("unknown field "))?;
+    }
     capture.validate(&mut warnings)?;
     warnings.sort();
     Ok((capture, warnings))
@@ -750,18 +688,8 @@ impl Capture {
             if !(1..=16384).contains(&size.width) || !(1..=16384).contains(&size.height) {
                 return Err("viewport dimensions must be in 1..=16384".into());
             }
-        } else if matches!(self.kind(), Kind::Screenshot | Kind::Sequence)
-            || !self.mask.is_empty()
-            || !self.opaque.is_empty()
-        {
-            return Err("viewport is required for images, masks and opaque regions".into());
-        }
-        for (index, mask) in self.mask.iter_mut().enumerate() {
-            let viewport = self.viewport.ok_or("mask requires a viewport")?;
-            if mask.rect.clip([viewport.width, viewport.height])? {
-                warnings.push(format!("mask.{index} clipped to the viewport"));
-            }
-            nonempty(&mask.reason, "mask.reason")?;
+        } else if matches!(self.kind(), Kind::Screenshot | Kind::Sequence) || !self.opaque.is_empty() {
+            return Err("viewport is required for images and opaque regions".into());
         }
         for region in &self.opaque {
             validate_rect(region.rect, self.viewport)
@@ -792,9 +720,6 @@ impl Capture {
                 return Err("align requires a sequence capture".into());
             }
             front::signed_time(align.t)?;
-        }
-        if let Some(vary) = &self.vary {
-            vary.validate()?;
         }
         if let Some(front) = &self.front {
             for action in &front.actions {
@@ -847,8 +772,8 @@ impl Capture {
         Ok(())
     }
 
-    fn validate_recording(&mut self, warnings: &mut Vec<String>) -> Result<(), String> {
-        match (self.kind(), &self.sequence, &mut self.frames, &self.timing) {
+    fn validate_recording(&self, warnings: &mut Vec<String>) -> Result<(), String> {
+        match (self.kind(), &self.sequence, &self.frames, &self.timing) {
             (Kind::Sequence, Some(sequence), frames, None) => {
                 if !sequence.rate.is_finite()
                     || sequence.rate <= 0.0
@@ -866,15 +791,15 @@ impl Capture {
                 let pattern = FilePattern::parse(&sequence.files)?;
                 if let Some(frames) = frames {
                     let mut files = BTreeSet::new();
-                    for (index, frame) in frames.iter_mut().enumerate() {
-                        frame.validate_masks(index, self.viewport, warnings)?;
+                    for frame in frames {
+                        frame.validate()?;
                         if frame.t.is_some()
-                            || (frame.mask.is_none() && frame.milestone.is_none())
+                            || frame.milestone.is_none()
                             || frame.align.is_some()
                             || frame.state.is_some()
                             || !frame.unknown.is_empty()
                         {
-                            return Err("frames beside sequence require file and mask or milestone".into());
+                            return Err("frames beside sequence require file and milestone".into());
                         }
                         if !files.insert(frame.file.as_str()) {
                             return Err(format!("duplicate entry for frame {:?}", frame.file));
@@ -896,8 +821,8 @@ impl Capture {
                     return Err(format!("frames must contain 1..={MAX_FRAMES} entries"));
                 }
                 let mut previous = 0.0;
-                for (index, frame) in frames.iter_mut().enumerate() {
-                    frame.validate_masks(index, self.viewport, warnings)?;
+                for (index, frame) in frames.iter().enumerate() {
+                    frame.validate()?;
                     unknown_fields(warnings, &format!("frames.{index}"), &frame.unknown);
                     let t = frame.t.ok_or("frames without sequence require a time t")?;
                     tick_at(t)?;
@@ -930,17 +855,11 @@ impl Capture {
 }
 
 impl Frame {
-    pub fn masks(&self) -> &[FrameMask] {
-        self.mask.as_deref().unwrap_or_default()
-    }
-
-    fn validate_masks(
-        &mut self,
-        index: usize,
-        viewport: Option<Viewport>,
-        warnings: &mut Vec<String>,
-    ) -> Result<(), String> {
+    fn validate(&self) -> Result<(), String> {
         relative_file(&self.file)?;
+        for key in self.unknown.keys() {
+            refused(key)?;
+        }
         if self.align.is_some() && self.state.is_some() {
             return Err("frame may carry either align or state".into());
         }
@@ -949,20 +868,6 @@ impl Frame {
         }
         if let Some(state) = self.state {
             state.validate()?;
-        }
-        for (mask_index, mask) in self.mask.iter_mut().flatten().enumerate() {
-            let viewport = viewport.ok_or("frame mask requires a viewport")?;
-            if mask.clip([viewport.width, viewport.height])? {
-                warnings.push(format!(
-                    "frames.{index}.mask.{mask_index} clipped to the viewport"
-                ));
-            }
-            if let FrameMask::Named { reason, unknown, .. } = mask {
-                if let Some(reason) = reason {
-                    nonempty(reason, "frames.mask.reason")?;
-                }
-                unknown_fields(warnings, &format!("frames.{index}.mask.{mask_index}"), unknown);
-            }
         }
         Ok(())
     }
@@ -1150,7 +1055,7 @@ fn validate_rect(Rect([x, y, width, height]): Rect, viewport: Option<Viewport>) 
         || viewport
             .is_none_or(|size| width > size.width.saturating_sub(x) || height > size.height.saturating_sub(y))
     {
-        return Err("mask rectangle must be nonempty and within the viewport".into());
+        return Err("rectangle must be nonempty and within the viewport".into());
     }
     Ok(())
 }
@@ -1270,6 +1175,39 @@ height = 240
 
     /// REF-034 (Q-1771): a capture may list the registry windows all its frames show; the list is optional, is
     /// read without an unknown-field warning, and refuses an empty name.
+    /// Q-1979: `[[mask]]`, a frame's `mask`, `vary`, `log_text` and `compare` are refused as unknown keys, at the root
+    /// and in a `[[frames]]` entry, with an error naming the key; other unknown keys stay warnings.
+    #[test]
+    fn q1979_old_mask_keys_are_refused_naming_the_key() {
+        let frame = "[[frames]]\nfile = 'a.png'\nt = 0\n";
+        for (key, root) in [
+            ("mask", "[[mask]]\nrect = [0, 0, 1, 1]\nreason = 'old'\n"),
+            ("vary", "vary = { runs = 4, why = 'clouds' }\n"),
+            ("log_text", "log_text = 'scored'\n"),
+            ("compare", "compare = 'ui'\n"),
+        ] {
+            let manifest = format!("kind = 'sequence'\n{VIEW}\n{frame}{root}");
+            let error = parse(manifest.as_bytes())
+                .err()
+                .unwrap_or_else(|| panic!("{key} loaded"));
+            assert!(
+                error.contains(&format!("unknown field `{key}`")),
+                "{key}: {error}"
+            );
+            let entry = format!("kind = 'sequence'\n{VIEW}\n{frame}{key} = [[0, 0, 1, 1]]\n");
+            let error = parse(entry.as_bytes())
+                .err()
+                .unwrap_or_else(|| panic!("frame {key} loaded"));
+            assert!(
+                error.contains(&format!("unknown field `{key}`")),
+                "frame {key}: {error}"
+            );
+        }
+        let (_, warnings) =
+            parse(format!("kind = 'sequence'\nfuture = 1\n{VIEW}\n{frame}").as_bytes()).unwrap();
+        assert_eq!(warnings, ["unknown field future"]);
+    }
+
     #[test]
     fn q1771_capture_lists_the_windows_its_frames_show() {
         let (capture, warnings) = parse(VIEW.as_bytes()).unwrap();
@@ -1420,9 +1358,6 @@ roll = 0.2
 [settings]
 "video.brightness" = 1.2
 "future.library_option" = {{ enabled = true }}
-[[mask]]
-rect = [11, 20, 3, 4]
-reason = "moving test marker"
 [scene]
 clear_colour = "#aabbcc"
 fog = true
@@ -1485,7 +1420,6 @@ frame = 0
         assert_eq!(tolerance.mean, 3.0);
         assert_eq!(tolerance.reason, "Synthetic pixel differences");
         assert_eq!(capture.omit, [Omit::ObjectEffects, Omit::WeatherParticles]);
-        assert_eq!(capture.mask[0].rect.rect().0, [11, 20, 3, 4]);
         assert_eq!(capture.scene.lights.unwrap().len(), 3);
         let [actor, effect, bind, shape] = capture.scene.objects.as_slice() else {
             panic!()
@@ -1633,18 +1567,16 @@ kind = "sequence"
 [[frames]]
 file = "first.png"
 t = 0.0
-mask = [[0, 0, 1, 1]]
 [[frames]]
 file = "second.png"
 t = 0.3333333333333333
-mask = [{{rect = [0, 0, 5, 5], reason = "marker", future = 2}}]
+future = 2
 "#
         );
         let (uneven, warnings) = parse(uneven.as_bytes()).unwrap();
         let frames = uneven.frames.unwrap();
-        assert_eq!(frames[1].masks()[0].rect().0, [0, 0, 5, 5]);
         assert_eq!(tick_at(frames[1].t.unwrap()).unwrap(), 10);
-        assert_eq!(warnings, ["unknown field frames.1.mask.0.future"]);
+        assert_eq!(warnings, ["unknown field frames.1.future"]);
 
         let timing = parse(
             br#"
@@ -1665,28 +1597,24 @@ columns = ["t", "event", "frame_before", "frame_after"]
     }
 
     #[test]
-    fn ref_010_fixed_capture_masks_and_ref_014_custom_step() {
+    fn ref_010_fixed_capture_frame_entries_and_ref_014_custom_step() {
         let header = format!("kind = 'sequence'\nomit = ['effect_particles']\n{VIEW}");
         let sequence =
             "\n[sequence]\nstep = 0.05\nrate = 30\nstart = 0\ncount = 3\nfiles = 'frame-%02d.png'\n";
-        let frame = "[[frames]]\nfile = 'frame-02.png'\nmask = [[0, 0, 2, 1]]\n";
+        let frame = "[[frames]]\nfile = 'frame-02.png'\nmilestone = 'M6'\n";
         let (capture, warnings) = parse(format!("{header}{sequence}{frame}").as_bytes()).unwrap();
-        assert!(warnings.is_empty());
+        assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(capture.omit, [Omit::EffectParticles]);
         let seq = capture.sequence.unwrap();
         assert_eq!(seq.tick_at(seq.time(2)).unwrap(), 1);
         let frames = capture.frames.unwrap();
         assert_eq!(frames[0].file, "frame-02.png");
         assert_eq!(frames[0].t, None);
-        assert_eq!(frames[0].masks()[0].rect().0, [0, 0, 2, 1]);
+        assert_eq!(frames[0].milestone, Some(Milestone(6)));
         for invalid in [
             format!("{header}{sequence}{frame}t = 0.1"),
             format!("{header}{sequence}{frame}{frame}"),
             format!("{header}{sequence}{}", frame.replace("frame-02", "frame-03")),
-            format!(
-                "{header}{sequence}{}",
-                frame.replace("[[0, 0, 2, 1]]", "[[0, 0, -1, 1]]")
-            ),
             format!("{header}{}", sequence.replace("0.05", "0.0")),
             format!("{header}{frame}"),
         ] {
@@ -1721,8 +1649,6 @@ columns = ["t", "event", "frame_before", "frame_after"]
             "tolerance = { max_mean_channel_error = 2, reason = 'test' }",
             "tolerance = { unknown = true, reason = 'test' }",
             "omit = ['terrain']",
-            "[[mask]]\nrect = [0, 0, 0, 2]\nreason = 'bad'",
-            "[[mask]]\nrect = [0, 0, 1, 1]",
             "[scene]\nclear_colour = '#23zz00'",
             "[scene]\nglobal_ambient = [0, 0, 2]",
             "[[scene.lights]]\ntype = 'point'\nrange = 0",
@@ -1754,39 +1680,4 @@ columns = ["t", "event", "frame_before", "frame_after"]
         assert!(parse(&[0xff]).is_err());
         assert!(parse(&vec![b' '; MAX_CAPTURE_BYTES + 1]).is_err());
     }
-}
-
-#[cfg(test)]
-#[test]
-fn t_ref_01_masks_clip_signed_edges_and_warn() {
-    let (capture, warnings) = parse(
-        br#"
-kind = "sequence"
-viewport = { width = 8, height = 8 }
-[[mask]]
-rect = [-2, -3, 6, 7]
-reason = "top left"
-[[frames]]
-file = "sample.png"
-t = 0
-mask = [[6, 7, 10, 12], [-5, 3, 2, 2]]
-"#,
-    )
-    .unwrap();
-    assert_eq!(capture.mask[0].rect.rect().0, [0, 0, 4, 4]);
-    let frames = capture.frames.unwrap();
-    let masks = frames[0]
-        .masks()
-        .iter()
-        .map(|mask| mask.rect().0)
-        .collect::<Vec<_>>();
-    assert_eq!(masks, [[6, 7, 2, 1], [0, 3, 0, 2]]);
-    assert_eq!(
-        warnings,
-        [
-            "frames.0.mask.0 clipped to the viewport",
-            "frames.0.mask.1 clipped to the viewport",
-            "mask.0 clipped to the viewport",
-        ]
-    );
 }

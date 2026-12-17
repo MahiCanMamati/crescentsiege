@@ -68,7 +68,6 @@ viewport = { width = 1024, height = 768 }
 camera = { position = [0, 0, 1], look_at = [0, 0, 0], up = [0, 1, 0], vertical_fov_deg = 55, near = 0.1, far = 10 }
 weather = { preset = 0, percent = 0 }
 time_of_day = 0
-vary = { runs = 4, tile = 4, pixels = 1, why = "fixture animated image" }
 [align]
 event = "screen:login"
 t = -0.033333333
@@ -88,12 +87,10 @@ state = { splash = { group = 1, opacity = 0.5 } }
 file = "ignored.png"
 t = 0.205
 state = { splash = { group = 1, opacity = 1.0 } }
-mask = [[0, 0, 1024, 768]]
 [[frames]]
 file = "login.png"
 t = 0.769
 align = { event = "action", dt = 0.0, within = 0.067 }
-mask = [[1, 1, 1, 1]]
 [[frames]]
 file = "anchored.png"
 t = 0.901

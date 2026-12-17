@@ -2814,8 +2814,8 @@ rect = [10, 50, 50, 58]
     );
 }
 
-#[test] // REF-019, UIS-034: a loop phase offsets the caret blink; host text draws in the UI font, clipped on request.
-fn ref_019_loop_phase_shifts_the_caret_and_host_text_is_clipped() {
+#[test] // UIS-034: host text draws in the UI font, clipped on request.
+fn uis_034_host_text_draws_in_the_ui_font_clipped_on_request() {
     let (mut fixture, _, [glyph, _, _]) = sized_entry("", 20.0, 1.5);
     let mut ime = Ime::default();
     fixture.click(&mut ime, [12.0, 12.0]);
@@ -2826,13 +2826,6 @@ fn ref_019_loop_phase_shifts_the_caret_and_host_text_is_clipped() {
             .iter()
             .any(|quad| quad.texture == UiTexture::Solid && quad.rect[2] - quad.rect[0] == 1.0)
     };
-    assert!(caret(&mut fixture));
-    // Half a period on: hidden. An out-of-range phase is treated as none.
-    fixture.controls.set_loop_phase(0.5);
-    assert!(!caret(&mut fixture));
-    fixture.controls.set_loop_phase(1.5);
-    assert!(caret(&mut fixture));
-    fixture.controls.set_loop_phase(0.25);
     assert!(caret(&mut fixture));
 
     let font = cs_formats::layout::Font {

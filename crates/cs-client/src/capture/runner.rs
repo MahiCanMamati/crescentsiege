@@ -546,8 +546,6 @@ struct FrameReport {
     status: &'static str,
     reason: Option<String>,
     comparison: Option<UiComparison>,
-    variation_masks: Vec<[u32; 4]>,
-    variation_reason: Option<String>,
     splash: Option<SplashReport>,
     artifacts: Option<PathBuf>,
 }
@@ -676,15 +674,9 @@ impl Setup<'_> {
         Ok(runtime)
     }
 
-    fn session(&self, appearance: &BTreeMap<u8, [u16; 2]>, phase: f64) -> Result<Run<'_>> {
+    fn session(&self, appearance: &BTreeMap<u8, [u16; 2]>) -> Result<Run<'_>> {
         let raw_input = [self.size.width, self.size.height] == STOCK_VIEWPORT;
-        Run::new(
-            self.runtime(appearance)?,
-            &self.script,
-            raw_input,
-            self.step,
-            phase,
-        )
+        Run::new(self.runtime(appearance)?, &self.script, raw_input, self.step)
     }
 }
 
@@ -718,19 +710,14 @@ pub(super) fn settings(profile: &Profile, manifest: &BTreeMap<String, Value>) ->
     out
 }
 
-/// Run `run`'s `effects.seed` (ENG-100, FXR-120): k + 1 for `vary`'s run k (REF-019), else the capture's
-/// `effects.seed` setting, else 0. A capture never takes a clock seed, so that it repeats.
-fn capture_seed(capture: &Capture, settings: &BTreeMap<String, Value>, run: u32) -> u64 {
-    capture.vary.as_ref().map_or_else(
-        || {
-            settings
-                .get("effects.seed")
-                .and_then(Value::as_integer)
-                .and_then(|n| u64::try_from(n).ok())
-                .unwrap_or(0)
-        },
-        |_| u64::from(run) + 1,
-    )
+/// The run's `effects.seed` (ENG-100, FXR-120): the capture's `effects.seed` setting, else 0. A capture never takes a
+/// clock seed, so that it repeats; its loops start at phase 0 (Q-1978).
+fn capture_seed(settings: &BTreeMap<String, Value>) -> u64 {
+    settings
+        .get("effects.seed")
+        .and_then(Value::as_integer)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or(0)
 }
 
 fn setup_capture(root: &Path, relative: &Path) -> bool {
@@ -943,7 +930,6 @@ fn run_one(
                 &source,
                 &expected,
                 &rendered.image,
-                &result.masks,
                 rendered.world_bounds(&setup.opaque),
             )?;
             report.artifacts = Some(artifact_dir);
@@ -999,7 +985,6 @@ struct Trial {
 struct FrameResult {
     report: FrameReport,
     actual: Option<Rendered>,
-    masks: Vec<Rect>,
 }
 
 impl FrameResult {
@@ -1020,8 +1005,6 @@ impl FrameReport {
             status: "not_compared",
             reason: Some(reason),
             comparison: None,
-            variation_masks: Vec::new(),
-            variation_reason: None,
             splash: None,
             artifacts: None,
         }
@@ -1055,7 +1038,6 @@ impl Trial {
                 sample.skip_reason.as_ref().map(|reason| FrameResult {
                     report: FrameReport::skipped(sample.file.clone(), reason.clone()),
                     actual: None,
-                    masks: Vec::new(),
                 })
             })
             .collect();
@@ -1064,10 +1046,10 @@ impl Trial {
             .filter(|sample| sample.skip_reason.is_none())
             .map(|sample| &sample.event)
             .collect();
-        let mut probe = setup.session(appearance, 0.0)?;
-        // The probe aligns with run 0, so it draws as run 0 does.
-        let probe_seed = capture_seed(capture, &setup.settings, 0);
-        probe.front.set_presentation_seed(probe_seed);
+        let mut probe = setup.session(appearance)?;
+        // The probe aligns with the run, so it draws as the run does.
+        let seed = capture_seed(&setup.settings);
+        probe.front.set_presentation_seed(seed);
         let mut probe_scene = None;
         let mut wait_until = None;
         while probe.now < u64::from(MAX_TICKS) {
@@ -1085,7 +1067,7 @@ impl Trial {
                     setup.size,
                     |key| setup.settings.get(key),
                 )?;
-                renderer.scene.configure(0.0, probe_seed, capture)?;
+                renderer.scene.configure(seed, capture)?;
                 probe.front.follow_chosen_clip(true);
                 probe_scene = Some(renderer.scene);
             }
@@ -1120,66 +1102,48 @@ impl Trial {
             *gpu = Some(GpuDevice::headless()?);
         }
         let gpu = gpu.as_ref().ok_or("no headless GPU")?;
-        let runs = if render_only {
-            1
-        } else {
-            capture.vary.as_ref().map_or(1, |vary| vary.runs)
-        };
-        let mut sessions = (0..runs)
-            .map(|index| {
-                let phase = f64::from(index) / f64::from(runs);
-                let mut session = setup.session(appearance, phase)?;
-                session.front.follow_chosen_clip(true);
-                let mut renderer = Renderer::new(
-                    Arc::clone(&setup.content),
-                    gpu,
-                    &session.front,
-                    setup.size,
-                    |key| setup.settings.get(key),
-                )?;
-                let seed = capture_seed(capture, &setup.settings, index);
-                session.front.set_presentation_seed(seed);
-                renderer.scene.configure(phase, seed, capture)?;
-                if let (Some(route), Some(assets)) = (setup.route, &setup.options_assets) {
-                    renderer.scene.set_options_player(options::placeholder_asset(
-                        &setup.profile,
-                        &ReleaseProfile(assets),
-                        route,
-                    ));
-                }
-                Ok((phase, session, renderer))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut session = setup.session(appearance)?;
+        session.front.follow_chosen_clip(true);
+        let mut renderer = Renderer::new(
+            Arc::clone(&setup.content),
+            gpu,
+            &session.front,
+            setup.size,
+            |key| setup.settings.get(key),
+        )?;
+        session.front.set_presentation_seed(seed);
+        renderer.scene.configure(seed, capture)?;
+        if let (Some(route), Some(assets)) = (setup.route, &setup.options_assets) {
+            renderer.scene.set_options_player(options::placeholder_asset(
+                &setup.profile,
+                &ReleaseProfile(assets),
+                route,
+            ));
+        }
         let tolerance = capture.tolerance.clone().unwrap_or_default();
         for (tick, indexes) in schedule {
-            for (_, session, renderer) in &mut sessions {
-                while session.now <= tick {
-                    let pointer = (session.now == tick).then(|| timeline::pointer(setup.front));
-                    session.frame(pointer)?;
-                    renderer.scene.tick(&mut session.front)?;
-                }
+            while session.now <= tick {
+                let pointer = (session.now == tick).then(|| timeline::pointer(setup.front));
+                session.frame(pointer)?;
+                renderer.scene.tick(&mut session.front)?;
             }
             for index in indexes {
                 let sample = samples.get(index).ok_or("invalid sample index")?;
-                let mut renders = Vec::new();
-                for (run_index, (phase, session, renderer)) in sessions.iter_mut().enumerate() {
-                    let splash = session
-                        .events
-                        .get(&Event::Screen("splash".into()))
-                        .copied()
-                        .unwrap_or(tick);
-                    let clock = session.front.front_time().now;
-                    let elapsed = (tick.saturating_sub(splash)) as f64 * setup.step;
-                    require_layout(&session.front)?;
-                    renders.push(renderer.frame(
-                        &mut session.front,
-                        sample.state,
-                        elapsed,
-                        (clock, *phase),
-                        run_index == 0 && !render_only && capture.camera.is_none(),
-                    )?);
-                }
-                let (_, session, _) = sessions.first().ok_or("no variation render")?;
+                let splash = session
+                    .events
+                    .get(&Event::Screen("splash".into()))
+                    .copied()
+                    .unwrap_or(tick);
+                let clock = session.front.front_time().now;
+                let elapsed = (tick.saturating_sub(splash)) as f64 * setup.step;
+                require_layout(&session.front)?;
+                let mut rendered = renderer.frame(
+                    &mut session.front,
+                    sample.state,
+                    elapsed,
+                    clock,
+                    !render_only && capture.camera.is_none(),
+                )?;
                 let state = session.front.state();
                 let mut report = FrameReport {
                     file: sample.file.clone(),
@@ -1200,58 +1164,32 @@ impl Trial {
                     status: "rendered",
                     reason: None,
                     comparison: None,
-                    variation_masks: Vec::new(),
-                    variation_reason: capture.vary.as_ref().map(|vary| vary.why.clone()),
                     splash: match sample.state {
                         Some(State::Splash { group, opacity }) => Some(SplashReport { group, opacity }),
                         _ => None,
                     },
                     artifacts: None,
                 };
-                let mut masks = sample.mask.clone();
                 let result = if render_only {
                     FrameResult {
                         report,
-                        actual: renders.into_iter().next(),
-                        masks,
+                        actual: Some(rendered),
                     }
                 } else {
                     let (expected, alpha) = images::read_png(&folder.join(&sample.file))?;
                     if !alpha {
-                        for frame in &mut renders {
-                            images::drop_alpha(&mut frame.image);
-                            if let Some(UiOnly { black, white }) = &mut frame.ui_only {
-                                images::drop_alpha(black);
-                                images::drop_alpha(white);
-                            }
+                        images::drop_alpha(&mut rendered.image);
+                        if let Some(UiOnly { black, white }) = &mut rendered.ui_only {
+                            images::drop_alpha(black);
+                            images::drop_alpha(white);
                         }
                     }
-                    if let Some(vary) = &capture.vary {
-                        let images: Vec<_> = renders.iter().map(|render| &render.image).collect();
-                        let derived = images::variation_masks(&images, vary, Tolerance::default().channel);
-                        report.variation_masks = derived.iter().map(|rect| rect.0).collect();
-                        masks.extend(derived);
-                    }
-                    let rendered = renders.into_iter().next().ok_or("no render")?;
-                    let cap_exception = capture.tolerance.is_some()
-                        || !capture.mask.is_empty()
-                        || capture
-                            .frames
-                            .iter()
-                            .flatten()
-                            .find(|frame| frame.file == sample.file)
-                            .is_some_and(|frame| {
-                                frame.masks().iter().any(|mask| {
-                                    matches!(mask, model::FrameMask::Named { reason: Some(_), .. })
-                                })
-                            });
                     report.comparison = images::compare_ui(
                         &expected,
                         &rendered.image,
-                        &masks,
                         &rendered.text,
                         &tolerance,
-                        cap_exception,
+                        capture.tolerance.is_some(),
                         rendered.world_bounds(&setup.opaque),
                     );
                     report.status = match &report.comparison {
@@ -1270,11 +1208,7 @@ impl Trial {
                         }
                     };
                     let actual = (report.status == "failed").then_some(rendered);
-                    FrameResult {
-                        report,
-                        actual,
-                        masks,
-                    }
+                    FrameResult { report, actual }
                 };
                 let best = results.get_mut(index).ok_or("invalid sample result index")?;
                 if best.as_ref().is_none_or(|best| result.score() < best.score()) {

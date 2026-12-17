@@ -20,8 +20,6 @@ use super::{
     },
     Chat, Intent, Preferences, ROLES,
 };
-#[cfg(feature = "dev")]
-use cs_profile::Profile;
 
 const ENTRIES: [&str; 2] = ["text0", "text_message"];
 const LOCKS: [&str; 2] = ["btn_chat_lock", "btn_msgwnd_lock"];
@@ -1241,81 +1239,6 @@ fn shift_top([l, t, r, b]: Rect, top: i32, dy: i32) -> Rect {
     [l, t, r, b]
 }
 
-/// REF-032 (Q-1884): a shown log window's lines and scroll track, in screen pixels (left, top, right, bottom).
-#[cfg(feature = "dev")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LogGeometry {
-    pub window: WindowId,
-    /// The output control's rectangle (`text0`, `text_message`).
-    pub lines: Rect,
-    /// The `scroll` bar's track: from below its up button to above its down button, across the bar.
-    pub track: Rect,
-}
-
-#[cfg(feature = "dev")]
-impl Chat {
-    /// REF-032 (Q-1884): the log windows (the chat and information box outputs) shown with their output and scroll
-    /// bar, with each one's lines and scroll track. The track runs along the bar between its up (role 0) and down
-    /// (role 1) buttons, or from the bar's own edge where it has no such button; a window whose track is empty is
-    /// left out.
-    pub(crate) fn log_geometry(
-        &self,
-        ui: &WindowManager,
-        windows: &Windows,
-        profile: &Profile,
-    ) -> Vec<LogGeometry> {
-        ROLES
-            .into_iter()
-            .zip(ENTRIES)
-            .filter_map(|(role, output)| {
-                let id = windows.id(role).filter(|_| windows.visible(ui, role))?;
-                let tree = windows.tree(ui, role)?;
-                let lookup = Lookup::new(profile, role, tree, None);
-                let shown = |name: &str| {
-                    lookup
-                        .find(tree, name)
-                        .filter(|&node| tree.is_visible(node))
-                        .and_then(|node| tree.node(node))
-                };
-                let lines = shown(output)?.rect;
-                let bar = shown("scroll")?;
-                let vertical = !matches!(
-                    bar.kind,
-                    NodeKind::Scrollbar { vertical: false } | NodeKind::Slider { vertical: false }
-                );
-                let button = |role: u32| {
-                    bar.children().iter().rev().find_map(|&child| {
-                        tree.node(child)
-                            .filter(|node| node.role == role && matches!(node.kind, NodeKind::Button { .. }))
-                            .map(|node| node.rect)
-                    })
-                };
-                let [left, top, right, bottom] = bar.rect;
-                let track = match (vertical, button(0), button(1)) {
-                    (true, up, down) => [
-                        left,
-                        up.map_or(top, |[_, _, _, b]| b),
-                        right,
-                        down.map_or(bottom, |[_, t, _, _]| t),
-                    ],
-                    (false, up, down) => [
-                        up.map_or(left, |[_, _, r, _]| r),
-                        top,
-                        down.map_or(right, |[l, _, _, _]| l),
-                        bottom,
-                    ],
-                };
-                let [l, t, r, b] = track;
-                (l < r && t < b).then_some(LogGeometry {
-                    window: id,
-                    lines,
-                    track,
-                })
-            })
-            .collect()
-    }
-}
-
 fn clicked(
     ui: &WindowManager,
     windows: &Windows,
@@ -1809,84 +1732,5 @@ mod tests {
         chat.input(&mut ui, &windows, text, &click, &[], player(false), None, false);
         assert_eq!(blocked(&chat), 1);
         assert_eq!(chat.selected, selected);
-    }
-}
-
-#[cfg(all(test, feature = "dev"))]
-mod log_tests {
-    use cs_formats::layout::{self, registry};
-    use cs_profile::{
-        MemorySource,
-        engine::{engine_tables, profile_schema},
-    };
-
-    use super::*;
-
-    /// A chat layout: the output `text0` at (0, 0) to (60, 60), and the `scroll` bar beside it at x 60 to 70 with
-    /// its up button (role 0) 10 high at the top, its down button (role 1) 10 high at the bottom and its slider
-    /// between them.
-    const CHAT: &str = "format=1\ndesign_size=[100,100]\n[root]\nkind='window'\nrect=[0,0,80,60]\n\
-        [[root.children]]\nid='text0'\nkind='text'\nrect=[0,0,60,60]\nfont={role='ui',size=10}\n\
-        [[root.children]]\nid='scroll'\nkind='scrollbar'\nrect=[60,0,70,60]\nvertical=true\n\
-        [[root.children.children]]\nid='btn_up'\nkind='button'\nrect=[0,0,10,10]\nrole=0\n\
-        [[root.children.children]]\nid='btn_down'\nkind='button'\nrect=[0,50,10,60]\nrole=1\n\
-        [[root.children.children]]\nid='slider'\nkind='slider'\nrect=[0,10,10,50]\nvertical=true\n";
-
-    /// An information box layout with its output `text_message` and no scroll bar.
-    const INFO: &str = "format=1\ndesign_size=[100,100]\n[root]\nkind='window'\nrect=[0,0,80,40]\n\
-        [[root.children]]\nid='text_message'\nkind='text'\nrect=[0,0,60,40]\nfont={role='ui',size=10}\n";
-
-    /// REF-032 (Q-1884): a shown log window's geometry is its output's rectangle and its scroll bar's track between
-    /// the up and down buttons, in screen pixels; a log window without a shown scroll bar, or not shown itself,
-    /// gives none.
-    #[test]
-    #[allow(clippy::unwrap_used)]
-    fn q1884_log_geometry_is_the_output_and_the_track_between_the_buttons() {
-        let registry = "[chat]\nlayout='ui/chat.cslayout'\n[info_box]\nlayout='ui/info.cslayout'\n";
-        let profile = Profile::load(
-            &MemorySource::new()
-                .with(
-                    cs_profile::MANIFEST_ID,
-                    "name='log-test'\nversion='1.0.0'\nprofile_api='1.0'\n",
-                )
-                .with(registry::ASSET_ID, registry),
-            &profile_schema().unwrap(),
-            &engine_tables().unwrap(),
-        )
-        .unwrap();
-        let mut ui = WindowManager::new(
-            registry::read(registry.as_bytes()).unwrap(),
-            [100, 100],
-            Default::default(),
-        )
-        .unwrap();
-        ui.insert_layout("ui/chat.cslayout".into(), layout::read(CHAT.as_bytes()).unwrap());
-        ui.insert_layout("ui/info.cslayout".into(), layout::read(INFO.as_bytes()).unwrap());
-        let mut windows = Windows::default();
-        windows.create(&mut ui, &profile, 1);
-        let chat = Chat::new(&profile);
-        let id = windows.id(WindowRole::Chat).unwrap();
-        assert!(windows.visible(&ui, WindowRole::Chat) && windows.visible(&ui, WindowRole::InfoBox));
-
-        let logs = chat.log_geometry(&ui, &windows, &profile);
-        let [log] = logs.as_slice() else {
-            panic!("only the chat has a scroll bar: {logs:?}");
-        };
-        let [x, y, right, bottom] = log.lines;
-        assert_eq!((log.window, [right - x, bottom - y]), (id, [60, 60]));
-        assert_eq!(log.track, [x + 60, y + 10, x + 70, y + 50]);
-
-        // Hiding the scroll bar or the window leaves the log out.
-        let tree = windows.tree_mut(&mut ui, WindowRole::Chat).unwrap();
-        let bar = tree.find(["scroll"]).unwrap();
-        tree.set_hidden(bar, true);
-        assert_eq!(chat.log_geometry(&ui, &windows, &profile), []);
-        windows
-            .tree_mut(&mut ui, WindowRole::Chat)
-            .unwrap()
-            .set_hidden(bar, false);
-        assert_eq!(chat.log_geometry(&ui, &windows, &profile).len(), 1);
-        windows.show(&mut ui, WindowRole::Chat, false);
-        assert_eq!(chat.log_geometry(&ui, &windows, &profile), []);
     }
 }

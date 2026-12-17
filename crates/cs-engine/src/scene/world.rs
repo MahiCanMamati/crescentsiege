@@ -4641,26 +4641,4 @@ mod tests {
                 .all(|pass| pass.gpu_ms.is_none() && pass.cpu_ms >= 0.0)
         );
     }
-
-    /// T-REF-01 (REF-019): a captured character's current clip restarts at its loop phase, the fraction of its
-    /// period; a fraction outside (0, 1) leaves the clip where it is.
-    #[cfg(feature = "gpu")]
-    #[test]
-    fn t_ref_01_a_characters_clip_starts_at_its_loop_phase() {
-        let (_folder, _assets, mut character) = hero_preview();
-        character.phase_capture_loop(0.5).unwrap();
-        let (frame, loops) = character.main_frame();
-        assert!((frame - 15.0).abs() < 1e-3 && loops == 0, "{frame} {loops}");
-        character.phase_capture_loop(0.25).unwrap();
-        let (frame, loops) = character.main_frame();
-        assert!((frame - 7.5).abs() < 1e-3 && loops == 0, "{frame} {loops}");
-        for fraction in [0.0, 1.0, f64::NAN] {
-            character.phase_capture_loop(fraction).unwrap();
-            assert_eq!(character.main_frame().0, frame, "{fraction}");
-        }
-        character.locomotion(1, false).unwrap();
-        character.phase_capture_loop(0.5).unwrap();
-        assert_eq!(character.main(), 1);
-        assert!((character.main_frame().0 - 45.0).abs() < 1e-3);
-    }
 }

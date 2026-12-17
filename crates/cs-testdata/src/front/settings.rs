@@ -157,12 +157,6 @@ kind = 'screenshot'
 zone = 'zones/synthetic.cszone'
 viewport = { width = 64, height = 48 }
 notes = 'New character: Shorefolk Courier.'
-[[mask]]
-rect = [16, 0, 48, 48]
-reason = 'World background'
-[[mask]]
-rect = [0, 12, 16, 36]
-reason = 'World background'
 [settings]
 'video.shadows' = false
 "#;

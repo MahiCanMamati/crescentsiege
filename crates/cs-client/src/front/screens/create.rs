@@ -1020,14 +1020,13 @@ struct PreviewDressing {
 
 impl CreatePreview {
     /// Update the actor after a front frame and before drawing. Use a fresh instance for a new
-    /// select scene. Capture hosts can phase the preview loop when first building the actor.
+    /// select scene.
     pub fn update(
         &mut self,
         front: &FrontRuntime,
         scene: &mut SelectScene,
         assets: &mut Assets,
         step: Duration,
-        loop_phase: f64,
     ) -> Result<()> {
         let tables = &front.content.profile.front_data().creation;
         let selected = front.create.as_ref().and_then(|draft| {
@@ -1067,7 +1066,7 @@ impl CreatePreview {
                 let Some(catalog) = &self.catalog else {
                     return Ok(None);
                 };
-                catalog.build(assets, look, slot, row.as_ref(), appearance, loop_phase)
+                catalog.build(assets, look, slot, row.as_ref(), appearance)
             })?;
             if let Some((dressing, object)) = loaded {
                 scene.set_create_preview(assets, Some(object))?;
@@ -1126,7 +1125,6 @@ impl PreviewCatalog {
         slot: SelectSlot,
         row: Option<&CreationRow>,
         appearance: [u16; 2],
-        loop_phase: f64,
     ) -> Result<Option<(PreviewDressing, Object)>> {
         let profile = &assets.profile.profile;
         let Some(look_row) = self.looks.get(look) else {
@@ -1168,11 +1166,7 @@ impl PreviewCatalog {
                 .or_else(|| character.clips().index_of("idle")),
         };
         let pose = if let Some(clip) = clip {
-            let pose = character.capture_pose(Some(&ClipRef::Index(clip)), None, 0.0, Some(Play::Loop))?;
-            if matches!(pose, PoseRequest::CapturePlayback) {
-                character.phase_capture_loop(loop_phase)?;
-            }
-            pose
+            character.capture_pose(Some(&ClipRef::Index(clip)), None, 0.0, Some(Play::Loop))?
         } else {
             PoseRequest::Bind
         };

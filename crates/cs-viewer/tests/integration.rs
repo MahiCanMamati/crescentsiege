@@ -1418,16 +1418,12 @@ kind = "sequence"
 {CAPTURE_VIEW}
 [[scene.objects]]
 {}
-[[mask]]
-rect = [2, 0, 1, 1]
-reason = "synthetic global mask"
 [[frames]]
 file = "start.png"
 t = 0.0
 [[frames]]
 file = "between.png"
 t = 0.05
-mask = [[0, 0, 2, 1]]
 [[frames]]
 file = "after.png"
 t = 0.267
@@ -1446,11 +1442,6 @@ t = 0.267
                     ("after.png", 62, 0.267),
                 ],
             );
-            // Change only the masked pixels in the uneven frame.
-            let masked = uneven.join("between.png");
-            let mut masked_pixels = read_png(&masked);
-            masked_pixels.rgba[..12].fill(255);
-            write_test_png(&masked, &masked_pixels);
 
             let once_sequence = capture_folder(
                 &root,
@@ -1599,7 +1590,8 @@ tolerance = {tolerance}
                     }
                 }
                 if entry["id"] == "anim/uneven" {
-                    assert_eq!(entry["frames"][1]["metrics"]["pixels"], 160 * 120 - 3);
+                    // Q-1978: every pixel of the frame is compared.
+                    assert_eq!(entry["frames"][1]["metrics"]["pixels"], 160 * 120);
                 }
             }
             let md = fs::read_to_string(out.join("report.md")).unwrap();
@@ -1695,9 +1687,9 @@ fn auf_010_sound_captures_accept_silent_rows() {
 
 // T-REF-01 and the synthetic portion of T-FXR-13 (REF-010/013/014).
 #[test]
-fn t_ref_01_effect_sequences_apply_masks_and_omit_particle_draws() {
+fn t_ref_01_effect_sequences_score_every_pixel_and_omit_particle_draws() {
     gpu_test(
-        "t_ref_01_effect_sequences_apply_masks_and_omit_particle_draws",
+        "t_ref_01_effect_sequences_score_every_pixel_and_omit_particle_draws",
         || {
             let env = TestEnv::new().unwrap();
             let store = build_capture_package(env.root.path());
@@ -1734,13 +1726,7 @@ fn t_ref_01_effect_sequences_apply_masks_and_omit_particle_draws() {
             fs::copy(fixed.join("frame-00.png"), uneven.join("last.png")).unwrap();
             fs::write(
                 fixed.join("capture.toml"),
-                fixed_manifest
-                    .replace(
-                        "[camera]",
-                        "[[mask]]\nrect = [0, 0, 1, 1]\nreason = 'overlap'\n[camera]",
-                    )
-                    .replace("count = 2", "count = 3")
-                    + "\n[[frames]]\nfile = 'frame-02.png'\nmask = [[0, 0, 2, 1]]\n",
+                fixed_manifest.replace("count = 2", "count = 3"),
             )
             .unwrap();
 
@@ -1766,9 +1752,26 @@ fn t_ref_01_effect_sequences_apply_masks_and_omit_particle_draws() {
                     .join("actual.png")
             };
             let rendered = active_frame("active", &sample);
-            let mut masked = read_png(&rendered);
-            masked.rgba[4] ^= 255;
-            write_test_png(&fixed.join("frame-02.png"), &masked);
+            // Q-1978: every pixel of an image capture is scored, so one differing pixel fails the frame.
+            let mut changed = read_png(&rendered);
+            changed.rgba[4] ^= 255;
+            write_test_png(&fixed.join("frame-02.png"), &changed);
+            let one_pixel = out.join("one-pixel");
+            let run = runner(&env, &store, &suite, &one_pixel)
+                .args(["--filter", "fx/boards"])
+                .output()
+                .unwrap();
+            assert!(!run.status.success());
+            let report: serde_json::Value =
+                serde_json::from_slice(&fs::read(one_pixel.join("report.json")).unwrap()).unwrap();
+            let boards = report_capture(&report, "fx/boards");
+            assert_eq!(boards["frames"][2]["status"], "fail", "{boards:#}");
+            assert_eq!(
+                boards["frames"][2]["metrics"]["pixels"],
+                boards["frames"][1]["metrics"]["pixels"]
+            );
+            assert!(boards["frames"][2].get("masked_pixels").is_none(), "{boards:#}");
+            fs::copy(&rendered, fixed.join("frame-02.png")).unwrap();
             let turned = active_frame("heading-zero", &sample.replace("1.570796326794897", "0.0"));
             assert_ne!(
                 read_png(&rendered).rgba,
@@ -1829,17 +1832,9 @@ fn t_ref_01_effect_sequences_apply_masks_and_omit_particle_draws() {
             assert_eq!(json(0), json(1));
             let report: serde_json::Value = serde_json::from_slice(&json(0)).unwrap();
             let boards = report_capture(&report, "fx/boards");
-            assert_eq!(boards["frames"][1]["masked_pixels"], 1);
-            assert_eq!(boards["frames"][2]["masked_pixels"], 2);
-            assert_eq!(boards["image"]["masked_pixels"], 4);
+            assert_eq!(boards["frames"][2]["status"], "pass");
             let particles = report_capture(&report, "fx/particles");
             assert_eq!(particles["frames"][1]["status"], "pass");
-            assert_eq!(particles["frames"][1]["masked_pixels"], 0);
-            assert!(
-                fs::read_to_string(out.join("0/report.md"))
-                    .unwrap()
-                    .contains("frame-02.png at 0.100000s had 2 masked pixels")
-            );
         },
     );
 }

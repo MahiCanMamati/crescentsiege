@@ -23,14 +23,12 @@ pub(super) fn draw(
     strings: &mut StringLookup,
     settings: ControlSettings,
     focus: &entry::Focus,
-    loop_phase: f64,
 ) -> Result<Option<usize>, TextError> {
     let mut painter = Painter {
         tree,
         strings,
         settings,
         focus,
-        loop_phase,
         skip,
         mark: mark.map(|mark| (mark, None)),
     };
@@ -69,7 +67,6 @@ struct Painter<'a> {
     mark: Option<(NodeId, Option<usize>)>,
     strings: &'a mut StringLookup,
     focus: &'a entry::Focus,
-    loop_phase: f64,
     settings: ControlSettings,
 }
 
@@ -99,10 +96,7 @@ impl Painter<'_> {
                             .is_some_and(|node| matches!(node.kind, NodeKind::Image { .. }))
                     })
                     .collect();
-                if let Some(id) = frames
-                    .get(state.frame(frames.len(), *fps, self.loop_phase))
-                    .copied()
-                {
+                if let Some(id) = frames.get(state.frame(frames.len(), *fps)).copied() {
                     self.node(frame, id)?;
                 }
             }
@@ -113,7 +107,7 @@ impl Painter<'_> {
                 self.children(frame, children)?;
             }
             (NodeKind::Button { .. }, ControlState::Button(state)) => {
-                let role = state.role(node.button_visual, blink_period(self.settings), self.loop_phase);
+                let role = state.role(node.button_visual, blink_period(self.settings));
                 let selected = image_role(tree, id, role)
                     .filter(|&child| tree.node(child).is_some_and(|node| !node.hidden))
                     .or_else(|| image_role(tree, id, 0));
@@ -150,7 +144,7 @@ impl Painter<'_> {
                         self.node(frame, child)?;
                     }
                 }
-                entry::draw(frame, tree, id, self.focus, self.settings, self.loop_phase)?;
+                entry::draw(frame, tree, id, self.focus, self.settings)?;
             }
             (NodeKind::List { font, row_colour }, ControlState::List(state)) => {
                 if let Some(geometry) = list_geometry(tree, id, frame) {

@@ -13,35 +13,21 @@ use cs_engine::{
     capture::{
         front::{At, Event, Loading, State},
         images,
-        model::{LogText, MAX_CAPTURE_BYTES, MAX_TICKS, Rect, Tolerance},
+        model::{MAX_CAPTURE_BYTES, MAX_TICKS, Tolerance},
     },
 };
 use cs_render::{
     RgbaImage,
     passes::categories::{CategoryImage, WorldCategory},
-    ui::UiCoverageImage,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
-    model::{self, Checkpoint, Frame, Kind, Recording},
-    start::Compare,
-};
+use super::model::{self, Checkpoint, Frame, Kind, Recording};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Window {
     pub name: String,
     pub rect: [i32; 4],
-}
-
-/// REF-032 (Q-1884): a log window the run shows (the chat and information box logs), from its live UI tree, in screen
-/// pixels (left, top, right, bottom): its lines (the output control) and its scroll bar's track, from below the up
-/// button to above the down button, across the bar.
-#[derive(Clone, Debug)]
-pub(super) struct LogWindow {
-    pub name: String,
-    pub lines: [i32; 4],
-    pub track: [i32; 4],
 }
 
 #[derive(Clone, Serialize)]
@@ -51,21 +37,20 @@ struct Score {
     mean: [f64; 4],
     score: f64,
     passed: bool,
-    /// Q-1767, Q-1769: a `compare = "ui"` window region's share of scored UI pixels in the run (UI alpha at least
-    /// 0.9), over its rectangles.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    opaque: Option<f64>,
-    /// Q-1769: a `compare = "ui"` window region's share of pixels with any UI coverage in the run (alpha above 0).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    covered: Option<f64>,
-    /// Q-1769: whether the run has the region's windows open; `false` for a window the recorded frame shows and
-    /// the run does not.
+    /// REF-034 (Q-1771): for a window region, whether the run has its windows open; `false` for a window the
+    /// recorded frame shows and the run does not, whose rectangle (where the list gives one) is scored like any
+    /// other region's.
     #[serde(skip_serializing_if = "Option::is_none")]
     open: Option<bool>,
-    /// Q-1767: why the region fails whatever its pixels score (`UI_MISSING`).
+    /// REF-034 (Q-1980): why the region fails whatever its pixels: [`WINDOW_NOT_OPEN`] for a window the recorded
+    /// frame shows that the run does not have open.
     #[serde(skip_serializing_if = "Option::is_none")]
     failure: Option<&'static str>,
 }
+
+/// REF-034 (Q-1980): the failure of a window the recorded frame lists that the run does not have open, with or
+/// without a rectangle in the list.
+const WINDOW_NOT_OPEN: &str = "WINDOW_NOT_OPEN";
 
 #[derive(Clone, Default)]
 struct Differences {
@@ -101,142 +86,16 @@ impl Differences {
             mean,
             score: (1.0 - within).max(max_mean / 255.0),
             passed: within >= tolerance.within && max_mean <= tolerance.mean,
-            opaque: None,
-            covered: None,
             open: None,
             failure: None,
         }
     }
 }
 
-/// Q-1767, Q-1769 (REF-034): the mask reason of a `compare = "ui"` window's pixels whose run UI alpha is below 0.9.
-pub(super) const UI_SEE_THROUGH: &str = "UI_SEE_THROUGH";
-/// Q-1769 (REF-034): a window the recorded frame shows that the run does not have open, or that has UI coverage on
-/// under 5% of its rectangle in the run.
-pub(super) const UI_MISSING: &str = "UI_MISSING";
-/// REF-032 (Q-1884): the mask reason of a log window's scroll track when the checkpoint's masks cover any of its
-/// lines, as the thumb follows the line count the masked lines hide.
-pub(super) const LOG_SCROLL: &str = "LOG_SCROLL";
-/// REF-032 (Q-1965): the mask reason of a log window's line area, which holds history the capture did not record (the
-/// start log), unless the capture sets `log_text = "scored"`.
-pub(super) const LOG_TEXT: &str = "LOG_TEXT";
-/// Q-1769: the least coverage byte of a scored UI pixel, UI alpha at least 0.9: `a / 255 >= 0.9` holds from
-/// `a = ceil(229.5) = 230` (229 / 255 is about 0.898, 230 / 255 about 0.902).
-const SCORED: u8 = 230;
-/// Q-1769: a window with UI coverage (alpha above 0) on fewer than 1 in `COVERED_PARTS` of its pixels (5%) is missing.
-const COVERED_PARTS: u64 = 20;
-
-/// Q-1767, Q-1769 (REF-034): one window's UI coverage in the run, over its rectangle clipped to the frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct WindowCoverage {
-    rect: [u32; 4],
-    pixels: u64,
-    /// Pixels with UI alpha at least 0.9, the ones scored.
-    scored: u64,
-    /// Pixels with any UI coverage (alpha above 0).
-    covered: u64,
-}
-
-impl WindowCoverage {
-    fn see_through(&self) -> u64 {
-        self.pixels - self.scored
-    }
-
-    /// Under 5% of the rectangle has any UI coverage (Q-1769).
-    fn missing(&self) -> bool {
-        self.covered * COVERED_PARTS < self.pixels
-    }
-}
-
-/// The run's UI coverage for a `compare = "ui"` frame and each window's share of it.
-struct UiLayer<'a> {
-    coverage: &'a UiCoverageImage,
-    windows: Vec<WindowCoverage>,
-    /// Q-1769: per run window, whether the recorded frame shows it (always, when the recording lists no windows).
-    shown: Vec<bool>,
-    /// Q-1769: the windows the recorded frame shows that the run does not have open.
-    closed: Vec<Window>,
-}
-
-impl<'a> UiLayer<'a> {
-    /// `windows` are the run's open windows at the frame; `recorded`, the windows the recorded frame shows, when
-    /// the recording lists them (Q-1769). Windows are matched by name.
-    fn new(
-        coverage: &'a UiCoverageImage,
-        [width, height]: [u32; 2],
-        windows: &[Window],
-        recorded: Option<&[Window]>,
-    ) -> Result<Self> {
-        if (coverage.size.width, coverage.size.height) != (width, height)
-            || Some(coverage.alpha.len()) != (width as usize).checked_mul(height as usize)
-        {
-            return Err(
-                "the UI coverage pass has a different size from the comparison images (Q-1767)".into(),
-            );
-        }
-        let layers = windows
-            .iter()
-            .map(|window| {
-                let [left, top, right, bottom] = window.rect;
-                let clip = |coordinate: i32, limit: u32| (coordinate.max(0) as u32).min(limit);
-                let (left, top) = (clip(left, width), clip(top, height));
-                let (right, bottom) = (clip(right, width).max(left), clip(bottom, height).max(top));
-                let (mut scored, mut covered) = (0, 0);
-                for &alpha in (top..bottom)
-                    .filter_map(|y| {
-                        let row = y as usize * width as usize;
-                        coverage.alpha.get(row + left as usize..row + right as usize)
-                    })
-                    .flatten()
-                {
-                    scored += u64::from(alpha >= SCORED);
-                    covered += u64::from(alpha > 0);
-                }
-                WindowCoverage {
-                    rect: [left, top, right - left, bottom - top],
-                    pixels: u64::from(right - left) * u64::from(bottom - top),
-                    scored,
-                    covered,
-                }
-            })
-            .collect();
-        let shown = windows
-            .iter()
-            .map(|window| {
-                recorded.is_none_or(|recorded| recorded.iter().any(|shown| shown.name == window.name))
-            })
-            .collect();
-        let closed = recorded
-            .unwrap_or_default()
-            .iter()
-            .filter(|shown| !windows.iter().any(|window| window.name == shown.name))
-            .cloned()
-            .collect();
-        Ok(Self {
-            coverage,
-            windows: layers,
-            shown,
-            closed,
-        })
-    }
-
-    fn row(&self, y: usize) -> Option<&[u8]> {
-        let width = self.coverage.size.width as usize;
-        self.coverage.alpha.get(y * width..(y + 1) * width)
-    }
-}
-
 const WORLD_REGIONS: usize = WorldCategory::ALL.len();
-const MASKED: usize = usize::MAX;
 
-fn region_labels(
-    y: usize,
-    labels: &mut [usize],
-    categories: Option<&[WorldCategory]>,
-    windows: &[Window],
-    masks: &[Rect],
-    coverage: Option<&[u8]>,
-) {
+/// Each pixel of row `y`'s region: its world category, or the front window over it (Q-1978: every pixel has one).
+fn region_labels(y: usize, labels: &mut [usize], categories: Option<&[WorldCategory]>, windows: &[Window]) {
     labels.fill(WorldCategory::Unclassified as usize);
     if let Some(categories) = categories {
         for (label, &category) in labels.iter_mut().zip(categories) {
@@ -253,22 +112,6 @@ fn region_labels(
             if let Some(span) = labels.get_mut(clip(left)..clip(right)) {
                 span.fill(WORLD_REGIONS + index);
             }
-        }
-    }
-    // Q-1767, Q-1769: inside the windows, the world seen through the run's UI (alpha below 0.9) is not the UI's own
-    // pixels.
-    if let Some(coverage) = coverage {
-        for (label, &alpha) in labels.iter_mut().zip(coverage) {
-            if *label >= WORLD_REGIONS && alpha < SCORED {
-                *label = MASKED;
-            }
-        }
-    }
-    for &Rect([x, top, w, h]) in masks {
-        if (top..top.saturating_add(h)).contains(&(y as u32))
-            && let Some(span) = labels.get_mut(x as usize..x.saturating_add(w) as usize)
-        {
-            span.fill(MASKED);
         }
     }
 }
@@ -288,16 +131,16 @@ fn window_region(window: &Window) -> String {
     }
 }
 
-/// Scores the pixels outside `masks`, per world category and window. With `ui` (a `compare = "ui"` frame), the
-/// window pixels whose run UI alpha is below 0.9 are masked too, and a window the recorded frame shows fails its
-/// region with [`UI_MISSING`] when the run does not have it open or covers under 5% of it (Q-1767, Q-1769).
+/// Scores every pixel of the frame (Q-1978), per world category and window. `windows` are the run's open windows,
+/// front to back, followed by the windows the recorded frame shows that the run does not have open, whose regions are
+/// reported as not open and fail as [`WINDOW_NOT_OPEN`] (REF-034, Q-1771, Q-1980); `open` is how many of them the
+/// run has open.
 fn score(
     reference: &RgbaImage,
     actual: &RgbaImage,
     categories: Option<&CategoryImage>,
-    masks: &[Rect],
     windows: &[Window],
-    ui: Option<&UiLayer<'_>>,
+    open: usize,
     tolerance: &Tolerance,
 ) -> Result<(Score, BTreeMap<String, Score>)> {
     let (width, height) = (reference.width as usize, reference.height as usize);
@@ -314,12 +157,6 @@ fn score(
     }) {
         return Err("session category image has a different size from the comparison images".into());
     }
-    if ui.is_some_and(|ui| {
-        (ui.coverage.size.width, ui.coverage.size.height) != (reference.width, reference.height)
-            || ui.windows.len() != windows.len()
-    }) {
-        return Err("the UI coverage pass does not match the comparison images or windows (Q-1767)".into());
-    }
     let mut areas = vec![Differences::default(); WORLD_REGIONS + windows.len()];
     let mut total = Differences::default();
     let mut labels = vec![0; width];
@@ -329,14 +166,7 @@ fn score(
         .zip(actual.rgba.chunks_exact(width * 4))
         .enumerate()
     {
-        region_labels(
-            y,
-            &mut labels,
-            category_row(categories, width, y),
-            windows,
-            masks,
-            ui.and_then(|ui| ui.row(y)),
-        );
+        region_labels(y, &mut labels, category_row(categories, width, y), windows);
         for ((&a, &b), &region) in reference
             .as_chunks::<4>()
             .0
@@ -346,74 +176,45 @@ fn score(
         {
             if let Some(area) = areas.get_mut(region) {
                 area.add_pixel(a, b, tolerance.channel);
-                total.add_pixel(a, b, tolerance.channel);
             }
+            total.add_pixel(a, b, tolerance.channel);
         }
     }
-    let mut regions = BTreeMap::<String, Differences>::new();
-    for (name, area) in WorldCategory::ALL
-        .map(|category| category.name().to_owned())
+    let mut regions = BTreeMap::<String, (Differences, Option<bool>)>::new();
+    let names = WorldCategory::ALL
+        .map(|category| (category.name().to_owned(), None))
         .into_iter()
-        .chain(windows.iter().map(window_region))
-        .zip(areas)
-    {
-        if area.pixels == 0 {
+        .chain(
+            windows
+                .iter()
+                .enumerate()
+                .map(|(index, window)| (window_region(window), Some(index < open))),
+        );
+    for ((name, open), area) in names.zip(areas) {
+        // A window the run does not have open keeps its region, even with no pixel in the frame.
+        if area.pixels == 0 && open != Some(false) {
             continue;
         }
-        let region = regions.entry(name).or_default();
+        let (region, _) = regions
+            .entry(name)
+            .or_insert_with(|| (Differences::default(), open));
         region.pixels += area.pixels;
         region.within += area.within;
         for (sum, delta) in region.sums.iter_mut().zip(area.sums) {
             *sum += delta;
         }
     }
-    // Q-1767, Q-1769: each window region's scored and covered shares, and UI_MISSING when the recorded frame shows
-    // one of its windows and the run does not have it open or covers under 5% of it. A missing window keeps its
-    // region even with every pixel masked, so it cannot pass unseen.
-    let mut coverage = BTreeMap::<String, RegionCoverage>::new();
-    if let Some(ui) = ui {
-        for ((window, layer), &shown) in windows.iter().zip(&ui.windows).zip(&ui.shown) {
-            let missing = shown && layer.missing();
-            let entry = coverage.entry(window_region(window)).or_default();
-            entry.pixels += layer.pixels;
-            entry.scored += layer.scored;
-            entry.covered += layer.covered;
-            entry.missing |= missing;
-            if missing {
-                regions.entry(window_region(window)).or_default();
-            }
-        }
-        for window in &ui.closed {
-            let entry = coverage.entry(window_region(window)).or_default();
-            entry.closed = true;
-            entry.missing = true;
-            regions.entry(window_region(window)).or_default();
-        }
-    }
-    let share = |part: u64, pixels: u64| {
-        if pixels == 0 {
-            1.0
-        } else {
-            part as f64 / pixels as f64
-        }
-    };
     Ok((
         total.score(tolerance),
         regions
             .into_iter()
-            .map(|(name, diff)| {
+            .map(|(name, (diff, open))| {
                 let mut score = diff.score(tolerance);
-                if let Some(region) = coverage.get(&name) {
-                    score.open = Some(!region.closed);
-                    if !region.closed {
-                        score.opaque = Some(share(region.scored, region.pixels));
-                        score.covered = Some(share(region.covered, region.pixels));
-                    }
-                    if region.missing {
-                        score.failure = Some(UI_MISSING);
-                        score.passed = false;
-                        score.score = 1.0;
-                    }
+                score.open = open;
+                // Q-1980: a listed window the run does not have open fails, whatever its pixels.
+                if open == Some(false) {
+                    score.passed = false;
+                    score.failure = Some(WINDOW_NOT_OPEN);
                 }
                 (name, score)
             })
@@ -421,39 +222,18 @@ fn score(
     ))
 }
 
-/// Q-1769: a `compare = "ui"` window region's coverage in the run, over its windows.
-#[derive(Default)]
-struct RegionCoverage {
-    pixels: u64,
-    scored: u64,
-    covered: u64,
-    /// A window of the region the recorded frame shows is not open in the run.
-    closed: bool,
-    missing: bool,
-}
-
 fn write_categories(
     out: &Path,
     image: &RgbaImage,
     categories: Option<&CategoryImage>,
-    masks: &[Rect],
     windows: &[Window],
-    coverage: Option<&UiCoverageImage>,
 ) -> Result<()> {
     let width = image.width as usize;
     let palette = WorldCategory::ALL.map(WorldCategory::colour);
     let mut rgba = Vec::with_capacity(image.rgba.len());
     let mut labels = vec![0; width];
     for y in 0..image.height as usize {
-        let coverage = coverage.and_then(|coverage| coverage.alpha.get(y * width..(y + 1) * width));
-        region_labels(
-            y,
-            &mut labels,
-            category_row(categories, width, y),
-            windows,
-            masks,
-            coverage,
-        );
+        region_labels(y, &mut labels, category_row(categories, width, y), windows);
         for &label in &labels {
             rgba.extend_from_slice(
                 &palette
@@ -473,132 +253,19 @@ fn write_categories(
     )
 }
 
-/// Q-1767: the run's UI coverage as a grey image, white where opaque, for the checkpoint's artifacts.
-fn write_ui_coverage(out: &Path, coverage: &UiCoverageImage) -> Result<()> {
-    images::write_png(
-        &out.join("ui_coverage.png"),
-        &RgbaImage {
-            width: coverage.size.width,
-            height: coverage.size.height,
-            rgba: coverage
-                .alpha
-                .iter()
-                .flat_map(|&alpha| [alpha, alpha, alpha, u8::MAX])
-                .collect(),
-        },
-    )
-}
-
-/// REF-032 (Q-1965): the [`LOG_TEXT`] masks of a frame: the line area of each log window, clipped to the frame, with
-/// the window's name. The frame, tabs, buttons and the rest of each window stay scored.
-fn log_text_masks([width, height]: [u32; 2], logs: &[LogWindow]) -> Vec<(Rect, &str)> {
-    logs.iter()
-        .filter_map(|log| {
-            let [left, top, right, bottom] = log.lines;
-            let clip = |coordinate: i32, limit: u32| (coordinate.max(0) as u32).min(limit);
-            let (left, top) = (clip(left, width), clip(top, height));
-            let (right, bottom) = (clip(right, width), clip(bottom, height));
-            (left < right && top < bottom)
-                .then(|| (Rect([left, top, right - left, bottom - top]), log.name.as_str()))
-        })
-        .collect()
-}
-
-/// REF-032 (Q-1884): the [`LOG_SCROLL`] masks of a frame: the scroll track of each log window whose lines any of the
-/// checkpoint's `masks` overlaps, clipped to the frame, with the window's name. A window whose lines no mask touches
-/// keeps its track scored, and the buttons and the rest of every window stay scored.
-fn log_scroll_masks<'a>(
-    [width, height]: [u32; 2],
-    masks: &[Rect],
-    logs: &'a [LogWindow],
-) -> Vec<(Rect, &'a str)> {
-    let overlaps = |&Rect([x, y, w, h]): &Rect, [left, top, right, bottom]: [i32; 4]| {
-        let (x, y) = (i64::from(x), i64::from(y));
-        x < i64::from(right)
-            && x + i64::from(w) > i64::from(left)
-            && y < i64::from(bottom)
-            && y + i64::from(h) > i64::from(top)
-    };
-    logs.iter()
-        .filter(|log| masks.iter().any(|mask| overlaps(mask, log.lines)))
-        .filter_map(|log| {
-            let [left, top, right, bottom] = log.track;
-            let clip = |coordinate: i32, limit: u32| (coordinate.max(0) as u32).min(limit);
-            let (left, top) = (clip(left, width), clip(top, height));
-            let (right, bottom) = (clip(right, width), clip(bottom, height));
-            (left < right && top < bottom)
-                .then(|| (Rect([left, top, right - left, bottom - top]), log.name.as_str()))
-        })
-        .collect()
-}
-
-fn world_masks([width, height]: [u32; 2], windows: &[Window]) -> Vec<Rect> {
-    let windows: Vec<_> = windows
-        .iter()
-        .filter_map(|window| {
-            let [left, top, right, bottom] = window.rect;
-            let clip = |coordinate: i32, limit| (coordinate.max(0) as u32).min(limit);
-            let (left, top, right, bottom) = (
-                clip(left, width),
-                clip(top, height),
-                clip(right, width),
-                clip(bottom, height),
-            );
-            (left < right && top < bottom).then_some([left, top, right, bottom])
-        })
-        .collect();
-    let mut edges: Vec<_> = windows
-        .iter()
-        .flat_map(|&[_, top, _, bottom]| [top, bottom])
-        .collect();
-    edges.extend([0, height]);
-    edges.sort_unstable();
-    edges.dedup();
-    let mut masks = Vec::new();
-    for &[top, bottom] in edges.array_windows() {
-        let mut spans: Vec<_> = windows
-            .iter()
-            .filter_map(|&[left, y, right, end]| (y <= top && bottom <= end).then_some((left, right)))
-            .collect();
-        spans.sort_unstable();
-        let mut x = 0;
-        for (left, right) in spans.into_iter().chain([(width, width)]) {
-            if left > x {
-                masks.push(Rect([x, top, left - x, bottom - top]));
-            }
-            x = x.max(right);
-        }
-    }
-    masks
-}
-
 #[derive(Serialize)]
 struct Compared {
     file: String,
     stock_time: f64,
     run_time: f64,
     windows: Vec<Window>,
-    masks: Vec<[u32; 4]>,
+    /// REF-034 (Q-1771, Q-1980): the windows the recorded frame shows that the run does not have open; each fails
+    /// its region as [`WINDOW_NOT_OPEN`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    mask_reasons: Vec<MaskReason>,
+    closed: Vec<Window>,
     artifacts: String,
     total: Score,
     regions: BTreeMap<String, Score>,
-}
-
-/// Q-1002 (REF-034): without start `stats`, the HP and MP numbers and fills are `vary`.
-pub(super) const VITALS_VARY: &str = "HP and MP numbers and fills: the start state has no stats (Q-1002)";
-
-#[derive(Serialize)]
-struct MaskReason {
-    rect: [u32; 4],
-    reason: String,
-    /// Q-1767: for `UI_SEE_THROUGH`, the window and how many pixels of its rectangle (`rect`) are masked; for
-    /// `LOG_SCROLL` (Q-1884), the log window whose scroll track `rect` is.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    window: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pixels: Option<u64>,
 }
 
 /// The run's frame at a tick and what the replay drew beside it.
@@ -606,19 +273,13 @@ struct MaskReason {
 pub(super) struct Run<'a> {
     pub image: &'a RgbaImage,
     pub categories: Option<&'a CategoryImage>,
-    /// Q-1767: the UI coverage pass, present for a `compare = "ui"` frame ([`Report::wants_ui_coverage`]).
-    pub ui_coverage: Option<&'a UiCoverageImage>,
     pub windows: &'a [Window],
-    /// REF-032 (Q-1884): the log windows the run shows, for [`LOG_SCROLL`].
-    pub logs: &'a [LogWindow],
-    pub vary: &'a [Rect],
 }
 
 struct Candidate {
     compared: Compared,
     image: RgbaImage,
     categories: Option<CategoryImage>,
-    ui_coverage: Option<UiCoverageImage>,
 }
 
 impl Candidate {
@@ -634,7 +295,6 @@ struct Sample<'a> {
     frame: &'a Frame,
     align: Option<&'a At>,
     range: Option<RangeInclusive<u64>>,
-    masks: Vec<(Rect, Option<&'a str>)>,
     reference: Option<(RgbaImage, bool)>,
     best: Option<Candidate>,
     /// REF-033 (Q-1746): the `arrive` step whose run arrival this frame's time counts from.
@@ -649,10 +309,7 @@ struct Held {
     tick: u64,
     image: RgbaImage,
     categories: Option<CategoryImage>,
-    ui_coverage: Option<UiCoverageImage>,
     windows: Vec<Window>,
-    logs: Vec<LogWindow>,
-    vary: Vec<Rect>,
 }
 
 /// REF-034 (Q-1746): the recorded frames of a motion checkpoint that show the wait for an arrival.
@@ -736,7 +393,7 @@ pub(super) struct Report<'a> {
     recorded_windows: Option<BTreeMap<String, Vec<Window>>>,
     /// Q-1771: the windows every frame shows, from `capture.toml`'s `windows`, for frames `recording.json` does not
     /// list. The list names windows only, so each rectangle is empty; a listed window the run does not have open
-    /// fails on its name alone, as a closed `recording.json` window does.
+    /// fails as [`WINDOW_NOT_OPEN`] on its name alone, as a closed `recording.json` window does (Q-1980).
     capture_windows: Option<Vec<Window>>,
 }
 
@@ -793,11 +450,7 @@ impl<'a> Report<'a> {
             arrivals: BTreeMap::new(),
             spans: BTreeSet::new(),
             held: None,
-            recorded_windows: if matches!(recording.manifest.session.start.compare, Some(Compare::Ui)) {
-                recorded_windows(&recording.folder)?
-            } else {
-                None
-            },
+            recorded_windows: recorded_windows(&recording.folder)?,
             capture_windows: recording.manifest.windows.as_ref().map(|names| {
                 names
                     .iter()
@@ -866,7 +519,6 @@ impl<'a> Report<'a> {
                     checkpoint: index,
                     frame,
                     align,
-                    masks: recording.masks(checkpoint, frame),
                     range: None,
                     reference: None,
                     best: None,
@@ -1003,10 +655,7 @@ impl<'a> Report<'a> {
                         Run {
                             image: &held.image,
                             categories: held.categories.as_ref(),
-                            ui_coverage: held.ui_coverage.as_ref(),
                             windows: &held.windows,
-                            logs: &held.logs,
-                            vary: &held.vary,
                         },
                     )?;
                 }
@@ -1115,38 +764,21 @@ impl<'a> Report<'a> {
     }
 
     pub fn wants_categories(&self) -> bool {
-        (!self.active.is_empty() || self.holding()) && self.recording.manifest.session.start.compare.is_none()
-    }
-
-    /// Q-1767: whether the checkpoints compare the UI layer alone (`compare = "ui"`).
-    fn compares_ui(&self) -> bool {
-        matches!(self.recording.manifest.session.start.compare, Some(Compare::Ui))
-    }
-
-    /// Q-1767 (REF-034): whether the frame at this tick (after [`Self::observe`]) needs the run's UI coverage pass: a
-    /// `compare = "ui"` frame is compared or kept. Other runs never render it.
-    pub fn wants_ui_coverage(&self) -> bool {
-        (!self.active.is_empty() || self.holding()) && self.compares_ui()
+        !self.active.is_empty() || self.holding()
     }
 
     pub fn frame(&mut self, tick: u64, run: Run<'_>) -> Result<()> {
         let Run {
             image,
             categories,
-            ui_coverage,
             windows,
-            logs,
-            vary,
         } = run;
         if self.holding() {
             self.held = Some(Held {
                 tick,
                 image: image.clone(),
                 categories: categories.cloned(),
-                ui_coverage: ui_coverage.cloned(),
                 windows: windows.to_vec(),
-                logs: logs.to_vec(),
-                vary: vary.to_vec(),
             });
         }
         for (_, checkpoint) in self.motion.iter().filter(|(range, _)| range.contains(&tick)) {
@@ -1175,12 +807,8 @@ impl<'a> Report<'a> {
         let Run {
             image,
             categories,
-            ui_coverage,
             windows,
-            logs,
-            vary,
         } = run;
-        let compares_ui = self.compares_ui();
         let sample = self.samples.get_mut(id).ok_or("missing due report sample")?;
         // Q-1769, Q-1771: the windows the recorded frame shows: `recording.json`'s list for the frame, else
         // `capture.toml`'s list for every frame, else (`None`) the run's own.
@@ -1188,8 +816,7 @@ impl<'a> Report<'a> {
             .recorded_windows
             .as_ref()
             .and_then(|listed| listed.get(&sample.frame.file))
-            .or(self.capture_windows.as_ref())
-            .map(Vec::as_slice);
+            .or(self.capture_windows.as_ref());
         let source = self.recording.folder.join(&sample.frame.file);
         if sample.reference.is_none() {
             sample.reference =
@@ -1202,53 +829,28 @@ impl<'a> Report<'a> {
         if !alpha {
             images::drop_alpha(&mut actual);
         }
-        let mut masks: Vec<_> = sample.masks.iter().map(|&(rect, _)| rect).collect();
-        // REF-032 (Q-1965): the log windows' line area is masked unless the capture scores it, and then masks the
-        // scroll track as the checkpoint's own masks over the lines do.
-        let log_text = if matches!(self.recording.manifest.log_text, Some(LogText::Scored)) {
-            Vec::new()
-        } else {
-            log_text_masks([reference.width, reference.height], logs)
-        };
-        masks.extend(log_text.iter().map(|&(rect, _)| rect));
-        // REF-032 (Q-1884): the checkpoint's own masks over a log window's lines mask its scroll track, in every
-        // compare mode.
-        let log_scroll = log_scroll_masks([reference.width, reference.height], &masks, logs);
-        masks.extend(log_scroll.iter().map(|&(rect, _)| rect));
-        masks.extend(vary.iter().copied());
-        let checkpoint = self
-            .checkpoints
-            .get(sample.checkpoint)
-            .ok_or("missing due checkpoint")?;
-        // Q-1767, Q-1769: a `compare = "ui"` frame scores only the run's UI pixels with alpha at least 0.9, so it needs
-        // the coverage pass.
-        let ui = if compares_ui {
-            masks.extend(world_masks([reference.width, reference.height], windows));
-            let coverage = ui_coverage.ok_or_else(|| {
-                format!(
-                    "checkpoint {:?} compares the UI layer (compare = \"ui\"), but the replay produced no UI coverage \
-                     pass to mask the world seen through its windows (Q-1767)",
-                    checkpoint.name
-                )
-            })?;
-            Some(UiLayer::new(
-                coverage,
-                [reference.width, reference.height],
-                windows,
-                recorded,
-            )?)
-        } else {
-            None
-        };
+        // REF-034 (Q-1771, Q-1980): a window the recorded frame shows that the run does not have open keeps its
+        // region, behind the run's windows, reported as not open and failing as `WINDOW_NOT_OPEN`; a listed window
+        // the run has open is a region over the run's rectangle for it.
+        let closed: Vec<_> = recorded
+            .into_iter()
+            .flatten()
+            .filter(|shown| !windows.iter().any(|window| window.name == shown.name))
+            .cloned()
+            .collect();
+        let regions: Vec<_> = windows.iter().chain(&closed).cloned().collect();
         let (total, regions) = score(
             reference,
             &actual,
             categories,
-            &masks,
-            windows,
-            ui.as_ref(),
+            &regions,
+            windows.len(),
             &self.tolerance,
         )?;
+        let checkpoint = self
+            .checkpoints
+            .get(sample.checkpoint)
+            .ok_or("missing due checkpoint")?;
         let artifacts = if checkpoint.kind == "motion" {
             format!("frame-{id:05}")
         } else {
@@ -1259,48 +861,7 @@ impl<'a> Report<'a> {
             stock_time: sample.frame.t,
             run_time: tick as f64 / self.rate,
             windows: windows.to_vec(),
-            masks: masks.iter().map(|mask| mask.0).collect(),
-            mask_reasons: sample
-                .masks
-                .iter()
-                .filter_map(|&(rect, reason)| {
-                    Some(MaskReason {
-                        rect: rect.0,
-                        reason: reason?.into(),
-                        window: None,
-                        pixels: None,
-                    })
-                })
-                .chain(log_text.iter().map(|&(rect, window)| MaskReason {
-                    rect: rect.0,
-                    reason: LOG_TEXT.into(),
-                    window: Some(window.into()),
-                    pixels: None,
-                }))
-                .chain(log_scroll.iter().map(|&(rect, window)| MaskReason {
-                    rect: rect.0,
-                    reason: LOG_SCROLL.into(),
-                    window: Some(window.into()),
-                    pixels: None,
-                }))
-                .chain(vary.iter().map(|rect| MaskReason {
-                    rect: rect.0,
-                    reason: VITALS_VARY.into(),
-                    window: None,
-                    pixels: None,
-                }))
-                .chain(
-                    ui.iter()
-                        .flat_map(|ui| windows.iter().zip(&ui.windows))
-                        .filter(|(_, layer)| layer.see_through() > 0)
-                        .map(|(window, layer)| MaskReason {
-                            rect: layer.rect,
-                            reason: UI_SEE_THROUGH.into(),
-                            window: Some(window.name.clone()),
-                            pixels: Some(layer.see_through()),
-                        }),
-                )
-                .collect(),
+            closed,
             artifacts,
             total,
             regions,
@@ -1309,7 +870,6 @@ impl<'a> Report<'a> {
             compared,
             image: actual,
             categories: None,
-            ui_coverage: None,
         };
         if sample
             .best
@@ -1317,7 +877,6 @@ impl<'a> Report<'a> {
             .is_none_or(|best| candidate.rank() < best.rank())
         {
             candidate.categories = categories.cloned();
-            candidate.ui_coverage = ui.as_ref().map(|ui| ui.coverage.clone());
             sample.best = Some(candidate);
         }
         if sample.range.as_ref().is_some_and(|range| *range.end() == tick) {
@@ -1332,21 +891,17 @@ impl<'a> Report<'a> {
             } else {
                 out
             };
-            let masks: Vec<_> = best.compared.masks.iter().copied().map(Rect).collect();
-            images::write_artifacts(&out, &source, reference, &best.image, &masks).map_err(|error| {
+            images::write_artifacts(&out, &source, reference, &best.image).map_err(|error| {
                 format!("could not write session artifacts in {}: {error}", out.display())
             })?;
-            write_categories(
-                &out,
-                &best.image,
-                best.categories.as_ref(),
-                &masks,
-                &best.compared.windows,
-                best.ui_coverage.as_ref(),
-            )?;
-            if let Some(coverage) = &best.ui_coverage {
-                write_ui_coverage(&out, coverage)?;
-            }
+            let windows: Vec<_> = best
+                .compared
+                .windows
+                .iter()
+                .chain(&best.compared.closed)
+                .cloned()
+                .collect();
+            write_categories(&out, &best.image, best.categories.as_ref(), &windows)?;
             sample.reference = None;
             checkpoint.frames.push(best.compared);
             return Ok(true);
@@ -1370,13 +925,8 @@ impl<'a> Report<'a> {
             let mut worst = BTreeMap::<String, (&str, Score)>::new();
             let mut compared = false;
             let mut failed = unresolved;
-            let mut ui_missing = false;
             for frame in &checkpoint.frames {
                 compared |= frame.total.pixels > 0;
-                ui_missing |= frame
-                    .regions
-                    .values()
-                    .any(|score| score.failure == Some(UI_MISSING));
                 failed |= !frame.total.passed || frame.regions.values().any(|score| !score.passed);
                 for (region, score) in &frame.regions {
                     let entry = worst
@@ -1391,15 +941,10 @@ impl<'a> Report<'a> {
             }
             checkpoint.reason = if unresolved {
                 Some("replay ended before all aligned frames were compared")
-            } else if ui_missing {
-                Some(
-                    "UI_MISSING: a window the recorded frame shows is not open in the run, or under 5% of its \
-                     rectangle has UI coverage (Q-1769)",
-                )
             } else if !compared && checkpoint.frames.is_empty() && !checkpoint.skipped_frames.is_empty() {
                 Some("frame milestone not reached")
             } else if !compared {
-                Some("all pixels are masked")
+                Some("no frame was compared")
             } else {
                 None
             };
@@ -1431,7 +976,7 @@ impl<'a> Report<'a> {
                 .failure
                 .map_or_else(String::new, |failure| format!(" {failure}"));
             println!(
-                "FAIL {} / {} / {} score {:.6}{failure} after {step}",
+                "FAIL {} / {} / {}{failure} score {:.6} after {step}",
                 self.recording.manifest.name(),
                 entry.checkpoint,
                 entry.region,
@@ -1534,15 +1079,17 @@ pub(super) fn json(path: &Path, value: &impl Serialize) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// REF-034 (Q-1978): every pixel is scored, in the front window where windows overlap, and the regions are
+    /// ranked by score.
     #[test]
-    fn t_ref_02_masks_and_ranks_overlapping_windows_and_world() {
+    fn t_ref_02_scores_and_ranks_overlapping_windows_and_world() {
         let reference = RgbaImage {
             width: 4,
             height: 2,
             rgba: [0, 0, 0, 255].repeat(8),
         };
         let mut run = reference.clone();
-        run.rgba[0] = 255; // masked
+        run.rgba[0] = 255; // front
         run.rgba[4] = 100; // stack overlap, front wins
         run.rgba[8] = 15; // back
         let windows = vec![
@@ -1555,19 +1102,11 @@ mod tests {
                 rect: [1, 0, 3, 2],
             },
         ];
-        let (total, scores) = score(
-            &reference,
-            &run,
-            None,
-            &[Rect([0, 0, 1, 1])],
-            &windows,
-            None,
-            &Tolerance::default(),
-        )
-        .unwrap();
-        assert_eq!(total.pixels, 7);
-        assert_eq!(scores["front"].pixels, 3);
+        let (total, scores) = score(&reference, &run, None, &windows, 2, &Tolerance::default()).unwrap();
+        assert_eq!(total.pixels, 8);
+        assert_eq!(scores["front"].pixels, 4);
         assert_eq!(scores["back"].pixels, 2);
+        assert_eq!(scores["front"].open, Some(true));
         assert!(scores["unclassified"].passed);
         assert!(!scores["front"].passed);
         let mut entries: Vec<_> = scores
@@ -1749,7 +1288,7 @@ mod tests {
         // A still with its own alignment follows its event (here the loading screen), never the world.
         let (_folder, aligned) = session(
             "door,1.5,30,still,0,20",
-            "[[checkpoint]]\nname = \"door\"\nmask = []\nalign = { event = \"screen:loading\", dt = 0.0 }",
+            "[[checkpoint]]\nname = \"door\"\nalign = { event = \"screen:loading\", dt = 0.0 }",
         );
         let states = run(&aligned);
         assert_eq!(ticks(&states, (true, false)), (30..40).collect::<Vec<_>>());
@@ -1816,10 +1355,7 @@ mod tests {
                     let run = Run {
                         image: &image,
                         categories: None,
-                        ui_coverage: None,
                         windows: &[],
-                        logs: &[],
-                        vary: &[],
                     };
                     report.frame(tick, run).unwrap();
                 }
@@ -1877,14 +1413,6 @@ mod tests {
         assert!(note.contains("the run's arrival frame"), "{note}");
     }
 
-    /// A 4 × 2 UI coverage image from its alpha bytes, row by row.
-    fn q1767_coverage(alpha: [u8; 8]) -> UiCoverageImage {
-        UiCoverageImage {
-            size: cs_platform::window::PixelSize::new(4, 2),
-            alpha: alpha.to_vec(),
-        }
-    }
-
     fn q1767_window() -> Vec<Window> {
         vec![Window {
             name: "panel".into(),
@@ -1900,501 +1428,144 @@ mod tests {
         }
     }
 
-    /// Q-1767, Q-1769 (REF-034): inside a window, a `compare = "ui"` frame does not score the pixels the run's UI
-    /// leaves see-through (alpha below 0.9), so the world showing there passes; a difference on the scored UI pixels
-    /// still fails.
-    #[test]
-    fn q1767_see_through_window_pixels_are_not_scored() -> Result<()> {
-        let windows = q1767_window();
-        // Six of the eight pixels are UI with alpha at least 0.9; the last two of the bottom row show the world.
-        let coverage = q1767_coverage([255, 255, 255, 255, 240, 230, 229, 0]);
-        let ui = UiLayer::new(&coverage, [4, 2], &windows, None)?;
-        assert_eq!(
-            ui.windows,
-            [WindowCoverage {
-                rect: [0, 0, 4, 2],
-                pixels: 8,
-                scored: 6,
-                covered: 7,
-            }]
-        );
-        let reference = q1767_black();
-        let mut run = reference.clone();
-        // The world seen through the window differs.
-        run.rgba[6 * 4] = 200;
-        run.rgba[7 * 4 + 1] = 200;
-        let tolerance = Tolerance::default();
-        let (total, regions) = score(&reference, &run, None, &[], &windows, Some(&ui), &tolerance)?;
-        let panel = regions.get("panel").ok_or("no panel region")?;
-        assert_eq!((total.pixels, panel.pixels), (6, 6));
-        assert!(total.passed && panel.passed);
-        assert_eq!(
-            (panel.opaque, panel.covered, panel.open, panel.failure),
-            (Some(0.75), Some(0.875), Some(true), None)
-        );
-
-        // A UI difference on an opaque pixel fails.
-        run.rgba[1] = 200;
-        let (total, regions) = score(&reference, &run, None, &[], &windows, Some(&ui), &tolerance)?;
-        assert!(!total.passed);
-        assert!(!regions.get("panel").ok_or("no panel region")?.passed);
-        Ok(())
-    }
-
-    /// A `width` × `height` UI coverage image from its alpha bytes, row by row.
-    fn q1769_coverage(width: u32, height: u32, alpha: Vec<u8>) -> UiCoverageImage {
-        assert_eq!(alpha.len(), (width * height) as usize);
-        UiCoverageImage {
-            size: cs_platform::window::PixelSize::new(width, height),
-            alpha,
-        }
-    }
-
-    fn q1769_black(width: u32, height: u32) -> RgbaImage {
-        RgbaImage {
-            width,
-            height,
-            rgba: [0, 0, 0, 255].repeat((width * height) as usize),
-        }
-    }
-
-    /// Scores `run` against `reference` under `compare = "ui"` with the run's `windows` and coverage, and the
-    /// windows the recorded frame shows.
-    fn q1769_score(
-        reference: &RgbaImage,
-        run: &RgbaImage,
-        coverage: &UiCoverageImage,
+    /// Replays the `rest` still of `recording` with the run showing `image` and `windows` at every tick, and returns
+    /// whether the report passed and the checkpoint's `scores.json`.
+    fn replay_rest(
+        recording: &Recording,
+        image: &RgbaImage,
         windows: &[Window],
-        recorded: Option<&[Window]>,
-    ) -> Result<(Score, BTreeMap<String, Score>)> {
-        let ui = UiLayer::new(coverage, [reference.width, reference.height], windows, recorded)?;
-        score(
-            reference,
-            run,
-            None,
-            &[],
-            windows,
-            Some(&ui),
-            &Tolerance::default(),
-        )
+    ) -> Result<(bool, serde_json::Value)> {
+        let out = tempfile::tempdir()?;
+        let mut report = Report::new(recording, out.path())?;
+        for tick in 0..12 {
+            if report.observe("world", windows, tick)? {
+                let run = Run {
+                    image,
+                    categories: None,
+                    windows,
+                };
+                report.frame(tick, run)?;
+            }
+        }
+        let passed = report.finish(&[], None)?;
+        Ok((
+            passed,
+            serde_json::from_slice(&fs::read(out.path().join("rest/scores.json"))?)?,
+        ))
     }
 
-    /// Q-1769 (REF-034): pixels with run UI alpha at least 0.9 (coverage byte 230 and up) are scored; at 229 they
-    /// are masked `UI_SEE_THROUGH`, so a difference there passes.
+    /// Q-1978 (REF-034): a window's pixels are all scored, the world seen through a translucent part of it included:
+    /// where the run's world behind the window differs from the recorded one, the window's region fails on its
+    /// pixels, and nothing is listed as masked.
     #[test]
-    fn q1769_pixels_from_ui_alpha_0_9_are_scored() -> Result<()> {
+    fn q1978_window_pixels_behind_a_translucent_area_are_scored() -> Result<()> {
+        let (_folder, recording) = q1767_session("")?;
         let windows = q1767_window();
-        let reference = q1767_black();
-        // Alpha 0.9 exactly falls between bytes 229 and 230.
-        let coverage = q1767_coverage([255, 255, 255, 255, 255, 255, 230, 229]);
-        let mut run = reference.clone();
-        // The world differs under the pixel at 229: masked, it passes.
-        run.rgba[7 * 4] = 200;
-        let (total, regions) = q1769_score(&reference, &run, &coverage, &windows, None)?;
-        let panel = regions.get("panel").ok_or("no panel region")?;
-        assert_eq!((total.pixels, panel.pixels), (7, 7));
-        assert!(total.passed && panel.passed);
-        assert_eq!(panel.opaque, Some(0.875));
-
-        // The same difference under the pixel at 230 is scored and fails, as does one under alpha 1.
-        for pixel in [6, 0] {
-            let mut run = reference.clone();
-            run.rgba[pixel * 4] = 200;
-            let (total, regions) = q1769_score(&reference, &run, &coverage, &windows, None)?;
-            let panel = regions.get("panel").ok_or("no panel region")?;
-            assert!(!total.passed && !panel.passed, "pixel {pixel}");
-            assert_eq!(panel.failure, None, "pixel {pixel}");
+        let (passed, scores) = replay_rest(&recording, &q1767_black(), &windows)?;
+        assert!(passed, "{scores}");
+        // The window's body is opaque on the left and translucent on the right, where the run's world shows
+        // differently from the recorded one.
+        let mut run = q1767_black();
+        for x in [2, 3, 6, 7] {
+            run.rgba[x * 4..x * 4 + 3].copy_from_slice(&[90, 140, 200]);
         }
+        let (passed, scores) = replay_rest(&recording, &run, &windows)?;
+        assert!(!passed, "{scores}");
+        let frame = &scores["frames"][0];
+        let panel = &frame["regions"]["panel"];
+        assert_eq!(
+            (panel["pixels"].as_u64(), panel["passed"].as_bool()),
+            (Some(8), Some(false)),
+            "{scores}"
+        );
+        assert!(frame.get("mask_reasons").is_none(), "{scores}");
+        assert!(frame.get("masks").is_none(), "{scores}");
         Ok(())
     }
 
-    /// Q-1769 (REF-034): a translucent window (alpha 0.5 throughout) is masked whole but has coverage, so it does
-    /// not fail as `UI_MISSING` (with no pixel scored it has no region); a window with no coverage at all does, and
-    /// keeps its region though every pixel is masked.
+    /// Q-1978 (REF-034): a log window's lines and its scroll track are scored like the rest of the window: a
+    /// difference only in the lines, or only in the track, fails the window's region.
     #[test]
-    fn q1769_translucent_window_passes_and_an_empty_one_fails_ui_missing() -> Result<()> {
-        let windows = q1767_window();
-        let reference = q1767_black();
-        let mut run = reference.clone();
-        // The world seen through the translucent body differs everywhere.
-        for pixel in run.rgba.as_chunks_mut::<4>().0 {
-            pixel[0] = 200;
-        }
-        for (alpha, missing) in [([128; 8], false), ([1; 8], false), ([0; 8], true)] {
-            let coverage = q1767_coverage(alpha);
-            let (total, regions) = q1769_score(&reference, &run, &coverage, &windows, None)?;
-            assert_eq!(total.pixels, 0, "{alpha:?}");
-            assert!(total.passed, "{alpha:?}");
-            let Some(panel) = regions.get("panel") else {
-                assert!(!missing, "a missing window keeps its region");
-                continue;
-            };
-            assert!(missing, "{alpha:?}");
+    fn q1978_log_lines_and_scroll_track_are_scored() -> Result<()> {
+        let (_folder, recording) = q1767_session("")?;
+        // `chat` spans the frame: its lines in columns 0 to 2, its scroll bar in column 3 (the up button in the top
+        // row, the track below it).
+        let windows = [Window {
+            name: "chat".into(),
+            rect: [0, 0, 4, 2],
+        }];
+        for (what, pixel) in [("a line", 1), ("the track", 7)] {
+            let mut run = q1767_black();
+            run.rgba[pixel * 4] = 255;
+            run.rgba[pixel * 4 + 1] = 255;
+            let (passed, scores) = replay_rest(&recording, &run, &windows)?;
+            assert!(!passed, "{what}: {scores}");
+            let chat = &scores["frames"][0]["regions"]["chat"];
             assert_eq!(
-                (
-                    panel.passed,
-                    panel.failure,
-                    panel.opaque,
-                    panel.covered,
-                    panel.open
-                ),
-                (false, Some(UI_MISSING), Some(0.0), Some(0.0), Some(true)),
-                "{alpha:?}"
+                (chat["pixels"].as_u64(), chat["passed"].as_bool()),
+                (Some(8), Some(false)),
+                "{what}: {scores}"
             );
         }
         Ok(())
     }
 
-    /// Q-1769 (REF-034): a window fails as `UI_MISSING` when under 5% of its rectangle has any coverage: of 40
-    /// pixels, one at alpha 1 and one at alpha just above 0 (exactly 5%) pass, the alpha-1 pixel alone fails. The
-    /// alpha-1 pixel is scored, so the window keeps its region either way.
+    /// Q-1979 (REF-034): with no UI-only compare, a checkpoint whose frame shows windows scores the world outside
+    /// them too: a world difference beside the window fails the checkpoint in its world region.
     #[test]
-    fn q1769_window_under_5_percent_covered_fails_ui_missing() -> Result<()> {
-        let windows = vec![Window {
-            name: "panel".into(),
-            rect: [0, 0, 10, 4],
-        }];
-        let reference = q1769_black(10, 4);
-        for (covered, missing) in [(&[255, 1][..], false), (&[255], true), (&[255, 1, 1, 1], false)] {
-            let mut alpha = vec![0; 40];
-            alpha[..covered.len()].copy_from_slice(covered);
-            let coverage = q1769_coverage(10, 4, alpha);
-            let (_, regions) = q1769_score(&reference, &reference, &coverage, &windows, None)?;
-            let panel = regions.get("panel").ok_or("a scored window keeps its region")?;
-            assert_eq!(panel.pixels, 1, "{covered:?}");
-            assert_eq!(panel.passed, !missing, "{covered:?}");
-            assert_eq!(panel.failure, missing.then_some(UI_MISSING), "{covered:?}");
-            assert_eq!(panel.covered, Some(covered.len() as f64 / 40.0), "{covered:?}");
-        }
-        Ok(())
-    }
-
-    /// Q-1769 (REF-034): a window the recorded frame shows that the run does not have open fails as `UI_MISSING`
-    /// with `open = false`, though no run pixel belongs to it; a run window the recorded frame does not show is not
-    /// `UI_MISSING`, however little it covers; windows match by name.
-    #[test]
-    fn q1769_window_the_recorded_frame_shows_and_the_run_does_not_open_fails_ui_missing() -> Result<()> {
-        let reference = q1767_black();
-        let coverage = q1767_coverage([255; 8]);
-        let run = q1767_window();
-        let bag = Window {
-            name: "bag".into(),
-            rect: [0, 0, 2, 2],
-        };
-        let recorded = [run[0].clone(), bag.clone()];
-        let (total, regions) = q1769_score(&reference, &reference, &coverage, &run, Some(&recorded))?;
-        let missing = regions.get("bag").ok_or("a closed window has its region")?;
-        assert_eq!(
-            (missing.pixels, missing.passed, missing.failure, missing.open),
-            (0, false, Some(UI_MISSING), Some(false))
-        );
-        assert_eq!((missing.opaque, missing.covered), (None, None));
-        let panel = regions.get("panel").ok_or("no panel region")?;
-        assert_eq!((panel.passed, panel.open), (true, Some(true)));
-        assert!(total.passed);
-
-        // The recorded frame shows only the panel; the run's extra, empty bag window is scored but not missing.
-        let windows = [run[0].clone(), bag];
-        let coverage = q1767_coverage([0, 0, 255, 255, 0, 0, 255, 255]);
-        let (_, regions) = q1769_score(&reference, &reference, &coverage, &windows, Some(&run))?;
-        let extra = regions.get("bag");
-        assert!(
-            extra.is_none_or(|bag| bag.failure.is_none() && bag.passed),
-            "{:?}",
-            extra.map(|bag| bag.open)
-        );
-        assert_eq!(regions.get("panel").and_then(|panel| panel.failure), None);
-        Ok(())
-    }
-
-    /// Q-1767 (REF-034): without `compare = "ui"` nothing changes: no coverage is asked for and every window pixel
-    /// is scored.
-    #[test]
-    fn q1767_non_ui_compare_is_unchanged() -> Result<()> {
-        let windows = q1767_window();
-        let reference = q1767_black();
-        let mut run = reference.clone();
-        run.rgba[7 * 4] = 200;
-        let (total, regions) = score(&reference, &run, None, &[], &windows, None, &Tolerance::default())?;
-        let panel = regions.get("panel").ok_or("no panel region")?;
-        assert_eq!((total.pixels, panel.pixels), (8, 8));
-        assert!(!panel.passed);
-        assert_eq!((panel.opaque, panel.failure), (None, None));
-
+    fn q1979_ui_checkpoint_scores_the_world_outside_the_windows() -> Result<()> {
         let (_folder, recording) = q1767_session("")?;
-        let out = tempfile::tempdir()?;
-        let mut report = Report::new(&recording, out.path())?;
-        for tick in 0..12 {
-            if report.observe("world", &windows, tick)? {
-                assert!(!report.wants_ui_coverage());
-                let run = Run {
-                    image: &run,
-                    categories: None,
-                    ui_coverage: None,
-                    windows: &windows,
-                    logs: &[],
-                    vary: &[],
-                };
-                report.frame(tick, run)?;
-            }
+        let windows = [Window {
+            name: "panel".into(),
+            rect: [0, 0, 2, 2],
+        }];
+        let mut run = q1767_black();
+        for x in [2, 3, 6, 7] {
+            run.rgba[x * 4] = 200;
         }
-        assert!(!report.finish(&[], None)?);
-        let scores: serde_json::Value =
-            serde_json::from_slice(&fs::read(out.path().join("rest/scores.json"))?)?;
+        let (passed, scores) = replay_rest(&recording, &run, &windows)?;
+        assert!(!passed, "{scores}");
         let frame = &scores["frames"][0];
-        assert!(frame["mask_reasons"].is_null(), "{frame}");
-        assert_eq!(frame["regions"]["panel"]["pixels"].as_u64(), Some(8), "{frame}");
-        Ok(())
-    }
-
-    /// An 8 × 6 frame with two log windows side by side, `chat` (x 0 to 4) and `info_box` (x 4 to 8). Each has its
-    /// lines in its first three columns and its scroll bar in the last: the up button in the top row, the track in
-    /// rows 1 to 4 and the down button in the bottom row.
-    fn q1884_windows() -> (Vec<Window>, Vec<LogWindow>) {
-        let windows = ["chat", "info_box"]
-            .into_iter()
-            .zip([0, 4])
-            .map(|(name, x)| Window {
-                name: name.into(),
-                rect: [x, 0, x + 4, 6],
-            })
-            .collect();
-        let logs = ["chat", "info_box"]
-            .into_iter()
-            .zip([0, 4])
-            .map(|(name, x)| LogWindow {
-                name: name.into(),
-                lines: [x, 0, x + 3, 6],
-                track: [x + 3, 1, x + 4, 5],
-            })
-            .collect();
-        (windows, logs)
-    }
-
-    /// The pixel index of (`x`, `y`) in an 8-wide frame.
-    fn q1884_pixel(x: usize, y: usize) -> usize {
-        (y * 8 + x) * 4
-    }
-
-    /// The `LOG_SCROLL` masks added (rectangle and window) and whether each window region passed.
-    type Q1884Scored = (Vec<([u32; 4], String)>, BTreeMap<String, bool>);
-
-    /// Scores `run` against a black 8 × 6 frame with the checkpoint's `masks` and the log windows' `LOG_SCROLL`
-    /// masks, without the UI layer (any compare mode); returns the masks added and each window region's result.
-    fn q1884_score(
-        run: &RgbaImage,
-        masks: &[Rect],
-        windows: &[Window],
-        logs: &[LogWindow],
-    ) -> Result<Q1884Scored> {
-        let reference = q1769_black(8, 6);
-        let scrolls: Vec<_> = log_scroll_masks([8, 6], masks, logs)
-            .into_iter()
-            .map(|(rect, name)| (rect.0, name.to_owned()))
-            .collect();
-        let mut all = masks.to_vec();
-        all.extend(scrolls.iter().map(|&(rect, _)| Rect(rect)));
-        let (_, regions) = score(&reference, run, None, &all, windows, None, &Tolerance::default())?;
-        let passed = regions
-            .into_iter()
-            .filter(|(name, _)| windows.iter().any(|window| window.name == *name))
-            .map(|(name, score)| (name, score.passed))
-            .collect();
-        Ok((scrolls, passed))
-    }
-
-    /// REF-032 (Q-1884): a checkpoint mask over a log window's lines masks that window's scroll track as
-    /// `LOG_SCROLL`, so a difference only in the track passes; a difference in the up or down button still fails.
-    #[test]
-    fn q1884_masked_log_lines_mask_the_scroll_track() -> Result<()> {
-        let (windows, logs) = q1884_windows();
-        let logs = &logs[..1];
-        let windows = &windows[..1];
-        // An other-player mask over one of the chat's lines.
-        let masks = [Rect([1, 2, 1, 1])];
-        let mut run = q1769_black(8, 6);
-        for y in 1..5 {
-            run.rgba[q1884_pixel(3, y)] = 200;
-        }
-        let (scrolls, passed) = q1884_score(&run, &masks, windows, logs)?;
-        assert_eq!(scrolls, [([3, 1, 1, 4], "chat".to_owned())]);
-        assert!(passed["chat"]);
-        // The up and down buttons stay scored.
-        for y in [0, 5] {
-            let mut run = run.clone();
-            run.rgba[q1884_pixel(3, y)] = 200;
-            let (_, passed) = q1884_score(&run, &masks, windows, logs)?;
-            assert!(!passed["chat"], "button row {y}");
-        }
-        Ok(())
-    }
-
-    /// REF-032 (Q-1884): with no mask on a log window's lines its track is not masked, so a track difference fails,
-    /// whether the checkpoint has no mask or one elsewhere in the frame.
-    #[test]
-    fn q1884_unmasked_log_lines_keep_the_track_scored() -> Result<()> {
-        let (windows, logs) = q1884_windows();
-        let (windows, logs) = (&windows[..1], &logs[..1]);
-        let mut run = q1769_black(8, 6);
-        run.rgba[q1884_pixel(3, 2)] = 200;
-        // A mask on the up button or beside the window does not cover the lines.
-        for masks in [vec![], vec![Rect([3, 0, 1, 1])], vec![Rect([4, 0, 4, 6])]] {
-            let (scrolls, passed) = q1884_score(&run, &masks, windows, logs)?;
-            assert_eq!(scrolls, [], "{masks:?}");
-            assert!(!passed["chat"], "{masks:?}");
-        }
-        Ok(())
-    }
-
-    /// REF-032 (Q-1884): of two log windows, only the one whose lines a mask covers gets its track masked.
-    #[test]
-    fn q1884_only_the_window_with_masked_lines_gets_the_track_mask() -> Result<()> {
-        let (windows, logs) = q1884_windows();
-        let mut run = q1769_black(8, 6);
-        for x in [3, 7] {
-            run.rgba[q1884_pixel(x, 3)] = 200;
-        }
-        // The mask covers the information box's lines.
-        let (scrolls, passed) = q1884_score(&run, &[Rect([5, 4, 1, 2])], &windows, &logs)?;
-        assert_eq!(scrolls, [([7, 1, 1, 4], "info_box".to_owned())]);
+        assert_eq!(frame["total"]["pixels"].as_u64(), Some(8), "{scores}");
+        assert_eq!(frame["regions"]["panel"]["passed"], true, "{scores}");
+        let world = &frame["regions"]["unclassified"];
         assert_eq!(
-            passed,
-            BTreeMap::from([("chat".to_owned(), false), ("info_box".to_owned(), true)])
+            (world["pixels"].as_u64(), world["passed"].as_bool()),
+            (Some(4), Some(false)),
+            "{scores}"
         );
         Ok(())
     }
 
-    /// REF-032 (Q-1884): the report adds the `LOG_SCROLL` mask in every compare mode, lists it in `mask_reasons`
-    /// with its window and in the frame's masks, and scores the track when no checkpoint mask covers the lines.
+    /// Q-1970 (REF-034): a session reference that is RGBA with alpha 255 in every pixel is compared on RGB only, so
+    /// a run whose framebuffer alpha is 198 passes; with one reference pixel at 254 the alpha is compared and fails.
     #[test]
-    fn q1884_report_lists_log_scroll_masks() -> Result<()> {
-        let windows = q1767_window();
-        // A 4 × 2 frame: the lines in the first three columns, the track the last.
-        let logs = [LogWindow {
-            name: "panel".into(),
-            lines: [0, 0, 3, 2],
-            track: [3, 0, 4, 2],
-        }];
+    fn q1970_report_compares_an_opaque_rgba_reference_on_rgb_only() -> Result<()> {
+        let (folder, recording) = q1767_session("")?;
         let mut image = q1767_black();
-        image.rgba[7 * 4] = 200;
-        let coverage = q1767_coverage([255; 8]);
-        for start in ["", "compare = 'ui'\n"] {
-            for (mask, listed) in [("[1, 1, 1, 1]", true), ("[3, 0, 1, 1]", false)] {
-                // Q-1965: a capture that scores its log text keeps Q-1884's rule.
-                let (folder, _) = q1771_session("log_text = 'scored'\n", start)?;
-                fs::write(
-                    folder.path().join("steps.toml"),
-                    format!(
-                        "[[mask]]\nrect = {mask}\nreason = 'other player'\n\
-                         [[step]]\nt = 0.5\naction = 'mark'\nname = 'rest'\n"
-                    ),
-                )?;
-                let recording = Recording::read(folder.path(), false)?;
-                let out = tempfile::tempdir()?;
-                let mut report = Report::new(&recording, out.path())?;
-                for tick in 0..12 {
-                    if report.observe("world", &windows, tick)? {
-                        let run = Run {
-                            image: &image,
-                            categories: None,
-                            ui_coverage: report.wants_ui_coverage().then_some(&coverage),
-                            windows: &windows,
-                            logs: &logs,
-                            vary: &[],
-                        };
-                        report.frame(tick, run)?;
-                    }
-                }
-                assert_eq!(report.finish(&[], None)?, listed, "{start:?} {mask}");
-                let scores: serde_json::Value =
-                    serde_json::from_slice(&fs::read(out.path().join("rest/scores.json"))?)?;
-                let frame = &scores["frames"][0];
-                let reasons: Vec<_> = frame["mask_reasons"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|reason| reason["reason"] == LOG_SCROLL)
-                    .collect();
-                if listed {
-                    assert_eq!(
-                        reasons,
-                        [
-                            &serde_json::json!({"rect": [3, 0, 1, 2], "reason": "LOG_SCROLL", "window": "panel"})
-                        ],
-                        "{start:?} {frame}"
-                    );
-                    assert!(
-                        frame["masks"]
-                            .as_array()
-                            .is_some_and(|masks| masks.contains(&serde_json::json!([3, 0, 1, 2]))),
-                        "{frame}"
-                    );
-                } else {
-                    assert!(reasons.is_empty(), "{start:?} {frame}");
+        for [_, _, _, alpha] in image.rgba.as_chunks_mut::<4>().0 {
+            *alpha = 198;
+        }
+        let replay = || -> Result<bool> {
+            let out = tempfile::tempdir()?;
+            let mut report = Report::new(&recording, out.path())?;
+            for tick in 0..12 {
+                if report.observe("world", &[], tick)? {
+                    let run = Run {
+                        image: &image,
+                        categories: None,
+                        windows: &[],
+                    };
+                    report.frame(tick, run)?;
                 }
             }
-        }
-        Ok(())
-    }
-
-    /// REF-032 (Q-1965): without `log_text = "scored"` the report masks each log window's line area as `LOG_TEXT`
-    /// and its scroll track as `LOG_SCROLL`, in every compare mode, so text and thumb differences pass; with it both
-    /// are scored and the same frame fails.
-    #[test]
-    fn q1965_report_masks_log_text_unless_the_capture_scores_it() -> Result<()> {
-        let windows = q1767_window();
-        // A 4 × 2 frame: the lines in the first three columns, the track the last.
-        let logs = [LogWindow {
-            name: "panel".into(),
-            lines: [0, 0, 3, 2],
-            track: [3, 0, 4, 2],
-        }];
-        let mut image = q1767_black();
-        // One differing pixel in the lines (column 1, row 0) and one in the track (column 3, row 1).
-        image.rgba[4] = 200;
-        image.rgba[7 * 4] = 200;
-        let coverage = q1767_coverage([255; 8]);
-        for start in ["", "compare = 'ui'\n"] {
-            for (root, masked) in [("", true), ("log_text = 'scored'\n", false)] {
-                let (folder, _) = q1771_session(root, start)?;
-                let recording = Recording::read(folder.path(), false)?;
-                let out = tempfile::tempdir()?;
-                let mut report = Report::new(&recording, out.path())?;
-                for tick in 0..12 {
-                    if report.observe("world", &windows, tick)? {
-                        let run = Run {
-                            image: &image,
-                            categories: None,
-                            ui_coverage: report.wants_ui_coverage().then_some(&coverage),
-                            windows: &windows,
-                            logs: &logs,
-                            vary: &[],
-                        };
-                        report.frame(tick, run)?;
-                    }
-                }
-                assert_eq!(report.finish(&[], None)?, masked, "{start:?} {root:?}");
-                let scores: serde_json::Value =
-                    serde_json::from_slice(&fs::read(out.path().join("rest/scores.json"))?)?;
-                let frame = &scores["frames"][0];
-                let reasons: Vec<_> = frame["mask_reasons"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|reason| reason["reason"] == LOG_TEXT || reason["reason"] == LOG_SCROLL)
-                    .cloned()
-                    .collect();
-                let expected = if masked {
-                    vec![
-                        serde_json::json!({"rect": [0, 0, 3, 2], "reason": "LOG_TEXT", "window": "panel"}),
-                        serde_json::json!({"rect": [3, 0, 1, 2], "reason": "LOG_SCROLL", "window": "panel"}),
-                    ]
-                } else {
-                    Vec::new()
-                };
-                assert_eq!(reasons, expected, "{start:?} {root:?} {frame}");
-            }
-        }
+            report.finish(&[], None)
+        };
+        assert!(replay()?);
+        let mut reference = image::RgbaImage::from_pixel(4, 2, image::Rgba([0, 0, 0, 255]));
+        reference.put_pixel(0, 0, image::Rgba([0, 0, 0, 254]));
+        reference.save(folder.path().join("frames/frame-00010.png"))?;
+        assert!(!replay()?);
         Ok(())
     }
 
@@ -2441,273 +1612,121 @@ mod tests {
         Ok((folder, recording))
     }
 
-    /// Q-1767 (REF-034): a `compare = "ui"` session asks for the coverage pass only for the frames it compares,
-    /// lists the see-through mask per window with its reason and pixel count, names `UI_MISSING` in the region,
-    /// the checkpoint and the summary, and fails loudly without the coverage pass.
+    /// The `bag` region's `open`, `passed` and `failure` in a checkpoint's `scores.json`.
+    fn bag_not_open(scores: &serde_json::Value) -> (Option<bool>, Option<bool>, Option<&str>) {
+        let bag = &scores["frames"][0]["regions"]["bag"];
+        (
+            bag["open"].as_bool(),
+            bag["passed"].as_bool(),
+            bag["failure"].as_str(),
+        )
+    }
+
+    /// REF-034 (Q-1769, Q-1771, Q-1980): the windows a frame shows come from `recording.json`'s list for the frame,
+    /// else `capture.toml`'s `windows`, else the run's own. A window `capture.toml`'s names-only list gives that the
+    /// run does not have open fails the checkpoint as `WINDOW_NOT_OPEN`, reported with `open = false`, no pixels and
+    /// under the frame's `closed`, though every pixel of the frame matches.
     #[test]
-    fn q1767_ui_compare_reports_see_through_masks_and_ui_missing() -> Result<()> {
-        let (_folder, recording) = q1767_session("compare = 'ui'\n")?;
-        let windows = q1767_window();
-        let image = q1767_black();
-        let replay = |alpha: Option<[u8; 8]>| -> Result<(bool, tempfile::TempDir, Vec<u64>)> {
-            let out = tempfile::tempdir()?;
-            let mut report = Report::new(&recording, out.path())?;
-            let coverage = alpha.map(q1767_coverage);
-            let mut asked = vec![];
-            for tick in 0..12 {
-                if report.observe("world", &windows, tick)? {
-                    if report.wants_ui_coverage() {
-                        asked.push(tick);
-                    }
-                    let run = Run {
-                        image: &image,
-                        categories: None,
-                        ui_coverage: coverage.as_ref(),
-                        windows: &windows,
-                        logs: &[],
-                        vary: &[],
-                    };
-                    report.frame(tick, run)?;
-                }
-            }
-            Ok((report.finish(&[], None)?, out, asked))
-        };
-        let read =
-            |path: PathBuf| -> Result<serde_json::Value> { Ok(serde_json::from_slice(&fs::read(path)?)?) };
-
-        // Six of eight opaque: the two see-through pixels are masked and listed; the checkpoint passes.
-        let (passed, out, asked) = replay(Some([255, 255, 255, 255, 255, 255, 0, 0]))?;
-        assert!(passed);
-        assert_eq!(asked, [10]);
-        let scores = read(out.path().join("rest/scores.json"))?;
-        let frame = &scores["frames"][0];
-        assert_eq!(
-            frame["mask_reasons"],
-            serde_json::json!([{
-                "rect": [0, 0, 4, 2],
-                "reason": "UI_SEE_THROUGH",
-                "window": "panel",
-                "pixels": 2
-            }]),
-            "{frame}"
-        );
-        assert_eq!(frame["regions"]["panel"]["pixels"].as_u64(), Some(6), "{frame}");
-        assert!(out.path().join("rest/ui_coverage.png").is_file());
-
-        // Three of eight opaque and the rest translucent: not missing, the checkpoint passes (Q-1769).
-        let (passed, ..) = replay(Some([255, 255, 255, 128, 128, 128, 128, 128]))?;
-        assert!(passed);
-
-        // No coverage at all: UI_MISSING fails the checkpoint and shows in the summary.
-        let (passed, out, _) = replay(Some([0; 8]))?;
-        assert!(!passed);
-        let scores = read(out.path().join("rest/scores.json"))?;
+    fn q1980_a_names_only_listed_window_the_run_does_not_open_fails_window_not_open() -> Result<()> {
+        let (_folder, recording) = q1771_session("windows = ['panel', 'bag']\n", "")?;
+        let panel = q1767_window();
+        let (passed, scores) = replay_rest(&recording, &q1767_black(), &panel)?;
+        assert!(!passed, "{scores}");
         assert_eq!(scores["status"], "failed", "{scores}");
-        assert!(
-            scores["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.starts_with(UI_MISSING)),
-            "{scores}"
-        );
         assert_eq!(
-            scores["frames"][0]["regions"]["panel"]["failure"], UI_MISSING,
+            bag_not_open(&scores),
+            (Some(false), Some(false), Some(WINDOW_NOT_OPEN)),
             "{scores}"
         );
-        let summary = read(out.path().join("summary.json"))?;
-        let largest = &summary["largest_differences"][0];
-        assert_eq!(largest["region"], "panel", "{summary}");
-        assert_eq!(largest["failure"], UI_MISSING, "{summary}");
-
-        // Without the coverage pass the frame is not scored unmasked: the replay fails with the reason.
-        let error = replay(None)
-            .err()
-            .ok_or("a ui frame without coverage must fail")?;
-        assert!(error.to_string().contains("no UI coverage pass"), "{error}");
-        Ok(())
-    }
-
-    /// Q-1769 (REF-034): a `compare = "ui"` report takes the windows each recorded frame shows from the recording's
-    /// `recording.json`: a listed window the run does not have open fails the checkpoint as `UI_MISSING` with
-    /// `open = false`; the run opening it passes. A frame the file does not list falls back to the run's windows.
-    #[test]
-    fn q1769_report_fails_a_recorded_window_the_run_does_not_open() -> Result<()> {
-        let (folder, recording) = q1767_session("compare = 'ui'\n")?;
-        let listed = |frame: &str| {
-            serde_json::json!({
-                "setup_notes": [],
-                "windows": {
-                    frame: [
-                        { "name": "panel", "rect": [0, 0, 4, 2] },
-                        { "name": "bag", "rect": [0, 0, 2, 1] },
-                    ]
-                }
-            })
-        };
-        let image = q1767_black();
-        let coverage = q1767_coverage([255; 8]);
-        let replay = |windows: &[Window]| -> Result<(bool, serde_json::Value)> {
-            let out = tempfile::tempdir()?;
-            let mut report = Report::new(&recording, out.path())?;
-            for tick in 0..12 {
-                if report.observe("world", windows, tick)? {
-                    let run = Run {
-                        image: &image,
-                        categories: None,
-                        ui_coverage: Some(&coverage),
-                        windows,
-                        logs: &[],
-                        vary: &[],
-                    };
-                    report.frame(tick, run)?;
-                }
-            }
-            let passed = report.finish(&[], None)?;
-            Ok((
-                passed,
-                serde_json::from_slice(&fs::read(out.path().join("rest/scores.json"))?)?,
-            ))
-        };
-        let panel = q1767_window();
-        let both = [
-            panel[0].clone(),
-            Window {
-                name: "bag".into(),
-                rect: [0, 0, 2, 1],
-            },
-        ];
-
-        json(
-            &folder.path().join("recording.json"),
-            &listed("frames/frame-00010.png"),
-        )?;
-        let (passed, scores) = replay(&panel)?;
-        assert!(!passed);
-        let bag = &scores["frames"][0]["regions"]["bag"];
-        assert_eq!(bag["failure"], UI_MISSING, "{scores}");
-        assert_eq!(bag["open"], false, "{scores}");
-        assert!(
-            scores["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.starts_with(UI_MISSING)),
-            "{scores}"
-        );
-        assert_eq!(scores["frames"][0]["regions"]["panel"]["open"], true, "{scores}");
-        let (passed, scores) = replay(&both)?;
-        assert!(passed, "{scores}");
-
-        // A recording that does not list this frame: the run's windows stand in, and the panel alone passes.
-        json(
-            &folder.path().join("recording.json"),
-            &listed("frames/frame-00011.png"),
-        )?;
-        let (passed, scores) = replay(&panel)?;
-        assert!(passed, "{scores}");
-        Ok(())
-    }
-
-    /// Q-1771 (REF-034): a `compare = "ui"` report takes the windows a frame shows from `capture.toml`'s `windows`
-    /// when `recording.json` does not list the frame: a listed window the run does not have open fails as
-    /// `UI_MISSING` with `open = false`, a listed window the run covers under 5% fails too, and a run window the
-    /// list leaves out is not missing. `recording.json`'s list for a frame takes precedence; without either list the
-    /// run's windows stand in.
-    #[test]
-    fn q1771_report_takes_the_capture_windows_where_recording_json_does_not_list_the_frame() -> Result<()> {
-        let image = q1767_black();
-        // The left half is covered; `bag` is the uncovered right half.
-        let coverage = q1767_coverage([255, 255, 0, 0, 255, 255, 0, 0]);
-        let replay = |recording: &Recording, windows: &[Window]| -> Result<(bool, serde_json::Value)> {
-            let out = tempfile::tempdir()?;
-            let mut report = Report::new(recording, out.path())?;
-            for tick in 0..12 {
-                if report.observe("world", windows, tick)? {
-                    let run = Run {
-                        image: &image,
-                        categories: None,
-                        ui_coverage: Some(&coverage),
-                        windows,
-                        logs: &[],
-                        vary: &[],
-                    };
-                    report.frame(tick, run)?;
-                }
-            }
-            let passed = report.finish(&[], None)?;
-            Ok((
-                passed,
-                serde_json::from_slice(&fs::read(out.path().join("rest/scores.json"))?)?,
-            ))
-        };
-        let panel = q1767_window();
-        let both = [
-            panel[0].clone(),
-            Window {
-                name: "bag".into(),
-                rect: [2, 0, 4, 2],
-            },
-        ];
-
-        // Listed and not open: UI_MISSING with `open = false` and no pixel shares.
-        let (folder, recording) = q1771_session("windows = ['panel', 'bag']\n", "compare = 'ui'\n")?;
-        let (passed, scores) = replay(&recording, &panel)?;
-        assert!(!passed, "{scores}");
-        let bag = &scores["frames"][0]["regions"]["bag"];
-        assert_eq!(bag["failure"], UI_MISSING, "{scores}");
-        assert_eq!(bag["open"], false, "{scores}");
-        assert!(bag.get("covered").is_none(), "{scores}");
-        assert_eq!(scores["frames"][0]["regions"]["panel"]["open"], true, "{scores}");
-        // Listed and open but uncovered: the coverage test still fails it.
-        let (passed, scores) = replay(&recording, &both)?;
-        assert!(!passed, "{scores}");
-        assert_eq!(
-            scores["frames"][0]["regions"]["bag"]["failure"], UI_MISSING,
-            "{scores}"
-        );
-        assert_eq!(scores["frames"][0]["regions"]["bag"]["open"], true, "{scores}");
-
-        // recording.json lists this frame with the panel alone: its list wins, and the run's panel passes.
-        let listed = |frame: &str| {
-            serde_json::json!({
-                "setup_notes": [],
-                "windows": { frame: [{ "name": "panel", "rect": [0, 0, 4, 2] }] }
-            })
-        };
-        json(
-            &folder.path().join("recording.json"),
-            &listed("frames/frame-00010.png"),
-        )?;
-        let (passed, scores) = replay(&recording, &panel)?;
-        assert!(passed, "{scores}");
-        // recording.json lists another frame only: the capture list applies to this one.
-        json(
-            &folder.path().join("recording.json"),
-            &listed("frames/frame-00011.png"),
-        )?;
-        let (passed, scores) = replay(&recording, &panel)?;
-        assert!(!passed, "{scores}");
-        assert_eq!(scores["frames"][0]["regions"]["bag"]["open"], false, "{scores}");
-
-        // The capture lists the panel alone: the run's uncovered bag is not missing.
-        let (_folder, recording) = q1771_session("windows = ['panel']\n", "compare = 'ui'\n")?;
-        let (passed, scores) = replay(&recording, &both)?;
-        assert!(passed, "{scores}");
-        assert!(
-            scores["frames"][0]["regions"]["bag"].get("failure").is_none(),
-            "{scores}"
-        );
-        // Without a list the run's windows stand in, so its uncovered bag is missing.
-        let (_folder, recording) = q1771_session("", "compare = 'ui'\n")?;
-        let (passed, scores) = replay(&recording, &both)?;
-        assert!(!passed, "{scores}");
-        assert_eq!(
-            scores["frames"][0]["regions"]["bag"]["failure"], UI_MISSING,
-            "{scores}"
-        );
+        let frame = &scores["frames"][0];
+        assert_eq!(frame["regions"]["bag"]["pixels"], 0, "{scores}");
+        assert_eq!(frame["regions"]["panel"]["open"], true, "{scores}");
+        assert_eq!(frame["regions"]["panel"]["passed"], true, "{scores}");
+        assert!(frame["regions"]["panel"].get("failure").is_none(), "{scores}");
+        assert_eq!(frame["closed"][0]["name"], "bag", "{scores}");
 
         // An empty name is refused when the recording is read.
-        let error = q1771_session("windows = ['panel', '']\n", "compare = 'ui'\n")
+        let error = q1771_session("windows = ['panel', '']\n", "")
             .err()
             .ok_or("an empty window name must be refused")?;
         assert!(error.to_string().contains("windows"), "{error}");
+        Ok(())
+    }
+
+    /// REF-034 (Q-1769, Q-1980): a window `recording.json` lists for the frame with its rectangle that the run does
+    /// not have open fails the checkpoint as `WINDOW_NOT_OPEN`, its region over the listed rectangle, though the
+    /// pixels there match.
+    #[test]
+    fn q1980_a_listed_window_with_a_rectangle_the_run_does_not_open_fails_window_not_open() -> Result<()> {
+        let (folder, recording) = q1771_session("", "")?;
+        json(
+            &folder.path().join("recording.json"),
+            &serde_json::json!({
+                "windows": { "frames/frame-00010.png": [{ "name": "bag", "rect": [2, 0, 4, 2] }] }
+            }),
+        )?;
+        let small = [Window {
+            name: "panel".into(),
+            rect: [0, 0, 2, 2],
+        }];
+        let (passed, scores) = replay_rest(&recording, &q1767_black(), &small)?;
+        assert!(!passed, "{scores}");
+        assert_eq!(scores["status"], "failed", "{scores}");
+        assert_eq!(
+            bag_not_open(&scores),
+            (Some(false), Some(false), Some(WINDOW_NOT_OPEN)),
+            "{scores}"
+        );
+        assert_eq!(scores["frames"][0]["regions"]["bag"]["pixels"], 4, "{scores}");
+        assert_eq!(
+            scores["frames"][0]["closed"][0]["rect"],
+            serde_json::json!([2, 0, 4, 2]),
+            "{scores}"
+        );
+        assert_eq!(
+            scores["frames"][0]["regions"]["panel"]["passed"], true,
+            "{scores}"
+        );
+        Ok(())
+    }
+
+    /// REF-034 (Q-1980): a listed window the run has open is a region over the run's rectangle for it, not the
+    /// list's: with `capture.toml`'s names-only list and with `recording.json`'s rectangle elsewhere, it passes on the
+    /// run's own pixels and is not reported closed.
+    #[test]
+    fn q1980_a_listed_window_the_run_opens_is_scored_over_the_run_rectangle() -> Result<()> {
+        let (folder, recording) = q1771_session("windows = ['bag']\n", "")?;
+        let bag = [Window {
+            name: "bag".into(),
+            rect: [0, 0, 1, 2],
+        }];
+        let check = |scores: &serde_json::Value| {
+            let frame = &scores["frames"][0];
+            let region = &frame["regions"]["bag"];
+            assert_eq!(
+                (
+                    region["open"].as_bool(),
+                    region["pixels"].as_u64(),
+                    region["passed"].as_bool()
+                ),
+                (Some(true), Some(2), Some(true)),
+                "{scores}"
+            );
+            assert!(region.get("failure").is_none(), "{scores}");
+            assert!(frame.get("closed").is_none(), "{scores}");
+        };
+        let (passed, scores) = replay_rest(&recording, &q1767_black(), &bag)?;
+        assert!(passed, "{scores}");
+        check(&scores);
+        json(
+            &folder.path().join("recording.json"),
+            &serde_json::json!({
+                "windows": { "frames/frame-00010.png": [{ "name": "bag", "rect": [2, 0, 4, 2] }] }
+            }),
+        )?;
+        let (passed, scores) = replay_rest(&recording, &q1767_black(), &bag)?;
+        assert!(passed, "{scores}");
+        check(&scores);
         Ok(())
     }
 }

@@ -61,6 +61,8 @@ pub(super) struct Embedded {
     party_members: Vec<String>,
     /// Q-1890 (REF-020A): the placed member that leads the start's party; `None` when the character leads.
     pub party_leader: Option<String>,
+    /// Q-1975 (REF-020A): whether the start's party holds the character (`party.character`, default true).
+    pub party_character: bool,
     /// Q-1731: the war each `war_open` without `war` opens, by its `server_events` index.
     war_opens: BTreeMap<usize, u16>,
     /// Q-1733: the start's `war`, open before the character entered.
@@ -162,9 +164,6 @@ impl Embedded {
             .expose();
         let random = u64::from_ne_bytes(random);
         let account_name = account.map_or_else(|| format!("Run{:09x}", random >> 28), str::to_owned);
-        let character_name = start
-            .and_then(|start| start.character.name.clone())
-            .unwrap_or_else(|| format!("R{:011x}", random & 0xfff_ffff_ffff));
         let world = world.unwrap_or(1);
         let mut config = replay_config(world, recording.is_some())?;
         // Q-1802 (REF-020A): the report names the seed the replay's server ran with.
@@ -251,6 +250,12 @@ impl Embedded {
             &config.storage.path,
             config.storage_config(content.retention_config()),
             clock.clone(),
+        )?;
+        // REF-030 (Q-1980): the start's `character.name`, checked as the server's character creation checks a name.
+        let character_name = replay_character_name(
+            &CreationNames::new(&content, &storage),
+            start.and_then(|start| start.character.name.as_deref()),
+            random,
         )?;
         let hash = password::hash(&secret, &config.login.password_hash)?;
         let mut notes: Vec<String> = seed_note
@@ -353,6 +358,9 @@ impl Embedded {
         let party_leader = start
             .and_then(|start| start.party.as_ref()?.leader())
             .map(str::to_owned);
+        let party_character = start
+            .and_then(|start| start.party.as_ref())
+            .is_none_or(setup::Party::character);
         let inviter = match &party_leader {
             Some(id) => Some(
                 seeded
@@ -466,6 +474,7 @@ impl Embedded {
             players,
             party_members,
             party_leader,
+            party_character,
             war_opens,
             war,
             npcs: start
@@ -1314,6 +1323,60 @@ impl Embedded {
         Ok(bot)
     }
 
+    /// Q-1975 (REF-020A): forms a start party without the character (`party.character = false`): its placed leader
+    /// invites the other placed members in the setup's placement order, and each accepts, as it accepts the leader's
+    /// invitations. The character is in no party, so its client is told nothing. The placed players' party messages
+    /// are not watched, so once all are invited the leader invites each member again: the server refuses a player in
+    /// a party as `Busy` (NQS-061), or every invitation as `Full` once the party has no room, which confirms the join.
+    /// NQS-061 ignores the same name again within 3 s, so each member's second invitation waits that long.
+    pub fn form_placed_party(&self, pacing: &mut InvitePacing) -> Result<()> {
+        const SAME_NAME: Duration = Duration::from_millis(3100);
+        let invitees = self.led_party_invitees();
+        let Some(leader) = self.party_leader.as_deref() else {
+            return Err("the character leads the start's party".into());
+        };
+        let leader = self.bot(leader)?;
+        let mut invited = Vec::new();
+        for bot in &invitees {
+            pacing.wait();
+            self.leader_invite(&bot.name)?;
+            invited.push(std::time::Instant::now());
+        }
+        let refused = leader.refusals();
+        if !refused.is_empty() {
+            return Err(format!(
+                "the start party's leader was refused while forming the party: {}",
+                refused.join("; ")
+            )
+            .into());
+        }
+        for (bot, at) in invitees.iter().zip(invited) {
+            std::thread::sleep((at + SAME_NAME).saturating_duration_since(std::time::Instant::now()));
+            pacing.wait();
+            let request = cs_proto::ClientMessage::PartyInvite(cs_proto::PartyInvite {
+                name: bot.name.clone(),
+            });
+            let code = self
+                .runtime
+                .block_on(async {
+                    leader.drain().await;
+                    leader
+                        .request(request, |message| match message {
+                            ServerMessage::PartyRefused(refused) => Some(Ok(refused.code)),
+                            _ => None,
+                        })
+                        .await
+                })
+                .map_err(|error| format!("{:?} did not join the start's party: {error}", bot.name))?;
+            if !matches!(code, cs_proto::PartyCode::Busy | cs_proto::PartyCode::Full) {
+                return Err(format!("{:?} did not join the start's party: {code:?}", bot.name).into());
+            }
+        }
+        // The confirming invitations' refusals are expected.
+        leader.refusals();
+        Ok(())
+    }
+
     /// NQS-061: the server takes one party invitation per `party.invite_interval` from an inviter and ignores the
     /// rest without an answer, so the replay's own invitations (forming the start's party) keep that interval.
     pub fn party_invite_pacing(&self) -> InvitePacing {
@@ -2061,10 +2124,7 @@ fn seed_sealed(
     )
     .ok_or("release has no bag inventory area")?;
     let slots = cs_profile::engine::front::character_slots(profile);
-    let rule = content.name_rule();
-    let filter = content.name_filter();
-    // As the server's character creation bounds a name (CHA-003): the rule's bytes, 32 and the store's limit.
-    let max_bytes = rule.max_bytes.min(32).min(storage.limits().max_name_bytes);
+    let names = CreationNames::new(content, storage);
     for entry in &start.sealed {
         let holder = storage
             .load_character(player.id)?
@@ -2111,13 +2171,10 @@ fn seed_sealed(
         let mut copy = None;
         'names: for number in 2..100_u32 {
             for name in [
-                sealed_name(&player.name, number, max_bytes),
+                sealed_name(&player.name, number, names.max_bytes),
                 format!("Sealed{number}"),
             ] {
-                let Ok(name) = rule.check(&name) else { continue };
-                if name.len() > max_bytes || filter.is_blocked(strings::player::NameUse::Character, &name) {
-                    continue;
-                }
+                let Ok(name) = names.check(&name) else { continue };
                 match storage.create_character(&NewCharacter {
                     account_id: account,
                     world,
@@ -2211,6 +2268,54 @@ fn seed_sealed(
         ));
     }
     Ok(())
+}
+
+/// The names the server's character creation accepts (CHA-003): the release's name rule (STR-031), the bytes the
+/// creation bounds a name to (the rule's, 32 and the store's limit) and the word filter (STR-032).
+struct CreationNames {
+    rule: strings::player::NameRule,
+    filter: strings::player::NameFilter,
+    max_bytes: usize,
+}
+
+impl CreationNames {
+    fn new(content: &ContentBundle, storage: &SqliteStorage) -> Self {
+        let rule = content.name_rule();
+        let max_bytes = rule.max_bytes.min(32).min(storage.limits().max_name_bytes);
+        Self {
+            rule,
+            filter: content.name_filter(),
+            max_bytes,
+        }
+    }
+
+    /// The normalized name, or why creation would refuse `raw`.
+    fn check(&self, raw: &str) -> std::result::Result<String, String> {
+        let name = self.rule.check(raw).map_err(|error| error.to_string())?;
+        if name.len() > self.max_bytes {
+            Err(format!("name is longer than {} bytes", self.max_bytes))
+        } else if self.filter.is_blocked(strings::player::NameUse::Character, &name) {
+            Err("name contains a blocked word".into())
+        } else {
+            Ok(name)
+        }
+    }
+}
+
+/// REF-030 (Q-1980): the name the replay creates and logs in its character with: the start's `character.name`
+/// (REF-035's synthetic name both sides give the character), which must be one the server's character creation
+/// accepts, else any name (`R` and 11 hex digits of `random`).
+fn replay_character_name(names: &CreationNames, given: Option<&str>, random: u64) -> Result<String> {
+    match given {
+        Some(given) => names.check(given).map_err(|error| {
+            format!(
+                "session.start.character.name {given:?} is not a name the release's character creation accepts: \
+                 {error} (REF-030, Q-1980)"
+            )
+            .into()
+        }),
+        None => Ok(format!("R{:011x}", random & 0xfff_ffff_ffff)),
+    }
 }
 
 /// Q-1899: the start character's `name` with `number` added, shortened by whole characters to fit `max_bytes`.
@@ -2542,10 +2647,10 @@ fn seed_players(
         .iter()
         .filter(|placement| placement.kind == PlacementKind::Player);
     let explicit_party = placements.clone().filter(|placement| placement.party).count();
-    let required = start
-        .party
-        .as_ref()
-        .map_or(explicit_party, |party| usize::from(party.size - 1));
+    // Q-1975: `size` counts the start's party, the character among them unless `party.character` is false.
+    let required = start.party.as_ref().map_or(explicit_party, |party| {
+        usize::from(party.size).saturating_sub(usize::from(party.character()))
+    });
     if explicit_party > required {
         return Err("party.size is smaller than the player and placements with party = true".into());
     }

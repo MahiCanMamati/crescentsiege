@@ -56,6 +56,9 @@ pub(super) struct State {
     asks: VecDeque<Ask>,
     ask_open: bool,
     ask_started: f64,
+    /// NQP-066 (Q-1976): the recruit opening of `nqp.party.join_recruit` has been made since the player joined; the
+    /// party's end or the player's leaving resets it.
+    join_recruited: bool,
     /// REF-020A (Q-1805): a replay is forming its start's party, which NQP-066's recruit opening does not follow.
     #[cfg(feature = "dev")]
     replay_hold: bool,
@@ -74,6 +77,9 @@ struct Registration {
     kind: BoardKind,
     wanted: u32,
     suspended: bool,
+    /// NQP-066 (Q-1976): opened by a member's join under `nqp.party.join_recruit`, as if the player led; it stays
+    /// open though the player does not lead.
+    joined: bool,
 }
 
 impl Registration {
@@ -285,9 +291,23 @@ impl FrontRuntime {
             return;
         }
         let count = self.content.profile.int("nqp.party.recruit_at").unwrap_or(0) as usize;
-        if count != 0 && self.nqp.party.len() == count && self.party_is_leader() {
+        if count == 0 || self.nqp.party.len() != count {
+            return;
+        }
+        if self.party_is_leader() {
             self.board_unfiltered();
             self.open_board_dialog(BoardKind::Party, None);
+        } else if self
+            .content
+            .profile
+            .bool("nqp.party.join_recruit")
+            .unwrap_or(false)
+            && !self.nqp.board.join_recruited
+        {
+            // NQP-066 (Q-1976): a player who joined as a member makes the leader's opening once, as if it led.
+            self.nqp.board.join_recruited = true;
+            self.board_unfiltered();
+            self.show_board_dialog(BoardKind::Party, None, true);
         }
     }
 
@@ -319,6 +339,7 @@ impl FrontRuntime {
 
     pub(super) fn board_party_cleared(&mut self) {
         self.board_clear_asks();
+        self.nqp.board.join_recruited = false;
         self.nqp.board.auto = None;
         if self
             .nqp
@@ -835,11 +856,17 @@ impl FrontRuntime {
         if !self.can_register_on_board(kind) {
             return;
         }
+        self.show_board_dialog(kind, entry, false);
+    }
+
+    /// Opens the registration dialog of `kind`; `joined` marks NQP-066's opening for a member's join (Q-1976).
+    fn show_board_dialog(&mut self, kind: BoardKind, entry: Option<&BoardEntry>, joined: bool) {
         self.close_board_dialog();
         let dialog = Registration {
             kind,
             wanted: entry.map_or(0, |entry| entry.wanted),
             suspended: false,
+            joined,
         };
         let name = dialog.window();
         let (Some(window), Some(edit), Some(_), Some(_)) = (
@@ -909,13 +936,14 @@ impl FrontRuntime {
         };
         let name = dialog.window();
         let kind = dialog.kind;
+        let joined = dialog.joined;
         let Some(window) = self.nqp_window(name) else {
             return;
         };
         if dialog.suspended || !self.board_visible(name) {
             return;
         }
-        if !self.can_register_on_board(kind) {
+        if !joined && !self.can_register_on_board(kind) {
             self.close_board_dialog();
             return;
         }
@@ -1171,6 +1199,169 @@ impl FrontRuntime {
                     ));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use crate::session::npc::{Member, PartyLootMode, PartyRemovedReason};
+
+    use super::super::helper_tests::{front, front_with};
+    use super::*;
+
+    /// The fixture's own character.
+    const OWN: CharId = 1;
+
+    /// A registration dialog the board's party dialog opens in.
+    const DIALOG: &str = "[[root.children]]\nid='edit_message'\nkind='entry'\nrect=[0,30,200,60]\n\
+                          font={role='ui',size=12}\n[[root.children]]\nid='btn_ok'\nkind='button'\n\
+                          rect=[0,70,65,94]\n[[root.children]]\nid='btn_cancel'\nkind='button'\nrect=[80,70,145,94]\n";
+
+    fn member(id: CharId, name: &str, leader: bool) -> ServerMessage {
+        ServerMessage::PartyMember {
+            member: Member {
+                id,
+                entity: None,
+                name: name.into(),
+                leader,
+                level: 9,
+                class: 1,
+                race: 1,
+                nation: 1,
+                hp: 80,
+                hp_max: 100,
+                mp: 20,
+                mp_max: 40,
+                zone: 14,
+                online: true,
+            },
+        }
+    }
+
+    fn info(party: u32, leader: CharId) -> ServerMessage {
+        ServerMessage::PartyInfo {
+            party,
+            leader,
+            loot: PartyLootMode::Taker,
+            max_size: 8,
+        }
+    }
+
+    fn removed(member: CharId) -> ServerMessage {
+        ServerMessage::PartyRemoved {
+            member,
+            reason: PartyRemovedReason::Left,
+        }
+    }
+
+    fn queries(sent: &Rc<RefCell<Vec<Request>>>) -> usize {
+        sent.borrow()
+            .iter()
+            .filter(|request| matches!(request, Request::BoardQuery { page: 0, .. }))
+            .count()
+    }
+
+    fn dialog_shown(front: &FrontRuntime) -> bool {
+        front
+            .nqp_window(PARTY_DIALOG)
+            .and_then(|window| front.ui.windows.window(window))
+            .is_some_and(|window| window.visible())
+    }
+
+    /// NQP-066 (Q-1974, Q-1976): with `nqp.party.join_recruit` false (the default), a player who joins a party as a
+    /// member opens nothing when the party reaches `nqp.party.recruit_at` members: no board, no party dialog and no
+    /// board query. The same party reached with the player leading asks for the board's page 0.
+    #[test]
+    fn q1974_joining_as_a_member_at_recruit_at_opens_nothing() {
+        for (recruit_at, others) in [(2, &[70][..]), (3, &[70, 71][..])] {
+            for leading in [false, true] {
+                let (mut front, sent) = front("", &format!("[nqp.party]\nrecruit_at = {recruit_at}\n"), &[]);
+                let leader = if leading { OWN } else { others[0] };
+                // NQS-062: the joiner gets the party, then every member in join order with the leader first.
+                front.observe_party(&info(8, leader));
+                if leading {
+                    front.observe_party(&member(OWN, "Player", true));
+                }
+                for (index, &id) in others.iter().enumerate() {
+                    front.observe_party(&member(id, &format!("Member {id}"), !leading && index == 0));
+                }
+                if !leading {
+                    front.observe_party(&member(OWN, "Player", false));
+                }
+                assert_eq!(front.hud_party().0, recruit_at, "recruit_at {recruit_at}");
+                let what = format!("recruit_at {recruit_at}, leading {leading}");
+                assert_eq!(queries(&sent), usize::from(leading), "{what}: board queries");
+                if !leading {
+                    assert!(front.nqp.board.dialog.is_none(), "{what}: no party dialog");
+                    assert!(
+                        front
+                            .nqp_window(BOARD)
+                            .and_then(|window| front.ui.windows.window(window))
+                            .is_none_or(|window| !window.visible()),
+                        "{what}: no board"
+                    );
+                }
+            }
+        }
+    }
+
+    /// NQP-066 (Q-1976): with `nqp.party.join_recruit`, a player who joins as a member makes the leader's recruit
+    /// opening (the party dialog and a page-0 query) once, when its copy first reaches `recruit_at`; later joins do
+    /// not open it again, and leaving the party resets it for the next join. Without the key nothing opens.
+    #[test]
+    fn q1976_join_recruit_opens_the_party_dialog_once_per_join() {
+        for join_recruit in [true, false] {
+            let (mut front, sent) = front_with(
+                "",
+                &format!("[nqp.party]\nrecruit_at = 3\njoin_recruit = {join_recruit}\n"),
+                &[],
+                &[(PARTY_DIALOG, DIALOG)],
+                "",
+            );
+            front.ui.windows.create(PARTY_DIALOG, 1).unwrap();
+            let what = format!("join_recruit {join_recruit}");
+            let opened = usize::from(join_recruit);
+            front.observe_party(&info(8, 70));
+            front.observe_party(&member(70, "Leader", true));
+            front.observe_party(&member(71, "Second", false));
+            assert_eq!(queries(&sent), 0, "{what}: two of three");
+            front.observe_party(&member(OWN, "Player", false));
+            assert!(!front.party_is_leader());
+            assert_eq!(queries(&sent), opened, "{what}: the copy reaches recruit_at");
+            assert_eq!(dialog_shown(&front), join_recruit, "{what}: the party dialog");
+            assert_eq!(
+                front
+                    .nqp
+                    .board
+                    .dialog
+                    .as_ref()
+                    .map(|dialog| (dialog.kind, dialog.joined)),
+                join_recruit.then_some((BoardKind::Party, true)),
+                "{what}"
+            );
+            front.close_board_dialog();
+            // A member leaves and another joins: the copy reaches recruit_at again, but the opening was made.
+            front.observe_party(&removed(71));
+            front.observe_party(&member(72, "Third", false));
+            assert_eq!(front.hud_party().0, 3);
+            assert_eq!(queries(&sent), opened, "{what}: no second opening");
+            assert!(!dialog_shown(&front), "{what}: not reopened");
+            // The player leaves; joining another party opens it again.
+            front.observe_party(&removed(OWN));
+            assert_eq!(front.hud_party().0, 0);
+            front.observe_party(&info(9, 80));
+            front.observe_party(&member(80, "Other", true));
+            front.observe_party(&member(81, "Fourth", false));
+            front.observe_party(&member(OWN, "Player", false));
+            assert_eq!(queries(&sent), 2 * opened, "{what}: the next join");
+            assert_eq!(
+                dialog_shown(&front),
+                join_recruit,
+                "{what}: the next join's dialog"
+            );
         }
     }
 }

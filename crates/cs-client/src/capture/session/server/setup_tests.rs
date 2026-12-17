@@ -158,7 +158,6 @@ heading = 0
 fn session_start(character: &str, clan: &str) -> String {
     format!(
         "[session.start]
-compare = 'ui'
 storage_gold = 4321
 storage = [[3, 1001, 1], {{ slot = 5, item = 2001, count = 1 }}]
 {CHARACTER}{character}
@@ -396,7 +395,8 @@ fn q1728_experience_event_percent_uses_the_server_experience() {
 #[test]
 fn q1730_premium_is_noted_not_seeded() {
     let temp = tempfile::tempdir().unwrap();
-    let start = session_start("", "grade = 3\n").replace("compare = 'ui'", "compare = 'ui'\npremium = 5");
+    let start =
+        session_start("", "grade = 3\n").replace("[session.start]\n", "[session.start]\npremium = 5\n");
     let local = replay(temp.path(), &start).unwrap();
     assert!(
         local
@@ -461,7 +461,7 @@ const ZONE_SPAWN: [(&str, &str); 3] = [
 ];
 
 fn placement_start(placements: &str, events: &str) -> String {
-    format!("[session.start]\ncompare = 'ui'\n{CHARACTER}\n{placements}\n{events}")
+    format!("[session.start]\n{CHARACTER}\n{placements}\n{events}")
 }
 
 /// Q-1731: a player placement with no position stands out of the replay's view, at the zone's start point.
@@ -686,6 +686,47 @@ fn ref_020a_replay_limits_admit_every_loopback_connection() {
     );
 }
 
+/// REF-030 (Q-1980): the replay creates and logs in its character with the start's `character.name`; without one it
+/// seeds a generated name; a name the release's character creation refuses is a setup error naming the key.
+#[test]
+fn q1980_replay_character_takes_the_start_name() {
+    let start = |name: &str| format!("[session.start]\n{CHARACTER}{name}");
+    let stored_name = |local: &Embedded| {
+        let (id, _) = local.replay.unwrap();
+        local
+            .runtime
+            .block_on(local.server.storage().load_character(id).unwrap())
+            .unwrap()
+            .unwrap()
+            .name
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let local = replay(temp.path(), &start("name = 'SyntheticHero'\n")).unwrap();
+    assert_eq!(local.character_name, "SyntheticHero");
+    assert_eq!(stored_name(&local), "SyntheticHero");
+    local.shutdown().unwrap();
+
+    let temp = tempfile::tempdir().unwrap();
+    let local = replay(temp.path(), &start("")).unwrap();
+    assert_ne!(local.character_name, "SyntheticHero");
+    assert!(local.character_name.starts_with('R'), "{}", local.character_name);
+    assert_eq!(stored_name(&local), local.character_name);
+    local.shutdown().unwrap();
+
+    // The synthetic release keeps the default rule: 1 to 20 ASCII letters and digits.
+    for name in ["Two Words", "Nameline21CharsLong01"] {
+        let temp = tempfile::tempdir().unwrap();
+        let error = replay(temp.path(), &start(&format!("name = '{name}'\n")))
+            .err()
+            .unwrap_or_else(|| panic!("{name:?} must be refused"))
+            .to_string();
+        assert!(
+            error.contains("session.start.character.name") && error.contains(name),
+            "{name}: {error}"
+        );
+    }
+}
+
 /// Q-1731: `character` names the capture's own character as a killer, target, entity or sender.
 #[test]
 fn q1731_character_names_the_capture_own_character() {
@@ -843,7 +884,7 @@ fn q1731_war_open_without_a_war_to_open_is_refused() {
 
 /// A start in zone 1 with `root` (such as a `war`) at the start's root.
 fn war_start(root: &str) -> String {
-    format!("[session.start]\ncompare = 'ui'\n{root}{CHARACTER}")
+    format!("[session.start]\n{root}{CHARACTER}")
 }
 
 /// The phase of `war` in the embedded server's `war list` (its line is `<id> <name> <kind> <phase> ...`).
@@ -1114,7 +1155,7 @@ fn q1733_nation_by_id_or_name() {
     .enumerate()
     {
         let start = format!(
-            "[session.start]\ncompare = 'ui'\n{CHARACTER}nation = {own}\n\
+            "[session.start]\n{CHARACTER}nation = {own}\n\
              [[session.start.placements]]\nid = 'other'\nkind = 'player'\nname = 'Other'\nnation = {other}\n"
         );
         let local = nation_replay(&temp.path().join(index.to_string()), &start).unwrap();
@@ -1122,7 +1163,7 @@ fn q1733_nation_by_id_or_name() {
         assert_eq!(seeded(&local, local.players["other"].character), 1, "{other}");
         local.shutdown().unwrap();
     }
-    let unknown = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}nation = 'Sea Harbour'\n");
+    let unknown = format!("[session.start]\n{CHARACTER}nation = 'Sea Harbour'\n");
     let error = nation_replay(&temp.path().join("unknown"), &unknown)
         .err()
         .unwrap();
@@ -1132,7 +1173,7 @@ fn q1733_nation_by_id_or_name() {
         "{error}"
     );
     let unknown = format!(
-        "[session.start]\ncompare = 'ui'\n{CHARACTER}nation = 2\n\
+        "[session.start]\n{CHARACTER}nation = 2\n\
          [[session.start.placements]]\nid = 'other'\nkind = 'player'\nname = 'Other'\nnation = 'Hills'\n"
     );
     let error = nation_replay(&temp.path().join("placed"), &unknown)
@@ -1412,7 +1453,7 @@ fn q1934_seeded_auto_ready_quest_with_its_needs_in_the_bag_starts_ready() {
     const MANUAL: u32 = 93;
     let temp = tempfile::tempdir().unwrap();
     let start = format!(
-        "[session.start]\ncompare = 'ui'\n{CHARACTER}inventory = [{{ slot = 0, item = 501, count = 5 }}]\n\
+        "[session.start]\n{CHARACTER}inventory = [{{ slot = 0, item = 501, count = 5 }}]\n\
          quests = [{{ id = {READY}, state = 1 }}, {{ id = {MANUAL}, state = 1 }}]\n"
     );
     let quests = format!(
@@ -1606,9 +1647,8 @@ fn familiar_replay(
     (slot, item): (u8, u32),
     familiar: &str,
 ) -> Result<(Embedded, u64, Vec<cs_storage::FamiliarRecord>)> {
-    let start = format!(
-        "[session.start]\ncompare = 'ui'\n{CHARACTER}equipment = [{{ slot = {slot}, item = {item} }}]\n{familiar}"
-    );
+    let start =
+        format!("[session.start]\n{CHARACTER}equipment = [{{ slot = {slot}, item = {item} }}]\n{familiar}");
     // The kind's template's name, in English.
     let names = strings::parse_source("en", "npc", b"\"npc.keeper\" = 'Keeper'\n").unwrap();
     let names = (
@@ -1968,6 +2008,103 @@ fn q1890_a_placed_leader_invites_the_character_and_then_the_other_members() {
     local.shutdown().unwrap();
 }
 
+/// Q-1975 (REF-020A, NQS-061, NQS-062): with `party.character = false` the start's party is the placements' alone:
+/// `size` counts them, the placed leader invites the others in placement order and they accept, and the character's
+/// client hears nothing of it. When the leader later invites the character (an invitation of its steps), its client
+/// gets the party the placements formed, led by that placement, with the character joining last.
+#[test]
+fn q1975_a_start_party_without_the_character_is_the_placements_led_by_the_named_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let members: String = [("mate", "Mate"), ("zed", "Zed"), ("amy", "Amy")]
+        .into_iter()
+        .map(|(id, name)| {
+            format!(
+                "[[session.start.placements]]\nid = '{id}'\nkind = 'player'\nname = '{name}'\nlevel = 1\n\
+                 equipment = []\nparty = true\nwithin = 10.0\n"
+            )
+        })
+        .collect();
+    let party = |extra: &str| {
+        placement_start(
+            &format!("[session.start.party]\nsize = 3\nleader = 'mate'\n{extra}{members}"),
+            "",
+        )
+    };
+    // With the character (the default), three placements do not fit a party of three.
+    let error = replay(&temp.path().join("default"), &party(""))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("party.size is smaller"), "{error}");
+    let local = replay(&temp.path().join("placed"), &party("character = false\n")).unwrap();
+    assert!(!local.party_character);
+    assert_eq!(local.players.len(), 3);
+    let mut own = Own::enter(&local);
+    let (own_id, _) = local.replay.unwrap();
+    let name = |id: u64| {
+        if id == own_id.0 {
+            local.character_name.clone()
+        } else {
+            local
+                .players
+                .values()
+                .find(|bot| bot.character.0 == id)
+                .map_or_else(|| format!("#{id}"), |bot| bot.name.clone())
+        }
+    };
+    let mut party = Vec::new();
+    let mut seen = |message: &ServerMessage| match message {
+        ServerMessage::PartyInfo(info) => party.push(format!("info, {} leads", name(info.leader))),
+        ServerMessage::PartyMember(joined) => party.push(format!(
+            "{}{}",
+            joined.member.name,
+            if joined.member.leader { " (leader)" } else { "" }
+        )),
+        ServerMessage::PartyLeader(leader) => party.push(format!("{} takes the lead", name(leader.member))),
+        ServerMessage::PartyInvited(invited) => party.push(format!("invited by {}", name(invited.from))),
+        _ => {}
+    };
+    let mut pacing = local.party_invite_pacing();
+    local.form_placed_party(&mut pacing).unwrap();
+    // A second's worth of messages: the character is in no party and invited to none.
+    local.runtime.block_on(async {
+        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+            while let Ok(message) = own.bot.recv().await {
+                seen(&message);
+            }
+        })
+        .await;
+    });
+    pacing.wait();
+    assert_eq!(local.leader_invite(&local.character_name).unwrap().name, "Mate");
+    let from = own.receives(&local, "the leader's PartyInvited", |message| match message {
+        ServerMessage::PartyInvited(invited) => Some(invited.from),
+        _ => None,
+    });
+    assert_eq!(from, local.players.get("mate").unwrap().character.0);
+    own.send(cs_proto::ClientMessage::PartyAnswer(cs_proto::PartyAnswer {
+        from,
+        accept: true,
+        blocked: false,
+    }));
+    own.receives(&local, "the character's own PartyMember", |message| {
+        seen(message);
+        matches!(message, ServerMessage::PartyMember(joined) if joined.member.id == own_id.0).then_some(())
+    });
+    assert_eq!(
+        party,
+        [
+            "info, Mate leads".to_owned(),
+            "Mate (leader)".to_owned(),
+            "Zed".to_owned(),
+            "Amy".to_owned(),
+            local.character_name.clone(),
+        ]
+    );
+    assert!(local.players.get("mate").unwrap().refusals().is_empty());
+    local.shutdown().unwrap();
+}
+
 /// Q-1836 (REF-020A, NQP-060): placed players start from their race and class creation base stats, as the character
 /// does, so on rules that derive the maximums from stats ([`BASE_STATS_FILES`]: hp_max 10 × stamina, at least 1, and
 /// mp_max 5 × focus) a level-1 placement with no class gets the character's class base and full HP and MP. The
@@ -2038,7 +2175,7 @@ type MemberVitals = Vec<(String, u32, u32, u32, u32)>;
 /// hp_max, mp, mp_max).
 fn placed_party_vitals(root: &Path, placements: &str) -> (Embedded, MemberVitals) {
     let start = format!(
-        "[session.start]\ncompare = 'ui'\n[session.start.character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\n\
+        "[session.start]\n[session.start.character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\n\
          position = [5, 0, 5]\nheading = 0\n[session.start.party]\nsize = 4\nleader = 'member-1'\n{placements}"
     );
     let local = replay_files(root, &start, (None, "per_level"), BASE_STATS_FILES).unwrap();
@@ -2156,7 +2293,7 @@ fn sealed_replay(root: &Path, slots: u8, sealed: &str) -> Result<Embedded> {
 /// As [`sealed_replay`], on a release whose `char_seal.enabled` is `enabled`.
 fn sealed_replay_with(root: &Path, slots: u8, sealed: &str, enabled: bool) -> Result<Embedded> {
     let start = format!(
-        "[session.start]\ncompare = 'ui'\n\
+        "[session.start]\n\
          inventory = [{{ slot = 3, item = 3001, count = 1 }}, {{ slot = 4, item = 1001, count = 1 }}]\n\
          [session.start.character]\nname = 'Keeper'\nrace = 1\nclass = 2\nlevel = 12\nzone = 1\n\
          position = [5, 0, 5]\nheading = 0\nstats = {{ strength = 40, stamina = 12, focus = 7 }}\n\
@@ -3755,7 +3892,7 @@ fn q1770_replay_npc_menu_shows_the_mall_unless_the_start_turns_it_off() {
     for (mall, shown) in [("", true), ("mall = true\n", true), ("mall = false\n", false)] {
         let temp = tempfile::tempdir().unwrap();
         let start =
-            placement_start("", "").replacen("compare = 'ui'\n", &format!("{mall}compare = 'ui'\n"), 1);
+            placement_start("", "").replacen("[session.start]\n", &format!("[session.start]\n{mall}"), 1);
         let local = replay_files(temp.path(), &start, (None, "per_level"), &files).unwrap();
         let mut own = Own::enter(&local);
         let (_, zone) = local.replay.unwrap();
@@ -3867,7 +4004,7 @@ fn q1823_start_letters_are_sent_in_list_order() {
     use cs_storage::social;
     let temp = tempfile::tempdir().unwrap();
     let start = format!(
-        "[session.start]\ncompare = 'ui'\nletters = [\
+        "[session.start]\nletters = [\
          {{ from = 'Sender', title = 'One', text = 'a' }}, \
          {{ from = 'Sender', title = 'Two', text = 'b' }}, \
          {{ from = 'Sender', title = 'Three', text = 'c' }}]\n{CHARACTER}"
@@ -3910,7 +4047,7 @@ fn q1824_start_letters_expire_as_posted() {
     use cs_storage::social;
     let temp = tempfile::tempdir().unwrap();
     let start = format!(
-        "[session.start]\ncompare = 'ui'\nletters = [\
+        "[session.start]\nletters = [\
          {{ from = 'Sender', title = 'Unread', text = 'a' }}, \
          {{ from = 'Sender', title = 'Read', text = 'b', read = true }}]\n{CHARACTER}"
     );
@@ -3949,7 +4086,7 @@ fn q1824_start_letters_expire_as_posted() {
 #[test]
 fn q1824_mail_capacity_is_the_capacity_the_mail_list_shows() {
     let temp = tempfile::tempdir().unwrap();
-    let start = format!("[session.start]\ncompare = 'ui'\nmail_capacity = 10\n{CHARACTER}");
+    let start = format!("[session.start]\nmail_capacity = 10\n{CHARACTER}");
     let local = hook_replay(temp.path(), &start).unwrap();
     let mut own = Own::enter(&local);
     own.send(cs_proto::ClientMessage::MailListRequest(
@@ -4034,7 +4171,7 @@ fn base_stats_replay(root: &Path, character: &str) -> Result<Embedded> {
 /// A level-12 start of `class` with `character` added, replayed on [`BASE_STATS_FILES`].
 fn class_stats_replay(root: &Path, class: u16, character: &str) -> Result<Embedded> {
     let start = format!(
-        "[session.start]\ncompare = 'ui'\n[session.start.character]\nrace = 1\nclass = {class}\nlevel = 12\nzone = 1\n\
+        "[session.start]\n[session.start.character]\nrace = 1\nclass = {class}\nlevel = 12\nzone = 1\n\
          position = [5, 0, 5]\nheading = 0\n{character}"
     );
     replay_files(root, &start, (None, "per_level"), BASE_STATS_FILES)
@@ -4145,8 +4282,8 @@ fn stored_rulers(local: &Embedded) -> BTreeMap<u8, CharId> {
 fn ref_020a_start_king_is_its_nations_ruler() {
     let temp = tempfile::tempdir().unwrap();
     for (index, start) in [
-        format!("[session.start]\ncompare = 'ui'\n{CHARACTER}king = true\n"),
-        format!("[session.start]\ncompare = 'ui'\nking = true\n{CHARACTER}"),
+        format!("[session.start]\n{CHARACTER}king = true\n"),
+        format!("[session.start]\nking = true\n{CHARACTER}"),
     ]
     .into_iter()
     .enumerate()
@@ -4175,7 +4312,7 @@ fn ref_020a_start_king_is_its_nations_ruler() {
 fn ref_020a_placement_king_is_its_nations_ruler() {
     let temp = tempfile::tempdir().unwrap();
     let placement = "[[session.start.placements]]\nid = 'other'\nkind = 'player'\nname = 'Other'\nnation = 1\nking = true\n";
-    let alone = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}nation = 2\n{placement}");
+    let alone = format!("[session.start]\n{CHARACTER}nation = 2\n{placement}");
     let local = nation_replay(&temp.path().join("alone"), &alone).unwrap();
     assert_eq!(
         stored_rulers(&local),
@@ -4187,7 +4324,7 @@ fn ref_020a_placement_king_is_its_nations_ruler() {
         local.notes
     );
     local.shutdown().unwrap();
-    let both = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}nation = 2\nking = true\n{placement}");
+    let both = format!("[session.start]\n{CHARACTER}nation = 2\nking = true\n{placement}");
     let local = nation_replay(&temp.path().join("both"), &both).unwrap();
     assert_eq!(
         stored_rulers(&local),
@@ -4224,8 +4361,7 @@ fn ref_020a_two_kings_of_one_nation_are_refused() {
     .into_iter()
     .enumerate()
     {
-        let start =
-            format!("[session.start]\ncompare = 'ui'\n{CHARACTER}nation = 2\n{character}{placements}");
+        let start = format!("[session.start]\n{CHARACTER}nation = 2\n{character}{placements}");
         let error = nation_replay(&temp.path().join(index.to_string()), &start)
             .err()
             .unwrap();
@@ -4272,7 +4408,7 @@ fn ref_020a_king_start_issues_a_royal_order() {
     .into_iter()
     .enumerate()
     {
-        let start = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}{king}");
+        let start = format!("[session.start]\n{CHARACTER}{king}");
         let local = replay(&temp.path().join(index.to_string()), &start).unwrap();
         assert_eq!(royal_order(&local), code, "{start}");
         local.shutdown().unwrap();
@@ -4471,7 +4607,7 @@ fn stored_nations(local: &Embedded) -> BTreeMap<u8, cs_storage::rulers::NationRo
 fn q1965_nation_tax_is_the_rate_the_server_taxes_by() {
     let temp = tempfile::tempdir().unwrap();
     let start = format!(
-        "[session.start]\ncompare = 'ui'\n\
+        "[session.start]\n\
          nation_tax = [{{ nation = 'Hill', rate = 7 }}, {{ nation = 2, rate = 5, rate_notes = 'prose' }}]\n\
          nation_tax_notes = 'frame 3 quotes a 70 purchase at 74'\n{CHARACTER}nation = 1\nking = true\n"
     );
@@ -4490,7 +4626,7 @@ fn q1965_nation_tax_is_the_rate_the_server_taxes_by() {
     );
     assert_eq!(entry_tax(&local), 7);
     local.shutdown().unwrap();
-    let plain = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}nation = 1\n");
+    let plain = format!("[session.start]\n{CHARACTER}nation = 1\n");
     let local = tax_replay(&temp.path().join("plain"), &plain, "tax_nation = 1").unwrap();
     assert!(stored_nations(&local).is_empty());
     assert!(
@@ -4528,9 +4664,8 @@ fn q1965_nation_tax_the_release_cannot_take_is_refused() {
     .into_iter()
     .enumerate()
     {
-        let start = format!(
-            "[session.start]\ncompare = 'ui'\nnation_tax = [{entries}]\nnation_tax_notes = 'frame 3'\n{CHARACTER}"
-        );
+        let start =
+            format!("[session.start]\nnation_tax = [{entries}]\nnation_tax_notes = 'frame 3'\n{CHARACTER}");
         let error = tax_replay(&temp.path().join(index.to_string()), &start, "tax_nation = 1")
             .err()
             .unwrap();
@@ -4538,7 +4673,7 @@ fn q1965_nation_tax_the_release_cannot_take_is_refused() {
     }
     // At the maximum it is taken.
     let start = format!(
-        "[session.start]\ncompare = 'ui'\nnation_tax = [{{ nation = 1, rate = 8 }}]\nnation_tax_notes = 'frame 3'\n\
+        "[session.start]\nnation_tax = [{{ nation = 1, rate = 8 }}]\nnation_tax_notes = 'frame 3'\n\
          {CHARACTER}"
     );
     let local = tax_replay(&temp.path().join("max"), &start, "tax_nation = 1").unwrap();
@@ -4553,7 +4688,7 @@ fn q1965_nation_tax_the_release_cannot_take_is_refused() {
 fn q1966_castle_tax_is_the_town_rate_the_server_taxes_by() {
     let temp = tempfile::tempdir().unwrap();
     let start = format!(
-        "[session.start]\ncompare = 'ui'\ncastle_tax = [{{ castle = 1, town = 0, rate = 10 }}]\n\
+        "[session.start]\ncastle_tax = [{{ castle = 1, town = 0, rate = 10 }}]\n\
          castle_tax_notes = 'frame 2 quotes a 70 purchase at 77'\n{CHARACTER}"
     );
     let taxed = "tax_castle = 1\ntax_town = 0";
@@ -4575,7 +4710,7 @@ fn q1966_castle_tax_is_the_town_rate_the_server_taxes_by() {
     );
     assert_eq!(entry_tax(&local), 10);
     local.shutdown().unwrap();
-    let plain = format!("[session.start]\ncompare = 'ui'\n{CHARACTER}");
+    let plain = format!("[session.start]\n{CHARACTER}");
     let local = tax_replay(&temp.path().join("plain"), &plain, taxed).unwrap();
     assert!(
         !local.notes.iter().any(|note| note.contains("Q-1966")),
@@ -4610,7 +4745,7 @@ fn q1966_castle_tax_the_release_cannot_take_is_refused() {
     .enumerate()
     {
         let start = format!(
-            "[session.start]\ncompare = 'ui'\ncastle_tax = [{entry}]\ncastle_tax_notes = 'frame 2'\n{CHARACTER}"
+            "[session.start]\ncastle_tax = [{entry}]\ncastle_tax_notes = 'frame 2'\n{CHARACTER}"
         );
         let error = tax_replay(&temp.path().join(index.to_string()), &start, "")
             .err()
@@ -4619,7 +4754,7 @@ fn q1966_castle_tax_the_release_cannot_take_is_refused() {
     }
     // Town 1 at the maximum is taken; town 0 keeps the default.
     let start = format!(
-        "[session.start]\ncompare = 'ui'\ncastle_tax = [{{ castle = 1, town = 1, rate = 12 }}]\n\
+        "[session.start]\ncastle_tax = [{{ castle = 1, town = 1, rate = 12 }}]\n\
          castle_tax_notes = 'frame 2'\n{CHARACTER}"
     );
     let local = tax_replay(&temp.path().join("max"), &start, "").unwrap();

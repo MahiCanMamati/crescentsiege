@@ -41,7 +41,7 @@ mod dev {
             ("solid.png", fixture::LOGO),
             ("dark.png", fixture::BLACK),
             ("half.png", [128, 0, 0, 191]),
-            ("ignored.png", fixture::LOGIN),
+            ("ignored.png", fixture::LOGO),
             ("login.png", fixture::LOGIN),
             ("anchored.png", fixture::LOGIN),
         ] {
@@ -56,15 +56,39 @@ mod dev {
         exact(still_report);
         let frames = result["captures"][1]["frames"].as_array().unwrap();
         assert_eq!(frames.len(), 6);
-        exact(&frames[0]);
-        exact(&frames[1]);
-        exact(&frames[2]);
-        assert_eq!(frames[3]["status"], "not_compared");
-        for frame in &frames[4..] {
+        for frame in &frames[..4] {
             exact(frame);
-            assert_eq!(frame["screen"], "login");
-            assert_eq!(frame["variation_masks"], serde_json::json!([[16, 0, 4, 4]]));
         }
+        for frame in &frames[4..] {
+            assert_eq!(frame["screen"], "login");
+            // Q-1978: the login screen's animated 4 × 4 image, which the flat reference does not show, is scored
+            // with the rest; it stays within the tolerance.
+            assert_eq!(frame["status"], "passed", "{frame:#}");
+            assert!(frame.get("variation_masks").is_none(), "{frame:#}");
+            let metrics = &frame["comparison"]["metrics"];
+            let pixels = metrics["pixels"].as_f64().unwrap();
+            let outside = (1.0 - metrics["share_within_8"].as_f64().unwrap()) * pixels;
+            assert_eq!((pixels, outside.round()), (1024.0 * 768.0, 16.0), "{frame:#}");
+        }
+
+        // Q-1978: every pixel of a front-screen frame is scored, none masked: a recorded frame that differs from
+        // the render everywhere fails.
+        images::write_png(
+            &sequence.join("ignored.png"),
+            &RgbaImage {
+                width: 1024,
+                height: 768,
+                rgba: [255, 255, 255, 255].repeat(1024 * 768),
+            },
+        )
+        .unwrap();
+        let output = command("--run-captures", &references, &content, &report);
+        assert!(!output.status.success(), "{}", describe(&output));
+        let result = load_report(&report);
+        let frames = result["captures"][1]["frames"].as_array().unwrap();
+        assert_eq!(frames[3]["status"], "failed", "{:#}", frames[3]);
+        assert_eq!(frames[3]["comparison"]["metrics"]["pixels"], 1024 * 768);
+        png(&sequence, "ignored.png", [1024, 768], fixture::LOGO);
 
         let rendered = root.path().join("rendered");
         let output = command("--capture", &still.join("capture.toml"), &content, &rendered);
@@ -203,8 +227,7 @@ mod dev {
         let opaque = format!("{half}\n[[opaque]]\nrect = [0, 0, 16, 12]\nreason = 'body'");
         recording(&references, "interval", &half);
         recording(&references, "opaque", &opaque);
-        let empty = fixture::SCREENSHOT.replace("opacity = 1.0", "opacity = 0.0")
-            + "\n[[mask]]\nrect = [0, 0, 16, 12]\nreason = 'test mask'\n";
+        let empty = fixture::SCREENSHOT.replace("opacity = 1.0", "opacity = 0.0");
         recording(&references, "world-only", &empty);
         for name in ["interval", "opaque", "world-only"] {
             png(&references.join(name), "image.png", [32, 24], [220, 60, 40, 191]);
@@ -242,7 +265,7 @@ mod dev {
         let world_only = &entries[2]["frames"][0];
         assert_eq!(world_only["status"], "not_compared");
         assert_eq!(world_only["reason"], "no compared area");
-        assert_eq!(world_only["comparison"]["world_mask"]["pixels"], 576);
+        assert_eq!(world_only["comparison"]["world_mask"]["pixels"], 768);
     }
 
     #[test]

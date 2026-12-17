@@ -28,12 +28,12 @@ impl Button {
         self.blink_time = (self.blink_time + dt).rem_euclid(period * 2.0);
     }
 
-    pub(super) fn role(&self, visual: ButtonVisual, period: f64, loop_phase: f64) -> u32 {
+    pub(super) fn role(&self, visual: ButtonVisual, period: f64) -> u32 {
         match visual {
             ButtonVisual::Disabled => 3,
             ButtonVisual::Blinking => {
                 let cycle = 2.0 * period;
-                u32::from((self.blink_time + cycle * loop_phase).rem_euclid(cycle) < period) + 1
+                u32::from(self.blink_time.rem_euclid(cycle) < period) + 1
             }
             ButtonVisual::Pressed => 1,
             _ if self.held.is_some() || self.checked => 1,
@@ -97,18 +97,4 @@ pub(super) struct ButtonInput<'a> {
     pub dt: f64,
     pub repeat_delay: f64,
     pub sounds: &'a cs_formats::layout::NodeSounds,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn t_ref_01_blink_starts_at_evenly_spaced_phases() {
-        let mut button = Button::default();
-        button.tick(0.05, 0.125);
-        for (run, role) in [2, 2, 1, 1].into_iter().enumerate() {
-            assert_eq!(button.role(ButtonVisual::Blinking, 0.125, run as f64 / 4.0), role);
-        }
-    }
 }

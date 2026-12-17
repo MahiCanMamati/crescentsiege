@@ -1148,23 +1148,6 @@ impl Hud {
         self.buffs.remaining(instance, now)
     }
 
-    /// Screen rectangles (left, top, right, bottom) of the visible HP and MP gauges and their numbers.
-    #[cfg(feature = "dev")]
-    pub(crate) fn vital_rects(&self, ui: &WindowManager, profile: &Profile) -> Vec<[i32; 4]> {
-        if !self.windows.visible(ui, WindowRole::HpBar) {
-            return Vec::new();
-        }
-        let Some(tree) = self.windows.tree(ui, WindowRole::HpBar) else {
-            return Vec::new();
-        };
-        let lookup = Lookup::new(profile, WindowRole::HpBar, tree, None);
-        ["Progress_HP", "Text_HP", "Progress_MSP", "Text_MSP"]
-            .into_iter()
-            .filter_map(|control| tree.node(lookup.find(tree, control)?))
-            .map(|node| node.rect)
-            .collect()
-    }
-
     /// Harmful status layers for the local player's vitals and party row.
     pub fn status_layers(&self) -> &[u8] {
         &self.buffs.layers

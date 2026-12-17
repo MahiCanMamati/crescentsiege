@@ -229,9 +229,9 @@ const BACKDROP_TEXTURE: &str = "ui/hud/backdrop.ktx2";
 /// The task bar's region spans the 1024-pixel replay viewport, wider than its layout (HUD task bar).
 const TASK_BAR_WIDTH: i32 = 1024;
 
-/// Q-1767 (REF-034): `compare = "ui"` scores only the pixels the run's UI covers opaquely and fails a window less
-/// than half opaque. The synthetic windows draw little of their own, so each window layout under `ui/hud/` and
-/// `ui/m10/` gets an opaque image over its whole rectangle, behind its controls; the window rectangles are unchanged.
+/// The synthetic windows draw little of their own, so each window layout under `ui/hud/` and `ui/m10/` gets an opaque
+/// image over its whole rectangle, behind its controls, for the reference frames to show; the window rectangles are
+/// unchanged.
 /// Layouts that already have one are left as they are, so fixtures that add windows can call this again.
 fn opaque_window_backdrops(files: &mut BTreeMap<String, Vec<u8>>) {
     use cs_formats::texture::{
@@ -435,21 +435,6 @@ async fn t_ref_02_records_and_replays_a_live_session_with_named_windows() {
         checkpoints
             .iter()
             .all(|checkpoint| checkpoint["status"] == "passed"),
-        "{summary}"
-    );
-    // Q-1002: a start without `stats` masks the HP and MP gauges and numbers as `vary`.
-    assert!(
-        checkpoints.iter().any(|checkpoint| {
-            checkpoint["frames"][0]["mask_reasons"]
-                .as_array()
-                .is_some_and(|reasons| {
-                    reasons.iter().any(|reason| {
-                        reason["reason"]
-                            .as_str()
-                            .is_some_and(|text| text.contains("Q-1002"))
-                    })
-                })
-        }),
         "{summary}"
     );
     assert!(
@@ -799,8 +784,8 @@ reason = "Check which windows open on arrival"
 }
 
 #[tokio::test]
-async fn t_ref_02_replays_recorded_manifest_shape_with_timed_masks() {
-    // T-REF-03 reads the recorded frame layout and unions masks from both TOML files.
+async fn t_ref_02_replays_recorded_manifest_shape() {
+    // T-REF-03 reads the recorded frame layout; every pixel of every checkpoint is scored (Q-1978).
     let fixture = tempfile::tempdir().unwrap();
     let content = fixture.path().join("content");
     fixture::release_with_roles(
@@ -889,17 +874,12 @@ select_scene = "profile/front/scenes/replay.toml"
         .replace("[15.0, 104.0]", "[0.1, 0.2]");
     let (start, end) = manifest.rsplit_once("\nname = \"text\"").unwrap();
     let manifest = format!(
-        "{start}\nname = \"outside\"{end}\n[tolerance]\nchannel = 255\nwithin = 1.0\nmean = 255\nreason = 'Measure unmasked pixels against a synthetic image'\n"
+        "{start}\nname = \"outside\"{end}\n[tolerance]\nchannel = 255\nwithin = 1.0\nmean = 255\nreason = 'Measure every pixel against a synthetic image'\n"
     ).replacen("\nname = \"text\"", "\nname = \"inside\"", 1);
     fs::write(session.join("capture.toml"), manifest).unwrap();
     fs::write(
         session.join("steps.toml"),
         r#"
-[[mask]]
-rect = [3, 3, 1, 1]
-reason = "steps-only pixel"
-t = [0.1, 0.2]
-
 [[step]]
 t = 0.2
 action = "mark"
@@ -947,17 +927,10 @@ name = "outside"
     let outside = &checkpoints[1]["frames"][0];
     assert_eq!(checkpoints[0]["status"], "passed", "{summary}");
     assert_eq!(checkpoints[1]["status"], "passed", "{summary}");
-    let masks = inside["mask_reasons"].as_array().unwrap();
-    assert!(masks.contains(&serde_json::json!({"rect": [1, 1, 1, 1], "reason": "text"})));
-    assert!(masks.contains(&serde_json::json!({"rect": [3, 3, 1, 1], "reason": "steps-only pixel"})));
-    let difference = image::open(report.join("example/inside/difference.png"))
-        .unwrap()
-        .into_rgba8();
-    assert_eq!(difference.get_pixel(3, 3).0, [128, 128, 128, 255]);
-    assert_eq!(
-        outside["total"]["pixels"].as_u64().unwrap() - inside["total"]["pixels"].as_u64().unwrap(),
-        250 * 125 + 1
-    );
+    for frame in [inside, outside] {
+        assert_eq!(frame["total"]["pixels"].as_u64(), Some(1024 * 768), "{summary}");
+        assert!(frame.get("mask_reasons").is_none(), "{summary}");
+    }
     let notes = summary["setup_notes"].as_array().unwrap();
     for field in ["tree_b", "custom.sound_duplicate"] {
         assert!(
@@ -1102,8 +1075,7 @@ viewport = { width = 1024, height = 768 }";
         single.join("start.toml"),
         // Q-1730: `premium` is recorded state; the replay notes it and does not seed it.
         format!(
-            "compare = 'ui'
-premium = 5
+            "premium = 5
 {SEEDED_START}"
         ),
     )
@@ -1225,7 +1197,6 @@ t = 1.0
     )
     .unwrap();
     fs::write(folder.join("start.toml"), r#"
-compare = "ui"
 letters = [{ from = "Synthetic Sender", title = "Parcel", text = "Ready", coins = 10, read = true }]
 character = { name = "ReplayWalker", race = 1, class = 1, race_name = "Synthetic", class_name = "Tester", level = 1, zone = 1, position = [12, 0, 12], heading = 0 }
 party = { size = 2 }
@@ -1384,7 +1355,7 @@ reason = "Check that the setup's party forms before the capture"
         fs::write(
             folder.join("start.toml"),
             format!(
-                "[session.start]\ncompare = \"ui\"\n[session.start.character]\nrace = 1\nclass = 1\nlevel = 1\n\
+                "[session.start]\n[session.start.character]\nrace = 1\nclass = 1\nlevel = 1\n\
                  zone = 1\nposition = [12, 0, 12]\nheading = 0\n[session.start.party]\nsize = {}\n{placements}",
                 members + 1
             ),
@@ -1438,7 +1409,7 @@ async fn q1906_party_row_of_a_placed_member_shows_its_fractions() {
     .unwrap();
     fs::write(
         folder.join("start.toml"),
-        "[session.start]\ncompare = \"ui\"\n[session.start.character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\n\
+        "[session.start]\n[session.start.character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\n\
          position = [12, 0, 12]\nheading = 0\n[session.start.party]\nsize = 3\n\
          [[session.start.placements]]\nid = \"mate\"\nkind = \"player\"\nname = \"Mate\"\nlevel = 1\n\
          equipment = []\nparty = true\nwithin = 10.0\nhp_fraction = 0.75\nmp_fraction = 0.25\n\
@@ -1525,7 +1496,7 @@ async fn q1890_start_party_led_by_a_placed_member_lists_the_leader_first() {
         fs::write(
             folder.join("start.toml"),
             format!(
-                "[session.start]\ncompare = \"ui\"\n[session.start.character]\nname = \"{PLAYER}\"\nrace = 1\n\
+                "[session.start]\n[session.start.character]\nname = \"{PLAYER}\"\nrace = 1\n\
                  class = 1\nlevel = 1\nzone = 1\nposition = [12, 0, 12]\nheading = 0\n[session.start.party]\n\
                  {party}{}{}",
                 member("mate", "Mate"),
@@ -1597,7 +1568,6 @@ async fn ref_020a_placed_player_requests_reach_the_character_client() {
         folder.join("start.toml"),
         r#"
 [session.start]
-compare = "ui"
 [session.start.character]
 race = 1
 class = 1
@@ -1699,7 +1669,6 @@ async fn ref_020a_setup_hook_events_reach_the_character_client() {
         folder.join("start.toml"),
         r#"
 [session.start]
-compare = "ui"
 [session.start.character]
 race = 1
 class = 1
@@ -1900,7 +1869,6 @@ async fn q1728_first_session_setup_shows_the_tips_and_the_national_point_box() {
         folder.join("start.toml"),
         r#"
 [session.start]
-compare = "ui"
 [session.start.character]
 name = "ReplayWalker"
 race = 1
@@ -1989,7 +1957,6 @@ async fn q1745_setup_without_first_session_closes_the_entry_warning_box() {
         folder.join("start.toml"),
         r#"
 [session.start]
-compare = "ui"
 [session.start.character]
 name = "ReplayWalker"
 race = 1
@@ -2130,7 +2097,7 @@ async fn helper_key_replay(state: u8) -> (Output, serde_json::Value) {
     fs::write(
         folder.join("start.toml"),
         format!(
-            "compare = 'ui'\n[character]\nrace = 1\nclass = 1\nlevel = 75\nzone = 1\nposition = [5, 0, 5]\n\
+            "[character]\nrace = 1\nclass = 1\nlevel = 75\nzone = 1\nposition = [5, 0, 5]\n\
              heading = 0\nquests = [{{ id = 500, state = {state} }}]\n"
         ),
     )
@@ -2265,7 +2232,7 @@ async fn strip_replay(strip: &str) -> (Output, serde_json::Value) {
     fs::write(
         folder.join("start.toml"),
         format!(
-            "compare = 'ui'\n{strip}\n[character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\nposition = [5, 0, 5]\n\
+            "{strip}\n[character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\nposition = [5, 0, 5]\n\
              heading = 0\n"
         ),
     )
@@ -2468,7 +2435,6 @@ async fn q1734_durability_max_other_than_the_release_is_noted() {
         folder.join("start.toml"),
         r#"
 [session.start]
-compare = "ui"
 [session.start.character]
 name = "ReplayWalker"
 race = 1
@@ -3179,7 +3145,6 @@ async fn object_npc_replay(npc: [f32; 3]) -> (Output, serde_json::Value) {
         folder.join("start.toml"),
         r#"
 [session.start]
-compare = "ui"
 [session.start.character]
 race = 1
 class = 1
@@ -3401,7 +3366,7 @@ async fn ixc_050_replay_right_click_on_the_start_sealed_item_shows_its_informati
     .unwrap();
     fs::write(
         folder.join("start.toml"),
-        "[session.start]\ncompare = 'ui'\ninventory = [{ slot = 11, item = 3001, count = 1 }]\n\
+        "[session.start]\ninventory = [{ slot = 11, item = 3001, count = 1 }]\n\
          [session.start.character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\nposition = [12, 0, 12]\n\
          heading = 0\nequipment = [{ slot = 0, item = 1001 }]\n[[session.start.sealed]]\nslot = 11\n\
          [session.start.server]\n\"char_seal.enabled\" = true\nserver_notes = 'the fixture lookup was answered'\n",
@@ -3589,7 +3554,6 @@ async fn server_menu_replay(action: &str, talk: SageTalk) -> (Output, [serde_jso
             format!(
                 r#"
 [session.start]
-compare = "ui"
 [session.start.character]
 race = 1
 class = 1

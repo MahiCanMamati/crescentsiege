@@ -17,7 +17,7 @@ use cs_render::{
     TextureAsset, TextureCache, TextureCacheConfig,
     passes::categories::CategoryImage,
     texture::LoadState,
-    ui::{UiCoverageImage, UiRenderer, UiTextureView},
+    ui::{UiRenderer, UiTextureView},
 };
 use cs_ui::{controls::DrawnTextLine, draw::UiDrawList};
 
@@ -47,8 +47,6 @@ pub(super) struct Rendered {
     pub categories: Option<CategoryImage>,
     pub text: Vec<Rect>,
     pub ui_only: Option<UiOnly>,
-    /// Q-1767: the screen UI's coverage, when [`ReportPasses::ui_coverage`] asked for it.
-    pub ui_coverage: Option<UiCoverageImage>,
 }
 
 /// The extra outputs a session report asks for beside the frame (REF-034).
@@ -56,8 +54,6 @@ pub(super) struct Rendered {
 pub(super) struct ReportPasses {
     /// Each world pixel's category.
     pub world_categories: bool,
-    /// Q-1767: the screen UI drawn alone over a transparent scene, whose alpha is the UI's coverage.
-    pub ui_coverage: bool,
 }
 
 pub(super) struct UiOnly {
@@ -144,14 +140,14 @@ impl Renderer {
         front: &mut FrontRuntime,
         state: Option<State>,
         splash_time: f64,
-        animation: (f64, f64),
+        animation_time: f64,
         world_bounds: bool,
     ) -> Result<Rendered> {
         self.frame_with_categories(
             front,
             state,
             splash_time,
-            animation,
+            animation_time,
             world_bounds,
             ReportPasses::default(),
         )
@@ -169,7 +165,7 @@ impl Renderer {
         front: &mut FrontRuntime,
         state: Option<State>,
         splash_time: f64,
-        (animation_time, loop_phase): (f64, f64),
+        animation_time: f64,
         world_bounds: bool,
         passes: ReportPasses,
     ) -> Result<Rendered> {
@@ -228,7 +224,7 @@ impl Renderer {
             self.scene.dynamic_ui_view(id).map_or_else(
                 || {
                     self.textures.get(id).map_or(UiTextureView::Pending, |asset| {
-                        UiTextureView::from_asset(asset, animation_time + texture_phase(asset, loop_phase))
+                        UiTextureView::from_asset(asset, animation_time)
                     })
                 },
                 UiTextureView::View,
@@ -265,51 +261,13 @@ impl Renderer {
         } else {
             None
         };
-        // Q-1767: a failed coverage pass fails the frame; a `compare = "ui"` frame is never scored without it.
-        let ui_coverage = if passes.ui_coverage {
-            let coverage = self
-                .ui
-                .coverage_pipeline()
-                .map_err(|error| error.to_string())
-                .and_then(|pipeline| {
-                    self.output
-                        .read_ui_coverage(&ui, &pipeline)
-                        .map_err(|error| error.to_string())
-                })
-                .map_err(|error| format!("could not render the UI coverage pass (Q-1767): {error}"))?;
-            Some(coverage)
-        } else {
-            None
-        };
         Ok(Rendered {
             image,
             categories,
             text,
             ui_only,
-            ui_coverage,
         })
     }
-}
-
-fn texture_phase(asset: &TextureAsset, loop_phase: f64) -> f64 {
-    use cs_formats::texture::sequence::LoopMode;
-    if loop_phase == 0.0 {
-        return 0.0;
-    }
-    let TextureAsset::Sequence(sequence) = asset else {
-        return 0.0;
-    };
-    let (Some(mode), Some(fps), Some(frames)) =
-        (sequence.loop_mode(), sequence.frame_rate(), sequence.frames())
-    else {
-        return 0.0;
-    };
-    let cycle = match mode {
-        LoopMode::Once => return 0.0,
-        LoopMode::Loop => frames.len(),
-        LoopMode::PingPong => 2 * frames.len().saturating_sub(1),
-    };
-    loop_phase * cycle as f64 / fps
 }
 
 fn text_rect(line: DrawnTextLine, size: PixelSize) -> Option<Rect> {

@@ -343,6 +343,12 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
         "Party recruit at.",
     ))?;
     schema.register(binding(
+        "nqp.party.join_recruit",
+        ValueType::Bool,
+        false.into(),
+        "Party recruit opening on joining as a member (NQP-066, Q-1976).",
+    ))?;
+    schema.register(binding(
         "nqp.party.leader_button",
         names(&["disband", "leave"]),
         "disband".into(),

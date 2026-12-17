@@ -10,11 +10,8 @@ use std::{
 use cs_engine::{
     assets::Result,
     capture::{
-        front::{At, Loading, State, Vary},
-        model::{
-            Capture, FilePattern, FrameMask, LogText, MAX_CAPTURE_BYTES, MAX_TICKS, MaskRect, Milestone,
-            Rect, TextFace, Tolerance,
-        },
+        front::{At, Loading, State},
+        model::{Capture, FilePattern, MAX_CAPTURE_BYTES, MAX_TICKS, Milestone, TextFace, Tolerance},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -46,21 +43,16 @@ pub(super) struct Manifest {
     pub session: Session,
     #[serde(default)]
     pub settings: BTreeMap<String, toml::Value>,
-    #[serde(default)]
-    mask: Vec<ManifestMask>,
     #[serde(default, alias = "checkpoints")]
-    checkpoint: Vec<CheckpointMask>,
+    checkpoint: Vec<CheckpointAlign>,
     #[serde(default)]
     frames: Vec<FrameOverride>,
     pub tolerance: Option<Tolerance>,
     pub text_face: Option<TextFace>,
-    /// REF-034 (Q-1771): the registry windows every frame of the recording shows, for `compare = "ui"`'s
-    /// `UI_MISSING`, where `recording.json` does not list the frame.
+    /// REF-034 (Q-1771): the registry windows every frame of the recording shows, the report's UI regions where
+    /// `recording.json` does not list the frame.
     pub windows: Option<Vec<String>>,
-    /// REF-032 (Q-1965): whether the log windows' line area is scored rather than masked as `LOG_TEXT`.
-    pub log_text: Option<LogText>,
     pub milestone: Option<Milestone>,
-    pub vary: Option<Vary>,
 }
 
 #[derive(Deserialize)]
@@ -110,46 +102,18 @@ impl Session {
     }
 }
 
+/// REF-014: a checkpoint's alignment, by name.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ManifestMask {
-    rect: MaskRect,
-    reason: String,
-    checkpoint: Option<String>,
-    t: Option<[f64; 2]>,
-}
-
-impl ManifestMask {
-    fn validate(&mut self, warnings: &mut Vec<String>) -> Result<()> {
-        if self.reason.trim().is_empty() {
-            return Err("mask reason is required".into());
-        }
-        if let Some([from, to]) = self.t
-            && (!from.is_finite() || !to.is_finite() || from < 0.0 || from > to)
-        {
-            return Err("mask.t needs finite, nonnegative times in increasing order".into());
-        }
-        if self.rect.clip(VIEWPORT)? {
-            warnings.push(format!("mask clipped to the viewport ({})", self.reason));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CheckpointMask {
+struct CheckpointAlign {
     name: String,
-    mask: Vec<FrameMask>,
-    align: Option<At>,
-    reason: Option<String>,
+    align: At,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FrameOverride {
     file: String,
-    mask: Option<Vec<FrameMask>>,
     align: Option<At>,
     milestone: Option<Milestone>,
 }
@@ -158,8 +122,6 @@ struct FrameOverride {
 #[serde(deny_unknown_fields)]
 struct Script {
     session: Option<ScriptSession>,
-    #[serde(default)]
-    mask: Vec<ManifestMask>,
     #[serde(rename = "step")]
     steps: Vec<Step>,
 }
@@ -171,12 +133,8 @@ struct ScriptSession {
 }
 
 impl Script {
-    fn read(folder: &Path, manifest: &mut Manifest, warnings: &mut Vec<String>) -> Result<Vec<Step>> {
-        let Self {
-            session,
-            mut mask,
-            steps,
-        } = read_toml(&folder.join(&manifest.session.steps))?;
+    fn read(folder: &Path, manifest: &Manifest) -> Result<Vec<Step>> {
+        let Self { session, steps } = read_toml(&folder.join(&manifest.session.steps))?;
         if let Some(rate) = session.and_then(|session| session.rate)
             && rate != manifest.session.rate
         {
@@ -186,14 +144,6 @@ impl Script {
             )
             .into());
         }
-        for mask in &mut mask {
-            if mask.checkpoint.is_some() {
-                return Err("steps.toml mask has unknown field `checkpoint`".into());
-            }
-            mask.validate(warnings)
-                .map_err(|error| format!("steps.toml: {error}"))?;
-        }
-        manifest.mask.extend(mask);
         Ok(steps)
     }
 }
@@ -568,21 +518,15 @@ impl Recording {
         for frame in &mut manifest.frames {
             frame.file = frame_path(&frame.file)?;
         }
-        let mut warnings = Vec::new();
-        manifest.validate(&mut warnings)?;
-        let steps = Script::read(folder, &mut manifest, &mut warnings)?;
+        manifest.validate()?;
+        let steps = Script::read(folder, &manifest)?;
         let marks = validate_steps(&steps, manifest.session.rate)?;
         validate_entities(&steps, &manifest.session.start.placements)?;
         let session = &manifest.session;
         let checkpoints = read_checkpoints(folder, session.checkpoints(), &marks, session.rate)?;
-        for name in manifest
-            .checkpoint
-            .iter()
-            .map(|mask| mask.name.as_str())
-            .chain(manifest.mask.iter().filter_map(|mask| mask.checkpoint.as_deref()))
-        {
-            if !marks.contains_key(name) {
-                return Err(format!("mask names unknown checkpoint {name:?}").into());
+        for entry in &manifest.checkpoint {
+            if !marks.contains_key(entry.name.as_str()) {
+                return Err(format!("checkpoint alignment names unknown checkpoint {:?}", entry.name).into());
             }
         }
         let frames = if record {
@@ -601,7 +545,7 @@ impl Recording {
             }
             for frame in &manifest.frames {
                 if !frames.iter().any(|row| row.file == frame.file) {
-                    return Err(format!("frame mask names unlisted file {:?}", frame.file).into());
+                    return Err(format!("frame entry names unlisted file {:?}", frame.file).into());
                 }
             }
         }
@@ -612,7 +556,7 @@ impl Recording {
             checkpoints,
             frames,
             traffic,
-            warnings,
+            warnings: Vec::new(),
         })
     }
 
@@ -621,7 +565,7 @@ impl Recording {
         capture: Capture,
         id: String,
         fallback: Option<String>,
-        mut warnings: Vec<String>,
+        warnings: Vec<String>,
     ) -> Result<Self> {
         // Each mark gives its image's sample time on the replay clock. No session CSVs are needed.
         const RATE: f64 = 60.0;
@@ -667,13 +611,11 @@ impl Recording {
                 _draw_rate: None,
             },
             settings: capture.settings,
-            mask: Vec::new(),
             checkpoint: Vec::new(),
             frames: listed
                 .into_iter()
                 .map(|frame| FrameOverride {
                     file: frame.file,
-                    mask: frame.mask,
                     align: frame.align,
                     milestone: frame.milestone,
                 })
@@ -681,9 +623,7 @@ impl Recording {
             tolerance: capture.tolerance,
             text_face: capture.text_face,
             windows: capture.windows,
-            log_text: capture.log_text,
             milestone: capture.milestone,
-            vary: capture.vary,
         };
         let mut manifest = manifest;
         let start = &mut manifest.session.start;
@@ -693,18 +633,8 @@ impl Recording {
         {
             start.weather.push(WeatherChange::legacy(weather));
         }
-        manifest.validate(&mut warnings)?;
-        manifest.mask = capture
-            .mask
-            .into_iter()
-            .map(|mask| ManifestMask {
-                rect: mask.rect,
-                reason: mask.reason,
-                checkpoint: None,
-                t: None,
-            })
-            .collect();
-        let steps = Script::read(folder, &mut manifest, &mut warnings)?;
+        manifest.validate()?;
+        let steps = Script::read(folder, &manifest)?;
         let marks = validate_steps(&steps, RATE)?;
         validate_entities(&steps, &manifest.session.start.placements)?;
         if single_screenshot
@@ -789,44 +719,6 @@ impl Recording {
             .milestone
     }
 
-    pub fn masks<'a>(&'a self, checkpoint: &Checkpoint, frame: &Frame) -> Vec<(Rect, Option<&'a str>)> {
-        // REF-030 (Q-1847): a still is sampled at its row's `t`; its `settle` adds no delay.
-        let t = match checkpoint.kind {
-            Kind::Still => checkpoint.t,
-            Kind::Motion => frame.t,
-        };
-        self.manifest
-            .mask
-            .iter()
-            .filter(|mask| {
-                mask.checkpoint
-                    .as_ref()
-                    .is_none_or(|name| name == &checkpoint.name)
-                    && mask.t.is_none_or(|[from, to]| (from..=to).contains(&t))
-            })
-            .map(|mask| (mask.rect.rect(), Some(mask.reason.as_str())))
-            .chain(
-                self.manifest
-                    .checkpoint
-                    .iter()
-                    .filter(|mask| mask.name == checkpoint.name)
-                    .flat_map(|entry| {
-                        entry
-                            .mask
-                            .iter()
-                            .map(|mask| mask_details(mask, entry.reason.as_deref()))
-                    }),
-            )
-            .chain(
-                self.manifest
-                    .frames
-                    .iter()
-                    .filter(|entry| entry.file == frame.file)
-                    .flat_map(|entry| entry.mask.iter().flatten().map(|mask| mask_details(mask, None))),
-            )
-            .collect()
-    }
-
     pub fn alignment(&self, checkpoint: &Checkpoint, file: &str) -> Option<&At> {
         self.manifest
             .frames
@@ -837,18 +729,10 @@ impl Recording {
                 self.manifest
                     .checkpoint
                     .iter()
-                    .find(|mask| mask.name == checkpoint.name)
-                    .and_then(|mask| mask.align.as_ref())
+                    .find(|entry| entry.name == checkpoint.name)
+                    .map(|entry| &entry.align)
             })
     }
-}
-
-fn mask_details<'a>(mask: &'a FrameMask, fallback: Option<&'a str>) -> (Rect, Option<&'a str>) {
-    let reason = match mask {
-        FrameMask::Rect(_) => fallback,
-        FrameMask::Named { reason, .. } => reason.as_deref().or(fallback),
-    };
-    (mask.rect(), reason)
 }
 
 impl Manifest {
@@ -856,7 +740,7 @@ impl Manifest {
         self.id.strip_prefix("session/").unwrap_or(&self.id)
     }
 
-    fn validate(&mut self, warnings: &mut Vec<String>) -> Result<()> {
+    fn validate(&self) -> Result<()> {
         let Self {
             kind: SessionKind::Session,
             ..
@@ -908,22 +792,19 @@ impl Manifest {
         {
             return Err("windows entries must be nonempty registry window names (Q-1771)".into());
         }
-        for mask in &mut self.mask {
-            mask.validate(warnings)?;
-        }
         let mut names = BTreeSet::new();
-        for mask in &mut self.checkpoint {
-            if !names.insert(&mask.name) {
-                return Err(format!("duplicate checkpoint mask {:?}", mask.name).into());
+        for entry in &self.checkpoint {
+            if !names.insert(&entry.name) {
+                return Err(format!("duplicate checkpoint alignment {:?}", entry.name).into());
             }
-            validate_override(mask.mask.iter_mut(), mask.align.as_ref(), warnings)?;
+            validate_align(Some(&entry.align))?;
         }
         names.clear();
-        for frame in &mut self.frames {
+        for frame in &self.frames {
             if !names.insert(&frame.file) {
                 return Err(format!("duplicate frame override {:?}", frame.file).into());
             }
-            validate_override(frame.mask.iter_mut().flatten(), frame.align.as_ref(), warnings)?;
+            validate_align(frame.align.as_ref())?;
         }
         Ok(())
     }
@@ -1000,21 +881,7 @@ fn key_path(value: &toml::Value, key: &str) -> Option<String> {
     }
 }
 
-fn validate_override<'a>(
-    masks: impl Iterator<Item = &'a mut FrameMask>,
-    align: Option<&At>,
-    warnings: &mut Vec<String>,
-) -> Result<()> {
-    for mask in masks {
-        if let FrameMask::Named { unknown, .. } = mask
-            && let Some(key) = unknown.keys().next()
-        {
-            return Err(format!("unknown mask field {key:?}").into());
-        }
-        if mask.clip(VIEWPORT)? {
-            warnings.push("frame or checkpoint mask clipped to the viewport".into());
-        }
-    }
+fn validate_align(align: Option<&At>) -> Result<()> {
     if let Some(align) = align
         && (!align.dt.is_finite() || !align.within.is_finite() || align.within < 0.0)
     {
@@ -1610,8 +1477,11 @@ mod tests {
         assert_eq!(start.login(), (None, None, None));
         assert!(start.character.name.is_none());
         assert_eq!(start.character.inventory[0].count, 9999);
-        assert_eq!(manifest.mask[1].t, Some([15.0, 104.0]));
-        assert_eq!(manifest.checkpoint[0].reason.as_deref(), Some("text"));
+        assert_eq!(manifest.checkpoint[0].name, "text");
+        assert_eq!(
+            manifest.checkpoint[0].align.event,
+            cs_engine::capture::front::Event::Action
+        );
     }
 
     #[test]
@@ -1623,7 +1493,6 @@ mod tests {
             ("start_typo", "time_of_day ="),
             ("camera_typo", "yaw ="),
             ("character_typo", "nation ="),
-            ("mask_typo", "rect ="),
             ("checkpoint_typo", "name = \"text\""),
         ] {
             let anchor = format!("\n{anchor}");
@@ -1638,39 +1507,46 @@ mod tests {
         }
     }
 
+    /// Q-1979: a session `capture.toml` with `[[mask]]`, `vary`, `log_text`, a start's `compare`, or a checkpoint or
+    /// frame entry's `mask` is refused, the error naming the key; the same file without it loads.
     #[test]
-    fn t_ref_02_timed_mask_uses_each_motion_frames_timestamp() {
-        let manifest: Manifest = parse_toml(SHAPE.as_bytes()).unwrap();
-        let recording = Recording {
-            manifest,
-            folder: PathBuf::new(),
-            steps: vec![],
-            checkpoints: vec![],
-            frames: vec![],
-            traffic: vec![],
-            warnings: vec![],
-        };
-        let checkpoint = Checkpoint {
-            name: "motion".into(),
-            t: 14.0,
-            kind: Kind::Motion,
-            settle: 91.0,
-            draw_rate: 10.0,
-            cause: None,
-            image: None,
-            state: None,
-        };
-        for (t, count) in [(14.0, 1), (15.0, 2), (104.0, 2), (105.0, 1)] {
-            let frame = Frame {
-                file: "frames/frame-00001.png".into(),
-                t,
-            };
-            assert_eq!(recording.masks(&checkpoint, &frame).len(), count, "t = {t}");
+    fn q1979_session_manifest_refuses_old_mask_keys() {
+        let frame = "\n[[frames]]\nfile = 'frames/frame-00001.png'\nmilestone = 'M6'\n";
+        assert!(parse_toml::<Manifest>(format!("{SHAPE}{frame}").as_bytes()).is_ok());
+        for (key, manifest) in [
+            (
+                "mask",
+                format!("{SHAPE}\n[[mask]]\nrect = [0, 0, 1, 1]\nreason = 'old'\n"),
+            ),
+            (
+                "vary",
+                SHAPE.replacen("\nkind =", "\nvary = { runs = 4, why = 'clouds' }\nkind =", 1),
+            ),
+            (
+                "log_text",
+                SHAPE.replacen("\nkind =", "\nlog_text = 'scored'\nkind =", 1),
+            ),
+            (
+                "compare",
+                SHAPE.replacen("\ntime_of_day =", "\ncompare = 'ui'\ntime_of_day =", 1),
+            ),
+            (
+                "mask",
+                SHAPE.replacen("\nname = \"text\"", "\nname = \"text\"\nmask = [[1, 1, 1, 1]]", 1),
+            ),
+            ("mask", format!("{SHAPE}{frame}mask = [[0, 0, 1, 1]]\n")),
+        ] {
+            assert_ne!(manifest, SHAPE, "{key}");
+            let error = parse_toml::<Manifest>(manifest.as_bytes())
+                .err()
+                .unwrap_or_else(|| panic!("`{key}` must be refused"))
+                .to_string();
+            assert!(error.contains(&format!("unknown field `{key}`")), "{error}");
         }
     }
 
     /// REF-030 (Q-1847): a still is sampled at its row's `t`, the captured frame; its `settle` records how long
-    /// the state had been at rest before that frame and adds no delay, to its timed masks or its reference frame.
+    /// the state had been at rest before that frame and adds no delay to its reference frame.
     // REF-030, REF-031 (Q-1847): a still compares the image on screen at its row's `t`. A client drawing slower than
     // the grab leaves a gap the recorder does not fill, and the frame grabbed before the gap is still on screen at
     // `t`, even when the next one, grabbed after the state changed, is nearer in time.
@@ -1709,7 +1585,7 @@ mod tests {
     }
 
     #[test]
-    fn q1847_still_with_settle_takes_its_masks_and_reference_frame_at_its_t() {
+    fn q1847_still_with_settle_takes_its_reference_frame_at_its_t() {
         let manifest: Manifest = parse_toml(SHAPE.as_bytes()).unwrap();
         let frames: Vec<_> = [13.0, 14.0, 15.0]
             .map(|t| Frame {
@@ -1726,7 +1602,7 @@ mod tests {
             traffic: vec![],
             warnings: vec![],
         };
-        // The fixture's timed mask covers 15 s to 104 s; the still's row is at 14 s, at rest for the second before.
+        // The still's row is at 14 s, at rest for the second before.
         let checkpoint = Checkpoint {
             name: "rest".into(),
             t: 14.0,
@@ -1745,7 +1621,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["frames/frame-00014.png"]
         );
-        assert_eq!(recording.masks(&checkpoint, &reference[0]).len(), 1);
     }
 
     #[test]
@@ -1880,7 +1755,7 @@ national_points = 1234
                 }
             };
             let start = format!(
-                "{prefix}\ncompare = 'ui'\nstorage_gold = 77\nstorage = [[3, 1001, 1]]\n{}\n{Q1726_CHARACTER}{}\nrole = 'chief'\ntype = 2\npoints = 1500\ncloak = 'none'\n",
+                "{prefix}\nstorage_gold = 77\nstorage = [[3, 1001, 1]]\n{}\n{Q1726_CHARACTER}{}\nrole = 'chief'\ntype = 2\npoints = 1500\ncloak = 'none'\n",
                 table("character"),
                 table("clan"),
             );
@@ -1917,8 +1792,7 @@ national_points = 1234
     fn ref_020a_setup_marks_give_their_frames_kind_and_settle() {
         let read = |capture: &str, steps: &str| {
             let folder = tempfile::tempdir().unwrap();
-            let start =
-                format!("[session.start]\ncompare = 'ui'\n[session.start.character]\n{Q1726_CHARACTER}");
+            let start = format!("[session.start]\n[session.start.character]\n{Q1726_CHARACTER}");
             std::fs::write(folder.path().join("start.toml"), start).unwrap();
             std::fs::write(folder.path().join("steps.toml"), steps).unwrap();
             let capture: Capture = toml::from_str(capture).unwrap();
@@ -2124,8 +1998,7 @@ national_points = 1234
 
         let setup = |windows: &str| {
             let folder = tempfile::tempdir().unwrap();
-            let start =
-                format!("[session.start]\ncompare = 'ui'\n[session.start.character]\n{Q1726_CHARACTER}");
+            let start = format!("[session.start]\n[session.start.character]\n{Q1726_CHARACTER}");
             std::fs::write(folder.path().join("start.toml"), start).unwrap();
             std::fs::write(
                 folder.path().join("steps.toml"),
@@ -2231,9 +2104,10 @@ national_points = 1234
                 "[session]\nrate_typo = 20\n[[step]]\nt = 0\naction = 'wait'\n",
                 "rate_typo",
             ),
+            // Q-1979: steps.toml no longer carries masks.
             (
-                "[[mask]]\nrect = [0, 0, 1, 1]\nreason = 'test'\nmask_typo = true\n[[step]]\nt = 0\naction = 'wait'\n",
-                "mask_typo",
+                "[[mask]]\nrect = [0, 0, 1, 1]\nreason = 'test'\n[[step]]\nt = 0\naction = 'wait'\n",
+                "unknown field `mask`",
             ),
             (
                 "[[step]]\nt = 0\naction = 'mark'\nname = 'sample'\nsettle_typo = 0\n",

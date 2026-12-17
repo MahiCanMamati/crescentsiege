@@ -108,13 +108,7 @@ impl SlotActor {
         )
     }
 
-    pub(super) fn update(
-        &mut self,
-        object: &mut Object,
-        camera: &SelectCamera,
-        dt: Duration,
-        loop_phase: f64,
-    ) -> Result<()> {
+    pub(super) fn update(&mut self, object: &mut Object, camera: &SelectCamera, dt: Duration) -> Result<()> {
         let Preview::Character(character) = &mut object.preview else {
             return Ok(());
         };
@@ -122,9 +116,6 @@ impl SlotActor {
         if next != self.state {
             self.state = next;
             self.start(character, camera.descriptor.data.chosen_blend, false)?;
-            if next != State::Chosen {
-                character.phase_capture_loop(loop_phase)?;
-            }
         }
         character.step_capture(dt.as_secs_f32())
     }

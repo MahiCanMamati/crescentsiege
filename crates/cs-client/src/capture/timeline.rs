@@ -6,7 +6,7 @@ use cs_engine::{
     assets::{PrerequisiteMissing, Result},
     capture::{
         front::{Event, Front, State},
-        model::{self, Capture, FilePattern, Kind, Rect},
+        model::{self, Capture, FilePattern, Kind},
     },
     clock::{FrameClock, FrameTime},
     frame::{FrameHost, FrameLoop, FrameStep},
@@ -19,7 +19,6 @@ use super::replay::{self, Entry, Named};
 
 pub(super) struct Sample {
     pub file: String,
-    pub mask: Vec<Rect>,
     pub state: Option<State>,
     pub event: Event,
     pub offset: f64,
@@ -48,13 +47,6 @@ pub(super) fn samples(capture: &Capture, front: &Front, comparing: bool) -> Resu
     let mut samples = Vec::new();
     let kind = capture.kind();
     let sample = |file, time, frame: Option<&model::Frame>| {
-        let mut mask: Vec<_> = capture.mask.iter().map(|entry| entry.rect.rect()).collect();
-        mask.extend(
-            frame
-                .into_iter()
-                .flat_map(|frame| frame.masks())
-                .map(model::FrameMask::rect),
-        );
         let state = frame.and_then(|frame| frame.state).or(front.state);
         // The live slide has already applied the screenshot's final counter by the sample time.
         let state = state.filter(|&state| create_slide_end(kind, Some(state)).is_none());
@@ -96,7 +88,6 @@ pub(super) fn samples(capture: &Capture, front: &Front, comparing: bool) -> Resu
         };
         Sample {
             file,
-            mask,
             state,
             event,
             offset,
@@ -186,14 +177,7 @@ pub(super) struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
-    pub fn new(
-        mut front: FrontRuntime,
-        script: &'a [Entry],
-        input: bool,
-        step: f64,
-        phase: f64,
-    ) -> Result<Self> {
-        front.controls.set_loop_phase(phase);
+    pub fn new(front: FrontRuntime, script: &'a [Entry], input: bool, step: f64) -> Result<Self> {
         let fixed = step.to_string().parse()?;
         let clock = FrameLoop::new(FrameClock::new(Duration::from_millis(100), Some(fixed)), true);
         Ok(Self {
@@ -408,7 +392,7 @@ mod tests {
             .unwrap()
         };
         let step = model::DEFAULT_SEQUENCE_STEP;
-        let mut probe = Run::new(runtime(), &script, true, step, 0.0).unwrap();
+        let mut probe = Run::new(runtime(), &script, true, step).unwrap();
         while !probe.finished() && probe.now < 100 {
             probe.frame(None).unwrap();
         }
@@ -430,7 +414,7 @@ mod tests {
             "the trailing pointer move must not shift alignment"
         );
 
-        let mut replay = Run::new(runtime(), &script, true, step, 0.0).unwrap();
+        let mut replay = Run::new(runtime(), &script, true, step).unwrap();
         for (tick, disabled) in [(action - 1, false), (action, true)] {
             while replay.now <= tick {
                 replay.frame(None).unwrap();

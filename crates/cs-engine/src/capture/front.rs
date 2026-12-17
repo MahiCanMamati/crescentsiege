@@ -1,4 +1,4 @@
-//! Front replay, frame alignment and variation fields (REF-014, REF-018, REF-019).
+//! Front replay and frame alignment (REF-014, REF-018).
 
 use serde::Deserialize;
 
@@ -150,34 +150,4 @@ impl At {
 pub(super) fn signed_time(time: f64) -> Result<(), String> {
     super::model::tick_at(time.abs())?;
     Ok(())
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Vary {
-    pub runs: u32,
-    pub tile: u32,
-    pub pixels: u32,
-    pub why: String,
-}
-
-impl Default for Vary {
-    fn default() -> Self {
-        Self {
-            runs: 4,
-            tile: 32,
-            pixels: 8,
-            why: String::new(),
-        }
-    }
-}
-
-impl Vary {
-    pub(super) fn validate(&self) -> Result<(), String> {
-        if !(1..=32).contains(&self.runs) || self.tile == 0 || self.pixels == 0 || self.why.trim().is_empty()
-        {
-            return Err("vary requires 1..=32 runs, positive tile and pixels, and why".into());
-        }
-        Ok(())
-    }
 }

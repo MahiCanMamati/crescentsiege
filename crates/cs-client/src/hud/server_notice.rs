@@ -22,9 +22,47 @@ pub(super) struct ServerNotice {
     lines: String,
     first: usize,
     pending: Option<Vec<String>>,
+    /// Q-1972 (REF-020A): the entry of `hud.notice.tips` a replay names, shown in place of the random pick.
+    #[cfg(feature = "dev")]
+    replay_tip: Option<usize>,
+}
+
+impl ServerNotice {
+    /// HUD-141: the index of the tip to show among `count` tips: a random pick (ENG-100's HUD stream), or the tip a
+    /// replay names, which still takes the draw so the HUD's later choices stay as they were.
+    fn tip_index(&self, count: usize, random: &mut cs_world::effects::random::Pcg32) -> usize {
+        let index = random.integer(count as u32) as usize;
+        #[cfg(feature = "dev")]
+        let index = self.replay_tip.unwrap_or(index);
+        index
+    }
+}
+
+/// Q-1972 (REF-020A): the entry of `tips` for the text id a replay names: the string id whose last dotted segment is
+/// that id in decimal, the form a converted package gives its text rows; the first such entry when several are.
+#[cfg(feature = "dev")]
+fn tip_for_text_id(tips: &[String], id: u32) -> Option<usize> {
+    let id = id.to_string();
+    tips.iter()
+        .position(|tip| tip.rsplit('.').next() == Some(id.as_str()))
 }
 
 impl Hud {
+    /// Q-1972 (REF-020A): the notice window shows the tip of text id `id` (a start's `notice_tip`) in place of its
+    /// random pick. An id that no entry of `hud.notice.tips` carries is refused.
+    #[cfg(feature = "dev")]
+    pub(crate) fn replay_notice_tip(&mut self, profile: &cs_profile::Profile, id: u32) -> Result<(), String> {
+        let tips = hud::notice_tips(profile);
+        let index = tip_for_text_id(&tips, id).ok_or_else(|| {
+            format!(
+                "notice_tip {id} names no tip of hud.notice.tips ({} tips) (Q-1972)",
+                tips.len()
+            )
+        })?;
+        self.server_notice.replay_tip = Some(index);
+        Ok(())
+    }
+
     pub(super) fn server_notice(&mut self, ui: &mut WindowManager, text: Text<'_>, lines: &[String]) {
         let Some(id) = self.windows.id(ROLE) else {
             if text.profile.front_data().windows.contains_key(ROLE.name()) {
@@ -46,7 +84,7 @@ impl Hud {
         self.server_notice.first = 0;
         let tips = hud::notice_tips(text.profile);
         let tip = if !lines.is_empty() && event.is_empty() && !tips.is_empty() {
-            tips.get(self.random.integer(tips.len() as u32) as usize)
+            tips.get(self.server_notice.tip_index(tips.len(), &mut self.random))
                 .and_then(|id| text.optional_format(id, &[]))
                 .unwrap_or_default()
         } else {
@@ -209,6 +247,104 @@ impl Hud {
                 max.min(i32::MAX as usize) as i32,
                 self.server_notice.first as i32,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cs_world::effects::random::Pcg32;
+
+    use super::*;
+
+    /// HUD-141: without a named tip the notice window's tip is a random pick, one draw of the HUD stream.
+    #[test]
+    fn hud_141_the_tip_is_a_random_pick_without_a_named_tip() {
+        let notice = ServerNotice::default();
+        let mut random = Pcg32::new(57, 3);
+        let mut expected = Pcg32::new(57, 3);
+        let picks: Vec<_> = (0..16).map(|_| notice.tip_index(5, &mut random)).collect();
+        let wanted: Vec<_> = (0..16).map(|_| expected.integer(5) as usize).collect();
+        assert_eq!(picks, wanted);
+        assert!(picks.iter().any(|&pick| pick != picks[0]));
+    }
+
+    #[cfg(feature = "dev")]
+    mod replay {
+        use cs_profile::{
+            MemorySource, Profile,
+            engine::{engine_tables, profile_schema},
+        };
+
+        use super::*;
+        use crate::session::messages::CharState;
+
+        const TIPS: &str =
+            "notice.tips = ['tips.text.5001', 'tips.text.5002', 'tips.text.5017', 'tips.extra.5002']";
+
+        fn hud() -> (Profile, Hud) {
+            let source = MemorySource::new()
+                .with(
+                    "profile/profile.toml",
+                    "name='fixture'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['hud']",
+                )
+                .with("profile/hud.toml", TIPS);
+            let profile =
+                Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();
+            let initial = CharState {
+                id: 1,
+                name: "Fixture".into(),
+                race: 1,
+                class: 1,
+                nation: 1,
+                level: 1,
+                zone: 14,
+                appearance: vec![],
+                equipment: vec![],
+                hp: 1,
+                hp_max: 1,
+                mp: 0,
+                mp_max: 0,
+                stats: vec![],
+                experience: 0,
+                experience_next: 1,
+                flags: 0,
+                social: None,
+            };
+            let hud = Hud::new(&profile, &initial, 14, 57);
+            (profile, hud)
+        }
+
+        /// Q-1972 (REF-020A): a replay's `notice_tip` names the tip by its text id, the last segment of the tip's
+        /// string id; the notice window then shows that tip at every pick, and the pick still takes its draw.
+        #[test]
+        fn q1972_the_named_tip_replaces_the_random_pick() {
+            let (profile, mut hud) = hud();
+            assert_eq!(hud::notice_tips(&profile).len(), 4);
+            hud.replay_notice_tip(&profile, 5002).unwrap();
+            let mut expected = hud.random.clone();
+            for _ in 0..16 {
+                assert_eq!(hud.server_notice.tip_index(4, &mut hud.random), 1);
+                expected.integer(4);
+            }
+            assert_eq!(hud.random.next(), expected.next());
+            hud.replay_notice_tip(&profile, 5017).unwrap();
+            assert_eq!(hud.server_notice.tip_index(4, &mut hud.random), 2);
+        }
+
+        /// Q-1972: a text id that no tip carries as its last segment is a setup error, not a random pick.
+        #[test]
+        fn q1972_a_text_id_no_tip_carries_is_refused() {
+            let (profile, mut hud) = hud();
+            for id in [5003, 17, 1, 0] {
+                assert_eq!(
+                    hud.replay_notice_tip(&profile, id),
+                    Err(format!(
+                        "notice_tip {id} names no tip of hud.notice.tips (4 tips) (Q-1972)"
+                    ))
+                );
+            }
+            assert_eq!(hud.server_notice.replay_tip, None);
         }
     }
 }

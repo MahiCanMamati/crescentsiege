@@ -120,7 +120,6 @@ pub struct Controls {
     entry_focus: entry::Focus,
     hovered: Option<NodeId>,
     drawing: bool,
-    loop_phase: f64,
     text_lines: Option<Vec<DrawnTextLine>>,
 }
 
@@ -177,7 +176,6 @@ impl Controls {
             entry_focus: entry::Focus::default(),
             hovered: None,
             drawing: false,
-            loop_phase: 0.0,
             text_lines: None,
         }
     }
@@ -220,15 +218,6 @@ impl Controls {
             .iter()
             .map(|row| row.placed(tree))
             .collect()
-    }
-
-    /// Offset free-running UI loops by this fraction of their periods for REF-019.
-    pub fn set_loop_phase(&mut self, fraction: f64) {
-        self.loop_phase = if (0.0..1.0).contains(&fraction) {
-            fraction
-        } else {
-            0.0
-        };
     }
 
     /// Draw one complete static layout with its current control state.
@@ -315,7 +304,6 @@ impl Controls {
             &mut *self.strings,
             self.settings,
             &self.entry_focus,
-            self.loop_phase,
         )
     }
 

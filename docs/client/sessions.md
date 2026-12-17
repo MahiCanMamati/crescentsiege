@@ -20,7 +20,7 @@ video = "frames/frame-%05d.png"
 
 [session.start]
 account = { name = "ReplayFixture", world = 1 }
-character = { name = "Replay Fixture", race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }
+character = { name = "ReplayFixture", race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }
 time_of_day = "12:00"
 
 [settings]
@@ -38,6 +38,10 @@ Set `hotkey_page` and `hotkeys = [{ page = 1, slot = 2, skill = 300 }]` using 1-
 and the package's skill IDs. Fields ending in `_notes` are ignored within the start state.
 
 In `[session.start.character]`, use the package's zone ID and position `[x, y, z]` in CS metres.
+`name` is the synthetic name the character has on both sides. The replay creates and logs in its character with
+it. The name must pass the release's character-creation name checks: the name rule's characters and length, at most
+32 bytes, the store's name limit and the blocked-word filter. A name that fails is a setup error that names
+`session.start.character.name`. Without `name`, the replay generates a name.
 Heading is in degrees, with zero facing +z and positive angles clockwise from above. List the
 the package's learned skill IDs in `skills` and the allocated points in `skill_points`, keyed by page
 number or the release's skill-page key. Use `money`, `inventory = [{ slot = 5, item = 1001, count = 2 }]`,
@@ -62,7 +66,7 @@ Write `[[step]]` entries in nondecreasing `t` order. Times are seconds from the 
 
 Add one `name,t,frame,kind,settle,draw_rate` row per mark. A still is sampled at `t + settle`. A motion checkpoint spans `settle` seconds from `t`. Use the session rate for `draw_rate` in a recording template. The recorder writes it and the nominal frame index into its output.
 
-Add session-wide REF-010 `[[mask]]` entries to either `capture.toml` or `steps.toml`. Replay applies the union of the two files' masks. Each entry takes `rect` and `reason` and can include a time window such as `t = [0.5, 2.0]`. In `capture.toml`, use `[[checkpoint]]` with `name` and `mask` for one checkpoint or `[[frames]]` with `file` and `mask` for individual retained frames. Checkpoint and frame entries can also supply a REF-014 `align` table with an `event`, `dt` and optional `within`.
+Nothing is masked: the report scores every pixel of every checkpoint (REF-032). `[[mask]]`, a checkpoint or frame entry's `mask`, `vary`, `log_text` and `compare` are unknown keys, and a capture that has them fails to load with an error naming the key. In `capture.toml`, a `[[checkpoint]]` entry gives one checkpoint's REF-014 `align` table (`name` and `align`, with an `event`, `dt` and optional `within`), and a `[[frames]]` entry gives a retained frame's `align` or `milestone` (`file` and either field).
 
 ```sh
 cs-client --dev --run-session ./template --content ./content/channels/live.release \
@@ -95,7 +99,7 @@ while setting the time or weather, so NPC reactions and damage use normal player
 level and points do not imply. The runner can also find the reference root through
 `CS_REFERENCE_DIR` and the release through `CS_CAPTURE_STORE`.
 
-The runner's generated account names and passwords fit the release's `front.login` length limits. A preseeded login that exceeds them fails with the field and the limit, because the client would otherwise drop it without a message. Set `CS_CAPTURE_LOG` to a `tracing` filter such as `cs_server=debug,cs_client=info` to log a capture run to the console. A timeout names the screen, any message boxes and the visible windows. The start character may list `stats` (the stat values per profile stat key, as the reference character window shows them) and `free_stat_points`. The runner seeds them before entry, so derived HP and MP maximums match the recording (Q-1002). Without `stats`, the report masks the HP and MP gauges and numbers as `vary`, with that reason in `mask_reasons`. `quests = [{ id, state, count }]` (the profile's quest ids; `available`, `active`, `ready` or `done`; the current step's count) is seeded the same way (Q-1005). Before the first checkpoint, the replay answers or closes any quest pop-up, story scene or story text overlay the release opens on entry, and notes each one. A frame sampled at time T shows the steps with `t` < T. A step exactly at T takes effect from the next frame (Q-1003).
+The runner's generated account names and passwords fit the release's `front.login` length limits. A preseeded login that exceeds them fails with the field and the limit, because the client would otherwise drop it without a message. Set `CS_CAPTURE_LOG` to a `tracing` filter such as `cs_server=debug,cs_client=info` to log a capture run to the console. A timeout names the screen, any message boxes and the visible windows. The start character may list `stats` (the stat values per profile stat key, as the reference character window shows them) and `free_stat_points`. The runner seeds them before entry, so derived HP and MP maximums match the recording (Q-1002). Without `stats`, the HP and MP gauges and numbers are scored like the rest of the frame. `quests = [{ id, state, count }]` (the profile's quest ids; `available`, `active`, `ready` or `done`; the current step's count) is seeded the same way (Q-1005). Before the first checkpoint, the replay answers or closes any quest pop-up, story scene or story text overlay the release opens on entry, and notes each one. A frame sampled at time T shows the steps with `t` < T. A step exactly at T takes effect from the next frame (Q-1003).
 
 ## Capture setups
 
@@ -106,27 +110,17 @@ A capture missing either sidecar is skipped with reason `no setup`. Put one mark
 file stem, such as `image` for `image.png`. Each mark samples a still on the 60 Hz replay clock.
 If supplied, the mark's `kind` must be `"still"` and its `settle` must be `0`.
 A screenshot with no frame list or sequence uses its frame mark as the final step.
-The listed images retain their own masks, alignment and milestone. Use `compare = "ui"`
-when the world position was unavailable. The report scores pixels within the visible UI window
-rectangles. A checkpoint above tolerance gives a failing exit status.
-Under `compare = "ui"` the replay renders its UI coverage as an extra pass (`ui_coverage.png`). Inside a
-window rectangle it scores only the pixels whose UI alpha is at least 0.9 (coverage byte 230 or more) and
-masks the rest as `UI_SEE_THROUGH`, counted per window in `mask_reasons`. A window region fails with
-`UI_MISSING` when the recorded frame shows the window and the run does not have it open, or when under 5%
-of its rectangle has any UI coverage. The recorded frame's windows come from the recording's
+The listed images retain their own alignment and milestone. Every checkpoint scores the whole frame: the
+world outside the windows, and every pixel inside them, the world behind translucent windows and log
+windows' lines and scroll tracks included. A checkpoint above tolerance gives a failing exit status.
+The recorded frame's windows come from the recording's
 `recording.json` when it lists the frame. Otherwise they come from an optional top-level
 `windows = ["<registry window>", …]` in `capture.toml`, which applies to every frame of the capture. Without
-either list, the run's own open windows stand in, so only the coverage test applies. Names match the run's
-registry window names exactly. A listed window the run does not have open fails with `open = false` and no
-pixel shares. An empty name in `windows` is refused. Each window region lists `opaque` (the
-scored share), `covered` (the share with any coverage) and `open`.
-In every compare mode, when a checkpoint's masks cover any of a log window's lines (the chat output `text0`
-or the information box output `text_message`), the report also masks that window's scroll track, from below
-its up button to above its down button across the `scroll` bar, as `LOG_SCROLL`. The thumb follows the line
-count, which the masked lines hide, and the replay does not fill the logs. The entry in `mask_reasons` names
-the window. The buttons and the rest of the window stay scored, and a log window whose lines no mask covers
-keeps its track scored. The geometry comes from the run's UI at the compared frame, for log windows shown
-with their output and scroll bar.
+either list, the run's own open windows stand in. Names match the run's registry window names exactly. A
+listed window the run has open is a region over the run's rectangle for it. A listed window the run does not
+have open fails the checkpoint with `failure = "WINDOW_NOT_OPEN"`, whether or not the list gives its rectangle.
+Its region is reported with `open = false`, behind the run's windows, over the listed rectangle where there is one,
+and the frame lists such windows under `closed`. An empty name in `windows` is refused.
 
 | Start fields | Replay behavior |
 | --- | --- |
@@ -170,8 +164,8 @@ prerequisite for `premium` (no public storage field), an overriding NPC `type`, 
 or a `die` targeting an NPC (no spawn/death hook), `select_window` and `show_icon` (item extras),
 or `provisions` (no equivalent war message).
 
-Open `report/<id>/summary.json` for the checkpoint results and ranked region differences. Each checkpoint directory includes `scores.json`, the expected and actual images, and the per-channel difference image. Motion checkpoints have image directories for individual aligned pairs and a `run/` directory with the full fixed-rate sample window. Masked areas are grey in the difference image. Open window rectangles are in front-to-back order. Each unmasked pixel belongs to its frontmost window or one of the world categories below. The score used for ranking is the larger of the share of pixels above the channel limit and the largest channel mean divided by 255. Each reported failure includes the step that led to the checkpoint.
+Open `report/<id>/summary.json` for the checkpoint results and ranked region differences. Each checkpoint directory includes `scores.json`, the expected and actual images, and the per-channel difference image. Motion checkpoints have image directories for individual aligned pairs and a `run/` directory with the full fixed-rate sample window. Open window rectangles are in front-to-back order. Each pixel belongs to its frontmost window or one of the world categories below. The score used for ranking is the larger of the share of pixels above the channel limit and the largest channel mean divided by 255. Each reported failure includes the step that led to the checkpoint.
 
 The reference image is located by capture time in `frames.csv`. Motion at a lower measured draw rate compares each retained reference frame with the best client frame in a forward window of one measured reference frame interval, unless an explicit alignment overrides it. Replay uses traffic timestamps to wait for known state-changing replies before dependent input. It receives live messages from the server throughout.
 
-Each compared image pair has a `categories.png` beside its difference image. The report uses the replay's visible world at each pixel because the reference frames supply only RGB(A). It scores `sky` (including sun, moon and clouds, `#56b4e9`), `terrain` (including water, `#009e73`), `object` (zone shapes and flags, `#e69f00`), `character` (including equipment, cloaks and shadows, `#cc79a7`), and `effect` (including object effects and weather particles, `#f0e442`). Black marks UI, masked pixels and pixels without a world category. Unmasked pixels outside windows with no world category are scored as `unclassified`. A window whose name matches a world region appears under `ui/<name>`. The developer replay records categories with the frame's draw order, depth tests and alpha cutouts. A blended draw takes ownership only where its alpha exceeds 1/255, or for additive blending where its source contribution exceeds 1/255 in any working RGB channel. Additive blends with a destination-dependent source factor use its upper bound. With MSAA, the most frequent sample category wins, with ties resolved by sample order.
+Each compared image pair has a `categories.png` beside its difference image. The report uses the replay's visible world at each pixel because the reference frames supply only RGB(A). It scores `sky` (including sun, moon and clouds, `#56b4e9`), `terrain` (including water, `#009e73`), `object` (zone shapes and flags, `#e69f00`), `character` (including equipment, cloaks and shadows, `#cc79a7`), and `effect` (including object effects and weather particles, `#f0e442`). Black marks UI and pixels without a world category. Pixels outside windows with no world category are scored as `unclassified`. A window whose name matches a world region appears under `ui/<name>`. The developer replay records categories with the frame's draw order, depth tests and alpha cutouts. A blended draw takes ownership only where its alpha exceeds 1/255, or for additive blending where its source contribution exceeds 1/255 in any working RGB channel. Additive blends with a destination-dependent source factor use its upper bound. With MSAA, the most frequent sample category wins, with ties resolved by sample order.

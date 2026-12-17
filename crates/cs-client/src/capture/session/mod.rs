@@ -181,12 +181,6 @@ fn execute_recording(
     };
     let mut live = live::Live::open(&recording, source, target, font_root, gpu, record)?;
     live.notes.extend(recording.warnings.iter().cloned());
-    if let Some(vary) = &recording.manifest.vary {
-        live.notes.push(format!(
-            "session variation uses authored masks; no derived variation mask ({})",
-            vary.why
-        ));
-    }
     if record {
         let output = out.join("session").join(recording.manifest.name());
         let mut writer = Recorder::new(&recording, output)?;

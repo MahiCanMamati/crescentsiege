@@ -331,7 +331,7 @@ For `cs-client` and `cs-engine`, `cargo llvm-cov` applies the list with:
 ```
 
 Modules that mix glue with logic count until the glue is split into a module of its own: in `cs-client`,
-`src/capture/render.rs` (the off-screen draw beside `texture_phase` and `text_rect`),
+`src/capture/render.rs` (the off-screen draw beside `text_rect`),
 `src/m11/symbols_preview.rs` (symbol texture uploads beside the preview overlay), `src/items/preview.rs`
 (render targets beside the preview rules) and `src/settings/diagnostics.rs` (`open_in_file_manager` beside
 the folder services); in `cs-engine`, `src/scene/debug_draw.rs` (`LineDrawer` and `Lines::upload` beside the

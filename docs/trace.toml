@@ -8187,8 +8187,15 @@ tested = ["cs-ui/tests/controls.rs::t_uis_02_progress_and_sliders"]
 
 [id."UIS-037"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/controls/slider.rs"]
-tested = ["cs-ui/tests/controls.rs::t_uis_02_progress_and_sliders"]
+implemented = [
+    "crates/cs-ui/src/controls/slider.rs",
+    "crates/cs-ui/src/controls/slider.rs::thumb_rect", # Q-1973: at max = min the last placed position, else the layout's
+]
+tested = [
+    "cs-ui/tests/controls.rs::t_uis_02_progress_and_sliders",
+    "cs-ui::controls::slider::tests::uis_037_a_fresh_slider_at_an_empty_range_draws_its_thumb_where_the_layout_puts_it", # Q-1973
+    "cs-ui::controls::slider::tests::uis_037_shrinking_to_an_empty_range_keeps_the_thumb_where_it_was", # Q-1973
+]
 
 [id."UIS-038"]
 file = "26-ui-system.md"
@@ -11151,8 +11158,12 @@ tested = ["cs-client/tests/hud_core.rs::t_hud_14_notice_routes_and_zone_banners_
 
 [id."HUD-141"]
 file = "29-hud.md"
-implemented = ["crates/cs-client/src/hud/server_notice.rs::server_notice"]
+implemented = [
+    "crates/cs-client/src/hud/server_notice.rs::server_notice",
+    "crates/cs-client/src/hud/server_notice.rs::tip_index", # Q-1972: the random pick, or a replay's named tip
+]
 tested = [
+    "cs-client::hud::server_notice::tests::hud_141_the_tip_is_a_random_pick_without_a_named_tip", # Q-1972
     "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_14_server_notice_replaces_event_and_clears_on_empty_reply",
     "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_22_server_notice_sits_top_right_heads_its_tip_and_escape_or_enter_closes_it",
 ]
@@ -12484,7 +12495,7 @@ tested = [
     "cs-viewer/tests/integration.rs::t_m2_synthetic_world_fly_through",
     "cs-viewer/tests/integration.rs::t_pkg_07_viewer_opens_a_mesh_from_a_folder_with_provenance_sidecars",
     "cs-viewer/tests/integration.rs::t_ref_01_capture_is_exact_and_respects_viewport",
-    "cs-viewer/tests/integration.rs::t_ref_01_effect_sequences_apply_masks_and_omit_particle_draws",
+    "cs-viewer/tests/integration.rs::t_ref_01_effect_sequences_score_every_pixel_and_omit_particle_draws", # Q-1978
     "cs-viewer/tests/integration.rs::t_ref_01_equipped_effects_obey_weapon_setting",
     "cs-viewer/tests/integration.rs::t_ref_01_runner_matches_dressed_player",
     "cs-viewer/tests/integration.rs::t_ref_01_runner_matches_equipped_player",
@@ -14164,12 +14175,19 @@ tested = ["cs-client/tests/world_session/m10/party.rs::t_nqp_party_01_07_invitat
 
 [id."NQP-066"]
 file = "2E-npc-quest-party.md"
-implemented = ["crates/cs-client/src/m10/npc/party/runtime.rs::observe_party"]
+implemented = [
+    "crates/cs-client/src/m10/npc/party/runtime.rs::observe_party",
+    "crates/cs-client/src/m10/npc/party_board/runtime.rs::board_maybe_recruit", # Q-1974, Q-1976: a member's join opens it only with join_recruit, once
+    "crates/cs-client/src/m10/npc/party_board/runtime.rs::show_board_dialog", # Q-1976: the joiner's dialog stays open though it does not lead
+    "crates/cs-client/src/m10/npc/party_board/runtime.rs::board_party_cleared", # Q-1976: leaving or the party's end resets the once
+    "crates/cs-profile/src/engine/c6_client/profile/quests_party.rs", # Q-1976: nqp.party.join_recruit, default false
+]
 tested = [
     "cs-client/tests/world_session/m10/party.rs::t_nqp_07_party_leader_moves_and_promotion_of_self_is_silent",
     "cs-client/tests/world_session/m10/party.rs::t_nqp_08_kind_and_zone_filters_columns_and_auto_entry_interval_and_stops",
+    "cs-client::front::nqp_runtime::party_board::tests::q1974_joining_as_a_member_at_recruit_at_opens_nothing", # Q-1974
+    "cs-client::front::nqp_runtime::party_board::tests::q1976_join_recruit_opens_the_party_dialog_once_per_join", # Q-1976
 ]
-source = "auto"
 
 [id."NQP-067"]
 file = "2E-npc-quest-party.md"
@@ -21911,7 +21929,7 @@ file = "60-testing.md"
 implemented = ["crates/cs-engine/src/capture/images.rs::compare_ui", "crates/cs-client/src/capture/render.rs"]
 tested = [
     "cs-client/tests/fidelity_ui.rs::t_ref_01_tst_013_ui_background_bounds_and_opaque_artifacts",
-    "cs-engine::capture::images::ui_tests::tst_013_interval_distance_respects_authored_masks_and_text_thresholds",
+    "cs-engine::capture::images::ui_tests::tst_013_interval_distance_respects_the_world_band_and_text_thresholds", # Q-1978
 ]
 
 [id."TST-020"]
@@ -22382,8 +22400,8 @@ tested = [
 
 [id."REF-019"]
 file = "61-reference-captures.md"
-implemented = ["crates/cs-engine/src/capture/model.rs", "crates/cs-engine/src/capture/images.rs"]
-tested = ["cs-engine::capture::images::ui_tests::ref_019_counts_any_pair_once_per_pixel_including_partial_tiles"]
+status = "n/a" # Q-1978
+reason = "`vary` is removed (Q-1978): the capture mode fixes its clocks (seed 0, phase 0) and the thresholds cover the rest; a capture with `vary` is refused as an unknown key (Q-1979, REF-032)."
 
 [id."REF-015"]
 file = "61-reference-captures.md"
@@ -22593,6 +22611,10 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::party_rows", # Q-1890: the note of the rows the client lists
     "crates/cs-client/src/m10/npc/party/runtime.rs::replay_accept_party_invite", # Q-1890: the invitation box answered as its Yes button does
     "crates/cs-client/src/m10/npc/party/runtime.rs::replay_party_rows", # Q-1890: the party copy in display order, with the leader mark
+    "crates/cs-client/src/capture/session/setup.rs::character", # Q-1975: party.character, default true; false needs a placed leader
+    "crates/cs-client/src/capture/session/server.rs::seed_players", # Q-1975: size counts the character only when the party holds it
+    "crates/cs-client/src/capture/session/server.rs::form_placed_party", # Q-1975: the placed leader invites the others; each join confirmed
+    "crates/cs-client/src/capture/session/live.rs::setup", # Q-1975: the placements' party formed under the recruit hold, the character left out
     "crates/cs-client/src/capture/session/server.rs::seed_sealed", # Q-1897, Q-1899: [[sealed]], a copy of the start character sealed into the bag item
     "crates/cs-client/src/capture/session/server.rs::sealed_name", # Q-1899: the copy's name, the start's with a number added
     "crates/cs-client/src/capture/session/start.rs::ServerProfile", # Q-1905: [server], server profile values with server_notes
@@ -22636,6 +22658,8 @@ tested = [
     "cs-client::capture::session::server::setup_tests::q1899_sealed_slot_needs_a_sealed_item_and_a_free_character_slot", # Q-1899
     "cs-client::capture::session::setup::tests::q1818_unread_letters_close_the_entry_alarm_unless_mail_alarm_is_open", # Q-1818
     "cs-client::capture::session::setup::tests::q1890_party_leader_is_the_character_or_a_placed_party_member", # Q-1890
+    "cs-client::capture::session::setup::tests::q1975_party_character_defaults_to_true_and_false_needs_a_placed_leader", # Q-1975
+    "cs-client::capture::session::server::setup_tests::q1975_a_start_party_without_the_character_is_the_placements_led_by_the_named_one", # Q-1975
     "cs-client::capture::session::server::setup_tests::q1890_a_placed_leader_invites_the_character_and_then_the_other_members", # Q-1890
     "cs-client::capture::session::server::setup_tests::q1894_the_character_invites_the_members_in_placement_order", # Q-1894
     "cs-client/tests/net_session/reference.rs::q1890_start_party_led_by_a_placed_member_lists_the_leader_first", # Q-1890
@@ -22828,12 +22852,15 @@ tested = [
 [id."REF-030"]
 file = "61-reference-captures.md"
 implemented = [
+    "crates/cs-client/src/capture/session/start.rs::Start", # Q-1972: notice_tip, the text id of the tip shown
+    "crates/cs-client/src/capture/session/live.rs::setup", # Q-1972: the named tip set before any notice arrives
+    "crates/cs-client/src/hud/server_notice.rs::replay_notice_tip", # Q-1972: an id no tip carries is refused
+    "crates/cs-client/src/hud/server_notice.rs::tip_for_text_id", # Q-1972: the tip whose string id ends in the text id
     "crates/cs-client/src/capture/session/model.rs",
     "crates/cs-client/src/capture/session/mod.rs::validate",
     "crates/cs-client/src/capture/session/start.rs::QuestState",
     # Q-1847: a checkpoint is sampled at its row's `t`, the captured frame, and a motion sequence starts there;
     # a still's `settle` records how long the state had been at rest before that frame and adds no delay.
-    "crates/cs-client/src/capture/session/model.rs::masks", # Q-1847
     "crates/cs-client/src/capture/session/model.rs::reference_frames", # Q-1847
     "crates/cs-client/src/capture/session/report.rs::alignment", # Q-1847
     "crates/cs-client/src/capture/session/report.rs::arrival_clock", # Q-1847
@@ -22863,6 +22890,8 @@ implemented = [
     "crates/cs-server/src/server/replay.rs::run_quest_readiness_for_test", # Q-1934: every seeded item counts as arrived (empty bag, money 0)
     "crates/cs-server/src/zone/replay.rs::seeded_quest_readiness", # Q-1937: and the seeded kill counters count as killed
     "crates/cs-server/src/zone/events/quests/state.rs::kill_readiness", # Q-1937: a kill's readiness on the counters as they are
+    "crates/cs-client/src/capture/session/server.rs::replay_character_name", # Q-1980: the start's character.name, checked as creation checks a name
+    "crates/cs-client/src/capture/session/server.rs::CreationNames", # Q-1980: the release's name rule, byte bounds and word filter
 ]
 tested = [
     "cs-client::capture::session::model::tests::q1931_menu_server_is_accepted_on_a_click_naming_an_npc_placement", # Q-1931
@@ -22873,12 +22902,15 @@ tested = [
     "cs-client::capture::session::live::tests::q1898_notices_at_sends_the_notices_once_at_entry_plus_its_seconds", # Q-1898
     "cs-client::capture::session::live::tests::q1898_notices_at_zero_sends_at_entry", # Q-1898
     "cs-client/tests/net_session/reference.rs::q1898_notices_at_sends_the_start_notices_after_entry", # Q-1898
+    "cs-client::capture::session::start::tests::q1972_notice_tip_is_an_optional_text_id", # Q-1972
+    "cs-client::hud::server_notice::tests::replay::q1972_the_named_tip_replaces_the_random_pick", # Q-1972
+    "cs-client::hud::server_notice::tests::replay::q1972_a_text_id_no_tip_carries_is_refused", # Q-1972
     "cs-client::capture::session::start::tests::q1880_cloud_offset_is_stated_or_zero_with_a_note", # Q-1880
     "cs-client::capture::session::start::tests::q1880_cloud_offset_rejects_a_wrong_length_or_non_finite_values", # Q-1880
     "cs-client::capture::session::live::tests::q1880_replay_start_clouds_are_zero_unless_stated", # Q-1880
     "cs-client::capture::scene::tests::q1880_replay_cloud_offsets_at_t0_do_not_depend_on_the_setup_time", # Q-1880
     "cs-world::environment::sky::tests::env_043_set_cloud_offsets_restarts_the_scroll_from_the_set_values", # Q-1880
-    "cs-client::capture::session::model::tests::q1847_still_with_settle_takes_its_masks_and_reference_frame_at_its_t", # Q-1847
+    "cs-client::capture::session::model::tests::q1847_still_with_settle_takes_its_reference_frame_at_its_t", # Q-1847, Q-1978
     "cs-client::capture::session::report::tests::q1847_still_with_settle_is_sampled_at_its_rows_t", # Q-1847
     "cs-client::capture::session::model::tests::q1847_still_takes_the_frame_on_screen_at_its_t_across_a_slow_draw_gap", # Q-1847
     "cs-client::capture::session::live::tests::q1847_run_ends_at_a_stills_t_and_after_a_motion_sequence", # Q-1847
@@ -22898,6 +22930,8 @@ tested = [
     "cs-server::server::replay::tests::q1937_readiness_after_seeding_counts_seeded_kills", # Q-1937
     "cs-server::server::replay::tests::q1937_readiness_after_seeding_leaves_kill_steps_without_auto_ready", # Q-1937
     "cs-client::capture::session::server::setup_tests::q1934_seeded_auto_ready_quest_with_its_needs_in_the_bag_starts_ready", # Q-1934
+    "cs-client::capture::session::start::tests::q1980_character_name_is_optional_and_refused_blank", # Q-1980
+    "cs-client::capture::session::server::setup_tests::q1980_replay_character_takes_the_start_name", # Q-1980
 ]
 
 [id."REF-031"]
@@ -22907,23 +22941,29 @@ tested = ["cs-client::capture::session::model::tests::t_ref_03_reads_recorded_an
 
 [id."REF-032"]
 file = "61-reference-captures.md"
+# Q-1978: nothing in a capture or its comparison is masked; every pixel of every checkpoint, front screen and image
+# capture is scored. Q-1979: `[[mask]]`, a frame's `mask`, `vary`, `log_text` and `compare` are refused as unknown keys.
 implemented = [
-    "crates/cs-client/src/capture/session/model.rs::masks",
-    "crates/cs-client/src/capture/session/report.rs::world_masks",
-    "crates/cs-client/src/capture/session/report.rs::log_scroll_masks", # Q-1884: LOG_SCROLL over a log window's track
-    "crates/cs-client/src/capture/session/report.rs::LogWindow",
-    "crates/cs-client/src/capture/session/live.rs::log_windows",
-    "crates/cs-client/src/hud/chat/window.rs::log_geometry",
+    "crates/cs-engine/src/capture/model.rs::refused", # Q-1979
+    "crates/cs-client/src/capture/session/model.rs::Manifest", # Q-1979
+    "crates/cs-client/src/capture/session/start.rs::Start", # Q-1979: no `compare`
+    "crates/cs-engine/src/capture/images.rs::compare", # Q-1978
+    "crates/cs-engine/src/capture/images.rs::compare_ui", # Q-1978
+    "crates/cs-client/src/capture/session/report.rs::score", # Q-1978
+    "crates/cs-client/src/capture/session/report.rs::region_labels", # Q-1978
+    "crates/cs-viewer/src/capture/mod.rs::compare", # Q-1978
 ]
 tested = [
-    "cs-client::capture::session::model::tests::t_ref_02_timed_mask_uses_each_motion_frames_timestamp",
-    "cs-client::capture::session::report::tests::t_ref_02_masks_and_ranks_overlapping_windows_and_world",
-    "cs-client::capture::session::report::tests::q1884_masked_log_lines_mask_the_scroll_track",
-    "cs-client::capture::session::report::tests::q1884_unmasked_log_lines_keep_the_track_scored",
-    "cs-client::capture::session::report::tests::q1884_only_the_window_with_masked_lines_gets_the_track_mask",
-    "cs-client::capture::session::report::tests::q1884_report_lists_log_scroll_masks",
-    "cs-client::capture::session::report::tests::q1965_report_masks_log_text_unless_the_capture_scores_it",
-    "cs-client::hud::chat::window::log_tests::q1884_log_geometry_is_the_output_and_the_track_between_the_buttons",
+    "cs-engine::capture::model::tests::q1979_old_mask_keys_are_refused_naming_the_key", # Q-1979
+    "cs-client::capture::session::model::tests::q1979_session_manifest_refuses_old_mask_keys", # Q-1979
+    "cs-client::capture::session::model::tests::t_ref_03_names_unknown_script_keys", # Q-1979: steps.toml `[[mask]]`
+    "cs-engine::capture::images::tests::tst_010_every_pixel_is_compared_alpha_included", # Q-1978
+    "cs-client::capture::session::report::tests::t_ref_02_scores_and_ranks_overlapping_windows_and_world", # Q-1978
+    "cs-client::capture::session::report::tests::q1978_window_pixels_behind_a_translucent_area_are_scored", # Q-1978
+    "cs-client::capture::session::report::tests::q1978_log_lines_and_scroll_track_are_scored", # Q-1978
+    "cs-client::capture::session::report::tests::q1979_ui_checkpoint_scores_the_world_outside_the_windows", # Q-1979
+    "cs-client/tests/fidelity_ui.rs::t_ref_01_synthetic_screenshot_and_uneven_sequence", # Q-1978: front screens
+    "cs-viewer/tests/integration.rs::t_ref_01_effect_sequences_score_every_pixel_and_omit_particle_draws", # Q-1978: image captures
 ]
 
 [id."REF-033"]
@@ -22989,43 +23029,44 @@ implemented = [
     "crates/cs-client/src/capture/session/report.rs::finish",
     "crates/cs-engine/src/capture/images.rs",
     "crates/cs-client/src/capture/session/report.rs::arrive",
-    # Q-1767: a `compare = "ui"` frame masks the window pixels the run's UI leaves see-through (UI_SEE_THROUGH) and
-    # fails a window less than half opaque (UI_MISSING); the replay renders the UI coverage pass only for those frames.
-    "crates/cs-client/src/capture/session/report.rs::UiLayer", # Q-1767
-    "crates/cs-client/src/capture/session/report.rs::region_labels", # Q-1767
-    "crates/cs-client/src/capture/session/report.rs::wants_ui_coverage", # Q-1767
-    "crates/cs-client/src/capture/render.rs::ReportPasses", # Q-1767
-    "crates/cs-render/src/ui/mod.rs::coverage_pipeline", # Q-1767
-    "crates/cs-render/src/ui/mod.rs::read_ui_coverage", # Q-1767
-    # Q-1769: pixels with run UI alpha at least 0.9 (coverage byte 230 and up) are scored; UI_MISSING fails a window the
-    # recorded frame shows that the run does not have open, or that has coverage on under 5% of its rectangle.
-    "crates/cs-client/src/capture/session/report.rs::WindowCoverage", # Q-1769
-    "crates/cs-client/src/capture/session/report.rs::score", # Q-1769
+    # Q-1978, Q-1979: every checkpoint scores every pixel, inside the windows (the world behind translucent windows
+    # included) and outside them; there is no UI-only compare, no see-through mask and no coverage test.
+    "crates/cs-client/src/capture/session/report.rs::region_labels", # Q-1978
+    "crates/cs-client/src/capture/session/report.rs::score", # Q-1978
+    "crates/cs-client/src/capture/render.rs::ReportPasses", # Q-1978: the world categories only
     "crates/cs-client/src/capture/session/report.rs::recorded_windows", # Q-1769
     # Q-1771: a capture's `capture.toml` may list `windows = [...]` (registry names, all frames); recording.json's
-    # per-frame list takes precedence, and without either list the run's open windows stand in.
+    # per-frame list takes precedence, and without either list the run's open windows stand in. A listed window the
+    # run does not have open is reported as not open, and its rectangle is scored like any other region (Q-1978).
+    # Q-1980: such a window fails the checkpoint as WINDOW_NOT_OPEN, with or without a rectangle in the list; a
+    # listed window the run has open is a region over the run's rectangle for it.
     "crates/cs-engine/src/capture/model.rs::Capture", # Q-1771
     "crates/cs-client/src/capture/session/model.rs::Manifest", # Q-1771
-    "crates/cs-client/src/capture/session/report.rs::compare", # Q-1771
+    "crates/cs-client/src/capture/session/report.rs::compare", # Q-1771, Q-1978, Q-1980
+    "crates/cs-client/src/capture/session/live.rs::layout_windows", # Q-1978: the run's windows, the report's UI regions
+    # Q-1970: a reference whose alpha is 255 in every pixel is compared on RGB only.
+    "crates/cs-engine/src/capture/images.rs::read_png", # Q-1970
 ]
 tested = [
     "cs-client::capture::session::report::tests::t_ref_02_slow_motion_uses_a_forward_alignment_window",
-    "cs-client/tests/net_session/reference.rs::t_ref_02_replays_recorded_manifest_shape_with_timed_masks",
+    "cs-client/tests/net_session/reference.rs::t_ref_02_replays_recorded_manifest_shape", # Q-1978
     "cs-client::capture::session::report::tests::q1746_motion_checkpoint_across_an_arrival_waits_then_aligns",
     "cs-client/tests/net_session/reference.rs::q1746_world_arrive_aligns_the_frames_after_it_on_the_runs_own_arrival",
-    "cs-client::capture::session::report::tests::q1767_see_through_window_pixels_are_not_scored", # Q-1767
-    "cs-client::capture::session::report::tests::q1767_non_ui_compare_is_unchanged", # Q-1767
-    "cs-client::capture::session::report::tests::q1767_ui_compare_reports_see_through_masks_and_ui_missing", # Q-1767
-    "cs-render::ui::tests::q1767_coverage_pass_is_opaque_under_ui_and_empty_elsewhere", # Q-1767 (gpu feature)
-    "cs-client::capture::session::report::tests::q1769_pixels_from_ui_alpha_0_9_are_scored", # Q-1769
-    "cs-client::capture::session::report::tests::q1769_translucent_window_passes_and_an_empty_one_fails_ui_missing", # Q-1769
-    "cs-client::capture::session::report::tests::q1769_window_under_5_percent_covered_fails_ui_missing", # Q-1769
-    "cs-client::capture::session::report::tests::q1769_window_the_recorded_frame_shows_and_the_run_does_not_open_fails_ui_missing", # Q-1769
-    "cs-client::capture::session::report::tests::q1769_report_fails_a_recorded_window_the_run_does_not_open", # Q-1769
+    "cs-client::capture::session::report::tests::q1978_window_pixels_behind_a_translucent_area_are_scored", # Q-1978
+    "cs-client::capture::session::report::tests::q1979_ui_checkpoint_scores_the_world_outside_the_windows", # Q-1979
     "cs-engine::capture::model::tests::q1771_capture_lists_the_windows_its_frames_show", # Q-1771
     "cs-client::capture::session::model::tests::q1771_session_and_setup_manifests_carry_the_windows_list", # Q-1771
-    "cs-client::capture::session::report::tests::q1771_report_takes_the_capture_windows_where_recording_json_does_not_list_the_frame", # Q-1771
+    "cs-client::capture::session::report::tests::q1980_a_names_only_listed_window_the_run_does_not_open_fails_window_not_open", # Q-1771, Q-1980
+    "cs-client::capture::session::report::tests::q1980_a_listed_window_with_a_rectangle_the_run_does_not_open_fails_window_not_open", # Q-1769, Q-1980
+    "cs-client::capture::session::report::tests::q1980_a_listed_window_the_run_opens_is_scored_over_the_run_rectangle", # Q-1980
+    "cs-engine::capture::images::ui_tests::q1970_opaque_rgba_reference_is_compared_on_rgb_only", # Q-1970
+    "cs-client::capture::session::report::tests::q1970_report_compares_an_opaque_rgba_reference_on_rgb_only", # Q-1970
 ]
+
+[id."REF-035"]
+file = "61-reference-captures.md"
+status = "n/a" # Q-1978, Q-1979
+reason = "How a reference is recorded: from the shared synthetic setup and input script. The engine's side, replaying the same start state and steps and scoring every pixel, is REF-020A, REF-033 and REF-032."
 
 [file."70-hosting.md"]
 side = "server"
