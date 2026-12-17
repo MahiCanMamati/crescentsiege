@@ -1474,6 +1474,10 @@ mod tests {
         {control='chained',to='mover',edge='bottom',offset=1,keep_height=true}]";
 
     fn fixture(hud_values: &str) -> (Profile, Catalog, WindowManager, Windows) {
+        fixture_with(LAYOUT, hud_values)
+    }
+
+    fn fixture_with(layout: &str, hud_values: &str) -> (Profile, Catalog, WindowManager, Windows) {
         let registry = "[chat]\nlayout='ui/chat.cslayout'\n";
         let profile = Profile::load(
             &MemorySource::new()
@@ -1495,7 +1499,7 @@ mod tests {
         .unwrap();
         ui.insert_layout(
             "ui/chat.cslayout".into(),
-            layout::read(LAYOUT.as_bytes()).unwrap(),
+            layout::read(layout.as_bytes()).unwrap(),
         );
         let mut windows = Windows::default();
         windows.create(&mut ui, &profile, 1);
@@ -1615,6 +1619,41 @@ mod tests {
         assert_eq!(placed(&ui, &windows, &["mover"]).0, [60, 112, 100, 122]);
         assert_eq!(placed(&ui, &windows, &["chained"]).0, [160, 123, 190, 133]);
         assert_eq!(placed(&ui, &windows, &["grower"]).0, [110, 30, 150, 140]);
+    }
+
+    // HUD-108, HUD-002 (Q-1968): a rule names a nested control by its qualified path, as a chat window's scroll up
+    // button sits in its scroll bar (`scroll/btn_scroll_Up`): the button follows the filter button's bottom with its
+    // height, and the bar's top follows the same edge, its children kept.
+    #[test]
+    fn hud_108_a_follow_rule_names_a_nested_control_by_its_qualified_path() {
+        const NESTED: &str = "format=1\ndesign_size=[200,100]\n[root]\nkind='window'\nrect=[0,0,200,100]\n\
+            [[root.children]]\nid='base_chat'\nkind='window'\nrect=[0,0,200,100]\n\
+            [[root.children.children]]\nid='img_sizechange'\nkind='image'\nrect=[186,0,200,11]\n\
+            [[root.children.children]]\nid='btn_filter'\nkind='button'\nrect=[2,1,18,16]\n\
+            [[root.children.children]]\nid='scroll'\nkind='scrollbar'\nrect=[0,17,21,90]\n\
+            [[root.children.children.children]]\nid='btn_scroll_Up'\nkind='button'\nrect=[2,2,17,17]\n";
+        const RULES: &str = "chat.follow=[\
+            {control='btn_filter',to='img_sizechange',edge='top',offset=3,keep_height=true},\
+            {control='scroll/btn_scroll_Up',to='btn_filter',edge='bottom',offset=3,keep_height=true},\
+            {control='scroll',to='btn_filter',edge='bottom',offset=-3}]";
+        let (profile, catalog, mut ui, windows) = fixture_with(NESTED, RULES);
+        let text = Text {
+            profile: &profile,
+            catalog: &catalog,
+            language: "en",
+        };
+        let mut chat = Chat::new(&profile);
+        chat.bind(&mut ui, &windows, text);
+        chat.restore(&mut ui, &windows, text, None);
+        assert_eq!(
+            placed(&ui, &windows, &["base_chat", "btn_filter"]).0,
+            [2, 3, 18, 18]
+        );
+        assert_eq!(
+            placed(&ui, &windows, &["base_chat", "scroll", "btn_scroll_Up"]).0,
+            [2, 21, 17, 36]
+        );
+        assert_eq!(placed(&ui, &windows, &["base_chat", "scroll"]).0, [0, 15, 21, 90]);
     }
 
     /// Collects the messages of the events logged while it is the default subscriber.
