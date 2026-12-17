@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use super::{
     Embedded, Live,
-    heading::{PathBlock, RunMover},
+    heading::{RunMover, StandBlocks},
     motion::nearest_monster,
     paced_frame, uint,
 };
@@ -54,12 +54,15 @@ pub(super) struct MonsterSpawn {
 }
 
 /// A standoff point the preparation checked (Q-1990): its direction from the spawn centre (a heading, 0° along +z,
-/// as the client's own), the point and what keeps a character from standing there (nothing when it is clear).
+/// as the client's own), the point, whether it is clear, and its placed height and each test's result (Q-1992).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(super) struct StandoffCheck {
     pub direction_degrees: f32,
     pub point_xz: [f32; 2],
-    pub blocked_by: Vec<PathBlock>,
+    /// Every test passed.
+    pub clear: bool,
+    #[serde(flatten)]
+    pub tests: StandBlocks,
 }
 
 /// The preparation's standoff 10 m from a spawn centre (TST-042 step 3, Q-1990): the point on the line from the
@@ -83,13 +86,13 @@ pub(super) struct Standoff {
 /// Chooses the standoff [`SPAWN_STANDOFF_METRES`] from `centre` for a character at `from` (Q-1990): the point on the
 /// line from the character, then the other of [`STANDOFF_DIRECTIONS`] directions around the centre, 45° apart, the
 /// first being the character's side (the line's own direction, already checked) and turning the way the client's
-/// headings increase (from +z towards +x, as `facing` and the mover's own radial probes step). `blocks` names what
-/// keeps a character from standing at a point; the first point with none is chosen. A character at the centre
+/// headings increase (from +z towards +x, as `facing` and the mover's own radial probes step). `blocks` tests
+/// whether a character can stand at a point (Q-1992); the first clear point is chosen. A character at the centre
 /// itself takes the line along +z.
 pub(super) fn standoff(
     centre: [f32; 2],
     from: [f32; 2],
-    mut blocks: impl FnMut([f32; 2]) -> Vec<PathBlock>,
+    mut blocks: impl FnMut([f32; 2]) -> StandBlocks,
 ) -> Standoff {
     let [cx, cz] = centre;
     let (dx, dz) = (from[0] - cx, from[1] - cz);
@@ -105,13 +108,14 @@ pub(super) fn standoff(
         // The line's unit direction turned by index × 45° the way headings increase: facing(h + a).
         let (x, z) = (ux * cos + uz * sin, uz * cos - ux * sin);
         let point = [cx + x * SPAWN_STANDOFF_METRES, cz + z * SPAWN_STANDOFF_METRES];
-        let blocked_by = blocks(point);
-        let clear = blocked_by.is_empty();
+        let tests = blocks(point);
+        let clear = tests.clear();
         let direction = x.atan2(z).to_degrees().rem_euclid(360.0);
         checks.push(StandoffCheck {
             direction_degrees: direction,
             point_xz: point,
-            blocked_by,
+            clear,
+            tests,
         });
         if clear {
             return Standoff {
@@ -209,14 +213,14 @@ pub(super) fn monster<'a>(
             )
         })?;
     let template = spawn.template;
-    // Q-1990: the point must be clear by the walk's own collision test, from the character's side around.
+    // Q-1990, Q-1992: the point must be clear by the walk's own collision test, from the character's side around.
     let mover = RunMover::from_live(live)?;
     let checked = live.renderer.scene.with_movement_geometry(|world| {
         standoff(spawn.centre_xz, [x, z], |point| mover.stand_blocks(world, point))
     });
     let standoff = checked.unwrap_or_else(|| Standoff {
         static_checked: false,
-        ..standoff(spawn.centre_xz, [x, z], |_| Vec::new())
+        ..standoff(spawn.centre_xz, [x, z], |_| StandBlocks::default())
     });
     let point = standoff.point_xz;
     let chosen = chosen.insert(MonsterSpawn {
@@ -569,12 +573,16 @@ mod tests {
         Ok(())
     }
 
-    fn blocked() -> Vec<PathBlock> {
-        vec![PathBlock {
-            kind: super::super::heading::BlockKind::Static,
-            entity: None,
-            metres: 0.0,
-        }]
+    fn blocked() -> StandBlocks {
+        StandBlocks {
+            placed_y: Some(0.0),
+            outward: vec![super::super::heading::PathBlock {
+                kind: super::super::heading::BlockKind::Static,
+                entity: None,
+                metres: 0.0,
+            }],
+            ..StandBlocks::default()
+        }
     }
 
     fn near(a: [f32; 2], b: [f32; 2]) -> bool {
@@ -616,14 +624,19 @@ mod tests {
         for ((point, check), want) in tried.iter().zip(&chosen.checks).zip(expected) {
             assert!(near(*point, want), "{point:?} != {want:?}");
             assert_eq!(check.point_xz, *point);
-            assert_eq!(check.blocked_by, blocked());
+            assert_eq!(check.tests, blocked());
+            assert!(!check.clear);
         }
 
         // The first clear direction wins, and nothing after it is checked.
         let mut count = 0;
         let chosen = standoff(centre, [70.0, -40.0], |_| {
             count += 1;
-            if count < 4 { blocked() } else { Vec::new() }
+            if count < 4 {
+                blocked()
+            } else {
+                StandBlocks::default()
+            }
         });
         assert_eq!(chosen.checks.len(), 4);
         assert!(near(chosen.point_xz.unwrap(), [107.071, -32.929]), "{chosen:?}");
@@ -642,7 +655,7 @@ mod tests {
             from[0] + (centre[0] - from[0]) * fraction,
             from[1] + (centre[1] - from[1]) * fraction,
         ];
-        let chosen = standoff(centre, from, |_| Vec::new());
+        let chosen = standoff(centre, from, |_| StandBlocks::default());
         assert!(near(chosen.point_xz.unwrap(), line), "{chosen:?} != {line:?}");
         assert!(chosen.line_point_clear && chosen.static_checked);
         assert_eq!(chosen.checks.len(), 1);

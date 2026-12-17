@@ -9,7 +9,7 @@ use cs_formats::{
     zone::{ObjectEffect, Zone},
 };
 use cs_world::{
-    collision::{CollisionSettings, Grid, ZoneCollision},
+    collision::{CellKind, CollisionSettings, Face, Grid, MainCell, ZoneCollision},
     movement::{MovementWorld, ZoneGeometry},
     terrain::Terrain,
     zone::{ObjectMotion, PartRotation, PartTarget, PlacedObjects},
@@ -22,14 +22,9 @@ fn close(a: Vec3, b: Vec3) {
     assert!(a.abs_diff_eq(b, 1e-5), "{a} != {b}");
 }
 
-#[test]
-fn t_zon_05_camera_falls_back_to_visible_part_collision() {
-    let mut builder = fixture::builder(false);
-    builder.document_mut().animations.clear();
-    builder.document_mut().nodes.first_mut().unwrap().translation = Some([0.0; 3]);
-    let shape = ShapeAsset::from_slice(&finish_glb(builder).unwrap()).unwrap();
-    let zone = Zone::from_slice(ZONE).unwrap();
-    let terrain = Terrain::new(
+/// Flat terrain at height 0 over x, z −64 … 64.
+fn flat_terrain() -> Terrain {
+    Terrain::new(
         TerrainAsset {
             header: Header {
                 samples_per_side: 33,
@@ -55,7 +50,25 @@ fn t_zon_05_camera_falls_back_to_visible_part_collision() {
         },
         Default::default(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn default_settings() -> CollisionSettings {
+    let profile = cs_profile::Profile::defaults(
+        &cs_profile::engine::profile_schema().unwrap(),
+        &cs_profile::engine::engine_tables().unwrap(),
+    );
+    CollisionSettings::from_profile(&profile).unwrap()
+}
+
+#[test]
+fn t_zon_05_camera_falls_back_to_visible_part_collision() {
+    let mut builder = fixture::builder(false);
+    builder.document_mut().animations.clear();
+    builder.document_mut().nodes.first_mut().unwrap().translation = Some([0.0; 3]);
+    let shape = ShapeAsset::from_slice(&finish_glb(builder).unwrap()).unwrap();
+    let zone = Zone::from_slice(ZONE).unwrap();
+    let terrain = flat_terrain();
     let collision = ZoneCollision {
         grid: Grid {
             origin: Vec2::splat(-64.0),
@@ -69,11 +82,7 @@ fn t_zon_05_camera_falls_back_to_visible_part_collision() {
         faces: Vec::new(),
         arrival_faces: None,
     };
-    let profile = cs_profile::Profile::defaults(
-        &cs_profile::engine::profile_schema().unwrap(),
-        &cs_profile::engine::engine_tables().unwrap(),
-    );
-    let settings = CollisionSettings::from_profile(&profile).unwrap();
+    let settings = default_settings();
     let mut objects = PlacedObjects::new(&zone, |_| Some(&shape)).unwrap();
     let [a, b, c] = objects.collision_triangles(0).next().unwrap();
     let hit = a + (b - a) / 8.0 + (c - a) / 8.0;
@@ -107,6 +116,109 @@ fn t_zon_05_camera_falls_back_to_visible_part_collision() {
         })
         .unwrap();
     close(query(&objects, eye), eye);
+}
+
+/// Q-1992 (TST-042 step 3): the test straight down meets the zone's faces and a visible placed object's collision
+/// with the front-face test, within its heights only, and the height it returns is the first face it meets.
+#[test]
+fn q1992_cover_meets_upward_zone_faces_and_visible_part_collision() {
+    let mut builder = fixture::builder(false);
+    builder.document_mut().animations.clear();
+    // At the object's origin and turned −90° about x, so the shape's faces in its x-y plane lie flat, facing up or
+    // down, within the object's bounding radius.
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let root = builder.document_mut().nodes.first_mut().unwrap();
+    root.translation = Some([0.0; 3]);
+    root.rotation = Some([-half, 0.0, 0.0, half]);
+    let shape = ShapeAsset::from_slice(&finish_glb(builder).unwrap()).unwrap();
+    let zone = Zone::from_slice(ZONE).unwrap();
+    let terrain = flat_terrain();
+    let settings = default_settings();
+    // One zone sub-cell over the whole terrain, holding a square at 3 m facing up and one at 6 m facing down,
+    // over x, z 40 … 44.
+    let square = |y: f32, up: bool| {
+        let corner = |x: f32, z: f32| Vec3::new(x, y, z);
+        let (a, b, c, d) = (
+            corner(40.0, 40.0),
+            corner(40.0, 44.0),
+            corner(44.0, 40.0),
+            corner(44.0, 44.0),
+        );
+        let faces = if up {
+            [[a, b, c], [d, c, b]]
+        } else {
+            [[a, c, b], [d, b, c]]
+        };
+        faces.map(|vertices| Face { vertices, flags: 0 })
+    };
+    let collision = ZoneCollision {
+        grid: Grid {
+            origin: Vec2::splat(-64.0),
+            sub_cell_size: 128.0,
+            sub_cells_per_cell: 1,
+            cells_x: 1,
+            cells_z: 1,
+        },
+        ray_top: 500.0,
+        cells: vec![MainCell {
+            kind: CellKind::Normal,
+            face_lists: vec![(0..4).collect()],
+            arrival_face_lists: Vec::new(),
+        }],
+        faces: [square(3.0, true), square(6.0, false)].concat(),
+        arrival_faces: None,
+    };
+    let mut objects = PlacedObjects::new(&zone, |_| Some(&shape)).unwrap();
+    let cover = |objects: &PlacedObjects<'_>, point, lower, upper| {
+        ZoneGeometry {
+            terrain: &terrain,
+            collision: &collision,
+            settings: &settings,
+            objects,
+            camera: Vec3::ZERO,
+            characters: &[],
+            npc_other_nation_only: false,
+        }
+        .cover(point, lower, upper)
+    };
+
+    let zone_point = Vec2::new(42.0, 41.0);
+    assert_eq!(
+        cover(&objects, zone_point, 1.0, 100.0),
+        Some(3.0),
+        "the face at 6 m looks down"
+    );
+    assert_eq!(cover(&objects, zone_point, 3.5, 100.0), None);
+    assert_eq!(cover(&objects, zone_point, 0.0, 2.5), None);
+    assert_eq!(cover(&objects, Vec2::new(30.0, 41.0), -10.0, 100.0), None);
+
+    // A face of the object's collision that looks up, and a point inside it.
+    let (point, height) = objects
+        .collision_triangles(0)
+        .find(|[a, b, c]| (*b - *a).cross(*c - *a).normalize().y > 0.99)
+        .map(|[a, b, c]| {
+            let centre = (a + b + c) / 3.0;
+            (Vec2::new(centre.x, centre.z), centre.y)
+        })
+        .expect("an upward collision face");
+    let found = cover(&objects, point, height - 0.5, height + 0.5);
+    assert!(
+        found.is_some_and(|y| (y - height).abs() < 1e-3),
+        "{found:?} != {height}"
+    );
+    assert_eq!(cover(&objects, point, height + 0.01, height + 0.5), None);
+
+    // A hidden object does not cover.
+    objects
+        .link(7, 50, 1, |_, _| {
+            Some(ObjectMotion {
+                visible: false,
+                rate: 1.0,
+                parts: &[],
+            })
+        })
+        .unwrap();
+    assert_eq!(cover(&objects, point, height - 0.5, height + 0.5), None);
 }
 
 #[test] // ZON-030, ZON-031 and ZON-034.

@@ -22058,8 +22058,12 @@ implemented = [
     "crates/cs-client/src/capture/session/smoke/prepare.rs",
     "crates/cs-client/src/capture/session/live.rs",
     "crates/cs-client/src/world/press_point.rs",
-    "crates/cs-client/src/capture/session/smoke/prepare.rs::standoff", # Q-1990
-    "crates/cs-client/src/capture/session/smoke/heading.rs::RunMover::stand_blocks", # Q-1990
+    "crates/cs-client/src/capture/session/smoke/prepare.rs::standoff", # Q-1990, Q-1992
+    "crates/cs-client/src/capture/session/smoke/heading.rs::RunMover::stand_blocks", # Q-1990, Q-1992
+    "crates/cs-client/src/capture/session/smoke/heading.rs::RunMover::placed", # Q-1992
+    "crates/cs-client/src/capture/session/smoke/heading.rs::StandBlocks", # Q-1992
+    "crates/cs-client/src/capture/session/smoke/prepare.rs::StandoffCheck", # Q-1992
+    "crates/cs-world/src/movement/geometry.rs::cover", # Q-1992
     "crates/cs-client/src/capture/session/smoke/motion.rs::attempts", # Q-1990
     "crates/cs-client/src/capture/session/smoke/motion.rs::UnreachableWatch::frame", # Q-1990, Q-1991
     "crates/cs-client/src/world/pick.rs::world_unreachable_reports", # Q-1990, Q-1991
@@ -22104,6 +22108,12 @@ tested = [
     "cs-client::capture::session::smoke::prepare::tests::q1990_tst_042_standoff_directions_start_from_the_characters_side", # Q-1990
     "cs-client::capture::session::smoke::prepare::tests::q1990_tst_042_clear_line_point_is_unchanged", # Q-1990
     "cs-client::capture::session::smoke::heading::tests::q1990_tst_042_standoff_avoids_points_inside_solid_scenery", # Q-1990
+    "cs-client::capture::session::smoke::heading::tests::q1992_tst_042_walk_in_refuses_a_point_inside_a_closed_box", # Q-1992
+    "cs-client::capture::session::smoke::heading::tests::q1992_tst_042_cover_refuses_a_point_deep_inside_a_roofed_box", # Q-1992
+    "cs-client::capture::session::smoke::heading::tests::q1992_tst_042_cover_refuses_a_point_under_an_arch", # Q-1992
+    "cs-client::capture::session::smoke::heading::tests::q1992_tst_042_open_field_passes_all_three_tests", # Q-1992
+    "cs-client::capture::session::smoke::heading::tests::q1992_tst_042_search_moves_past_points_inside_boxes", # Q-1992
+    "cs-world/tests/zone_objects.rs::q1992_cover_meets_upward_zone_faces_and_visible_part_collision", # Q-1992
     "cs-client::capture::session::smoke::motion::tests::q1990_tst_042_unreachable_target_without_a_request_for_ten_seconds_is_skipped", # Q-1990, Q-1991
     "cs-client::capture::session::smoke::motion::tests::q1991_tst_042_walking_toward_an_unreachable_target_is_not_skipped", # Q-1990, Q-1991
     "cs-client::capture::session::smoke::motion::tests::q1991_tst_042_standing_or_creeping_under_half_a_metre_is_skipped", # Q-1990, Q-1991

@@ -828,6 +828,9 @@ impl<W: MovementWorld> MovementWorld for EntityGeometry<'_, W> {
     fn probe(&self, from: Vec3, direction: Vec3, metres: f32, height: Option<f32>) -> Option<Hit> {
         self.world.probe(from, direction, metres, height)
     }
+    fn cover(&self, point: Vec2, lower: f32, upper: f32) -> Option<f32> {
+        self.world.cover(point, lower, upper)
+    }
     fn probe_height(&self) -> f32 {
         self.world.probe_height()
     }

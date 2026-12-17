@@ -30,8 +30,12 @@ const FULL_STRIDE: f32 = 0.999;
 /// How far past a blocked stride the probe looks when naming what blocked it.
 const NAMING_REACH_METRES: f32 = 1.0;
 /// How far the standing test (Q-1990) runs the mover from a point in each direction: a stride and the body's
-/// clearance around it.
+/// clearance around it. The walk in (Q-1992) starts this far out.
 const STAND_METRES: f32 = 1.0;
+/// The cover test (Q-1992) runs straight down from this far above the placed feet …
+const COVER_FROM_METRES: f32 = 100.0;
+/// … to this far above them.
+const COVER_TO_METRES: f32 = 2.0;
 /// A displayed step shorter than this is no movement (as the step's speed frames count it).
 const MOVING_METRES: f32 = 0.0001;
 /// A candidate this close to the heading of a run that stopped short is that run's heading.
@@ -136,6 +140,37 @@ pub(super) struct PathBlock {
     /// run covered before the step that stopped. A heading where a run stopped short reports 0: the player stands
     /// where it stopped.
     pub metres: f32,
+}
+
+/// A walk in to a point (Q-1992) that was blocked: the direction from the point to where the mover started, 1 m out
+/// (a heading, 0° along +z), and what blocked it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub(super) struct WalkInBlock {
+    pub direction_degrees: f32,
+    #[serde(flatten)]
+    pub block: PathBlock,
+}
+
+/// Whether a character can stand at a point by the walk's own collision test (TST-042 step 3, Q-1990, Q-1992): the
+/// placed height and each test's result. The point is clear when every test passes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub(super) struct StandBlocks {
+    /// The placed feet height; null when the point is outside the zone or without terrain (then only `outward`
+    /// is filled, with the zone's edge).
+    pub placed_y: Option<f32>,
+    /// What blocked the runs outward from the point.
+    pub outward: Vec<PathBlock>,
+    /// What blocked the walks in to the point, each with its direction.
+    pub walk_in: Vec<WalkInBlock>,
+    /// Whether the test straight down meets a collision face, and the height of the first one it meets.
+    pub covered: bool,
+    pub cover_height: Option<f32>,
+}
+
+impl StandBlocks {
+    pub fn clear(&self) -> bool {
+        self.outward.is_empty() && self.walk_in.is_empty() && !self.covered
+    }
 }
 
 /// A candidate heading the step tried, with what blocked it (nothing for the heading chosen).
@@ -278,21 +313,25 @@ impl RunMover {
         })
     }
 
-    /// What keeps a character from standing at `point` by the walk's own collision test (TST-042 step 3, Q-1990):
-    /// a point outside the zone or without terrain is the zone's edge; otherwise a copy of the mover, placed there as
-    /// a `goto` places the character (on the terrain, or a surface the placement takes), runs [`STAND_METRES`] in
-    /// each of 8 directions (45° apart, as the mover's own radial probes) with the mover's own step as a player
-    /// without GM privileges, and each collision ([`BlockKind::Static`]) or zone edge it meets is a block. Ground the
-    /// mover refuses (a slope) does not keep a character from standing there. Empty when the point is clear.
-    pub fn stand_blocks(&self, world: &impl MovementWorld, [x, z]: [f32; 2]) -> Vec<PathBlock> {
+    /// What keeps a character from standing at `point` by the walk's own collision test (TST-042 step 3, Q-1990,
+    /// Q-1992). A point outside the zone or without terrain is the zone's edge. Otherwise a copy of the mover is
+    /// placed there as a `goto` places the character (on the terrain, or a surface the placement takes), and with
+    /// the mover's own step as a player without GM privileges:
+    /// - `outward`: it runs [`STAND_METRES`] in each of 8 directions (45° apart, as the mover's own radial probes);
+    /// - `walk_in`: a copy placed the same way [`STAND_METRES`] out in each of those directions runs back to the
+    ///   point (a start outside the zone or without terrain is the zone's edge);
+    /// - `covered`: a front-face test straight down, from [`COVER_FROM_METRES`] above the placed feet to
+    ///   [`COVER_TO_METRES`] above them, meets a collision face (so a point under a roof, an arch or a bridge is
+    ///   covered).
+    ///
+    /// The runs' blocks are the collisions ([`BlockKind::Static`]) and zone edges they meet; ground the mover refuses
+    /// (a slope) does not keep a character from standing there. The walk tests front faces only, so a run out of a
+    /// closed building passes; the walk in meets its walls and the cover test its roof.
+    pub fn stand_blocks(&self, world: &impl MovementWorld, [x, z]: [f32; 2]) -> StandBlocks {
         let edge = PathBlock {
             kind: BlockKind::ZoneEdge,
             entity: None,
             metres: 0.0,
-        };
-        let point = Vec2::new(x, z);
-        let Some(terrain) = world.terrain_height(point).filter(|_| world.inside(point)) else {
-            return vec![edge];
         };
         let player = Self {
             step: Step {
@@ -301,17 +340,50 @@ impl RunMover {
             },
             ..self.clone()
         };
-        let mut placed = Mover::new(Vec3::new(x, terrain, z), 0.0, &player.settings);
-        placed.place(placed.position, 0.0, false);
-        placed.ground_placement(world, &player.settings, player.step.zone, true);
-        (0..8)
-            .filter_map(|index| {
-                let heading = index as f32 * std::f32::consts::FRAC_PI_4;
-                player
-                    .first_block(world, placed.position, heading, STAND_METRES)
-                    .filter(|block| matches!(block.kind, BlockKind::Static | BlockKind::ZoneEdge))
+        let point = Vec2::new(x, z);
+        let Some(placed) = player.placed(world, point) else {
+            return StandBlocks {
+                outward: vec![edge],
+                ..StandBlocks::default()
+            };
+        };
+        let headings = || (0..8).map(|index| index as f32 * std::f32::consts::FRAC_PI_4);
+        let run = |origin, heading| {
+            player
+                .first_block(world, origin, heading, STAND_METRES)
+                .filter(|block| matches!(block.kind, BlockKind::Static | BlockKind::ZoneEdge))
+        };
+        let outward = headings().filter_map(|heading| run(placed, heading)).collect();
+        let walk_in = headings()
+            .filter_map(|heading| {
+                let block = match player.placed(world, xz(placed + facing(heading) * STAND_METRES)) {
+                    Some(start) => run(start, heading + std::f32::consts::PI)?,
+                    None => edge,
+                };
+                Some(WalkInBlock {
+                    direction_degrees: degrees(heading),
+                    block,
+                })
             })
-            .collect()
+            .collect();
+        let cover_height = world.cover(point, placed.y + COVER_TO_METRES, placed.y + COVER_FROM_METRES);
+        StandBlocks {
+            placed_y: Some(placed.y),
+            outward,
+            walk_in,
+            covered: cover_height.is_some(),
+            cover_height,
+        }
+    }
+
+    /// Where a `goto` to `point` places the character: on the terrain, or a surface the mover's placement takes.
+    /// None outside the zone or without terrain.
+    fn placed(&self, world: &impl MovementWorld, point: Vec2) -> Option<Vec3> {
+        let terrain = world.terrain_height(point).filter(|_| world.inside(point))?;
+        let mut placed = Mover::new(Vec3::new(point.x, terrain, point.y), 0.0, &self.settings);
+        placed.place(placed.position, 0.0, false);
+        placed.ground_placement(world, &self.settings, self.step.zone, true);
+        Some(placed.position)
     }
 
     /// The first static block on a straight run of `metres` from `origin` along `heading`: a copy of the local
@@ -572,7 +644,7 @@ mod tests {
         movement::Body,
     };
 
-    use super::*;
+    use super::{super::prepare::Standoff, *};
 
     const RULE: BlockRule = BlockRule {
         factor: 0.4,
@@ -707,8 +779,9 @@ mod tests {
         assert!(!default.blocks(true, true, 0, true), "a GM player never blocks");
     }
 
-    /// Flat ground at height 0 with optional collision walls, a line beyond which the ground refuses an uphill
-    /// step, and a zone edge, all across +z.
+    /// Flat ground at height 0 with optional collision faces (walls, roofs), a line beyond which the ground refuses
+    /// an uphill step, and a zone edge, all across +z. Its probes and cover test meet front faces only, as the zone's
+    /// own geometry.
     struct Field {
         walls: Vec<[Vec3; 3]>,
         refuses_from_z: Option<f32>,
@@ -738,6 +811,28 @@ mod tests {
                 self.walls.extend([[a, c, b], [b, c, d]]);
             }
             self
+        }
+
+        /// Adds a horizontal square of half-width `half` around `[x, z]` at height `y`, facing up: a roof on a
+        /// [`Field::solid`] block of the same size at 4 m, or the top of a slab.
+        fn roof(mut self, [x, z]: [f32; 2], half: f32, y: f32) -> Self {
+            let corner = |dx: f32, dz: f32| Vec3::new(x + dx * half, y, z + dz * half);
+            self.walls.extend([
+                [corner(-1.0, -1.0), corner(-1.0, 1.0), corner(1.0, -1.0)],
+                [corner(1.0, 1.0), corner(1.0, -1.0), corner(-1.0, 1.0)],
+            ]);
+            self
+        }
+
+        /// Adds a slab 0.3 m thick, open at its sides, with its top at `y`: an arch or a bridge over the point.
+        fn slab(self, [x, z]: [f32; 2], half: f32, y: f32) -> Self {
+            let mut field = self.roof([x, z], half, y);
+            let corner = |dx: f32, dz: f32| Vec3::new(x + dx * half, y - 0.3, z + dz * half);
+            field.walls.extend([
+                [corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0)],
+                [corner(1.0, 1.0), corner(-1.0, 1.0), corner(1.0, -1.0)],
+            ]);
+            field
         }
 
         /// A wall across the whole field at `z`, facing −z, 4 m high.
@@ -772,10 +867,21 @@ mod tests {
             let from = from + Vec3::Y * height.unwrap_or(0.6);
             self.walls
                 .iter()
-                .filter_map(|wall| {
-                    segment_hit(from, from + direction * metres, *wall, FaceTest::TwoSided, 0.0)
-                })
+                .filter_map(|wall| segment_hit(from, from + direction * metres, *wall, FaceTest::Front, 0.0))
                 .min_by(|a, b| a.t.total_cmp(&b.t))
+        }
+
+        fn cover(&self, point: Vec2, lower: f32, upper: f32) -> Option<f32> {
+            let (top, bottom) = (
+                Vec3::new(point.x, upper, point.y),
+                Vec3::new(point.x, lower, point.y),
+            );
+            self.walls
+                .iter()
+                .filter_map(|face| segment_hit(top, bottom, *face, FaceTest::Front, 0.0))
+                .map(|hit| hit.point.y)
+                .filter(|&y| y > lower && y < upper)
+                .reduce(f32::max)
         }
     }
 
@@ -911,6 +1017,33 @@ mod tests {
         assert_eq!(watch.stop().map(|stop| stop.frame), Some(1));
     }
 
+    /// The standoff for a character at (0, 50) and a spawn centre at the origin: the point on the line is (0, 10).
+    fn stand(mover: &RunMover, field: &Field) -> Standoff {
+        super::super::prepare::standoff([0.0, 0.0], [0.0, 50.0], |point| mover.stand_blocks(field, point))
+    }
+
+    /// Each point checked: its direction (whole degrees) and whether it was clear.
+    fn directions(chosen: &Standoff) -> Vec<(i32, bool)> {
+        chosen
+            .checks
+            .iter()
+            .map(|check| (check.direction_degrees.round() as i32 % 360, check.clear))
+            .collect()
+    }
+
+    fn near(point: Option<[f32; 2]>, [x, z]: [f32; 2]) -> bool {
+        point.is_some_and(|[px, pz]| (px - x).hypot(pz - z) < 1e-3)
+    }
+
+    /// The blocked walks in: each one's direction (whole degrees) and kind.
+    fn walks_in(tests: &StandBlocks) -> Vec<(i32, BlockKind)> {
+        tests
+            .walk_in
+            .iter()
+            .map(|walk| (walk.direction_degrees.round() as i32 % 360, walk.block.kind))
+            .collect()
+    }
+
     /// Q-1990 (TST-042 step 3): in a synthetic zone whose point 10 m short of the spawn centre, on the line from the
     /// character, lies inside a solid block, the standoff is the first direction around the centre, from the
     /// character's side, where the mover's own step lets a character stand; with every direction inside a block there
@@ -918,25 +1051,7 @@ mod tests {
     #[test]
     fn q1990_tst_042_standoff_avoids_points_inside_solid_scenery() {
         let mover = run_mover();
-        let (centre, from) = ([0.0, 0.0], [0.0, 50.0]);
-        let stand = |field: &Field| {
-            super::super::prepare::standoff(centre, from, |point| mover.stand_blocks(field, point))
-        };
-        let directions = |chosen: &super::super::prepare::Standoff| -> Vec<(i32, bool)> {
-            chosen
-                .checks
-                .iter()
-                .map(|check| {
-                    (
-                        check.direction_degrees.round() as i32 % 360,
-                        check.blocked_by.is_empty(),
-                    )
-                })
-                .collect()
-        };
-        let near = |point: Option<[f32; 2]>, [x, z]: [f32; 2]| {
-            point.is_some_and(|[px, pz]| (px - x).hypot(pz - z) < 1e-3)
-        };
+        let stand = |field: &Field| stand(&mover, field);
 
         // The open field keeps the point on the line, 10 m from the centre towards the character.
         let chosen = stand(&Field::open());
@@ -955,10 +1070,12 @@ mod tests {
         assert_eq!(chosen.direction_degrees.map(f32::round), Some(90.0));
         assert_eq!(directions(&chosen), [(0, false), (45, false), (90, true)]);
         assert!(
-            chosen.checks[..2].iter().all(|check| check
-                .blocked_by
-                .iter()
-                .all(|block| block.kind == BlockKind::Static)),
+            chosen.checks[..2].iter().all(|check| {
+                let blocks: Vec<_> = (check.tests.outward.iter())
+                    .chain(check.tests.walk_in.iter().map(|walk| &walk.block))
+                    .collect();
+                !blocks.is_empty() && blocks.iter().all(|block| block.kind == BlockKind::Static)
+            }),
             "{chosen:?}"
         );
 
@@ -970,7 +1087,7 @@ mod tests {
         let chosen = stand(&field);
         assert_eq!(chosen.point_xz, None, "{chosen:?}");
         assert_eq!(chosen.checks.len(), 8);
-        assert!(chosen.checks.iter().all(|check| !check.blocked_by.is_empty()));
+        assert!(chosen.checks.iter().all(|check| !check.clear));
 
         // A point past the zone's edge is not clear either.
         let edge = Field {
@@ -979,12 +1096,133 @@ mod tests {
         };
         assert_eq!(
             mover.stand_blocks(&edge, [0.0, 10.0]),
-            [PathBlock {
-                kind: BlockKind::ZoneEdge,
-                entity: None,
-                metres: 0.0
-            }]
+            StandBlocks {
+                outward: vec![PathBlock {
+                    kind: BlockKind::ZoneEdge,
+                    entity: None,
+                    metres: 0.0
+                }],
+                ..StandBlocks::default()
+            }
         );
+    }
+
+    /// Q-1992 (TST-042 step 3): a point inside a closed box whose faces all look outward, 0.8 m from one wall and
+    /// more than 1 m from the others, passes the outward runs (the walk tests front faces only), but the walk in from
+    /// 1 m out across that wall meets it, so the point is not clear and the next direction, outside the box, is.
+    #[test]
+    fn q1992_tst_042_walk_in_refuses_a_point_inside_a_closed_box() {
+        let mover = run_mover();
+        // x −3 … 3, z 4.8 … 10.8: the point (0, 10) is 0.8 m from the wall at z 10.8, 3 m and more from the others.
+        let field = Field::open().solid([0.0, 7.8], 3.0);
+        let tests = mover.stand_blocks(&field, [0.0, 10.0]);
+        assert_eq!(tests.placed_y, Some(0.0), "{tests:?}");
+        assert_eq!(
+            tests.outward,
+            [],
+            "the outward runs alone call it clear: {tests:?}"
+        );
+        assert_eq!(walks_in(&tests), [(0, BlockKind::Static)], "{tests:?}");
+        assert!(!tests.covered && tests.cover_height.is_none(), "{tests:?}");
+        assert!(!tests.clear());
+
+        let chosen = stand(&mover, &field);
+        assert!(!chosen.line_point_clear, "{chosen:?}");
+        assert_eq!(directions(&chosen), [(0, false), (45, true)]);
+        assert_eq!(chosen.checks[0].tests, tests);
+    }
+
+    /// Q-1992 (TST-042 step 3): a point deep inside a large roofed box, more than 1 m from every wall, passes the
+    /// outward runs and the walks in; only the test straight down meets the roof.
+    #[test]
+    fn q1992_tst_042_cover_refuses_a_point_deep_inside_a_roofed_box() {
+        let mover = run_mover();
+        // x −3 … 3, z 7 … 13: the point (0, 10) is 3 m from every wall.
+        let field = Field::open().solid([0.0, 10.0], 3.0).roof([0.0, 10.0], 3.0, 4.0);
+        let tests = mover.stand_blocks(&field, [0.0, 10.0]);
+        assert_eq!(
+            tests,
+            StandBlocks {
+                placed_y: Some(0.0),
+                covered: true,
+                cover_height: Some(4.0),
+                ..StandBlocks::default()
+            }
+        );
+        assert!(!tests.clear());
+        let chosen = stand(&mover, &field);
+        assert_eq!(directions(&chosen), [(0, false), (45, true)]);
+    }
+
+    /// Q-1992 (TST-042 step 3): a point under a slab open at its sides (an arch or a bridge) can be walked out of
+    /// and into, but the test straight down meets the slab's top, so it is not clear (the cost the spec accepts).
+    #[test]
+    fn q1992_tst_042_cover_refuses_a_point_under_an_arch() {
+        let mover = run_mover();
+        let field = Field::open().slab([0.0, 10.0], 2.0, 3.0);
+        let tests = mover.stand_blocks(&field, [0.0, 10.0]);
+        assert_eq!((tests.outward.len(), tests.walk_in.len()), (0, 0), "{tests:?}");
+        assert!(tests.covered, "{tests:?}");
+        assert_eq!(tests.cover_height, Some(3.0));
+        assert!(!tests.clear());
+        // The slab's top is 3 m up; one at 1.9 m (within the 2 m above the feet the test stops at) does not count,
+        // and neither does one beyond 100 m.
+        for y in [1.9, 100.5] {
+            let field = Field::open().slab([0.0, 10.0], 2.0, y);
+            assert!(mover.stand_blocks(&field, [0.0, 10.0]).clear(), "{y}");
+        }
+    }
+
+    /// Q-1992 (TST-042 step 3): in the open field all three tests pass at the placed height, and the point on the
+    /// line is the one taken, as before.
+    #[test]
+    fn q1992_tst_042_open_field_passes_all_three_tests() {
+        let mover = run_mover();
+        let tests = mover.stand_blocks(&Field::open(), [0.0, 10.0]);
+        assert_eq!(
+            tests,
+            StandBlocks {
+                placed_y: Some(0.0),
+                ..StandBlocks::default()
+            }
+        );
+        assert!(tests.clear());
+        let chosen = stand(&mover, &Field::open());
+        assert!(near(chosen.point_xz, [0.0, 10.0]), "{chosen:?}");
+        assert!(chosen.line_point_clear && chosen.static_checked, "{chosen:?}");
+        assert_eq!(directions(&chosen), [(0, true)]);
+    }
+
+    /// Q-1992 (TST-042 step 3): with the point on the line inside a closed box (refused by the walk in) and the next
+    /// direction's point deep inside a roofed one (refused by the cover test), the search takes the third, the first
+    /// clear one.
+    #[test]
+    fn q1992_tst_042_search_moves_past_points_inside_boxes() {
+        let mover = run_mover();
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2 * 10.0;
+        let field = Field::open()
+            .solid([0.0, 7.8], 3.0)
+            .solid([diagonal, diagonal], 3.0)
+            .roof([diagonal, diagonal], 3.0, 4.0);
+        let chosen = stand(&mover, &field);
+        assert_eq!(
+            directions(&chosen),
+            [(0, false), (45, false), (90, true)],
+            "{chosen:?}"
+        );
+        assert!(near(chosen.point_xz, [10.0, 0.0]), "{chosen:?}");
+        assert_eq!(chosen.direction_degrees.map(f32::round), Some(90.0));
+        assert!(!chosen.line_point_clear);
+        let [line, side, _] = chosen.checks.as_slice() else {
+            panic!("{chosen:?}")
+        };
+        assert_eq!(walks_in(&line.tests), [(0, BlockKind::Static)], "{line:?}");
+        assert!(line.tests.outward.is_empty() && !line.tests.covered, "{line:?}");
+        assert!(
+            side.tests.outward.is_empty() && side.tests.walk_in.is_empty(),
+            "{side:?}"
+        );
+        assert_eq!(side.tests.cover_height, Some(4.0), "{side:?}");
     }
 
     /// #77: a retry avoids the heading of a run that stopped short even when nothing else blocks it.

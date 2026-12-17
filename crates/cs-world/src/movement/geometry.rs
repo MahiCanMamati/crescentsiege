@@ -46,6 +46,14 @@ pub trait MovementWorld {
     }
     fn probe(&self, from: Vec3, direction: Vec3, metres: f32, height: Option<f32>) -> Option<Hit>;
 
+    /// The height of the first collision face a test straight down at `point`, from `upper` to `lower` (both
+    /// excluded), meets with the front-face test the walk's surfaces use (a face whose front looks up), or none. The
+    /// zone's own geometry counts placed objects' collision too. Single-surface worlds can use the default.
+    fn cover(&self, point: Vec2, lower: f32, upper: f32) -> Option<f32> {
+        self.surface_between(point, upper, lower, upper)
+            .map(|hit| hit.point.y)
+    }
+
     /// ZON-044 ground at a remote sample or its displayed position.
     fn entity_ground(&self, position: Vec3) -> Option<f32> {
         let xz = Vec2::new(position.x, position.z);
@@ -122,6 +130,33 @@ impl MovementWorld for ZoneGeometry<'_> {
     fn surface_between(&self, point: Vec2, reference_y: f32, lower: f32, upper: f32) -> Option<Hit> {
         self.collision
             .nearest_surface_where(point, reference_y, |y| y > lower && y < upper)
+    }
+
+    fn cover(&self, point: Vec2, lower: f32, upper: f32) -> Option<f32> {
+        let zone = self
+            .collision
+            .nearest_surface_where(point, upper, |y| y > lower && y < upper)
+            .map(|hit| hit.point.y);
+        let (top, bottom) = (
+            Vec3::new(point.x, upper, point.y),
+            Vec3::new(point.x, lower, point.y),
+        );
+        let objects = self
+            .objects
+            .objects()
+            .iter()
+            .enumerate()
+            .filter(|(_, object)| {
+                let [x, _, z] = object.placement().position;
+                object.is_visible()
+                    && object.placement().flags.part_collision
+                    && Vec2::new(x, z).distance(point) <= object.bounding_radius()
+            })
+            .flat_map(|(index, _)| self.objects.collision_triangles(index))
+            .filter_map(|triangle| segment_hit(top, bottom, triangle, FaceTest::Front, 0.0))
+            .map(|hit| hit.point.y)
+            .filter(|&y| y > lower && y < upper);
+        zone.into_iter().chain(objects).reduce(f32::max)
     }
 
     fn entity_ground(&self, position: Vec3) -> Option<f32> {
