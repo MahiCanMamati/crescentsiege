@@ -18,7 +18,10 @@ use crate::{
     session::{m10, m11, m13, messages::ClientMessage as WorldRequest, war},
 };
 
-use super::model::{Direction, Traffic};
+use super::{
+    held::HeldWatch,
+    model::{Direction, Traffic},
+};
 
 pub(super) type Connection = Rc<RefCell<Link>>;
 
@@ -38,6 +41,8 @@ pub(super) struct Link {
     pub suppress_item_spawns: bool,
     /// The last world list the login server sent, as sent (TST-042A compares the list's rows with it).
     pub server_list: Option<Vec<crate::front::messages::WorldSummary>>,
+    /// Q-2002 (REF-035): the start's held quests, whose records must not reach the client.
+    pub held: HeldWatch,
 }
 
 impl Link {
@@ -55,6 +60,7 @@ impl Link {
             sent_heading: None,
             suppress_item_spawns: false,
             server_list: None,
+            held: HeldWatch::default(),
         }))
     }
 
@@ -78,7 +84,8 @@ impl Link {
             }
             return Err(format!("session connection failed ({error})").into());
         }
-        Ok(())
+        // Q-2002 (REF-035): a held quest's record that reached the client fails the run.
+        self.held.check()
     }
 
     pub fn next_message(&self, name: &str) -> BTreeMap<String, usize> {
@@ -170,7 +177,13 @@ impl Link {
 
     fn receive(&mut self) -> Option<SessionEvent> {
         let event = self.port.poll()?;
-        match &event {
+        self.take(&event);
+        Some(event)
+    }
+
+    /// Observes an event the port delivered.
+    fn take(&mut self, event: &SessionEvent) {
+        match event {
             SessionEvent::Message { message, .. } => {
                 self.observe(Direction::In, message);
                 if let crate::front::messages::ServerMessage::ServerList { worlds, .. } = message {
@@ -179,6 +192,7 @@ impl Link {
             }
             SessionEvent::WorldMessage(message) => {
                 self.observe(Direction::In, message);
+                self.held.received(message, self.t);
                 if let Some(sample) = &mut self.world_sample {
                     use crate::session::messages::ServerMessage::*;
                     if matches!(
@@ -200,13 +214,20 @@ impl Link {
             SessionEvent::ConnectionFailed { error, .. } => self.connection_error = Some(error.clone()),
             _ => {}
         }
-        Some(event)
     }
 
     fn observe(&mut self, direction: Direction, value: &impl std::fmt::Debug) {
-        let Some(t) = self.t else { return };
+        // Q-2002: with quests held, the client's requests are named from the start, the login's included.
+        let held = direction == Direction::Out && self.held.active();
+        if self.t.is_none() && !held {
+            return;
+        }
         let fields = format!("{value:?}");
         let message = fields.split([' ', '(', '{']).next().unwrap_or_default();
+        if held {
+            self.held.sent(message, self.t);
+        }
+        let Some(t) = self.t else { return };
         if direction == Direction::In {
             *self.received.entry(message.into()).or_default() += 1;
         }
@@ -331,5 +352,58 @@ impl SessionPort for Port {
                 return Some(event);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        net::realm_tls,
+        session::{
+            messages::ServerMessage,
+            npc::{QuestRecord, QuestStatus, QuestUpdateReason},
+        },
+    };
+
+    /// Q-2002 (REF-035): with the start's quests held, a held quest's `QuestUpdate` the link receives fails the run
+    /// through `check_connection`, naming the request the client last sent through the link; another quest's passes.
+    #[test]
+    fn q2002_link_fails_the_run_on_a_held_quests_record() {
+        let link = Link::new(
+            NetSessionPort::new(realm_tls(&[[7; 32]], false, "127.0.0.1").unwrap()).unwrap(),
+            false,
+        );
+        link.borrow_mut().held.hold(&[91]);
+        link.borrow_mut().start();
+        link.borrow_mut().time(1.5);
+        // Not connected: the send fails, but the link has seen the request.
+        let _ = Port(link.clone()).send_world(WorldRequest::AttackStop);
+        let update = |quest| {
+            SessionEvent::WorldMessage(ServerMessage::QuestUpdate {
+                record: QuestRecord {
+                    quest,
+                    status: QuestStatus::Active,
+                    step: 1,
+                    variant: 0,
+                    counters: vec![0; 4],
+                    completions: 0,
+                    completed_at: None,
+                },
+                deleted: false,
+                reason: QuestUpdateReason::Start,
+            })
+        };
+        link.borrow_mut().take(&update(92));
+        assert!(link.borrow().check_connection().is_ok());
+        link.borrow_mut().take(&update(91));
+        let error = link.borrow().check_connection().unwrap_err().to_string();
+        let start = "session.start.quests_held: quest 91's record (Active, step 1) reached the replay's client at \
+                     1.500 s through a QuestUpdate with reason start";
+        assert!(
+            error.starts_with(start)
+                && error.ends_with("the client's last request was AttackStop (at 1.500 s) (Q-2002)"),
+            "{error}"
+        );
     }
 }

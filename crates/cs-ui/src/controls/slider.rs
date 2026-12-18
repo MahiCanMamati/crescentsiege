@@ -18,6 +18,9 @@ pub struct Slider {
     /// At an empty range (max = min) the thumb stays where these put it, or at its layout
     /// position if no range has placed it yet (UIS-037).
     placed: Option<[i32; 3]>,
+    /// The slider has been resized since load, so its track image takes its rectangle from then on (UIS-037,
+    /// Q-2003, Q-2005).
+    pub(super) fitted: bool,
 }
 
 impl Default for Slider {
@@ -29,6 +32,7 @@ impl Default for Slider {
             page: 2,
             drag: None,
             placed: None,
+            fitted: false,
         }
     }
 }

@@ -174,6 +174,12 @@ impl<'a> Live<'a> {
         };
         let pins = server.pin.as_slice();
         let link = Link::new(NetSessionPort::new(realm_tls(pins, true, &server.host)?)?, record);
+        // Q-2002 (REF-035): a held quest's record reaching the client fails the run.
+        if let Some(recording) = recording {
+            link.borrow_mut()
+                .held
+                .hold(&recording.manifest.session.start.quests_held);
+        }
         let mut options = FrontOptions {
             viewport: model::VIEWPORT,
             scale: UiScale::resolve(store.applied("ui.scale").and_then(Value::as_float), 1.0),

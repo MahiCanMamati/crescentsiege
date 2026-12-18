@@ -209,10 +209,16 @@ impl Embedded {
             .map(|start| super::facing::npc_facings(&content, start))
             .transpose()?
             .flatten();
-        if server.is_some() || facings.is_some() {
+        // Q-2002 (REF-035): the start's `quests_held` offer nothing by themselves and run no scripts of their own in
+        // the same copy.
+        let held = start
+            .map(|start| super::held::quests_held(&content, start))
+            .transpose()?
+            .flatten();
+        if server.is_some() || facings.is_some() || held.is_some() {
             let copy = server_profile(
                 &content,
-                (server, facings.as_ref()),
+                (server, facings.as_ref(), held.as_ref()),
                 release,
                 &files.path().join("release"),
                 &config.content.limits,
@@ -223,6 +229,9 @@ impl Embedded {
             check_constants(&loaded, &copy.constants)?;
             if let Some(facings) = &facings {
                 super::facing::check(&loaded, facings)?;
+            }
+            if let Some(held) = &held {
+                super::held::check(&loaded, held)?;
             }
             content = loaded;
             release_hash = Some(*copy.hash.as_bytes());
@@ -2035,8 +2044,12 @@ fn seed(
         // Q-1726: a character past its first session has had the quests a first login starts. Q-1734: a quest the
         // start lists keeps the listed state, so only the unlisted ones are done; Q-1800: one listed as `none` has no
         // record at all.
+        // Q-2002 (REF-035): a held quest keeps having no record.
         let listed = |id: &u32| c.quests.iter().any(|quest| quest.id == *id);
-        for id in first_login_quests(content).into_iter().filter(|id| !listed(id)) {
+        for id in first_login_quests(content, &start.quests_held)
+            .into_iter()
+            .filter(|id| !listed(id))
+        {
             state.events.quests.insert(
                 id,
                 cs_storage::QuestRecord {
@@ -3257,8 +3270,8 @@ fn profile_gm_level(content: &ContentBundle) -> Result<GmLevel> {
     Ok(GmLevel::try_from(u8::try_from(level)?)?)
 }
 
-/// The quests a first login starts by itself (`auto_offer = start`).
-fn first_login_quests(content: &ContentBundle) -> Vec<u32> {
+/// The quests a first login starts by itself (`auto_offer = start`), but for the start's `held` ones (Q-2002).
+fn first_login_quests(content: &ContentBundle, held: &[u32]) -> Vec<u32> {
     content
         .tables
         .get("quests")
@@ -3268,6 +3281,7 @@ fn first_login_quests(content: &ContentBundle) -> Vec<u32> {
             let KeyRef::U32(id) = row.key() else { return None };
             matches!(row.get("auto_offer"), Some(Value::Enum { name, .. }) if name == "start").then_some(id)
         })
+        .filter(|id| !held.contains(id))
         .collect()
 }
 
@@ -3640,7 +3654,7 @@ struct ProfileCopy {
     values: BTreeMap<String, cs_profile::ProfileValue>,
     /// Q-1967: the constants rows replaced: table, row name and value.
     constants: Vec<(String, String, f64)>,
-    /// Q-1967: whether a replaced table is the client's too, so the replay's client mounts the copy.
+    /// Q-1967, Q-2002: whether a replaced table is the client's too, so the replay's client mounts the copy.
     client: bool,
     /// A setup note per key.
     notes: Vec<String>,
@@ -3650,10 +3664,15 @@ struct ProfileCopy {
 /// server profile (`content`, the release as the server loads it) sets in one of its files. The replay writes under
 /// `dir` a copy of `release` whose profile files hold the start's values in place of the release's, and whose other
 /// blobs link to the release's store. Q-1993: with `facings`, the copy's start zone server file holds the start's
-/// `[[npc_facing]]` headings on the spawn rows they match.
+/// `[[npc_facing]]` headings on the spawn rows they match. Q-2002: with `held`, the copy's `quests` table gives each
+/// held quest `auto_offer = none` and its `quest_scripts` table has no row for one.
 fn server_profile(
     content: &ContentBundle,
-    (server, facings): (Option<&ServerProfile>, Option<&super::facing::Facings>),
+    (server, facings, held): (
+        Option<&ServerProfile>,
+        Option<&super::facing::Facings>,
+        Option<&super::held::Held>,
+    ),
     release: &Path,
     dir: &Path,
     limits: &cs_pack_core::Limits,
@@ -3720,6 +3739,12 @@ fn server_profile(
     let mut client = false;
     // Q-1993: the start zone's server file, until the copy rewrites it.
     let mut zone_file = facings;
+    // Q-2002: the held quests, until the copy rewrites the `quests` table; the `quest_scripts` table is rewritten if
+    // the release has one.
+    let held_quests = held.map(|held| held.quests.as_slice());
+    let mut quests_table = held_quests;
+    let quests_asset = super::held::asset(super::held::QUESTS);
+    let scripts_asset = super::held::asset(super::held::QUEST_SCRIPTS);
     for package in manifest.packages() {
         let mut package = package.clone();
         let parsed = cs_pack_core::PackageManifest::read(&source, package.manifest_hash)?;
@@ -3742,6 +3767,12 @@ fn server_profile(
                 super::constants::rewrite(&source.read_asset(asset)?, &edits)?
             } else if let Some(facings) = zone_file.take_if(|facings| facings.asset == asset.id.as_str()) {
                 super::facing::face_spawns(&source.read_asset(asset)?, &facings.rows)?
+            } else if let Some(held) = quests_table.take_if(|_| asset.id.as_str() == quests_asset) {
+                // Q-2002: the `quests` table is the client's too (role `both`), so the client mounts the copy.
+                client |= matches!(asset.role, cs_pack_core::Role::Both | cs_pack_core::Role::Client);
+                super::held::hold_offers(&source.read_asset(asset)?, held)?
+            } else if let Some(held) = held_quests.filter(|_| asset.id.as_str() == scripts_asset) {
+                super::held::drop_scripts(&source.read_asset(asset)?, held)?
             } else {
                 continue;
             };
@@ -3778,11 +3809,15 @@ fn server_profile(
         )
         .into());
     }
+    if quests_table.is_some() {
+        return Err(format!("session.start.quests_held: the release has no {quests_asset} (Q-2002)").into());
+    }
     notes.extend(
         facings
             .into_iter()
             .flat_map(|facings| facings.notes.iter().cloned()),
     );
+    notes.extend(held.into_iter().flat_map(|held| held.notes.iter().cloned()));
     let identity = manifest.identity();
     let path = dir.join("channels").join(format!("{}.release", identity.channel));
     let bytes = cs_pack_core::ReleaseManifest::new(

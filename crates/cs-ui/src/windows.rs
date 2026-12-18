@@ -1803,6 +1803,10 @@ impl WindowManager {
 
     pub(crate) fn tick(&mut self, dt: f64, behaviour: &mut impl UiBehaviour, events: &mut Vec<UiEvent>) {
         let viewport = viewport_rect(self.viewport);
+        // UIS-037 (Q-2005): hidden windows too, so a slider resized while hidden is remembered.
+        for window in self.instances.values_mut() {
+            crate::controls::fit_slider_tracks(&mut window.tree);
+        }
         for id in &self.order {
             if let Some(window) = self.instances.get_mut(id) {
                 tick_slide(window, viewport, dt);

@@ -63,7 +63,8 @@ Options:
                                 [--filter <capture>: only the capture with that folder name or path]
                                 [--fit-npc-facing <template>[@x,z] with --filter: print each heading's
                                  match of that NPC with the recording, at --fit-checkpoint <name> or the
-                                 first checkpoint]
+                                 first checkpoint, in --fit-step <degrees> steps from 0 (default 5; a
+                                 whole number from 1 to 90 that divides 360)]
   --dev --capture <file>        render one front capture with --content and --report <dir>
   --report <path>               capture report directory or UI test JSON file
   --set <section.key=value>     override a configuration value (repeatable)

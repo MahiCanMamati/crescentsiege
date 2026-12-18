@@ -1014,8 +1014,26 @@ tested = [
 
 [id."STR-004"]
 file = "12-strings-fonts.md"
-implemented = ["crates/cs-profile/src/engine/fonts.rs", "crates/cs-formats/src/strings/table.rs::resolve", "crates/cs-formats/src/strings/table.rs::layout_text", "crates/cs-client/src/front/mod.rs::layout_strings", "crates/cs-pack/src/validate/strings.rs", "crates/cs-profile/src/engine/required_strings.rs::required_strings", "crates/cs-pack/src/validate/required_strings.rs::warn_missing"]
-tested = ["cs-pack/tests/cli.rs::t_str_01_release_catalog_falls_back", "cs-pack/tests/cli.rs::t_str_06_release_requires_its_profile_default_language", "cs-formats::strings::table::tests::t_str_01_fallback_is_logged_once_per_id", "cs-formats::strings::table::tests::lay_002_q1564_layout_text_brackets_unresolved_ids_once_strings_are_loaded", "cs-client::front::tests::lay_002_q1564_loaded_strings_bracket_unresolved_ids_and_no_strings_show_nothing", "cs-pack/tests/cli.rs::str_004_build_warns_once_for_each_shown_string_the_default_language_lacks", "cs-pack/tests/cli.rs::str_004_build_is_quiet_when_every_shown_string_is_defined"]
+implemented = [
+    "crates/cs-profile/src/engine/fonts.rs",
+    "crates/cs-formats/src/strings/table.rs::resolve",
+    "crates/cs-formats/src/strings/table.rs::layout_text",
+    "crates/cs-client/src/front/mod.rs::layout_strings",
+    "crates/cs-pack/src/validate/strings.rs",
+    "crates/cs-profile/src/engine/required_strings.rs::required_strings", # Q-2004: the IDs the build warning checks
+    "crates/cs-pack/src/validate/required_strings.rs::warn_missing", # Q-2004: one warning per ID, never a refusal
+    "crates/cs-pack/src/build.rs::compile_with", # Q-2004: not checked with dependencies or overlays
+]
+tested = [
+    "cs-pack/tests/cli.rs::t_str_01_release_catalog_falls_back",
+    "cs-pack/tests/cli.rs::t_str_06_release_requires_its_profile_default_language",
+    "cs-formats::strings::table::tests::t_str_01_fallback_is_logged_once_per_id",
+    "cs-formats::strings::table::tests::lay_002_q1564_layout_text_brackets_unresolved_ids_once_strings_are_loaded",
+    "cs-client::front::tests::lay_002_q1564_loaded_strings_bracket_unresolved_ids_and_no_strings_show_nothing",
+    "cs-pack/tests/cli.rs::str_004_build_warns_once_for_each_shown_string_the_default_language_lacks", # Q-2004
+    "cs-pack/tests/cli.rs::str_004_build_is_quiet_when_every_shown_string_is_defined", # Q-2004
+    "cs-pack::build::sink_tests::eng_164_build_package_with_no_sink_prints_warnings_to_stderr", # Q-2004: printed as a warning
+]
 
 [id."STR-005"]
 file = "12-strings-fonts.md"
@@ -2673,7 +2691,7 @@ tested = [
 [id."FXF-011"]
 file = "19-effects.md"
 implemented = ["crates/cs-formats/src/effect/read.rs", "crates/cs-formats/src/effect/validate.rs", "crates/cs-render/src/effects/mod.rs"]
-tested = ["cs-formats/tests/effect_format.rs::t_fxf_01_round_trips_all_kinds_and_wire_codes", "cs-formats/tests/effect_format.rs::t_fxf_01_rejects_bad_flags_codes_reserved_fields_and_counts"]
+tested = ["cs-formats/tests/effect_format.rs::t_fxf_01_round_trips_all_kinds_and_wire_codes", "cs-formats/tests/effect_format.rs::t_fxf_01_rejects_bad_flags_codes_reserved_fields_and_counts", "cs-engine::scene::world::effects::tests::wrn_052_far_additive_object_effect_is_hidden_by_a_nearer_object"]
 
 [id."FXF-012"]
 file = "19-effects.md"
@@ -6693,6 +6711,7 @@ implemented = [
 tested = [
     "cs-engine::scene::world::effects::tests::q1989_wrn_052_shape_tests_alone_decide_the_drawn_clock", # Q-1989 (gpu): the shape tests alone decide the drawn clock
     "cs-engine::scene::world::effects::tests::t_wrn_11_blended_effect_draws_after_opaque_shapes_at_its_offset",
+    "cs-engine::scene::world::effects::tests::wrn_052_far_additive_object_effect_is_hidden_by_a_nearer_object", # gpu: a nearer object hides a far blended part that depth tests
     "cs-engine::scene::world::effects::tests::q1989_wrn_052_drawn_clock_advances_only_while_the_object_passes_culling", # Q-1989
     "cs-engine::scene::world::effects::tests::q1989_wrn_052_always_clock_advances_culled_object_effects", # Q-1989
     "cs-engine::scene::world::effects::tests::q1989_wrn_052_drawn_clock_holds_a_hidden_objects_effect", # Q-1989
@@ -8209,11 +8228,18 @@ file = "26-ui-system.md"
 implemented = [
     "crates/cs-ui/src/controls/slider.rs",
     "crates/cs-ui/src/controls/slider.rs::thumb_rect", # Q-1973: at max = min the last placed position, else the layout's
+    "crates/cs-ui/src/controls/mod.rs::track_fitted", # Q-2003, Q-2005: once the slider is resized, never at load or on a move
+    "crates/cs-ui/src/controls/mod.rs::slider_track", # Q-2003, Q-2005: then the slider's rectangle, else the track image's
+    "crates/cs-ui/src/controls/mod.rs::slider_geometry", # Q-2003: the thumb is placed along that track
+    "crates/cs-ui/src/controls/paint.rs::node", # Q-2003, Q-2005: a fitted track image is drawn at the slider's rectangle
+    "crates/cs-ui/src/controls/mod.rs::fit_slider_tracks", # Q-2003, Q-2005: each frame records a resize and fits the node
+    "crates/cs-ui/src/windows.rs::tick", # Q-2005: every window, hidden ones too
 ]
 tested = [
     "cs-ui/tests/controls.rs::t_uis_02_progress_and_sliders",
     "cs-ui::controls::slider::tests::uis_037_a_fresh_slider_at_an_empty_range_draws_its_thumb_where_the_layout_puts_it", # Q-1973
     "cs-ui::controls::slider::tests::uis_037_shrinking_to_an_empty_range_keeps_the_thumb_where_it_was", # Q-1973
+    "cs-ui/tests/controls.rs::uis_037_q2003_q2005_the_track_image_takes_the_slider_rectangle_once_the_slider_is_resized", # Q-2003, Q-2005
 ]
 
 [id."UIS-038"]
@@ -23168,9 +23194,27 @@ implemented = [
     "crates/cs-client/src/front/screens/world.rs::session_draw_heading", # Q-1993
     "crates/cs-client/src/capture/session/report.rs::compared_frame", # Q-1993
     "crates/cs-client/src/capture/runner.rs::Selection", # Q-1993
+    # Q-1993: `--fit-step <degrees>` (default 5; a whole number from 1 to 90 that divides 360) sets the heading grid.
+    "crates/cs-client/src/capture/session/fit.rs::headings", # Q-1993
+    "crates/cs-client/src/capture/session/fit.rs::step", # Q-1993
+    "crates/cs-client/src/capture/runner.rs::parse", # Q-1993
+    # Q-2002: a start's `quests_held` are neither started nor completed by the replay's server.
+    "crates/cs-client/src/capture/session/held.rs", # Q-2002
+    "crates/cs-client/src/capture/session/held.rs::hold_offers", # Q-2002
+    "crates/cs-client/src/capture/session/held.rs::drop_scripts", # Q-2002
+    "crates/cs-client/src/capture/session/start.rs::validate_quests_held", # Q-2002
+    "crates/cs-client/src/capture/session/server.rs::first_login_quests", # Q-2002
+    # Q-2002: a held quest's record reaching the replay's client (a QuestUpdate, or a QuestList holding it) fails the
+    # run, naming the quest, the update's reason or the list, the session time and the client's last request.
+    "crates/cs-client/src/capture/session/held.rs::HeldWatch", # Q-2002
+    "crates/cs-client/src/capture/session/traffic.rs::check_connection", # Q-2002
+    "crates/cs-client/src/capture/session/traffic.rs::take", # Q-2002
 ]
 tested = [
     "cs-client::capture::session::fit::tests::q1993_headings_are_72_five_degree_steps_in_radians", # Q-1993
+    "cs-client::capture::session::fit::tests::q1993_fit_step_sets_the_heading_grid", # Q-1993
+    "cs-client::capture::session::fit::tests::q1993_fit_step_is_a_whole_divisor_of_360_up_to_90", # Q-1993
+    "cs-client::capture::runner::tests::q1993_facing_fit_options_need_run_captures_with_a_filter", # Q-1993
     "cs-client::capture::session::fit::tests::q1993_parses_the_template_and_its_place", # Q-1993
     "cs-client::capture::session::fit::tests::q1993_region_takes_in_every_changed_pixel", # Q-1993
     "cs-client::capture::session::fit::tests::q1993_score_is_the_mean_channel_difference_over_the_region", # Q-1993
@@ -23178,6 +23222,17 @@ tested = [
     "cs-client::capture::session::fit::tests::q1993_picks_the_npc_of_the_template_nearest_the_place", # Q-1993
     "cs-client::capture::session::fit::tests::q1993_crop_sets_the_recording_beside_the_best_draw", # Q-1993
     "cs-client::capture::scene::tests::q1993_facing_fit_recovers_the_heading_an_npc_is_drawn_at", # Q-1993
+    "cs-client::capture::session::held::tests::q2002_hold_offers_sets_only_the_held_rows_auto_offer_to_none", # Q-2002
+    "cs-client::capture::session::held::tests::q2002_hold_offers_refuses_a_quest_the_table_lacks", # Q-2002
+    "cs-client::capture::session::held::tests::q2002_drop_scripts_drops_only_the_held_rows", # Q-2002
+    "cs-client::capture::session::start::tests::q2002_quests_held_reads_with_its_note", # Q-2002
+    "cs-client::capture::session::start::tests::q2002_quests_held_needs_its_note_distinct_quests_and_no_seeded_state", # Q-2002
+    "cs-client::capture::session::server::setup_tests::q2002_a_held_quest_gets_no_record_and_the_server_never_starts_it", # Q-2002
+    "cs-client::capture::session::server::setup_tests::q2002_first_login_seeding_skips_a_held_quest", # Q-2002
+    "cs-client::capture::session::server::setup_tests::q2002_a_held_quest_the_release_lacks_is_refused", # Q-2002
+    "cs-client::capture::session::held::tests::q2002_held_watch_fails_on_a_held_quests_update", # Q-2002
+    "cs-client::capture::session::held::tests::q2002_held_watch_fails_on_a_quest_list_holding_a_held_quest", # Q-2002
+    "cs-client::capture::session::traffic::tests::q2002_link_fails_the_run_on_a_held_quests_record", # Q-2002
 ]
 
 [file."70-hosting.md"]

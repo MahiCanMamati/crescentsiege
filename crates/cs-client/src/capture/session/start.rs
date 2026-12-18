@@ -105,6 +105,12 @@ pub(super) struct Start {
     /// random; the replay's server gives each matching spawn that heading in place of its own draw.
     #[serde(default)]
     pub npc_facing: Vec<NpcFacing>,
+    /// Q-2002 (REF-035): quests the replay's server neither starts nor completes during the session, whatever event
+    /// would; their records stay absent.
+    #[serde(default)]
+    pub quests_held: Vec<u32>,
+    /// Q-2002: the note saying why the start holds them; required with `quests_held`.
+    quests_held_notes: Option<toml::Value>,
 }
 
 /// Q-1993 (REF-030): one `[[npc_facing]]` entry: the NPC's template, its spawn position `at` = [x, z] (metres, CS
@@ -130,9 +136,9 @@ impl NpcFacing {
     }
 }
 
-/// Q-1965, Q-1966 (REF-020A): the `*_notes` keys of a start's root the reader keeps, as the notes the start must give
-/// with `nation_tax` and `castle_tax`; every other `*_notes` key is prose (Q-1728).
-pub(super) const TAX_NOTES: [&str; 2] = ["nation_tax_notes", "castle_tax_notes"];
+/// Q-1965, Q-1966 (REF-020A), Q-2002 (REF-035): the `*_notes` keys of a start's root the reader keeps, as the notes
+/// the start must give with `nation_tax`, `castle_tax` and `quests_held`; every other `*_notes` key is prose (Q-1728).
+pub(super) const START_NOTES: [&str; 3] = ["nation_tax_notes", "castle_tax_notes", "quests_held_notes"];
 
 /// Q-1965 (REF-020A): one `nation_tax` entry: a nation (its ID or name, as the character's `nation`) and its tax rate
 /// in percent (WAR-094).
@@ -162,6 +168,48 @@ impl Start {
     /// Q-1966 (REF-020A): the start's `castle_tax_notes`, as [`Self::nation_tax_note`].
     pub fn castle_tax_note(&self) -> Option<&str> {
         self.castle_tax_notes.as_ref().and_then(toml::Value::as_str)
+    }
+
+    /// Q-2002 (REF-035): the start's `quests_held_notes`, the note saying why the start holds its quests.
+    pub fn quests_held_note(&self) -> Option<&str> {
+        self.quests_held_notes.as_ref().and_then(toml::Value::as_str)
+    }
+
+    /// Q-2002 (REF-035): what can be checked without the release: `quests_held` comes with `quests_held_notes`, a
+    /// non-empty string; it lists each quest once; and no held quest is one the character's `quests` gives a state
+    /// other than `none`, as the start would seed the record the session must not have. That the release's `quests`
+    /// table has each held quest is checked when the replay builds its server's copy of the release.
+    fn validate_quests_held(&self) -> Result<()> {
+        match &self.quests_held_notes {
+            Some(toml::Value::String(note)) if !note.trim().is_empty() => {}
+            Some(_) => {
+                return Err("session.start.quests_held_notes must be a non-empty string (Q-2002)".into());
+            }
+            None if !self.quests_held.is_empty() => {
+                return Err("session.start.quests_held needs quests_held_notes (Q-2002)".into());
+            }
+            None => {}
+        }
+        let mut seen = BTreeSet::new();
+        for &id in &self.quests_held {
+            if !seen.insert(id) {
+                return Err(format!("session.start.quests_held lists quest {id} twice (Q-2002)").into());
+            }
+            if let Some(quest) = self
+                .character
+                .quests
+                .iter()
+                .find(|quest| quest.id == id && !quest.state.is_none())
+            {
+                return Err(format!(
+                    "session.start.quests_held holds quest {id}, which character.quests gives state {:?}; a held \
+                     quest has no record (Q-2002)",
+                    quest.state
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 
     /// Q-1965, Q-1966 (REF-020A): what can be checked without the release: each key given with entries carries its
@@ -1293,6 +1341,7 @@ impl Start {
             )?;
         }
         self.validate_taxes()?;
+        self.validate_quests_held()?;
         for (index, facing) in self.npc_facing.iter().enumerate() {
             if !facing.at.iter().all(|x| x.is_finite()) || !facing.heading.is_finite() {
                 return Err(format!(
@@ -2673,5 +2722,88 @@ tracker = { quests = [101], minimized = true }
             let root = format!("castle_tax = [{entry}]\ncastle_tax_notes = 'frame 2'\n");
             assert!(parse(&format!("{root}{MACHINE}")).is_err(), "{entry}");
         }
+    }
+
+    /// Q-2002 (REF-035): `quests_held` at a start's root lists quests by ID, with `quests_held_notes` kept as the
+    /// start's note; in the published `[session.start]` form too. A start without it holds none.
+    #[test]
+    fn q2002_quests_held_reads_with_its_note() {
+        let held = "quests_held = [502, 7]\nquests_held_notes = 'the recorded server keeps no quest state'\n";
+        for start in [
+            parse(&format!("{held}{MACHINE}")).unwrap(),
+            session_form(held, "").unwrap(),
+        ] {
+            assert_eq!(start.quests_held, [502, 7]);
+            assert_eq!(
+                start.quests_held_note(),
+                Some("the recorded server keeps no quest state")
+            );
+        }
+        let start = parse(MACHINE).unwrap();
+        assert!(start.quests_held.is_empty());
+        assert_eq!(start.quests_held_note(), None);
+        // A quest the character's quests give as `none` has no record, so it may be held.
+        let none = MACHINE.replace("{ id = 501, state = \"done\" }", "{ id = 501, state = \"none\" }");
+        let start = parse(&format!(
+            "quests_held = [501]\nquests_held_notes = 'a note'\n{none}"
+        ))
+        .unwrap();
+        assert_eq!(start.quests_held, [501]);
+        // Under the character the key is no start key.
+        let nested = MACHINE.replace("heading = 270\n", "heading = 270\nquests_held = []\n");
+        assert!(parse(&nested).is_err());
+    }
+
+    /// Q-2002 (REF-035): `quests_held` needs `quests_held_notes`, a non-empty string; lists each quest once; and holds
+    /// no quest the character's `quests` give a state other than `none`.
+    #[test]
+    fn q2002_quests_held_needs_its_note_distinct_quests_and_no_seeded_state() {
+        for (root, refused) in [
+            (
+                "quests_held = [502]\n",
+                "session.start.quests_held needs quests_held_notes (Q-2002)",
+            ),
+            (
+                "quests_held = [502]\nquests_held_notes = ' '\n",
+                "session.start.quests_held_notes must be a non-empty string (Q-2002)",
+            ),
+            (
+                "quests_held = [502]\nquests_held_notes = 3\n",
+                "session.start.quests_held_notes must be a non-empty string (Q-2002)",
+            ),
+            (
+                "quests_held = [502, 503, 502]\nquests_held_notes = 'a note'\n",
+                "session.start.quests_held lists quest 502 twice (Q-2002)",
+            ),
+            (
+                "quests_held = [501]\nquests_held_notes = 'a note'\n",
+                "session.start.quests_held holds quest 501, which character.quests gives state \"done\"; a held \
+                 quest has no record (Q-2002)",
+            ),
+            (
+                "quests_held = [502, 500]\nquests_held_notes = 'a note'\n",
+                "session.start.quests_held holds quest 500, which character.quests gives state \"active\"; a held \
+                 quest has no record (Q-2002)",
+            ),
+        ] {
+            assert_eq!(
+                parse(&format!("{root}{MACHINE}"))
+                    .err()
+                    .map(|error| error.to_string())
+                    .as_deref(),
+                Some(refused),
+                "{root}"
+            );
+            assert_eq!(session_form(root, "").err().as_deref(), Some(refused), "{root}");
+        }
+        // A note alone is prose; an empty list needs none.
+        assert!(parse(&format!("quests_held_notes = 'a note'\n{MACHINE}")).is_ok());
+        assert!(parse(&format!("quests_held = []\n{MACHINE}")).is_ok());
+        assert!(
+            parse(&format!(
+                "quests_held = [-1]\nquests_held_notes = 'a note'\n{MACHINE}"
+            ))
+            .is_err()
+        );
     }
 }

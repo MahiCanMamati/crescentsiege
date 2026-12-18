@@ -5,6 +5,7 @@ mod bots;
 mod constants;
 mod facing;
 pub(super) mod fit;
+mod held;
 pub(super) mod input;
 mod live;
 mod model;

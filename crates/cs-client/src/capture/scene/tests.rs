@@ -2372,9 +2372,16 @@ fn q1993_facing_fit_recovers_the_heading_an_npc_is_drawn_at() {
         )
         .unwrap()
         .image;
-    let swept = fit::sweep(&mut session.front, &mut renderer, MERCHANT, time, &recording)
-        .unwrap()
-        .expect("the NPC's draw changes with its heading");
+    let swept = fit::sweep(
+        &mut session.front,
+        &mut renderer,
+        MERCHANT,
+        time,
+        &recording,
+        fit::STEP_DEGREES,
+    )
+    .unwrap()
+    .expect("the NPC's draw changes with its heading");
     assert!((swept.drawn - HEADING).abs() < 1e-6, "{}", swept.drawn);
     assert!(swept.repeatable);
     assert!(

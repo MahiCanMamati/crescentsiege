@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::arrive::NO_ARRIVE;
 use super::setup::{Event, Placement, PlacementKind};
-use super::start::{LegacyWeather, Start, StartScreen, TAX_NOTES, WeatherChange, Zone};
+use super::start::{LegacyWeather, START_NOTES, Start, StartScreen, WeatherChange, Zone};
 
 pub(super) const VIEWPORT: [u32; 2] = [1024, 768];
 const WIDTH: i32 = 1024;
@@ -1492,9 +1492,9 @@ pub(super) fn parse_toml<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result
     fn strip_notes(value: &mut toml::Value, start: bool) {
         match value {
             toml::Value::Table(table) => {
-                // Q-1965, Q-1966 (REF-020A): a start's `nation_tax_notes` and `castle_tax_notes` are the notes the
-                // start must give with those keys, so they are read, not dropped.
-                table.retain(|key, _| !comment_key(key) || (start && TAX_NOTES.contains(&key)));
+                // Q-1965, Q-1966 (REF-020A), Q-2002 (REF-035): a start's `nation_tax_notes`, `castle_tax_notes` and
+                // `quests_held_notes` are the notes the start must give with those keys, so they are read, not dropped.
+                table.retain(|key, _| !comment_key(key) || (start && START_NOTES.contains(&key)));
                 for (key, field) in table.iter_mut() {
                     // Q-1905 (REF-020A): a start's `[server]` table is read whole: its keys are server profile keys,
                     // and its `server_notes` is the note the start must give with them.

@@ -4940,3 +4940,112 @@ fn q1966_castle_tax_the_release_cannot_take_is_refused() {
     assert_eq!(castles[0].rates, [3, 12]);
     local.shutdown().unwrap();
 }
+
+/// Q-2002 (REF-035): `start` with `quests_held` and its note inside `[session.start]`.
+fn holding(start: &str, held: &str) -> String {
+    start.replacen(
+        "[session.start]\n",
+        &format!("[session.start]\nquests_held = [{held}]\nquests_held_notes = 'no quest state'\n"),
+        1,
+    )
+}
+
+/// Q-2002 (REF-035): a held quest has no record and the replay's server neither starts nor completes it. With
+/// `first_session` the release's server starts the first-login quest at entry, and without it the seeding marks it
+/// done; held, the stored character has no record of it, the entry neither lists nor updates it, the replay's server
+/// reads it with no automatic offer and no `quest_scripts` row, the replay's client mounts the same copy (`quests` is a
+/// `both` table), and a setup note gives the start's note. The row's other cells are the release's.
+#[test]
+fn q2002_a_held_quest_gets_no_record_and_the_server_never_starts_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let scripts = [
+        (
+            "tables/quest_scripts.toml",
+            "[[row]]\nquest = 91\nstart_event = 900\n",
+        ),
+        (
+            "events/global.csevt",
+            "format = 1\n[[event]]\nid = 900\ndo = [{op = 'set_var', name = 'held', value = 1}]\n",
+        ),
+    ];
+    let roles = BTreeMap::from([("tables/quest_scripts.cstbl", cs_pack_core::Role::Server)]);
+    let release =
+        |root: &Path| release_roles(&root.join("content"), (None, "per_level"), &scripts, &[], &roles);
+    // The release's server starts the quest at a first session's entry.
+    let first = session_start("first_session = true\n", "grade = 3\n");
+    let root = temp.path().join("free");
+    let local = replay_release(&root, &first, &release(&root)).unwrap();
+    let (_, updates) = enter_own_character(&local);
+    assert!(
+        updates.iter().any(|update| update.record.quest == INTRO),
+        "{updates:?}"
+    );
+    assert!(local.client_release.is_none());
+    local.shutdown().unwrap();
+    for first_session in ["true", "false"] {
+        let start = holding(
+            &session_start(&format!("first_session = {first_session}\n"), "grade = 3\n"),
+            &INTRO.to_string(),
+        );
+        let root = temp.path().join(first_session);
+        let local = replay_release(&root, &start, &release(&root)).unwrap();
+        let (id, _) = local.replay.unwrap();
+        let character = local
+            .runtime
+            .block_on(local.server.storage().load_character(id).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(
+            !character.state.events.quests.contains_key(&INTRO),
+            "{first_session}"
+        );
+        let (records, updates) = enter_own_character(&local);
+        assert!(records.iter().all(|record| record.quest != INTRO), "{records:?}");
+        assert!(
+            updates.iter().all(|update| update.record.quest != INTRO),
+            "{updates:?}"
+        );
+        let content = local.content();
+        let quest = content.tables["quests"].get(KeyRef::U32(INTRO)).unwrap();
+        assert!(
+            matches!(quest.get("auto_offer"), Some(Value::Enum { name: "none", .. })),
+            "{:?}",
+            quest.get("auto_offer")
+        );
+        assert_eq!(quest.get("title"), Some(Value::Text("test.quest")));
+        assert!(content.tables["quest_scripts"].get(KeyRef::U32(INTRO)).is_none());
+        let note = "session.start.quests_held quest 91: the replay's server neither starts nor completes it \
+                    (auto_offer start held as none, its quest_scripts row dropped) (Q-2002): no quest state";
+        assert!(local.notes.iter().any(|line| line == note), "{:?}", local.notes);
+        assert!(local.release_hash.is_some());
+        assert!(local.client_release.is_some());
+        local.shutdown().unwrap();
+    }
+}
+
+/// Q-2002 (REF-035): the seeding of a character past its first session marks done the first-login quests but the
+/// held ones.
+#[test]
+fn q2002_first_login_seeding_skips_a_held_quest() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = replay(temp.path(), &session_start("", "grade = 3\n")).unwrap();
+    assert_eq!(first_login_quests(local.content(), &[]), [INTRO]);
+    assert_eq!(first_login_quests(local.content(), &[7]), [INTRO]);
+    assert!(first_login_quests(local.content(), &[INTRO]).is_empty());
+    local.shutdown().unwrap();
+}
+
+/// Q-2002 (REF-035): a held quest the release's `quests` table lacks is a setup error naming it.
+#[test]
+fn q2002_a_held_quest_the_release_lacks_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = holding(&session_start("", "grade = 3\n"), "92");
+    let error = replay(temp.path(), &start)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert_eq!(
+        error,
+        "session.start.quests_held: quest 92 is no row of the release's quests table (Q-2002)"
+    );
+}

@@ -317,12 +317,34 @@ fn frame(camera: &EffectCamera) -> EffectFrame<'_> {
 
 #[cfg(feature = "gpu")]
 fn untextured_passes() -> PassSettings {
-    let source = MemorySource::new()
+    untextured_passes_shared(false)
+}
+
+/// With `shared`, blended effects sort in the transparent pass, which draws after the effects stage (FXR-072).
+#[cfg(feature = "gpu")]
+fn untextured_passes_shared(shared: bool) -> PassSettings {
+    let parts = if shared {
+        "['effects', 'render']"
+    } else {
+        "['effects']"
+    };
+    let mut source = MemorySource::new()
         .with(
             "profile/profile.toml",
-            "name = 'object-fx-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['effects']",
+            format!(
+                "name = 'object-fx-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = {parts}"
+            ),
         )
-        .with("profile/effects.toml", "empty_frame = 'untextured'");
+        .with(
+            "profile/effects.toml",
+            format!("empty_frame = 'untextured'\nshared_transparent_pass = {shared}"),
+        );
+    if shared {
+        source.insert(
+            "profile/render.toml",
+            "pass_order = ['opaque', 'water', 'effects', 'transparent', 'weather']",
+        );
+    }
     let profile = Profile::load(
         &source,
         &engine::profile_schema().unwrap(),
@@ -791,6 +813,158 @@ fn t_wrn_11_blended_effect_draws_after_opaque_shapes_at_its_offset() {
         drawable.rgba[pixel(72, 48)],
         "visible owner effect must draw"
     );
+}
+
+/// WRN-052, FXF-011: a far object's additive billboard with depth testing on (state bits 0 and 1) is hidden by a
+/// nearer opaque object in front of it, in either traversal order and with or without the shared transparent pass,
+/// and still draws where nothing is in front. With bit 3 (`no_depth_test`) it draws over the nearer object.
+#[cfg(feature = "gpu")]
+#[test]
+fn wrn_052_far_additive_object_effect_is_hidden_by_a_nearer_object() {
+    let gpu = GpuDevice::headless().unwrap();
+    let bytes = shape_bytes();
+    let shape = ShapeAsset::from_slice(&bytes).unwrap();
+    let mut meshes = MeshCache::new(gpu.clone(), MeshCacheConfig::default(), move |_| {
+        Ok::<_, Infallible>(bytes.clone())
+    })
+    .unwrap();
+    let mesh = meshes.load(SHAPE.parse().unwrap());
+    meshes.finish(&mesh, LOAD_TIMEOUT).unwrap();
+    let mut textures = TextureCache::new(gpu.clone(), TextureCacheConfig::default(), |_| {
+        Ok::<_, Infallible>(Vec::new())
+    })
+    .unwrap();
+    let shape = ShapeResources::new(shape, mesh, &mut textures).unwrap();
+    let camera = simulation_camera();
+    let view = Camera::perspective(
+        camera.eye,
+        camera.look_at,
+        Vec3::Y,
+        camera.vertical_fov,
+        1.0,
+        0.5,
+        512.0,
+    )
+    .unwrap();
+    let options = RenderOptions::default();
+    let mut renderer = ClassicRenderer::with_vertex_layout(&gpu, options, MeshVertexLayout::LAYOUT).unwrap();
+    let target = renderer.create_target(SIZE).unwrap();
+    let mut output = OffscreenTarget::with_device(&gpu, SIZE, options).unwrap();
+    let pixel = |image: &RgbaImage, x: usize, y: usize| -> [u8; 4] {
+        let start = (y * SIZE.width as usize + x) * 4;
+        image.rgba[start..start + 4].try_into().unwrap()
+    };
+    for (state, depth_test) in [(0b0000_0011, true), (0b0000_1011, false)] {
+        for near_first in [true, false] {
+            // The near object is 3 m in front of the camera; the effect's owner is 140 m behind it.
+            let (near, far) = if near_first { (0, 1) } else { (1, 0) };
+            let mut zone = zone();
+            zone.objects.truncate(2);
+            zone.objects[near].position = [0.0, 0.0, -3.0];
+            zone.objects[far].position = [0.0, 0.0, -140.0];
+            zone.object_effects = vec![PlacementEffect {
+                object: far as u32,
+                effect: FX.into(),
+                offset: [0.0; 3],
+                scale: 1.0,
+                rotation: Quat::IDENTITY.to_array(),
+            }];
+            let mut objects = ZoneObjects::new(&zone, |_| Some(&shape)).unwrap();
+            let mut part = board();
+            part.common.state = state;
+            part.common.src_factor = BlendFactor::One;
+            part.common.dst_factor = BlendFactor::One;
+            if let PartKind::Billboard(billboard) = &mut part.kind {
+                // A 96 m square, about 30 px either side of the centre at 140 m; the near
+                // triangle is about 10 px wide there.
+                billboard.width = 96.0;
+                billboard.height = 96.0;
+            }
+            let mut effects = effects();
+            effects.bundles.insert(
+                FX.into(),
+                Arc::new(Effect {
+                    life: 0.0,
+                    speed: 0.0,
+                    shake_delay: 0.0,
+                    forward: 1,
+                    flags: 1,
+                    parts: vec![part],
+                }),
+            );
+            effects.start_objects(objects.drain_effect_starts()).unwrap();
+            objects
+                .prepare(
+                    &gpu,
+                    view,
+                    Duration::ZERO,
+                    [CellRange::Inclusive; 2],
+                    ShapeRenderSettings::default(),
+                    &mut || 0,
+                )
+                .unwrap();
+            assert_eq!(objects.drawable_indices(), [0, 1]);
+            effects.update(0.125, frame(&camera));
+            for shared in [false, true] {
+                let passes = untextured_passes_shared(shared);
+                let mut render = |omit: bool| -> RgbaImage {
+                    let scene = Scene {
+                        camera: view,
+                        ambient: [0.15; 3],
+                        fog: None,
+                        lighting: LightingSettings::default(),
+                    };
+                    let mut classic = renderer.begin_frame(scene, MaterialDefaults::default(), passes);
+                    let omit = if omit {
+                        [Omit::ObjectEffects].as_slice()
+                    } else {
+                        &[]
+                    };
+                    let mut draws = effects.prepare(&gpu, frame(&camera), &objects, omit);
+                    objects
+                        .submit_with_effects(&mut classic, |owner, frame| draws.submit_object(owner, frame))
+                        .unwrap();
+                    draws.submit_other(&mut classic).unwrap();
+                    let clear = wgpu::Color::TRANSPARENT;
+                    let prepared = target.prepare(classic, clear, |_: ScenePass, _| {}).unwrap();
+                    output.render(clear, |pass| prepared.present(pass)).unwrap();
+                    output.read_back().unwrap()
+                };
+                let base = render(true);
+                let drawn = render(false);
+                let case =
+                    format!("state {state:#04x}, near object first {near_first}, shared pass {shared}");
+                assert_ne!(
+                    pixel(&base, 48, 48)[3],
+                    0,
+                    "{case}: the near object covers the centre"
+                );
+                assert_eq!(
+                    pixel(&base, 24, 48)[3],
+                    0,
+                    "{case}: nothing but the effect left of the near object"
+                );
+                assert_ne!(
+                    pixel(&base, 24, 48),
+                    pixel(&drawn, 24, 48),
+                    "{case}: the effect draws where nothing is in front of it"
+                );
+                if depth_test {
+                    assert_eq!(
+                        pixel(&base, 48, 48),
+                        pixel(&drawn, 48, 48),
+                        "{case}: the far effect shows through the nearer object"
+                    );
+                } else {
+                    assert_ne!(
+                        pixel(&base, 48, 48),
+                        pixel(&drawn, 48, 48),
+                        "{case}: an effect without depth testing draws over the nearer object"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(feature = "gpu")]

@@ -138,7 +138,7 @@ pub(super) fn rewrite(bytes: &[u8], edits: &[(&str, f64)]) -> Result<Vec<u8>> {
 }
 
 /// A read value back in the builder's input form.
-fn input_value(value: &Value<'_>) -> InputValue {
+pub(super) fn input_value(value: &Value<'_>) -> InputValue {
     if let Some(fields) = value.record_fields() {
         return InputValue::record(
             fields

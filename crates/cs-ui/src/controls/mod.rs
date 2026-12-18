@@ -15,7 +15,7 @@ pub mod tooltip;
 pub mod tree;
 
 use cs_formats::{
-    layout::{LayoutNode, NodeKind, TextValue},
+    layout::{LayoutNode, NodeKind, Rect, TextValue},
     strings::StringId,
 };
 
@@ -24,6 +24,7 @@ use crate::{
     draw::{UiDrawList, UiFilter, UiQuad, UiTexture},
     input::UiInput,
     message_box::MessageBoxes,
+    placement::size,
     text::{TextEngine, TextError, TextMetrics},
     tree::{ButtonVisual, UiTree},
     windows::WindowManager,
@@ -884,21 +885,65 @@ fn scrollbar_slider(tree: &UiTree, id: NodeId) -> Option<NodeId> {
     child_role(tree, id, 0, |kind| matches!(kind, NodeKind::Slider { .. }))
 }
 
+/// UIS-037 (Q-2003, Q-2005): whether the slider's track takes the slider's own rectangle: once the slider has been
+/// resized, its size differing from the layout's now or at any frame before. A move of the window, a group or the
+/// slider keeps its size, so it never counts.
+fn track_fitted(tree: &UiTree, id: NodeId) -> bool {
+    let Some(node) = tree.node(id) else {
+        return false;
+    };
+    matches!(&node.control, ControlState::Slider(state) if state.fitted)
+        || tree
+            .layout_rect(id)
+            .is_some_and(|layout| size(layout) != size(node.rect))
+}
+
+/// The slider's track (UIS-037): the slider's own rectangle once it has been resized (Q-2003); before that, as at
+/// load, its track image's own rectangle, or the slider's when it has none (Q-2005).
+fn slider_track(tree: &UiTree, id: NodeId) -> Option<Rect> {
+    let node = tree.node(id)?;
+    if track_fitted(tree, id) {
+        return Some(node.rect);
+    }
+    Some(
+        image_role(tree, id, 0)
+            .and_then(|id| tree.node(id))
+            .map_or(node.rect, |node| node.rect),
+    )
+}
+
 fn slider_geometry(tree: &UiTree, id: NodeId) -> Option<slider::Geometry> {
     let node = tree.node(id)?;
     let NodeKind::Slider { vertical } = node.kind else {
         return None;
     };
-    let track = image_role(tree, id, 0)
-        .and_then(|id| tree.node(id))
-        .map_or(node.rect, |node| node.rect);
     let thumb = tree.node(image_role(tree, id, 1)?)?.rect;
     Some(slider::Geometry {
-        track,
+        track: slider_track(tree, id)?,
         thumb,
         vertical,
         classic: false,
     })
+}
+
+/// UIS-037 (Q-2003, Q-2005): records each slider that has been resized, and sets its track image (its role-0 image)
+/// to the slider's own rectangle, with any drag rectangle it has, so the node agrees with where the track is drawn
+/// and used. A slider never resized keeps its track image where the layout and any moves put it.
+pub(crate) fn fit_slider_tracks(tree: &mut UiTree) {
+    let fitted: Vec<_> = tree
+        .nodes()
+        .filter(|&(id, node)| matches!(node.kind, NodeKind::Slider { .. }) && track_fitted(tree, id))
+        .map(|(id, node)| (id, image_role(tree, id, 0), node.rect))
+        .collect();
+    for (slider, track, rect) in fitted {
+        if let Some(ControlState::Slider(state)) = tree.node_mut(slider).map(|node| &mut node.control) {
+            state.fitted = true;
+        }
+        if let Some(node) = track.and_then(|track| tree.node_mut(track)) {
+            node.rect = rect;
+            node.drag = node.drag.map(|_| rect);
+        }
+    }
 }
 
 fn step_slider(tree: &mut UiTree, id: NodeId, delta: i32) -> bool {

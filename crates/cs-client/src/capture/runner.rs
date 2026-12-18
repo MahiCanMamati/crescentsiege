@@ -84,7 +84,7 @@ pub(super) struct Command {
     /// `--filter <capture>`: `--run-captures` runs only the capture whose folder is named so, or has that path under
     /// the reference root.
     filter: Option<String>,
-    /// REF-035 (Q-1993): `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>`.
+    /// REF-035 (Q-1993): `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`.
     fit: Option<session::fit::Request>,
 }
 
@@ -93,7 +93,7 @@ impl Command {
         let (mut mode, mut input, mut report, mut source, mut server, mut realm) =
             (None, None, None, None, None, None);
         let mut walk_routes = None;
-        let (mut filter, mut fit, mut fit_checkpoint) = (None, None, None);
+        let (mut filter, mut fit, mut fit_checkpoint, mut fit_step) = (None, None, None, None);
         let (mut dev, mut record) = (false, false);
         let mut args = args.iter().peekable();
         while let Some(arg) = args.next() {
@@ -141,6 +141,7 @@ impl Command {
                 "--filter" => &mut filter,
                 "--fit-npc-facing" => &mut fit,
                 "--fit-checkpoint" => &mut fit_checkpoint,
+                "--fit-step" => &mut fit_step,
                 _ => return Err(format!("unknown or repeated capture option {name}")),
             };
             if path.is_some() {
@@ -181,7 +182,8 @@ impl Command {
         };
         let filter = text(filter, "--filter")?;
         let fit_checkpoint = text(fit_checkpoint, "--fit-checkpoint")?;
-        let fit = text(fit, "--fit-npc-facing")?
+        let fit_step = text(fit_step, "--fit-step")?;
+        let mut fit = text(fit, "--fit-npc-facing")?
             .map(|target| session::fit::Request::parse(&target, fit_checkpoint.clone()))
             .transpose()?;
         if filter.is_some() && mode != Mode::Captures {
@@ -189,6 +191,10 @@ impl Command {
         }
         if fit_checkpoint.is_some() && fit.is_none() {
             return Err("--fit-checkpoint needs --fit-npc-facing".into());
+        }
+        if let Some(step) = &fit_step {
+            fit.as_mut().ok_or("--fit-step needs --fit-npc-facing")?.step =
+                session::fit::Request::step(step)?;
         }
         if fit.is_some() && (mode != Mode::Captures || filter.is_none() || server.is_some()) {
             return Err("--fit-npc-facing needs --run-captures with --filter <capture>".into());
@@ -1463,8 +1469,15 @@ mod tests {
                 template: 7,
                 near: Some([-3.0, 4.5]),
                 checkpoint: Some("arrival".into()),
+                step: session::fit::STEP_DEGREES,
             })
         );
+        // `--fit-step <degrees>` sets the step between the headings tried.
+        let stepped = parse(
+            "--dev --run-captures root --content pkg --report out --filter walk --fit-step 1 --fit-npc-facing 7",
+        )
+        .unwrap();
+        assert_eq!(stepped.fit.map(|fit| fit.step), Some(1));
         let plain = parse("--dev --run-captures root --content pkg --report out --filter walk").unwrap();
         assert!(plain.fit.is_none() && plain.filter.as_deref() == Some("walk"));
         for (args, error) in [
@@ -1483,6 +1496,19 @@ mod tests {
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-npc-facing seven",
                 "--fit-npc-facing needs <template>[@x,z], not \"seven\"",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter walk --fit-step 1",
+                "--fit-step needs --fit-npc-facing",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter walk --fit-npc-facing 7 --fit-step 7",
+                "--fit-step needs a whole number of degrees from 1 to 90 that divides 360, not \"7\"",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter walk --fit-npc-facing 7 --fit-step 1 \
+                 --fit-step 2",
+                "repeated capture option --fit-step",
             ),
         ] {
             assert_eq!(parse(args).err().as_deref(), Some(error), "{args}");

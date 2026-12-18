@@ -1,6 +1,6 @@
 //! Draw traversal for authored layouts and composite controls.
 
-use cs_formats::layout::NodeKind;
+use cs_formats::layout::{NodeKind, Rect};
 
 use crate::{
     NodeId,
@@ -11,7 +11,7 @@ use crate::{
 
 use super::{
     ControlSettings, ControlState, StringLookup, blink_period, clip_quad, entry, image_role, list_geometry,
-    list_scrollbar, resolve, slider_geometry, text,
+    list_scrollbar, resolve, slider_geometry, text, track_fitted,
 };
 
 /// Paint `id`'s subtree in drawing order (LAY-002), then the root's run-time draws (UIS-065). Returns the
@@ -31,6 +31,7 @@ pub(super) fn draw(
         focus,
         skip,
         mark: mark.map(|mark| (mark, None)),
+        track: None,
     };
     painter.node(frame, id)?;
     if tree.root() == Some(id) && tree.is_visible(id) {
@@ -68,6 +69,8 @@ struct Painter<'a> {
     strings: &'a mut StringLookup,
     focus: &'a entry::Focus,
     settings: ControlSettings,
+    /// The track image of the slider being painted and the slider's rectangle, where it is drawn (UIS-037, Q-2003).
+    track: Option<(NodeId, Rect)>,
 }
 
 impl Painter<'_> {
@@ -101,7 +104,10 @@ impl Painter<'_> {
                 }
             }
             (NodeKind::Image { .. }, _) => {
-                if let Some(quad) = tree.image_quad(id, 0xffff_ffff) {
+                if let Some(mut quad) = tree.image_quad(id, 0xffff_ffff) {
+                    if let Some((_, rect)) = self.track.filter(|&(track, _)| track == id) {
+                        quad.rect = rect.map(|value| value as f32);
+                    }
                     frame.draw_list().quads.push(quad);
                 }
                 self.children(frame, children)?;
@@ -181,6 +187,11 @@ impl Painter<'_> {
                         [(left as f32 - l as f32), (top as f32 - t as f32)],
                     ))
                 });
+                let track = track_fitted(tree, id)
+                    .then(|| image_role(tree, id, 0))
+                    .flatten()
+                    .map(|track| (track, node.rect));
+                let outer = std::mem::replace(&mut self.track, track);
                 for &child in children {
                     let before = frame.draw_list().quads.len();
                     self.node(frame, child)?;
@@ -194,6 +205,7 @@ impl Painter<'_> {
                         });
                     }
                 }
+                self.track = outer;
             }
             (NodeKind::Tree, _) => {
                 let clip = super::tree::clip(node.rect).map(|value| value as f32);

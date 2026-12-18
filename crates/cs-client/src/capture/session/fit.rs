@@ -1,5 +1,5 @@
-//! Developer facing fit (REF-035, Q-1993): the heading, in 5° steps, at which the replay draws an NPC most like the
-//! recorded frame of a checkpoint, for a start's `[[npc_facing]]`.
+//! Developer facing fit (REF-035, Q-1993): the heading, in 5° steps or those of `--fit-step`, at which the replay
+//! draws an NPC most like the recorded frame of a checkpoint, for a start's `[[npc_facing]]`.
 //!
 //! Headings are CS radians (ARCH-111, MAP-203): about +Y, heading 0 facing +Z, positive headings turning
 //! counter-clockwise seen from above; the convention of a spawn's `heading` and of `[[npc_facing]]`'s.
@@ -20,15 +20,15 @@ use super::{
 };
 use crate::front::FrontRuntime;
 
-/// The step between the headings tried, in degrees.
-const STEP_DEGREES: u32 = 5;
+/// The step between the headings tried, in degrees, without `--fit-step`.
+pub(in crate::capture) const STEP_DEGREES: u32 = 5;
 /// The pixels added on each side of the region the NPC's renders cover.
 const PAD: u32 = 4;
 /// The output header's statement of the heading convention.
 pub(in crate::capture) const CONVENTION: &str = "headings are CS radians about +Y (ARCH-111, MAP-203): 0 faces +Z, \
      positive turns counter-clockwise seen from above; as a spawn's `heading` and `[[npc_facing]]` use";
 
-/// `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>`.
+/// `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::capture) struct Request {
     pub template: u32,
@@ -36,6 +36,8 @@ pub(in crate::capture) struct Request {
     pub near: Option<[f32; 2]>,
     /// The checkpoint whose recorded frame is matched; the first checkpoint when absent.
     pub checkpoint: Option<String>,
+    /// The step between the headings tried, in degrees ([`STEP_DEGREES`] without `--fit-step`).
+    pub step: u32,
 }
 
 impl Request {
@@ -61,14 +63,29 @@ impl Request {
             template,
             near,
             checkpoint,
+            step: STEP_DEGREES,
         })
+    }
+
+    /// `--fit-step <degrees>`: a whole number of degrees from 1 to 90 that divides 360, so the headings tried stay a
+    /// grid from 0°.
+    pub fn step(text: &str) -> std::result::Result<u32, String> {
+        text.trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|step| (1..=90).contains(step) && 360 % step == 0)
+            .ok_or_else(|| {
+                format!(
+                    "--fit-step needs a whole number of degrees from 1 to 90 that divides 360, not {text:?}"
+                )
+            })
     }
 }
 
-/// The headings tried: 0°, 5°, …, 355°, each with its CS radians.
-pub(in crate::capture) fn headings() -> impl Iterator<Item = (u32, f64)> {
+/// The headings tried at `step` degrees: 0°, `step`°, …, up to 360° less a step, each with its CS radians.
+pub(in crate::capture) fn headings(step: u32) -> impl Iterator<Item = (u32, f64)> {
     (0..360)
-        .step_by(STEP_DEGREES as usize)
+        .step_by(step as usize)
         .map(|degrees| (degrees, f64::from(degrees).to_radians()))
 }
 
@@ -355,7 +372,8 @@ pub(in crate::capture) struct Sweep {
     pub repeatable: bool,
 }
 
-/// Draws the frame `front` stands at, at `time`, with the character `id` at each heading of [`headings`], and scores
+/// Draws the frame `front` stands at, at `time`, with the character `id` at each heading of [`headings`] at `step`
+/// degrees, and scores
 /// each draw against `reference` over the region the character's draws cover (every pixel any heading's draw changes,
 /// padded by [`PAD`] pixels). Only the character's drawn heading changes, and it is drawn at its own heading again
 /// afterwards. `None` when no heading draws the frame differently.
@@ -365,6 +383,7 @@ pub(in crate::capture) fn sweep(
     id: u32,
     time: f64,
     reference: &RgbaImage,
+    step: u32,
 ) -> Result<Option<Sweep>> {
     let mut draw = |heading: Option<f32>| -> Result<(RgbaImage, Option<f32>)> {
         let drawn = match heading {
@@ -385,7 +404,7 @@ pub(in crate::capture) fn sweep(
     let mut drawn = None;
     let mut region = None;
     let mut base = None::<RgbaImage>;
-    for (_, radians) in headings() {
+    for (_, radians) in headings(step) {
         let (image, before) = draw(Some(radians as f32))?;
         drawn = drawn.or(before);
         match &base {
@@ -400,7 +419,7 @@ pub(in crate::capture) fn sweep(
     };
     let mut scores = Vec::new();
     let mut best = None::<(f64, RgbaImage)>;
-    for (degrees, radians) in headings() {
+    for (degrees, radians) in headings(step) {
         let (image, _) = draw(Some(radians as f32))?;
         let scored = score(&image, reference, region)?;
         scores.push((degrees, scored));
@@ -422,7 +441,9 @@ pub(in crate::capture) fn sweep(
 /// Runs `fit` on the frame `live` stands at, drawn at `time` and compared with the recorded `frame`: finds the NPC,
 /// [`sweep`]s its heading, prints each heading's score and the best, and writes the best draw and the crop.
 pub(super) fn run(live: &mut Live<'_>, fit: &Fit, time: f64, frame: &Path) -> Result<()> {
-    let Request { template, near, .. } = fit.request;
+    let Request {
+        template, near, step, ..
+    } = fit.request;
     let store = live
         .front
         .world_entities()
@@ -453,7 +474,7 @@ pub(super) fn run(live: &mut Live<'_>, fit: &Fit, time: f64, frame: &Path) -> Re
         best,
         drawn,
         repeatable,
-    } = sweep(&mut live.front, &mut live.renderer, id, time, &reference)?
+    } = sweep(&mut live.front, &mut live.renderer, id, time, &reference, step)?
         .ok_or_else(|| format!("{not_in_view}: no heading draws it differently"))?;
     let ranking = Ranking::of(&scores).ok_or("no heading was scored")?;
     let best_file = fit.out.join(format!("fit-npc-facing-{template}-best.png"));
@@ -517,13 +538,42 @@ mod tests {
     /// Q-1993: the fit tries 72 headings, 0° to 355° in 5° steps, each in CS radians.
     #[test]
     fn q1993_headings_are_72_five_degree_steps_in_radians() {
-        let all: Vec<_> = headings().collect();
+        let all: Vec<_> = headings(STEP_DEGREES).collect();
         assert_eq!(all.len(), 72);
         assert_eq!(all[0], (0, 0.0));
         assert_eq!(all[1].0, 5);
         assert!((all[1].1 - 5.0_f64.to_radians()).abs() < 1e-12);
         assert_eq!(all[71].0, 355);
         assert_eq!(format!("{:.6}", all[18].1), "1.570796");
+    }
+
+    /// Q-1993: `--fit-step 1` tries 360 headings, 0° to 359° in 1° steps; `--fit-step 90` the four quarters. Each
+    /// stays on the grid from 0°.
+    #[test]
+    fn q1993_fit_step_sets_the_heading_grid() {
+        let all: Vec<_> = headings(1).collect();
+        assert_eq!(all.len(), 360);
+        assert_eq!((all[0].0, all[1].0, all[359].0), (0, 1, 359));
+        assert!((all[90].1 - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        let quarters: Vec<_> = headings(90).map(|(degrees, _)| degrees).collect();
+        assert_eq!(quarters, [0, 90, 180, 270]);
+    }
+
+    /// Q-1993: `--fit-step` takes a whole number of degrees from 1 to 90 that divides 360.
+    #[test]
+    fn q1993_fit_step_is_a_whole_divisor_of_360_up_to_90() {
+        for (text, step) in [("1", 1), ("5", 5), (" 15 ", 15), ("45", 45), ("90", 90)] {
+            assert_eq!(Request::step(text), Ok(step), "{text:?}");
+        }
+        for bad in ["0", "7", "120", "180", "360", "-5", "2.5", "five", ""] {
+            assert_eq!(
+                Request::step(bad),
+                Err(format!(
+                    "--fit-step needs a whole number of degrees from 1 to 90 that divides 360, not {bad:?}"
+                )),
+                "{bad:?}"
+            );
+        }
     }
 
     /// Q-1993: `--fit-npc-facing <template>[@x,z]` and `--fit-checkpoint`.
@@ -534,7 +584,8 @@ mod tests {
             Request {
                 template: 7,
                 near: None,
-                checkpoint: None
+                checkpoint: None,
+                step: STEP_DEGREES,
             }
         );
         assert_eq!(
@@ -542,7 +593,8 @@ mod tests {
             Request {
                 template: 12,
                 near: Some([-10.5, 30.0]),
-                checkpoint: Some("arrival".into())
+                checkpoint: Some("arrival".into()),
+                step: STEP_DEGREES,
             }
         );
         for bad in ["", "x", "7@", "7@1", "7@1,z", "7@1,inf", "-1", "7@1,2,3"] {

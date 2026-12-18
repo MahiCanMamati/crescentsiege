@@ -506,6 +506,162 @@ rect = [10, 10, 50, 18]
     );
 }
 
+// UIS-037 (Q-2003, Q-2005): at load a track image inset from its slider keeps its layout rectangle, the thumb placed
+// along it, and a window move takes it along by the same offset. Once the slider is resized (here the host sets its
+// rectangle, as a follow rule moving its top or a stretch does) the track image takes the slider's rectangle in the
+// very frame painted next, the thumb placed along it, and keeps taking it, even after a resize back to the layout's
+// size. After a frame the track image's node holds that rectangle, its drag rectangle too.
+#[test]
+fn uis_037_q2003_q2005_the_track_image_takes_the_slider_rectangle_once_the_slider_is_resized() {
+    let mut source = "[[root.children]]\nkind = 'slider'\nid = 'wide'\nrect = [10, 10, 50, 18]\n".to_owned();
+    source.push_str(&image_node(
+        "root.children.children",
+        "track",
+        [1, 1, 39, 7],
+        0,
+        "grey",
+    ));
+    source.push_str(&image_node(
+        "root.children.children",
+        "thumb",
+        [0, 0, 8, 8],
+        1,
+        "green",
+    ));
+    source.push_str(
+        "[[root.children]]\nkind = 'slider'\nid = 'tall'\nrect = [100, 20, 108, 60]\nvertical = true\n",
+    );
+    source.push_str(&image_node(
+        "root.children.children",
+        "track",
+        [1, 2, 7, 38],
+        0,
+        "blue",
+    ));
+    source.push_str("drag = [1, 2, 7, 38]\n");
+    source.push_str(&image_node(
+        "root.children.children",
+        "thumb",
+        [0, 0, 8, 4],
+        1,
+        "red",
+    ));
+    source.push_str("[[root.children]]\nkind = 'slider'\nid = 'side'\nrect = [10, 80, 50, 88]\n");
+    source.push_str(&image_node(
+        "root.children.children",
+        "track",
+        [1, 1, 39, 7],
+        0,
+        "side_track",
+    ));
+    source.push_str(&image_node(
+        "root.children.children",
+        "thumb",
+        [0, 0, 8, 8],
+        1,
+        "side_thumb",
+    ));
+    let mut ui = Fixture::new(&source);
+    let [wide, tall, side, wide_track, tall_track] =
+        ["wide", "tall", "side", "wide/track", "tall/track"].map(|id| ui.find(id));
+    // The first frame takes the layout's texture holds.
+    ui.step([190.0, 110.0], 0.0, MouseButtonState::default());
+    let set = |ui: &mut Fixture, id: NodeId, value: i32| {
+        let ControlState::Slider(state) = &mut ui.tree().node_mut(id).unwrap().control else {
+            unreachable!()
+        };
+        state.set(0, 10, value);
+    };
+    let drawn = |list: &UiDrawList, asset: &str| -> Vec<[f32; 4]> {
+        list.quads
+            .iter()
+            .filter(|quad| quad.texture == UiTexture::Asset(format!("ui/{asset}.png")))
+            .map(|quad| quad.rect)
+            .collect()
+    };
+    let placed = |ui: &mut Fixture, id: NodeId| {
+        let node = ui.tree().node(id).unwrap();
+        (node.rect, node.drag)
+    };
+    set(&mut ui, wide, 10);
+    set(&mut ui, tall, 10);
+
+    // At load: the inset tracks, each thumb at the far end of its inset track.
+    let list = ui.draw();
+    assert_eq!(drawn(&list, "grey"), [[11.0, 11.0, 49.0, 17.0]]);
+    assert_eq!(drawn(&list, "green"), [[41.0, 10.0, 49.0, 18.0]]);
+    assert_eq!(drawn(&list, "blue"), [[101.0, 22.0, 107.0, 58.0]]);
+    assert_eq!(drawn(&list, "red"), [[100.0, 54.0, 108.0, 58.0]]);
+    ui.step([190.0, 110.0], 0.0, MouseButtonState::default());
+    assert_eq!(placed(&mut ui, wide_track), ([11, 11, 49, 17], None));
+    assert_eq!(
+        placed(&mut ui, tall_track),
+        ([101, 22, 107, 58], Some([101, 22, 107, 58]))
+    );
+
+    // A window move keeps the insets.
+    let window = ui.id;
+    ui.ui.windows.move_to(window, [30, 40]);
+    ui.step([190.0, 110.0], 0.0, MouseButtonState::default());
+    let list = ui.draw();
+    assert_eq!(drawn(&list, "grey"), [[41.0, 51.0, 79.0, 57.0]]);
+    assert_eq!(drawn(&list, "green"), [[71.0, 50.0, 79.0, 58.0]]);
+    assert_eq!(drawn(&list, "blue"), [[131.0, 62.0, 137.0, 98.0]]);
+    assert_eq!(placed(&mut ui, wide_track), ([41, 51, 79, 57], None));
+    ui.ui.windows.move_to(window, [0, 0]);
+    ui.step([190.0, 110.0], 0.0, MouseButtonState::default());
+    assert_eq!(placed(&mut ui, tall_track).0, [101, 22, 107, 58]);
+
+    // A follow rule moves `tall`'s top up: its track fills it in the next frame painted, before any frame step.
+    ui.tree().node_mut(tall).unwrap().rect = [100, 0, 108, 60];
+    let list = ui.draw();
+    assert_eq!(drawn(&list, "blue"), [[100.0, 0.0, 108.0, 60.0]]);
+    assert_eq!(drawn(&list, "red"), [[100.0, 56.0, 108.0, 60.0]]);
+    assert_eq!(drawn(&list, "grey"), [[11.0, 11.0, 49.0, 17.0]]);
+    set(&mut ui, tall, 0);
+    let list = ui.draw();
+    assert_eq!(drawn(&list, "red"), [[100.0, 0.0, 108.0, 4.0]]);
+    ui.step([190.0, 110.0], 0.0, MouseButtonState::default());
+    assert_eq!(
+        placed(&mut ui, tall_track),
+        ([100, 0, 108, 60], Some([100, 0, 108, 60]))
+    );
+
+    // A resize back to the layout's size, the host putting the track image back at its layout rectangle too, keeps
+    // the track equal to the slider.
+    ui.tree().node_mut(tall).unwrap().rect = [100, 20, 108, 60];
+    ui.tree().node_mut(tall_track).unwrap().rect = [101, 22, 107, 58];
+    let list = ui.draw();
+    assert_eq!(drawn(&list, "blue"), [[100.0, 20.0, 108.0, 60.0]]);
+    assert_eq!(drawn(&list, "red"), [[100.0, 20.0, 108.0, 24.0]]);
+    ui.step([190.0, 110.0], 0.0, MouseButtonState::default());
+    assert_eq!(placed(&mut ui, tall_track).0, [100, 20, 108, 60]);
+
+    // A stretch widens `wide`: the thumb runs along the whole slider, and a press past the layout's track pages.
+    ui.tree().node_mut(wide).unwrap().rect = [10, 10, 90, 18];
+    let list = ui.draw();
+    assert_eq!(drawn(&list, "grey"), [[10.0, 10.0, 90.0, 18.0]]);
+    assert_eq!(drawn(&list, "green"), [[82.0, 10.0, 90.0, 18.0]]);
+    set(&mut ui, wide, 0);
+    let list = ui.draw();
+    assert_eq!(drawn(&list, "green"), [[10.0, 10.0, 18.0, 18.0]]);
+    assert_eq!(
+        ui.step([70.0, 12.0], 0.0, press()),
+        [UiEvent::ValueChanged { node: wide, value: 2 }]
+    );
+    assert!(ui.step([70.0, 12.0], 0.0, release()).is_empty());
+    assert_eq!(placed(&mut ui, wide_track), ([10, 10, 90, 18], None));
+
+    // A slider resized while its window is hidden, then back to the layout's size, keeps the track on the slider.
+    assert_eq!(drawn(&ui.draw(), "side_track"), [[11.0, 81.0, 49.0, 87.0]]);
+    assert!(ui.ui.windows.hide_immediately(window));
+    ui.tree().node_mut(side).unwrap().rect = [10, 80, 70, 88];
+    ui.step([190.0, 110.0], 0.0, MouseButtonState::default());
+    ui.tree().node_mut(side).unwrap().rect = [10, 80, 50, 88];
+    assert!(ui.ui.windows.show(window, true));
+    assert_eq!(drawn(&ui.draw(), "side_track"), [[10.0, 80.0, 50.0, 88.0]]);
+}
+
 #[test] // T-UIS-02: wrap, alignment, whole UTF-8 cut, text pointer events and scrollable first line.
 fn t_uis_02_text_layout_and_events() {
     let mut ui = Fixture::new(
