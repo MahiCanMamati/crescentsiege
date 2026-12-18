@@ -793,6 +793,20 @@ impl PlaceholderWorld {
         Some(press.search(&mut picks, id, bounds, window_at))
     }
 
+    /// REF-035 (Q-1993): the developer facing fit draws the character `id` at `heading` (CS radians) from the next
+    /// draw on by turning its drawn placement alone; its entity, animation and effects are left as they are, and the
+    /// next tick's presentation (F6.3) places it from its entity again. Returns the heading it was drawn at; None
+    /// when the character is not drawn.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_draw_heading(&mut self, id: u32, heading: f32) -> Option<f32> {
+        self.entities
+            .with_draws_and_ids(None, true, None, |objects, _, _, ids| {
+                let index = ids.iter().position(|&drawn| drawn == id)?;
+                let placement = &mut objects.get_mut(index)?.placement;
+                Some(std::mem::replace(&mut placement.heading, heading))
+            })
+    }
+
     /// REF-020A (Q-1802): the entered zone's weather presets and whether a zone weather lock holds them, for the
     /// clear weather a replay sets. Changes nothing.
     #[cfg(feature = "dev")]

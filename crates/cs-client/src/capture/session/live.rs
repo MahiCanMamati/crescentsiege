@@ -67,7 +67,7 @@ use super::{
     report::{Report, Run, Window},
     server::{Embedded, EventContext, InvitePacing, Placed},
     setup::{self, Event, PlacementKind, TimedEvent},
-    start::{Camera, Equipment, Hotkey, Slot, Start, StartScreen, WeatherChange, Zone, clockwise_radians},
+    start::{Camera, Equipment, Hotkey, Slot, Start, WeatherChange, Zone, clockwise_radians},
     traffic::{self, Connection, Link, Port},
 };
 
@@ -91,6 +91,8 @@ pub(super) struct Live<'a> {
     pub link: Connection,
     rate: f64,
     pub notes: Vec<String>,
+    /// Q-1996: the run's `NO_ARRIVE` warnings, for the capture's report entry (a capture without `setup = "shared"`).
+    pub warnings: Vec<String>,
     weather: std::vec::IntoIter<WeatherChange>,
     target: Target<'a>,
     hour: Option<f64>,
@@ -109,6 +111,8 @@ pub(super) struct Live<'a> {
     first_session: bool,
     /// Q-1728: the status warning boxes (IWN-033, such as the National Point box) a first session showed.
     first_session_boxes: BTreeSet<String>,
+    /// REF-035 (Q-1993): the developer facing fit the replay runs at its checkpoint's frame, then ends.
+    pub fit: Option<super::fit::Fit>,
 }
 
 impl<'a> Live<'a> {
@@ -227,6 +231,7 @@ impl<'a> Live<'a> {
             link,
             rate,
             notes,
+            warnings: Vec::new(),
             weather: start_weather(start).into_iter(),
             target,
             hour,
@@ -237,6 +242,7 @@ impl<'a> Live<'a> {
             notices_due: None,
             first_session: start.is_some_and(|start| start.character.first_session == Some(true)),
             first_session_boxes: BTreeSet::new(),
+            fit: None,
         })
     }
 
@@ -400,26 +406,7 @@ impl<'a> Live<'a> {
                 .select_camera()
                 .is_none_or(|camera| camera.in_view() == Some(slot) && !camera.playing())
         })?;
-        let select = start.screen.map_or_else(
-            || {
-                recording
-                    .traffic
-                    .iter()
-                    .any(|row| row.direction == Direction::Out && row.message == "SelectCharacter")
-                    || recording
-                        .steps
-                        .iter()
-                        .find_map(|step| match &step.action {
-                            Action::Click { control, .. }
-                            | Action::Dclick { control, .. }
-                            | Action::Rclick { control, .. } => control.as_deref(),
-                            _ => None,
-                        })
-                        .is_some_and(|control| control.starts_with("character_select."))
-            },
-            |screen| screen == StartScreen::CharacterSelect,
-        );
-        if select {
+        if model::starts_at_select(start, &recording.steps, &recording.traffic) {
             // A character-select recording drives the transition through its first input steps.
             // Setup on entry uses the same commands as a session that starts in the world.
             return Ok(());
@@ -1434,8 +1421,12 @@ impl<'a> Live<'a> {
             .enumerate()
             .peekable();
         let mut required = BTreeMap::new();
-        // REF-033 (Q-1746): recorded times after an `arrive` step count from the run's own arrival.
+        // REF-033 (Q-1746): recorded times after an `arrive` step count from the run's own arrival. Q-1996: an entry
+        // without its `arrive` step refuses a shared-setup capture only.
         let mut clock = arrive::Clock::new(&recording.steps, self.rate, arrive::ARRIVE_WAIT);
+        if !recording.shared {
+            clock = clock.warning(&recording.arrivals);
+        }
         let motion_end = recording
             .checkpoints
             .iter()
@@ -1450,6 +1441,8 @@ impl<'a> Live<'a> {
         };
         // A session that starts in the world has arrived by its first frame.
         let mut in_world = !setup_on_arrival && world_ready(&mut self.front);
+        // Q-1994: the zone the run's client was last in the world in, once it is.
+        let mut world_zone = None;
         if in_world {
             self.settle(&mut clock, report.as_deref_mut(), ArrivalKind::World, 0)?;
         }
@@ -1493,8 +1486,9 @@ impl<'a> Live<'a> {
                         },
                     )?;
                     if setup_on_arrival {
+                        // Q-1994: the steps' Start press entered the world.
                         let arrival =
-                            self.settle(&mut clock, report.as_deref_mut(), ArrivalKind::World, tick)?;
+                            self.enter(&mut clock, report.as_deref_mut(), ArrivalKind::World, tick)?;
                         entry_scene_deadline =
                             self.arrive(recording, arrival.map_or(t, |arrive| arrive.t))?;
                         setup_on_arrival = false;
@@ -1582,16 +1576,34 @@ impl<'a> Live<'a> {
             self.link.borrow().check_connection()?;
             let arrived = setup_on_arrival && world_ready(&mut self.front);
             if arrived {
-                let arrival = self.settle(&mut clock, report.as_deref_mut(), ArrivalKind::World, tick)?;
+                // Q-1994: the steps' Start press entered the world.
+                let arrival = self.enter(&mut clock, report.as_deref_mut(), ArrivalKind::World, tick)?;
                 entry_scene_deadline = self.arrive(recording, arrival.map_or(t, |arrive| arrive.t))?;
                 setup_on_arrival = false;
             }
             // Q-1746: the first frame of a new zone after its loading, while an `arrive` step awaits one.
-            let ready = !setup_on_arrival && clock.pending().is_some() && world_ready(&mut self.front);
+            let world = !setup_on_arrival && world_ready(&mut self.front);
+            let ready = world && clock.pending().is_some();
+            let mut zoned = false;
             if ready && !in_world && !arrived {
-                self.settle(&mut clock, report.as_deref_mut(), ArrivalKind::Zone, tick)?;
+                zoned = self
+                    .settle(&mut clock, report.as_deref_mut(), ArrivalKind::Zone, tick)?
+                    .is_some();
             }
             in_world = ready;
+            // Q-1994: the run's first frame in a zone other than the one it was in is a zone change, which an awaited
+            // `arrive` step with what = "zone" settles; without one the capture is refused as NO_ARRIVE.
+            if world {
+                let now = self.front.world_player().map(|player| player.zone);
+                if let (Some(was), Some(now)) = (world_zone, now)
+                    && was != now
+                    && !arrived
+                    && !zoned
+                {
+                    self.enter(&mut clock, report.as_deref_mut(), ArrivalKind::Zone, tick)?;
+                }
+                world_zone = now.or(world_zone);
+            }
             self.renderer.scene.tick(&mut self.front)?;
             self.observe_first_session();
             if arrived {
@@ -1644,6 +1656,13 @@ impl<'a> Live<'a> {
                     while self.front.poll_world().is_some() {}
                     windows = layout_windows(&self.front);
                 }
+                // REF-035 (Q-1993): the recorded frame the developer facing fit is run on, when its checkpoint is
+                // compared at this tick.
+                let fit_frame = self
+                    .fit
+                    .as_ref()
+                    .filter(|fit| !fit.done)
+                    .and_then(|fit| report.compared_frame(&fit.checkpoint));
                 let rendered = self.image(
                     tick,
                     report.held_loading(),
@@ -1659,6 +1678,14 @@ impl<'a> Live<'a> {
                         windows: &windows,
                     },
                 )?;
+                // The fit runs after the comparison, on the same frame, and ends the replay.
+                if let Some(frame) = fit_frame {
+                    let mut fit = self.fit.take().ok_or("missing facing fit")?;
+                    let fitted = super::fit::run(self, &fit, tick as f64 / self.rate, &frame);
+                    fit.done = true;
+                    self.fit = Some(fit);
+                    return fitted;
+                }
             }
             if let Some(mark) = held {
                 // The mark is taken: the loading screen goes on from where the loader stood.
@@ -1860,6 +1887,38 @@ impl<'a> Live<'a> {
         let Some(arrive) = clock.arrive(what, tick) else {
             return Ok(None);
         };
+        self.arrived(arrive, report, tick)?;
+        Ok(Some(arrive))
+    }
+
+    /// Q-1994 (REF-033): as [`Self::settle`], for an arrival the run's steps made (a Start press, a zone change):
+    /// without an awaited `arrive` step of that kind the capture is refused as `NO_ARRIVE`. Q-1996: in a capture
+    /// without `setup = "shared"` the run goes on unaligned instead, and the warning is recorded once.
+    fn enter(
+        &mut self,
+        clock: &mut arrive::Clock,
+        report: Option<&mut Report<'_>>,
+        what: ArrivalKind,
+        tick: u64,
+    ) -> Result<Option<arrive::Arrive>> {
+        match clock.entered(what, tick)? {
+            arrive::Entered::Settled(arrive) => {
+                self.arrived(arrive, report, tick)?;
+                Ok(Some(arrive))
+            }
+            arrive::Entered::Unawaited(warning) => {
+                if let Some(warning) = warning {
+                    self.notes.push(warning.clone());
+                    self.warnings.push(warning);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// Settles `arrive` in the report and notes both arrival times.
+    fn arrived(&mut self, arrive: arrive::Arrive, report: Option<&mut Report<'_>>, tick: u64) -> Result<()> {
+        let what = arrive.what;
         if let Some(report) = report {
             report.arrive(arrive.step, tick)?;
         }
@@ -1872,7 +1931,7 @@ impl<'a> Live<'a> {
             tick as f64 / self.rate,
             arrive.t
         ));
-        Ok(Some(arrive))
+        Ok(())
     }
 
     /// A character-select recording's character has arrived in the world at `t`: apply the start state and
@@ -2741,7 +2800,8 @@ mod tests {
              [[step]]\nt = 1.25\naction = 'mark'\nname = 'image'\n\
              state = { loading = { phase = 'objects', percent = 56 } }\n\
              [[step]]\nt = 2.0\naction = 'mark'\nname = 'late'\n\
-             state = { loading = { phase = 'world_data', page = 1, count = 3 } }\n",
+             state = { loading = { phase = 'world_data', page = 1, count = 3 } }\n\
+             [[step]]\nt = 2.5\naction = 'arrive'\nwhat = 'zone'\n",
         )?;
         let capture: cs_engine::capture::model::Capture = toml::from_str(
             "kind = 'sequence'\nviewport = { width = 1024, height = 768 }\n\

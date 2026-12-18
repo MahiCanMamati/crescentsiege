@@ -11,13 +11,14 @@ use cs_engine::{
     assets::Result,
     capture::{
         front::{At, Loading, State},
-        model::{Capture, FilePattern, MAX_CAPTURE_BYTES, MAX_TICKS, Milestone, TextFace, Tolerance},
+        model::{Capture, FilePattern, MAX_CAPTURE_BYTES, MAX_TICKS, Milestone, Setup, TextFace, Tolerance},
     },
 };
 use serde::{Deserialize, Serialize};
 
-use super::setup::{Placement, PlacementKind};
-use super::start::{LegacyWeather, Start, TAX_NOTES, WeatherChange};
+use super::arrive::NO_ARRIVE;
+use super::setup::{Event, Placement, PlacementKind};
+use super::start::{LegacyWeather, Start, StartScreen, TAX_NOTES, WeatherChange, Zone};
 
 pub(super) const VIEWPORT: [u32; 2] = [1024, 768];
 const WIDTH: i32 = 1024;
@@ -53,6 +54,8 @@ pub(super) struct Manifest {
     /// `recording.json` does not list the frame.
     pub windows: Option<Vec<String>>,
     pub milestone: Option<Milestone>,
+    /// REF-035 (Q-1996): `shared` for a recording from the shared setup.
+    pub setup: Option<Setup>,
 }
 
 #[derive(Deserialize)]
@@ -285,7 +288,25 @@ impl Action {
             _ => None,
         }
     }
+
+    /// Q-1994 (REF-030): whether the step, played at character select, presses Start and so enters the world: a
+    /// click on the select screen's Start control (`character_select.btn_start`) or the Enter key, which the select
+    /// screen takes as Start.
+    pub fn presses_start(&self) -> bool {
+        match self {
+            Self::Click { control, .. } | Self::Dclick { control, .. } => {
+                control.as_deref() == Some(START_CONTROL)
+            }
+            Self::Key { name, .. } => super::input::key(name).is_ok_and(|key| {
+                key.logical == cs_platform::input::LogicalKey::Named(cs_platform::input::NamedKey::Enter)
+            }),
+            _ => false,
+        }
+    }
 }
+
+/// Q-1994 (REF-030): the select screen's Start control, as a step names it.
+const START_CONTROL: &str = "character_select.btn_start";
 
 /// The report's form of a mark's held state (REF-014): `{ loading = { phase, percent } }` or
 /// `{ loading = { phase, page, count } }`.
@@ -503,6 +524,11 @@ pub(super) struct Recording {
     pub frames: Vec<Frame>,
     pub traffic: Vec<Traffic>,
     pub warnings: Vec<String>,
+    /// Q-1996: whether the capture is a recording from the shared setup (`setup = "shared"`), whose checks are errors.
+    pub shared: bool,
+    /// Q-1994, Q-1996: the `NO_ARRIVE` warnings of a capture without `setup = "shared"`, from its files, with the kind
+    /// of arrival each misses.
+    pub arrivals: Vec<(ArrivalKind, String)>,
 }
 
 impl Recording {
@@ -539,6 +565,8 @@ impl Recording {
         } else {
             read_traffic(folder, session.traffic())?
         };
+        let shared = manifest.setup == Some(Setup::Shared);
+        let arrivals = validate_arrivals(&steps, &manifest.session.start, &traffic, shared)?;
         if !record {
             for checkpoint in &checkpoints {
                 reference_frames(&frames, checkpoint)?;
@@ -557,6 +585,8 @@ impl Recording {
             frames,
             traffic,
             warnings: Vec::new(),
+            shared,
+            arrivals,
         })
     }
 
@@ -624,6 +654,7 @@ impl Recording {
             text_face: capture.text_face,
             windows: capture.windows,
             milestone: capture.milestone,
+            setup: capture.setup,
         };
         let mut manifest = manifest;
         let start = &mut manifest.session.start;
@@ -637,6 +668,8 @@ impl Recording {
         let steps = Script::read(folder, &manifest)?;
         let marks = validate_steps(&steps, RATE)?;
         validate_entities(&steps, &manifest.session.start.placements)?;
+        let shared = manifest.setup == Some(Setup::Shared);
+        let arrivals = validate_arrivals(&steps, &manifest.session.start, &[], shared)?;
         if single_screenshot
             && !steps
                 .last()
@@ -708,6 +741,8 @@ impl Recording {
             frames,
             traffic: Vec::new(),
             warnings,
+            shared,
+            arrivals,
         })
     }
 
@@ -944,6 +979,122 @@ fn validate_entities(steps: &[Step], placements: &[Placement]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether a session starts at character select, its first steps driving the world entry: the start says so with
+/// `screen`, or else the recording sent `SelectCharacter` or its first named click is on a `character_select` control.
+pub(super) fn starts_at_select(start: &Start, steps: &[Step], traffic: &[Traffic]) -> bool {
+    start.screen.map_or_else(
+        || {
+            traffic
+                .iter()
+                .any(|row| row.direction == Direction::Out && row.message == "SelectCharacter")
+                || steps
+                    .iter()
+                    .find_map(|step| match &step.action {
+                        Action::Click { control, .. }
+                        | Action::Dclick { control, .. }
+                        | Action::Rclick { control, .. } => control.as_deref(),
+                        _ => None,
+                    })
+                    .is_some_and(|control| control.starts_with("character_select."))
+        },
+        |screen| screen == StartScreen::CharacterSelect,
+    )
+}
+
+/// Q-1994 (REF-030, REF-033): a capture whose steps enter the world has the matching `arrive` step; one without it is
+/// `NO_ARRIVE`. Read from the files: the Start press of a session that starts at character select needs an `arrive`
+/// with `what = "world"` after it, and each `zone_change` server event to a zone other than the one the character is
+/// in needs its own `arrive` with `what = "zone"` at or after its time. Where the zones' forms differ (a row and an
+/// asset), the replay finds the zone change itself, as it does any other the files do not show (REF-033's run,
+/// [`super::arrive::Clock::entered`]).
+///
+/// Q-1996: with `shared` (`setup = "shared"`, a REF-035 recording) the first finding refuses the capture; otherwise
+/// each finding is returned as a warning, with the kind of arrival it misses, and the capture is replayed.
+fn validate_arrivals(
+    steps: &[Step],
+    start: &Start,
+    traffic: &[Traffic],
+    shared: bool,
+) -> Result<Vec<(ArrivalKind, String)>> {
+    let findings = missing_arrivals(steps, start, traffic);
+    if shared && let Some((_, error)) = findings.first() {
+        return Err(error.clone().into());
+    }
+    Ok(findings
+        .into_iter()
+        .map(|(what, finding)| (what, format!("{finding}; {NOT_SHARED}")))
+        .collect())
+}
+
+/// Q-1996: what a `NO_ARRIVE` warning adds: why the capture is replayed all the same.
+pub(super) const NOT_SHARED: &str = "a warning, as the capture has no setup = \"shared\" (Q-1996)";
+
+/// Q-1994: the entries into the world or a zone the files show without their `arrive` step: the kind of arrival each
+/// misses and its `NO_ARRIVE` text.
+fn missing_arrivals(steps: &[Step], start: &Start, traffic: &[Traffic]) -> Vec<(ArrivalKind, String)> {
+    let mut findings = Vec::new();
+    let arrives = |what: ArrivalKind| {
+        steps
+            .iter()
+            .enumerate()
+            .filter(move |(_, step)| matches!(step.action, Action::Arrive { what: kind } if kind == what))
+    };
+    if starts_at_select(start, steps, traffic)
+        && let Some((press, step)) = steps
+            .iter()
+            .enumerate()
+            .find(|(_, step)| step.action.presses_start())
+        && !arrives(ArrivalKind::World).any(|(index, _)| index > press)
+    {
+        findings.push((
+            ArrivalKind::World,
+            format!(
+                "{NO_ARRIVE}: steps.toml step {} ({} at t = {}) presses Start at character select and enters the \
+                 world, but no `arrive` step with what = \"world\" follows it (Q-1994)",
+                press + 1,
+                action_name(&step.action),
+                step.t
+            ),
+        ));
+    }
+    let mut zone_arrives = arrives(ArrivalKind::Zone).map(|(_, step)| step.t).peekable();
+    let mut changes: Vec<_> = start
+        .server_events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, timed)| match &timed.event {
+            Event::ZoneChange { zone, .. } => Some((index, timed.t, zone)),
+            _ => None,
+        })
+        .collect();
+    changes.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut zone = &start.character.zone;
+    for (index, t, next) in changes {
+        let other = match (zone, next) {
+            (Zone::Row(from), Zone::Row(to)) => Some(from != to),
+            (Zone::Asset(from), Zone::Asset(to)) => Some(from != to),
+            _ => None,
+        };
+        zone = next;
+        if other != Some(true) {
+            continue;
+        }
+        // The arrival into this zone is the first `arrive zone` at or after its change not taken by an earlier one.
+        while zone_arrives.next_if(|&arrive| arrive < t).is_some() {}
+        if zone_arrives.next().is_none() {
+            findings.push((
+                ArrivalKind::Zone,
+                format!(
+                    "{NO_ARRIVE}: server_events entry {} (zone_change at t = {t}) moves the character to another \
+                     zone, but no `arrive` step with what = \"zone\" is at or after it (Q-1994)",
+                    index + 1
+                ),
+            ));
+        }
+    }
+    findings
 }
 
 fn validate_steps(steps: &[Step], rate: f64) -> Result<BTreeMap<&str, Mark>> {
@@ -1601,6 +1752,8 @@ mod tests {
             frames,
             traffic: vec![],
             warnings: vec![],
+            shared: false,
+            arrivals: vec![],
         };
         // The still's row is at 14 s, at rest for the second before.
         let checkpoint = Checkpoint {
@@ -2412,6 +2565,274 @@ national_points = 1234
                 .to_string();
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    /// Q-1994: a start (`[session.start]` keys) and a script of a shared-setup capture (Q-1996), checked for their
+    /// `arrive` steps.
+    fn q1994_arrivals(start: &str, steps: &str) -> Result<()> {
+        q1996_arrivals(start, steps, true).map(|_| ())
+    }
+
+    /// Q-1996: as [`q1994_arrivals`], `shared` or not, with the warnings.
+    fn q1996_arrivals(start: &str, steps: &str, shared: bool) -> Result<Vec<(ArrivalKind, String)>> {
+        let start = format!(
+            "character = {{ race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }}\n{start}"
+        );
+        let start: Start = parse_toml(start.as_bytes()).unwrap();
+        let script: Script = parse_toml(steps.as_bytes()).unwrap();
+        validate_arrivals(&script.steps, &start, &[], shared)
+    }
+
+    const Q1994_ENTER: &str = "[[step]]\nt = 0.1\naction = 'key'\nname = 'Enter'\n";
+    const Q1994_ARRIVE: &str = "[[step]]\nt = 5.0\naction = 'arrive'\nwhat = 'world'\n";
+    const Q1994_MARK: &str = "[[step]]\nt = 6.0\naction = 'mark'\nname = 'after'\n";
+
+    /// Q-1994 (REF-033): a session that starts at character select and presses Start (the Enter key, or a click on
+    /// `character_select.btn_start`) needs an `arrive` step with what = "world" after the press, else it is refused as
+    /// NO_ARRIVE, in a session's files and a setup's alike. One that never presses Start, or that starts in the world
+    /// (where Enter opens the chat), needs none.
+    #[test]
+    fn q1994_a_start_press_needs_a_world_arrive_after_it() {
+        let select = "screen = 'character_select'";
+        let error = q1994_arrivals(select, Q1994_ENTER).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "NO_ARRIVE: steps.toml step 1 (key at t = 0.1) presses Start at character select and enters the world, \
+             but no `arrive` step with what = \"world\" follows it (Q-1994)"
+        );
+        let click =
+            "[[step]]\nt = 0.5\naction = 'click'\nx = 500\ny = 700\ncontrol = 'character_select.btn_start'\n";
+        for (steps, refused) in [
+            // The press with its arrival after it.
+            (format!("{Q1994_ENTER}{Q1994_ARRIVE}"), false),
+            (format!("{click}{Q1994_ARRIVE}"), false),
+            // A click on Start, the first named click on the select screen, makes a session start there.
+            (click.to_owned(), true),
+            (
+                "[[step]]\nt = 0.1\naction = 'key'\nname = 'Return'\n".to_owned(),
+                true,
+            ),
+            (
+                "[[step]]\nt = 0.1\naction = 'key'\nname = 'NumpadEnter'\n".to_owned(),
+                true,
+            ),
+            // An arrival before the press is not its arrival.
+            (
+                format!("[[step]]\nt = 0.0\naction = 'arrive'\nwhat = 'world'\n{Q1994_ENTER}"),
+                true,
+            ),
+            // A zone arrival is not a world arrival.
+            (
+                format!("{Q1994_ENTER}[[step]]\nt = 7.0\naction = 'arrive'\nwhat = 'zone'\n"),
+                true,
+            ),
+            // No Start press: the select screen's other controls and keys.
+            (
+                "[[step]]\nt = 0.1\naction = 'key'\nname = 'ArrowLeft'\n\
+                 [[step]]\nt = 0.2\naction = 'click'\nx = 10\ny = 10\ncontrol = 'character_select.btn_left'\n\
+                 [[step]]\nt = 1.0\naction = 'mark'\nname = 'select'\n"
+                    .to_owned(),
+                false,
+            ),
+        ] {
+            let checked = q1994_arrivals(select, &steps);
+            assert_eq!(checked.is_err(), refused, "{steps}: {checked:?}");
+            if let Err(error) = checked {
+                assert!(error.to_string().starts_with("NO_ARRIVE: "), "{error}");
+            }
+        }
+        // A session that starts in the world: Enter opens the chat and enters nothing.
+        q1994_arrivals("", Q1994_ENTER).unwrap();
+        q1994_arrivals("screen = 'world'", Q1994_ENTER).unwrap();
+
+        // The check runs where a session's and a setup's files are read (Q-1996: of a shared-setup recording).
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        std::fs::write(
+            dir.join("capture.toml"),
+            "id = \"synthetic\"\nkind = \"session\"\nsetup = \"shared\"\n[session]\nrate = 20\n\
+             steps = \"steps.toml\"\nvideo = \"frames/frame-%05d.png\"\n[session.start]\nscreen = 'character_select'\n\
+             character = { race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("checkpoints.csv"),
+            "name,t,frame,kind,settle,draw_rate\nafter,6.0,120,still,0,20\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("steps.toml"), format!("{Q1994_ENTER}{Q1994_MARK}")).unwrap();
+        let error = Recording::read(dir, true).err().unwrap().to_string();
+        assert!(error.starts_with("NO_ARRIVE: steps.toml step 1 "), "{error}");
+        std::fs::write(
+            dir.join("steps.toml"),
+            format!("{Q1994_ENTER}{Q1994_ARRIVE}{Q1994_MARK}"),
+        )
+        .unwrap();
+        Recording::read(dir, true).unwrap();
+
+        let setup = |steps: &str| {
+            std::fs::write(
+                dir.join("start.toml"),
+                "[session.start]\nscreen = 'character_select'\n[session.start.character]\nrace = 1\nclass = 1\n\
+                 level = 1\nzone = 1\nposition = [5, 0, 5]\nheading = 0\n",
+            )
+            .unwrap();
+            std::fs::write(dir.join("steps.toml"), steps).unwrap();
+            let capture: Capture = toml::from_str(
+                "kind = 'screenshot'\nsetup = 'shared'\nviewport = { width = 1024, height = 768 }",
+            )
+            .unwrap();
+            Recording::read_sidecars(dir, capture, "setup".into(), Some("after.png".into()), vec![])
+        };
+        let error = setup(&format!("{Q1994_ENTER}{Q1994_MARK}"))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.starts_with("NO_ARRIVE: steps.toml step 1 "), "{error}");
+        setup(&format!("{Q1994_ENTER}{Q1994_ARRIVE}{Q1994_MARK}")).unwrap();
+    }
+
+    /// Q-1994 (REF-033): a `zone_change` server event to another zone than the character's needs an `arrive` step with
+    /// what = "zone" at or after its time, else the capture is refused as NO_ARRIVE. A change to the zone the
+    /// character is in (a teleport) needs none; one whose zones the files give in different forms is left to the run.
+    #[test]
+    fn q1994_a_zone_change_needs_a_zone_arrive_at_or_after_it() {
+        let change = |t: f64, zone: &str| {
+            format!(
+                "[[server_events]]\nt = {t}\nevent = 'zone_change'\nzone = {zone}\nposition = [15, 0, 15]\n"
+            )
+        };
+        let mark = "[[step]]\nt = 3.5\naction = 'mark'\nname = 'zoned'\n";
+        let arrive = |t: f64| format!("[[step]]\nt = {t}\naction = 'arrive'\nwhat = 'zone'\n");
+        let error = q1994_arrivals(&change(0.5, "2"), mark).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "NO_ARRIVE: server_events entry 1 (zone_change at t = 0.5) moves the character to another zone, but no \
+             `arrive` step with what = \"zone\" is at or after it (Q-1994)"
+        );
+        for (events, steps, refused) in [
+            (change(0.5, "2"), format!("{}{mark}", arrive(3.0)), false),
+            // An arrival before the change is not its arrival.
+            (change(0.5, "2"), format!("{}{mark}", arrive(0.2)), true),
+            // A world arrival is not a zone arrival.
+            (
+                change(0.5, "2"),
+                format!("[[step]]\nt = 3.0\naction = 'arrive'\nwhat = 'world'\n{mark}"),
+                true,
+            ),
+            // Two changes need two arrivals.
+            (
+                format!("{}{}", change(0.5, "2"), change(4.0, "1")),
+                format!("{}{mark}", arrive(3.0)),
+                true,
+            ),
+            (
+                format!("{}{}", change(0.5, "2"), change(4.0, "1")),
+                format!("{}{mark}{}", arrive(3.0), arrive(6.0)),
+                false,
+            ),
+            // A move within the character's zone changes no zone.
+            (change(0.5, "1"), mark.to_owned(), false),
+            // A row and an asset path: the run finds out.
+            (change(0.5, "'zones/synthetic.cszone'"), mark.to_owned(), false),
+        ] {
+            let checked = q1994_arrivals(&events, &steps);
+            assert_eq!(checked.is_err(), refused, "{events}{steps}: {checked:?}");
+        }
+    }
+
+    /// Q-1996 (REF-035): `NO_ARRIVE` refuses a capture with `setup = "shared"` only. One without it (recorded before
+    /// the shared setup) is read, each finding kept as a warning with the `NO_ARRIVE:` text and the kind of arrival it
+    /// misses: a Start press in a session's files, a zone change in a setup's. `setup` takes "shared" only.
+    #[test]
+    fn q1996_no_arrive_refuses_only_a_shared_setup_capture() {
+        let change = "[[server_events]]\nt = 0.5\nevent = 'zone_change'\nzone = 2\nposition = [15, 0, 15]\n";
+        let mark = "[[step]]\nt = 3.5\naction = 'mark'\nname = 'after'\n";
+        let warned = q1996_arrivals(change, mark, false).unwrap();
+        assert_eq!(
+            warned,
+            [(
+                ArrivalKind::Zone,
+                "NO_ARRIVE: server_events entry 1 (zone_change at t = 0.5) moves the character to another zone, but \
+                 no `arrive` step with what = \"zone\" is at or after it (Q-1994); a warning, as the capture has no \
+                 setup = \"shared\" (Q-1996)"
+                    .to_owned()
+            )]
+        );
+        assert!(q1996_arrivals(change, mark, true).is_err());
+
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let session = |setup: &str| {
+            std::fs::write(
+                dir.join("capture.toml"),
+                format!(
+                    "id = \"synthetic\"\nkind = \"session\"\n{setup}\n[session]\nrate = 20\nsteps = \"steps.toml\"\n\
+                     video = \"frames/frame-%05d.png\"\n[session.start]\nscreen = 'character_select'\n\
+                     character = {{ race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }}\n"
+                ),
+            )
+            .unwrap();
+            Recording::read(dir, true)
+        };
+        std::fs::write(
+            dir.join("checkpoints.csv"),
+            "name,t,frame,kind,settle,draw_rate\nafter,6.0,120,still,0,20\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("steps.toml"), format!("{Q1994_ENTER}{Q1994_MARK}")).unwrap();
+        let error = session("setup = 'shared'").err().unwrap().to_string();
+        assert!(error.starts_with("NO_ARRIVE: steps.toml step 1 "), "{error}");
+        let recording = session("").unwrap();
+        assert!(!recording.shared);
+        let [(ArrivalKind::World, warning)] = &recording.arrivals[..] else {
+            panic!("{:?}", recording.arrivals)
+        };
+        assert!(
+            warning.starts_with("NO_ARRIVE: steps.toml step 1 (key at t = 0.1) presses Start")
+                && warning
+                    .ends_with("(Q-1994); a warning, as the capture has no setup = \"shared\" (Q-1996)"),
+            "{warning}"
+        );
+        let error = session("setup = 'other'").err().unwrap().to_string();
+        assert!(
+            error.contains("unknown variant `other`, expected `shared`"),
+            "{error}"
+        );
+
+        let setup = |setup: &str| {
+            std::fs::write(
+                dir.join("start.toml"),
+                format!(
+                    "[session.start]\n{change}[session.start.character]\nrace = 1\nclass = 1\nlevel = 1\nzone = 1\n\
+                     position = [5, 0, 5]\nheading = 0\n"
+                )
+                .replace("[[server_events]]", "[[session.start.server_events]]"),
+            )
+            .unwrap();
+            std::fs::write(dir.join("steps.toml"), mark).unwrap();
+            let capture: Capture = toml::from_str(&format!(
+                "kind = 'screenshot'\n{setup}\nviewport = {{ width = 1024, height = 768 }}"
+            ))
+            .unwrap();
+            Recording::read_sidecars(dir, capture, "setup".into(), Some("after.png".into()), vec![])
+        };
+        let error = setup("setup = 'shared'").err().unwrap().to_string();
+        assert!(error.starts_with("NO_ARRIVE: server_events entry 1 "), "{error}");
+        let recording = setup("").unwrap();
+        assert_eq!(
+            recording
+                .arrivals
+                .iter()
+                .map(|(what, _)| *what)
+                .collect::<Vec<_>>(),
+            [ArrivalKind::Zone]
+        );
+        assert!(
+            recording.arrivals[0]
+                .1
+                .starts_with("NO_ARRIVE: server_events entry 1 ")
+        );
     }
 
     // Q-998: recorded drawing rates above the grab rate, late checkpoint rows and pre-session traffic.

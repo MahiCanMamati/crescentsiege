@@ -22390,8 +22390,14 @@ tested = [
 
 [id."REF-010"]
 file = "61-reference-captures.md"
-implemented = ["crates/cs-engine/src/capture/model.rs::parse", "crates/cs-client/src/capture/runner.rs::validate_manifest"]
+implemented = [
+    "crates/cs-engine/src/capture/model.rs::parse",
+    "crates/cs-client/src/capture/runner.rs::validate_manifest",
+    "crates/cs-engine/src/capture/model.rs::Setup", # Q-1996: `setup = "shared"` or absent; any other value refused
+    "crates/cs-client/src/capture/session/model.rs::Manifest", # Q-1996: a session's capture.toml `setup`
+]
 tested = [
+    "cs-engine::capture::model::tests::q1996_setup_is_shared_or_absent", # Q-1996
     "cs-client/tests/fidelity_ui.rs::t_ref_01_synthetic_screenshot_and_uneven_sequence",
     "cs-engine::capture::model::tests::ref_010_013_014_016_parse_all_fields_and_warn_for_extensions",
     "cs-engine::capture::model::tests::ref_010_world_fields_and_defaults",
@@ -22949,6 +22955,11 @@ implemented = [
     "crates/cs-client/src/capture/session/server.rs::CreationNames", # Q-1980: the release's name rule, byte bounds and word filter
     "crates/cs-client/src/capture/session/start.rs::start_clock", # Q-1986: `date` read as capture.toml's, set with the GM clock line at the start's time
     "crates/cs-client/src/capture/session/live.rs::set_start_date", # Q-1986: the server's date, then the client scene's before its clock is fixed
+    "crates/cs-client/src/capture/session/start.rs::NpcFacing", # Q-1993: `[[npc_facing]]` template, at [x, z] and heading (radians), finite, normalised to [0, 2π)
+    "crates/cs-client/src/capture/session/facing.rs::npc_facings", # Q-1993: each entry names one start-zone spawn row of its template within 0.5 m of `at`, else a setup error
+    "crates/cs-client/src/capture/session/facing.rs::face_spawns", # Q-1993: the zone server file with those rows' heading set, read back as the release's otherwise
+    "crates/cs-client/src/capture/session/server.rs::server_profile", # Q-1993: the replay's copy of the release (Q-1905) holds the rewritten zone server file
+    "crates/cs-client/src/capture/session/facing.rs::check", # Q-1993: the server loaded from the copy has each faced row at its heading
 ]
 tested = [
     "cs-client::capture::session::server::rank_mark_tests::q1987_seeded_midnight_ranking_mark_survives_the_start_date", # Q-1987, Q-1988: the seeded mark survives the start date
@@ -22991,6 +23002,10 @@ tested = [
     "cs-client::capture::session::start::tests::q1980_character_name_is_optional_and_refused_blank", # Q-1980
     "cs-client::capture::session::server::setup_tests::q1980_replay_character_takes_the_start_name", # Q-1980
     "cs-client::capture::session::start::tests::q1986_start_date_is_read_as_the_capture_date_and_set_at_the_start_time", # Q-1986
+    "cs-client::capture::session::start::tests::q1993_npc_facing_entries_parse_with_a_finite_position_and_heading", # Q-1993
+    "cs-client::capture::session::facing::tests::q1993_face_spawns_sets_only_the_named_rows_heading", # Q-1993
+    "cs-client::capture::session::server::setup_tests::q1993_npc_facing_gives_the_matching_spawn_its_heading", # Q-1993
+    "cs-client::capture::session::server::setup_tests::q1993_npc_facing_matching_no_spawn_or_two_is_a_setup_error", # Q-1993
 ]
 
 [id."REF-031"]
@@ -23047,6 +23062,15 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::reach_start_zone", # Q-1888: the GM move to the start, its wait and note
     "crates/cs-client/src/capture/session/live.rs::turn_to_start_heading", # Q-1924: the turn in place to the start heading after the GM move
     "crates/cs-client/src/capture/session/traffic.rs::sent_heading", # Q-1924: the heading the client last reported to the server
+    "crates/cs-client/src/capture/session/model.rs::validate_arrivals", # Q-1994: a Start press or zone_change without its `arrive` step is refused as NO_ARRIVE
+    "crates/cs-client/src/capture/session/model.rs::presses_start", # Q-1994: a click on character_select.btn_start or the Enter key at character select
+    "crates/cs-client/src/capture/session/model.rs::starts_at_select", # Q-1994: the session starts at character select
+    "crates/cs-client/src/capture/session/arrive.rs::entered", # Q-1994: the run's own world or zone entry with no awaited `arrive` step is NO_ARRIVE
+    "crates/cs-client/src/capture/session/live.rs::enter", # Q-1994: the Start press's world entry and each zone change the run makes
+    "crates/cs-client/src/capture/session/model.rs::missing_arrivals", # Q-1996: the files' NO_ARRIVE findings, refused for setup = "shared" only
+    "crates/cs-client/src/capture/session/arrive.rs::warning", # Q-1996: an older capture's run entry without an awaited arrive is a warning, unaligned, once
+    "crates/cs-client/src/capture/session/arrive.rs::Entered", # Q-1996
+    "crates/cs-client/src/capture/session/mod.rs::execute_recording", # Q-1996: NO_ARRIVE warnings to the capture's report entry
 ]
 tested = [
     "cs-client::front::screens::world::entity_point_tests::ref_033_a_tall_entity_is_pressed_on_its_visible_part",
@@ -23070,6 +23094,12 @@ tested = [
     "cs-client::capture::session::arrive::tests::q1746_later_steps_and_events_follow_the_runs_own_arrival",
     "cs-client::capture::session::arrive::tests::q1746_a_session_without_arrive_steps_keeps_its_times",
     "cs-client::capture::session::arrive::tests::q1746_an_arrival_past_the_wait_bound_is_overdue",
+    "cs-client::capture::session::arrive::tests::q1994_an_entry_without_an_awaited_arrive_step_is_no_arrive", # Q-1994
+    "cs-client::capture::session::model::tests::q1994_a_start_press_needs_a_world_arrive_after_it", # Q-1994
+    "cs-client::capture::session::model::tests::q1994_a_zone_change_needs_a_zone_arrive_at_or_after_it", # Q-1994
+    "cs-client/tests/net_session/reference.rs::q1994_a_zone_change_without_an_arrive_step_fails_the_run_as_no_arrive", # Q-1994, Q-1996: an older capture warns
+    "cs-client::capture::session::arrive::tests::q1996_an_unawaited_entry_of_an_older_capture_is_a_warning", # Q-1996
+    "cs-client::capture::session::model::tests::q1996_no_arrive_refuses_only_a_shared_setup_capture", # Q-1996
     "cs-client/tests/net_session/reference.rs::q1746_world_arrive_aligns_the_frames_after_it_on_the_runs_own_arrival",
     "cs-client/tests/net_session/reference.rs::q1746_zone_arrive_aligns_on_the_runs_first_frame_of_the_new_zone",
     "cs-client/tests/net_session/reference.rs::ref_020a_setup_party_of_eight_forms_before_the_capture",
@@ -23125,7 +23155,28 @@ tested = [
 [id."REF-035"]
 file = "61-reference-captures.md"
 status = "n/a" # Q-1978, Q-1979
-reason = "How a reference is recorded: from the shared synthetic setup and input script. The engine's side, replaying the same start state and steps and scoring every pixel, is REF-020A, REF-033 and REF-032."
+reason = "How a reference is recorded: from the shared synthetic setup and input script. The engine's side, replaying the same start state and steps and scoring every pixel, is REF-020A, REF-033 and REF-032. Q-1993's measuring of a start's `[[npc_facing]]` from a recording is the developer facing fit below."
+implemented = [
+    # Q-1993: `--run-captures --filter <capture> --fit-npc-facing <template>[@x,z] [--fit-checkpoint <name>]` draws the
+    # NPC at each heading in 5° steps on the checkpoint's frame, turning only its drawn placement, and prints each
+    # heading's mean RGB difference from the recorded frame over the region its draws cover, and the best.
+    "crates/cs-client/src/capture/session/fit.rs", # Q-1993
+    "crates/cs-client/src/capture/session/fit.rs::sweep", # Q-1993
+    "crates/cs-client/src/capture/session/fit.rs::run", # Q-1993
+    "crates/cs-client/src/front/screens/world.rs::session_draw_heading", # Q-1993
+    "crates/cs-client/src/capture/session/report.rs::compared_frame", # Q-1993
+    "crates/cs-client/src/capture/runner.rs::Selection", # Q-1993
+]
+tested = [
+    "cs-client::capture::session::fit::tests::q1993_headings_are_72_five_degree_steps_in_radians", # Q-1993
+    "cs-client::capture::session::fit::tests::q1993_parses_the_template_and_its_place", # Q-1993
+    "cs-client::capture::session::fit::tests::q1993_region_takes_in_every_changed_pixel", # Q-1993
+    "cs-client::capture::session::fit::tests::q1993_score_is_the_mean_channel_difference_over_the_region", # Q-1993
+    "cs-client::capture::session::fit::tests::q1993_ranks_the_best_and_second_best_headings", # Q-1993
+    "cs-client::capture::session::fit::tests::q1993_picks_the_npc_of_the_template_nearest_the_place", # Q-1993
+    "cs-client::capture::session::fit::tests::q1993_crop_sets_the_recording_beside_the_best_draw", # Q-1993
+    "cs-client::capture::scene::tests::q1993_facing_fit_recovers_the_heading_an_npc_is_drawn_at", # Q-1993
+]
 
 [file."70-hosting.md"]
 side = "server"

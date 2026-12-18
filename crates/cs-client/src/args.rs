@@ -60,6 +60,10 @@ Options:
   --dev --smoke                 playtest a release with --content and --report <dir>
                                 [--walk-routes <dir>: the walk routes folder]
   --dev --run-captures <dir>    compare front captures with --content and --report <dir>
+                                [--filter <capture>: only the capture with that folder name or path]
+                                [--fit-npc-facing <template>[@x,z] with --filter: print each heading's
+                                 match of that NPC with the recording, at --fit-checkpoint <name> or the
+                                 first checkpoint]
   --dev --capture <file>        render one front capture with --content and --report <dir>
   --report <path>               capture report directory or UI test JSON file
   --set <section.key=value>     override a configuration value (repeatable)

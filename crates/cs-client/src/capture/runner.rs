@@ -81,6 +81,11 @@ pub(super) struct Command {
     record: bool,
     /// TST-042A (Q-1959): the walk routes folder the integration runner passes to `--smoke`.
     walk_routes: Option<PathBuf>,
+    /// `--filter <capture>`: `--run-captures` runs only the capture whose folder is named so, or has that path under
+    /// the reference root.
+    filter: Option<String>,
+    /// REF-035 (Q-1993): `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>`.
+    fit: Option<session::fit::Request>,
 }
 
 impl Command {
@@ -88,6 +93,7 @@ impl Command {
         let (mut mode, mut input, mut report, mut source, mut server, mut realm) =
             (None, None, None, None, None, None);
         let mut walk_routes = None;
+        let (mut filter, mut fit, mut fit_checkpoint) = (None, None, None);
         let (mut dev, mut record) = (false, false);
         let mut args = args.iter().peekable();
         while let Some(arg) = args.next() {
@@ -132,6 +138,9 @@ impl Command {
                 "--server" => &mut server,
                 "--realm" => &mut realm,
                 "--walk-routes" => &mut walk_routes,
+                "--filter" => &mut filter,
+                "--fit-npc-facing" => &mut fit,
+                "--fit-checkpoint" => &mut fit_checkpoint,
                 _ => return Err(format!("unknown or repeated capture option {name}")),
             };
             if path.is_some() {
@@ -160,6 +169,30 @@ impl Command {
         {
             return Err("incompatible session options".into());
         }
+        let text = |value: Option<PathBuf>, name: &str| {
+            value
+                .map(|value| {
+                    value
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| format!("{name} must be UTF-8"))
+                })
+                .transpose()
+        };
+        let filter = text(filter, "--filter")?;
+        let fit_checkpoint = text(fit_checkpoint, "--fit-checkpoint")?;
+        let fit = text(fit, "--fit-npc-facing")?
+            .map(|target| session::fit::Request::parse(&target, fit_checkpoint.clone()))
+            .transpose()?;
+        if filter.is_some() && mode != Mode::Captures {
+            return Err("--filter needs --run-captures".into());
+        }
+        if fit_checkpoint.is_some() && fit.is_none() {
+            return Err("--fit-checkpoint needs --fit-npc-facing".into());
+        }
+        if fit.is_some() && (mode != Mode::Captures || filter.is_none() || server.is_some()) {
+            return Err("--fit-npc-facing needs --run-captures with --filter <capture>".into());
+        }
         let realm = realm
             .map(|realm| {
                 realm
@@ -182,6 +215,8 @@ impl Command {
             server,
             record,
             walk_routes,
+            filter,
+            fit,
         })
     }
 
@@ -217,6 +252,10 @@ impl Command {
                     source.as_deref(),
                     &self.report,
                     self.server.as_ref(),
+                    Selection {
+                        filter: self.filter.as_deref(),
+                        fit: self.fit.as_ref(),
+                    },
                 )
             }
             Mode::Smoke => {
@@ -230,14 +269,23 @@ impl Command {
                 )?
                 .passed())
             }
-            Mode::Session => session::execute(
-                &self.input.ok_or("missing session directory")?,
-                Content::open(&self.source.ok_or("missing --content")?)?,
-                &self.server.ok_or("missing --server")?,
-                &self.report,
-                &mut None,
-                self.record,
-            ),
+            Mode::Session => {
+                let mut warnings = Vec::new();
+                let run = session::execute(
+                    &self.input.ok_or("missing session directory")?,
+                    Content::open(&self.source.ok_or("missing --content")?)?,
+                    &self.server.ok_or("missing --server")?,
+                    &self.report,
+                    &mut None,
+                    self.record,
+                    &mut warnings,
+                );
+                // Q-1996: a capture's `NO_ARRIVE` warnings.
+                for warning in warnings {
+                    eprintln!("WARNING {warning}");
+                }
+                run
+            }
         }
     }
 }
@@ -326,7 +374,43 @@ fn screenshot_file(folder: &Path) -> Result<String> {
 /// Replay each front-end manifest in a fresh client instance with no platform or persistent user state.
 /// The GPU device is shared. The stub, settings, UI, mixer, clock and render resources are disposable.
 pub fn run(root: &Path, source: &Path, report_dir: &Path) -> Result<bool> {
-    run_captures(Some(root), Some(source), report_dir, None)
+    run_captures(Some(root), Some(source), report_dir, None, Selection::default())
+}
+
+/// The captures `--run-captures` runs, and the developer facing fit it runs on the one selected.
+#[derive(Clone, Copy, Default)]
+struct Selection<'a> {
+    filter: Option<&'a str>,
+    fit: Option<&'a session::fit::Request>,
+}
+
+impl Selection<'_> {
+    /// Whether the capture whose manifest is at `relative` under the reference root (`within` it inside a version
+    /// folder, REF-004) is run: every one without a filter, else the one whose folder is named as the filter or has
+    /// its path.
+    fn runs(self, relative: &Path, within: &Path) -> bool {
+        let Some(filter) = self.filter else {
+            return true;
+        };
+        let folder = |path: &Path| {
+            path.parent()
+                .map(|folder| {
+                    folder
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default()
+        };
+        let filter = filter.trim_matches('/');
+        folder(relative) == filter
+            || folder(within) == filter
+            || relative
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name.to_string_lossy() == filter)
+    }
 }
 
 fn run_captures(
@@ -334,6 +418,7 @@ fn run_captures(
     source: Option<&Path>,
     report_dir: &Path,
     server: Option<&Endpoint>,
+    selection: Selection<'_>,
 ) -> Result<bool> {
     let mut report = Report::default();
     let root = root.filter(|root| root.is_dir());
@@ -352,6 +437,9 @@ fn run_captures(
     }
     let (Some(root), Some(source)) = (root, source) else {
         write_report(report_dir, &report)?;
+        if selection.fit.is_some() {
+            return Err("--fit-npc-facing needs the reference root and the content package".into());
+        }
         return Ok(true);
     };
     let files = discover(root)?;
@@ -362,6 +450,9 @@ fn run_captures(
         let full = file.strip_prefix(root)?;
         // REF-004: a version folder has the root's own layout.
         let path = client_version::within_version(full);
+        if !selection.runs(full, path) {
+            continue;
+        }
         let mut entry = EntryReport::new(full.display().to_string());
         let out = report_dir.join(format!("capture-{index:04}"));
         let result = (|| {
@@ -376,12 +467,20 @@ fn run_captures(
             }
             if path.starts_with("session") {
                 if let Some(server) = server {
-                    return session::execute(folder, Arc::clone(&mount), server, report_dir, &mut gpu, false)
-                        .and_then(|matches| {
-                            matches
-                                .then_some(())
-                                .ok_or_else(|| "checkpoint exceeded tolerance; see session summary".into())
-                        });
+                    return session::execute(
+                        folder,
+                        Arc::clone(&mount),
+                        server,
+                        report_dir,
+                        &mut gpu,
+                        false,
+                        &mut entry.warnings,
+                    )
+                    .and_then(|matches| {
+                        matches
+                            .then_some(())
+                            .ok_or_else(|| "checkpoint exceeded tolerance; see session summary".into())
+                    });
                 }
                 return session::execute_reference(
                     file,
@@ -391,6 +490,8 @@ fn run_captures(
                     Arc::clone(&mount),
                     report_dir,
                     &mut gpu,
+                    &mut entry.warnings,
+                    selection.fit,
                 );
             }
             if setup_capture(root, path) {
@@ -435,7 +536,12 @@ fn run_captures(
                     Arc::clone(&mount),
                     report_dir,
                     &mut gpu,
+                    &mut entry.warnings,
+                    selection.fit,
                 );
+            }
+            if selection.fit.is_some() {
+                return Err("--fit-npc-facing needs a session capture or a setup capture".into());
             }
             run_one(file, &out, Arc::clone(&mount), &mut gpu, &mut entry, Some(root))
         })();
@@ -463,6 +569,15 @@ fn run_captures(
         report.captures.push(entry);
     }
     write_report(report_dir, &report)?;
+    if let Some(filter) = selection.filter
+        && report.captures.is_empty()
+    {
+        return Err(format!("--filter {filter:?} names no capture under the reference root").into());
+    }
+    if selection.fit.is_some() && report.passed == 0 {
+        println!("FAILED the facing fit ran on no capture");
+        return Ok(false);
+    }
     Ok(report.failed == 0)
 }
 
@@ -1329,6 +1444,56 @@ mod tests {
         ] {
             assert_eq!(parse(args).err().as_deref(), Some(error), "{args}");
         }
+    }
+
+    /// REF-035 (Q-1993): `--filter` picks one capture of `--run-captures`; the developer facing fit,
+    /// `--fit-npc-facing <template>[@x,z]` with an optional `--fit-checkpoint`, runs on the capture it picks.
+    #[test]
+    fn q1993_facing_fit_options_need_run_captures_with_a_filter() {
+        let parse = |args: &str| Command::parse(&args.split(' ').map(OsString::from).collect::<Vec<_>>());
+        let fit = parse(
+            "--dev --run-captures root --content pkg --report out --filter session/walk --fit-npc-facing 7@-3,4.5 \
+             --fit-checkpoint arrival",
+        )
+        .unwrap();
+        assert_eq!(fit.filter.as_deref(), Some("session/walk"));
+        assert_eq!(
+            fit.fit,
+            Some(session::fit::Request {
+                template: 7,
+                near: Some([-3.0, 4.5]),
+                checkpoint: Some("arrival".into()),
+            })
+        );
+        let plain = parse("--dev --run-captures root --content pkg --report out --filter walk").unwrap();
+        assert!(plain.fit.is_none() && plain.filter.as_deref() == Some("walk"));
+        for (args, error) in [
+            (
+                "--dev --run-captures root --content pkg --report out --fit-npc-facing 7",
+                "--fit-npc-facing needs --run-captures with --filter <capture>",
+            ),
+            (
+                "--dev --capture cap --content pkg --report out --filter walk",
+                "--filter needs --run-captures",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter walk --fit-checkpoint arrival",
+                "--fit-checkpoint needs --fit-npc-facing",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter walk --fit-npc-facing seven",
+                "--fit-npc-facing needs <template>[@x,z], not \"seven\"",
+            ),
+        ] {
+            assert_eq!(parse(args).err().as_deref(), Some(error), "{args}");
+        }
+        let walk = Path::new("session/walk/capture.toml");
+        let versioned = Path::new("v2/session/walk/capture.toml");
+        let runs = |filter| Selection { filter, fit: None }.runs(versioned, walk);
+        assert!(
+            runs(None) && runs(Some("walk")) && runs(Some("session/walk")) && runs(Some("v2/session/walk"))
+        );
+        assert!(!runs(Some("session")) && !runs(Some("wal")) && !runs(Some("session/other")));
     }
 
     #[test]

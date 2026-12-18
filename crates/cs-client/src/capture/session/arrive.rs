@@ -11,6 +11,10 @@ use super::model::{self, Action, ArrivalKind, Step};
 /// REF-033: the longest the replay waits at an `arrive` step for its own first world or zone frame.
 pub(super) const ARRIVE_WAIT: Duration = Duration::from_secs(120);
 
+/// Q-1994 (REF-033): the reason a replay refuses a capture whose steps enter the world or a zone without the matching
+/// `arrive` step.
+pub(super) const NO_ARRIVE: &str = "NO_ARRIVE";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Arrive {
     /// The step's index in `steps.toml`.
@@ -37,6 +41,20 @@ pub(super) struct Clock {
     arrives: Vec<Arrive>,
     /// The run's arrival tick for each settled `arrive` step, in order.
     arrived: Vec<u64>,
+    /// Q-1996: for a capture without `setup = "shared"`, the entries without their `arrive` step the files already
+    /// gave a warning for, by kind (world, zone), still to meet at run time; `None` for a shared-setup capture, whose
+    /// entries without one are refused.
+    warned: Option<[usize; 2]>,
+}
+
+/// Q-1994, Q-1996: what the run's own entry into the world or a zone settled.
+#[derive(Debug, PartialEq)]
+pub(super) enum Entered {
+    /// The awaited `arrive` step of its kind.
+    Settled(Arrive),
+    /// None awaited, in a capture without `setup = "shared"`: the clock keeps the recording's times, as before
+    /// Q-1994, with the `NO_ARRIVE` warning to record, if the files have not already given it.
+    Unawaited(Option<String>),
 }
 
 impl Clock {
@@ -58,7 +76,17 @@ impl Clock {
             wait,
             arrives,
             arrived: Vec::new(),
+            warned: None,
         }
+    }
+
+    /// Q-1996: the clock of a capture without `setup = "shared"`: an entry without its `arrive` step is a warning, not
+    /// a refusal. `warned` are the files' own `NO_ARRIVE` warnings, each of which the run's first such entry of its
+    /// kind meets without a second warning.
+    pub fn warning(mut self, warned: &[(ArrivalKind, String)]) -> Self {
+        let count = |what| warned.iter().filter(|(kind, _)| *kind == what).count();
+        self.warned = Some([count(ArrivalKind::World), count(ArrivalKind::Zone)]);
+        self
     }
 
     /// The `arrive` step the replay awaits next.
@@ -77,6 +105,52 @@ impl Clock {
         let arrive = self.pending().filter(|arrive| arrive.what == what)?;
         self.arrived.push(tick);
         Some(arrive)
+    }
+
+    /// Q-1994 (REF-033): the run entered the world or a new zone through its steps (a Start press, a zone change)
+    /// and drew its first frame there at `tick`. Settles the awaited `arrive` step of that kind; with none awaited,
+    /// the capture entered without its `arrive` step and is refused as `NO_ARRIVE` (Q-1996: a warning for a capture
+    /// without `setup = "shared"`, see [`Clock::warning`]).
+    pub fn entered(&mut self, what: ArrivalKind, tick: u64) -> Result<Entered, String> {
+        let pending = self.pending();
+        if let Some(arrive) = self.arrive(what, tick) {
+            return Ok(Entered::Settled(arrive));
+        }
+        let message = {
+            let awaited = pending.map_or_else(
+                || "no `arrive` step is left in the script".to_owned(),
+                |arrive| {
+                    format!(
+                        "the next `arrive` step is step {} (what = \"{}\", t = {})",
+                        arrive.step + 1,
+                        arrive.what.name(),
+                        arrive.t
+                    )
+                },
+            );
+            format!(
+                "{NO_ARRIVE}: the run entered the {} at {} s without an `arrive` step with what = \"{}\" awaiting \
+                 it; {awaited} (Q-1994)",
+                what.name(),
+                tick as f64 / self.rate,
+                what.name()
+            )
+        };
+        let Some(warned) = &mut self.warned else {
+            return Err(message);
+        };
+        let known = match what {
+            ArrivalKind::World => &mut warned[0],
+            ArrivalKind::Zone => &mut warned[1],
+        };
+        if *known > 0 {
+            *known -= 1;
+            return Ok(Entered::Unawaited(None));
+        }
+        Ok(Entered::Unawaited(Some(format!(
+            "{message}; {}",
+            super::model::NOT_SHARED
+        ))))
     }
 
     fn settled_arrives(&self) -> impl Iterator<Item = (&Arrive, u64)> {
@@ -224,6 +298,80 @@ mod tests {
             assert_eq!(clock.run_time(t), Some(t));
         }
         assert!(!clock.overdue(u64::MAX));
+    }
+
+    /// Q-1994 (REF-033): an arrival the run's steps made (a Start press, a zone change) settles the awaited `arrive`
+    /// step of its kind; with none awaited, the capture is refused as NO_ARRIVE, naming what was awaited instead.
+    #[test]
+    fn q1994_an_entry_without_an_awaited_arrive_step_is_no_arrive() {
+        let mut clock = Clock::new(&steps(SCRIPT), 20.0, ARRIVE_WAIT);
+        // The world arrival is awaited first: a zone entry now has none.
+        let error = clock.entered(ArrivalKind::Zone, 10).unwrap_err();
+        assert_eq!(
+            error,
+            "NO_ARRIVE: the run entered the zone at 0.5 s without an `arrive` step with what = \"zone\" awaiting it; \
+             the next `arrive` step is step 3 (what = \"world\", t = 5) (Q-1994)"
+        );
+        assert_eq!(clock.pending().map(|arrive| arrive.step), Some(2));
+        let settled = |entered: Result<Entered, String>| match entered {
+            Ok(Entered::Settled(arrive)) => arrive.step,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(settled(clock.entered(ArrivalKind::World, 12)), 2);
+        assert_eq!(settled(clock.entered(ArrivalKind::Zone, 200)), 4);
+        // Every `arrive` step is settled: a further entry has none.
+        let error = clock.entered(ArrivalKind::World, 300).unwrap_err();
+        assert!(error.starts_with(NO_ARRIVE), "{error}");
+        assert!(
+            error.contains("no `arrive` step is left in the script"),
+            "{error}"
+        );
+        // A script without `arrive` steps refuses the first entry.
+        let mut clock = Clock::new(
+            &steps(&SCRIPT.replace("'arrive'", "'mark'").replace("what =", "name =")),
+            20.0,
+            ARRIVE_WAIT,
+        );
+        assert!(clock.entered(ArrivalKind::World, 1).is_err());
+    }
+
+    /// Q-1996: in a capture without `setup = "shared"`, an entry without an awaited `arrive` step is not refused: it
+    /// settles nothing (the recording's times stay as they are) and gives the `NO_ARRIVE` warning once, unless the
+    /// files already gave it for that kind of entry. An awaited step still settles.
+    #[test]
+    fn q1996_an_unawaited_entry_of_an_older_capture_is_a_warning() {
+        let script = SCRIPT.replace(
+            "t = 8.0\naction = 'arrive'\nwhat = 'zone'",
+            "t = 8.0\naction = 'wait'",
+        );
+        // The files warned of one zone change without its arrival.
+        let known = [(ArrivalKind::Zone, "NO_ARRIVE: from the files".to_owned())];
+        let mut clock = Clock::new(&steps(&script), 20.0, ARRIVE_WAIT).warning(&known);
+        assert!(matches!(
+            clock.entered(ArrivalKind::World, 12),
+            Ok(Entered::Settled(Arrive { step: 2, .. }))
+        ));
+        // The first zone entry is the one the files warned of; the second gives its own warning.
+        assert_eq!(
+            clock.entered(ArrivalKind::Zone, 100),
+            Ok(Entered::Unawaited(None))
+        );
+        let Ok(Entered::Unawaited(Some(warning))) = clock.entered(ArrivalKind::Zone, 200) else {
+            panic!("a second zone entry warns")
+        };
+        assert_eq!(
+            warning,
+            "NO_ARRIVE: the run entered the zone at 10 s without an `arrive` step with what = \"zone\" awaiting it; \
+             no `arrive` step is left in the script (Q-1994); a warning, as the capture has no setup = \"shared\" \
+             (Q-1996)"
+        );
+        // Nothing settled: a later time still counts from the world arrival only.
+        assert_eq!(clock.tick(9.5), Some(12 + 90));
+        // A world entry the files did not warn of warns too.
+        assert!(matches!(
+            clock.entered(ArrivalKind::World, 300),
+            Ok(Entered::Unawaited(Some(_)))
+        ));
     }
 
     /// REF-033: the replay waits at most the bound for its own arrival, counted from the step's time.

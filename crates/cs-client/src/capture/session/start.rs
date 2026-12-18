@@ -101,6 +101,33 @@ pub(super) struct Start {
     pub castle_tax: Vec<CastleTax>,
     /// Q-1966: the note naming the frame that shows the taxed price; required with `castle_tax`.
     castle_tax_notes: Option<toml::Value>,
+    /// Q-1993 (REF-030): the measured facings of the start zone's NPCs whose facing the recording's client drew at
+    /// random; the replay's server gives each matching spawn that heading in place of its own draw.
+    #[serde(default)]
+    pub npc_facing: Vec<NpcFacing>,
+}
+
+/// Q-1993 (REF-030): one `[[npc_facing]]` entry: the NPC's template, its spawn position `at` = [x, z] (metres, CS
+/// coordinates) and its heading in CS radians, read from the recording.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NpcFacing {
+    pub template: u32,
+    pub at: [f32; 2],
+    pub heading: f32,
+}
+
+impl NpcFacing {
+    /// The heading in [0, 2π): a measured heading outside it (a negative one, or a whole turn) names the same facing.
+    pub fn radians(&self) -> f32 {
+        let heading = self.heading.rem_euclid(std::f32::consts::TAU);
+        // `rem_euclid` can round a tiny negative heading up to 2π itself.
+        if heading >= std::f32::consts::TAU {
+            0.0
+        } else {
+            heading
+        }
+    }
 }
 
 /// Q-1965, Q-1966 (REF-020A): the `*_notes` keys of a start's root the reader keeps, as the notes the start must give
@@ -202,6 +229,8 @@ pub(super) struct ServerProfile {
     /// The profile values by key, in key order.
     pub values: BTreeMap<String, toml::Value>,
     notes: Option<toml::Value>,
+    /// Q-1905, REF-020A: each value's own note, `"<key>_notes"`, by the key it notes.
+    key_notes: BTreeMap<String, toml::Value>,
 }
 
 /// Q-1905: the key of a start's `[server]` table that holds its note rather than a profile value.
@@ -212,29 +241,45 @@ impl TryFrom<toml::Table> for ServerProfile {
 
     fn try_from(mut table: toml::Table) -> std::result::Result<Self, Self::Error> {
         let notes = table.remove(SERVER_NOTES);
+        // REF-020A: prose may sit beside each key as `<key>_notes`; such a key is that value's note, not a value.
+        let (key_notes, values): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            table.into_iter().partition(|(key, _)| key.ends_with("_notes"));
+        let key_notes = key_notes
+            .into_iter()
+            .map(|(key, note)| (key.trim_end_matches("_notes").to_owned(), note))
+            .collect();
         Ok(Self {
-            values: table.into_iter().collect(),
+            values,
             notes,
+            key_notes,
         })
     }
 }
 
 impl ServerProfile {
-    /// Q-1905: each key is a server profile entry its value fits, and a table that sets any carries a note. That
-    /// the release's server profile sets each key is checked when the replay seeds it.
+    /// Q-1905: each key is a server profile entry its value fits, and each value is noted: by the table's
+    /// `server_notes`, or by its own `<key>_notes` (REF-020A). That the release's server profile sets each key is
+    /// checked when the replay seeds it.
     fn validate(&self, schema: &cs_profile::ProfileSchema) -> Result<()> {
-        match &self.notes {
-            Some(toml::Value::String(note)) if !note.trim().is_empty() => {}
-            Some(_) => {
-                return Err("session.start.server.server_notes must be a non-empty string (Q-1905)".into());
-            }
-            None if !self.values.is_empty() => {
-                return Err(
-                    "session.start.server needs server_notes, saying what in the capture shows its values (Q-1905)"
-                        .into(),
-                );
-            }
-            None => {}
+        fn note(value: &toml::Value) -> bool {
+            matches!(value, toml::Value::String(note) if !note.trim().is_empty())
+        }
+        if self.notes.as_ref().is_some_and(|notes| !note(notes)) {
+            return Err("session.start.server.server_notes must be a non-empty string (Q-1905)".into());
+        }
+        if let Some((key, _)) = self.key_notes.iter().find(|(_, notes)| !note(notes)) {
+            return Err(
+                format!("session.start.server \"{key}_notes\" must be a non-empty string (Q-1905)").into(),
+            );
+        }
+        if self.notes.is_none()
+            && let Some(key) = self.values.keys().find(|key| !self.key_notes.contains_key(*key))
+        {
+            return Err(format!(
+                "session.start.server {key:?} needs a note, saying what in the capture shows it: its own \
+                 \"{key}_notes\" or the table's server_notes (Q-1905)"
+            )
+            .into());
         }
         for (key, value) in &self.values {
             let Some(entry) = schema.entry(key) else {
@@ -1248,6 +1293,16 @@ impl Start {
             )?;
         }
         self.validate_taxes()?;
+        for (index, facing) in self.npc_facing.iter().enumerate() {
+            if !facing.at.iter().all(|x| x.is_finite()) || !facing.heading.is_finite() {
+                return Err(format!(
+                    "session.start.npc_facing entry {} (template {}) needs a finite `at` and `heading` (Q-1993)",
+                    index + 1,
+                    facing.template
+                )
+                .into());
+            }
+        }
         Ok(())
     }
 
@@ -1328,6 +1383,64 @@ equipment = [{ slot = "right_hand", item = 1002 }]
         assert_eq!(parse(MACHINE).unwrap().notice_tip, None);
         assert!(parse(&format!("notice_tip = 'a tip'\n{MACHINE}")).is_err());
         assert!(parse(&format!("notice_tip = -1\n{MACHINE}")).is_err());
+    }
+
+    /// Q-1993 (REF-030): `[[npc_facing]]` entries give a template, its spawn position `at` = [x, z] and a heading in
+    /// radians; any other key, and a non-finite `at` or heading, is refused. A heading outside [0, 2π) is the same
+    /// facing within it.
+    #[test]
+    fn q1993_npc_facing_entries_parse_with_a_finite_position_and_heading() {
+        let entry = |fields: &str| format!("{MACHINE}\n[[npc_facing]]\n{fields}\n");
+        assert!(parse(MACHINE).unwrap().npc_facing.is_empty());
+        let start = parse(&format!(
+            "{}[[npc_facing]]\ntemplate = 9\nat = [-3, 4.5]\nheading = 6.5\n",
+            entry("template = 1\nat = [20.25, 12]\nheading = 1.5\nheading_notes = 'the guard at the gate'")
+        ))
+        .unwrap();
+        let facings: Vec<_> = start
+            .npc_facing
+            .iter()
+            .map(|facing| (facing.template, facing.at, facing.heading))
+            .collect();
+        assert_eq!(facings, [(1, [20.25, 12.0], 1.5), (9, [-3.0, 4.5], 6.5)]);
+        assert_eq!(start.npc_facing[0].radians(), 1.5);
+        assert!((start.npc_facing[1].radians() - (6.5 - std::f32::consts::TAU)).abs() < 1e-6);
+        for (fields, expected) in [
+            (
+                "template = 1\nat = [1, 2]\nheading = 0\nzone = 1",
+                "unknown field `zone`",
+            ),
+            ("template = 1\nat = [1, 2, 3]\nheading = 0", "array"),
+            ("template = 1\nheading = 0", "missing field `at`"),
+            ("template = 1\nat = [1, 2]", "missing field `heading`"),
+            ("template = -1\nat = [1, 2]\nheading = 0", "template"),
+            (
+                "template = 1\nat = [1, nan]\nheading = 0",
+                "npc_facing entry 1 (template 1) needs a finite",
+            ),
+            (
+                "template = 1\nat = [1, 2]\nheading = inf",
+                "npc_facing entry 1 (template 1) needs a finite",
+            ),
+        ] {
+            let error = parse(&entry(fields))
+                .err()
+                .unwrap_or_else(|| panic!("{fields} must be refused"))
+                .to_string();
+            assert!(error.contains(expected), "{fields}: {error}");
+        }
+        let turned = |heading: f32| {
+            NpcFacing {
+                template: 1,
+                at: [0.0, 0.0],
+                heading,
+            }
+            .radians()
+        };
+        assert_eq!(turned(std::f32::consts::TAU), 0.0);
+        assert_eq!(turned(-1e-9), 0.0);
+        assert!((turned(-0.5) - (std::f32::consts::TAU - 0.5)).abs() < 1e-6);
+        assert_eq!(turned(0.0), 0.0);
     }
 
     /// REF-030 (Q-1980): `character.name` is optional; a blank or non-string one is refused naming the key.
@@ -1514,22 +1627,37 @@ equipment = [{ slot = "right_hand", item = 1002 }]
         ))
         .unwrap();
         assert_eq!(start.server.unwrap().values.len(), 1);
+        // A value noted by its own `<key>_notes` (REF-020A) needs no `server_notes`; the note is no profile value.
+        let start = session_form(
+            "",
+            "[session.start.server]\n\"respawn.protect_on\" = ['respawn']\n\
+             \"respawn.protect_on_notes\" = 'the fixture server does not protect an entry'\n",
+        )
+        .unwrap();
+        let values: Vec<_> = start.server.unwrap().values.into_keys().collect();
+        assert_eq!(values, ["respawn.protect_on"]);
         assert!(session_form("", "").unwrap().server.is_none());
         assert!(parse(MACHINE).unwrap().server.is_none());
     }
 
-    /// Q-1905 (REF-020A): a `[server]` table that sets a value needs `server_notes` (a key's own `<key>_notes` is not
-    /// that note), and each other key is a server profile key its value fits; `mall.enabled` is the start's `mall`.
+    /// Q-1905 (REF-020A): each value of a `[server]` table needs a note, the table's `server_notes` or its own
+    /// `<key>_notes`, and each other key is a server profile key its value fits; `mall.enabled` is the start's `mall`.
     #[test]
     fn q1905_server_refuses_values_without_a_note_unknown_keys_and_wrong_types() {
         for (table, expected) in [
             (
                 "\"char_seal.enabled\" = true\n",
-                "session.start.server needs server_notes, saying what in the capture shows its values (Q-1905)",
+                "session.start.server \"char_seal.enabled\" needs a note, saying what in the capture shows it: its own \
+                 \"char_seal.enabled_notes\" or the table's server_notes (Q-1905)",
             ),
             (
-                "\"char_seal.enabled\" = true\n\"char_seal.enabled_notes\" = 'a fixture note'\n",
-                "session.start.server needs server_notes, saying what in the capture shows its values (Q-1905)",
+                "\"char_seal.enabled\" = true\n\"char_seal.min_level\" = 30\n\"char_seal.enabled_notes\" = 'a note'\n",
+                "session.start.server \"char_seal.min_level\" needs a note, saying what in the capture shows it: its own \
+                 \"char_seal.min_level_notes\" or the table's server_notes (Q-1905)",
+            ),
+            (
+                "\"char_seal.enabled\" = true\n\"char_seal.enabled_notes\" = ''\n",
+                "session.start.server \"char_seal.enabled_notes\" must be a non-empty string (Q-1905)",
             ),
             (
                 "\"char_seal.enabled\" = true\nserver_notes = ' '\n",

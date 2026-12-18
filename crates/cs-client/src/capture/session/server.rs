@@ -200,13 +200,19 @@ impl Embedded {
         let mut release_hash = None;
         let mut client_release = None;
         let mut profile_notes = Vec::new();
-        if let Some(server) = start
+        // Q-1993 (REF-030): the start's `[[npc_facing]]` headings replace the matching spawns' random draws through
+        // the same copy, whose start zone server file holds them.
+        let server = start
             .and_then(|start| start.server.as_ref())
-            .filter(|server| !server.values.is_empty())
-        {
+            .filter(|server| !server.values.is_empty());
+        let facings = start
+            .map(|start| super::facing::npc_facings(&content, start))
+            .transpose()?
+            .flatten();
+        if server.is_some() || facings.is_some() {
             let copy = server_profile(
                 &content,
-                server,
+                (server, facings.as_ref()),
                 release,
                 &files.path().join("release"),
                 &config.content.limits,
@@ -215,6 +221,9 @@ impl Embedded {
             let loaded = content::load_content(&config.content)?;
             check_server_profile(&content.profile, &loaded.profile, &copy.values)?;
             check_constants(&loaded, &copy.constants)?;
+            if let Some(facings) = &facings {
+                super::facing::check(&loaded, facings)?;
+            }
             content = loaded;
             release_hash = Some(*copy.hash.as_bytes());
             if copy.client {
@@ -3382,7 +3391,7 @@ fn worn_familiar_missing(given: bool) -> Result<()> {
     Ok(())
 }
 
-fn zone_id(content: &ContentBundle, zone: &Zone) -> Result<u16> {
+pub(super) fn zone_id(content: &ContentBundle, zone: &Zone) -> Result<u16> {
     match zone {
         Zone::Row(id) => Some(*id),
         Zone::Asset(asset) => content.tables.get("zones").and_then(|zones| {
@@ -3640,10 +3649,11 @@ struct ProfileCopy {
 /// Q-1905 (REF-020A): the start's `[server]` values for the replay's server. Each key must be one the release's
 /// server profile (`content`, the release as the server loads it) sets in one of its files. The replay writes under
 /// `dir` a copy of `release` whose profile files hold the start's values in place of the release's, and whose other
-/// blobs link to the release's store.
+/// blobs link to the release's store. Q-1993: with `facings`, the copy's start zone server file holds the start's
+/// `[[npc_facing]]` headings on the spawn rows they match.
 fn server_profile(
     content: &ContentBundle,
-    server: &ServerProfile,
+    (server, facings): (Option<&ServerProfile>, Option<&super::facing::Facings>),
     release: &Path,
     dir: &Path,
     limits: &cs_pack_core::Limits,
@@ -3654,7 +3664,7 @@ fn server_profile(
     let mut constants = Vec::new();
     let mut values = BTreeMap::new();
     let mut notes = Vec::new();
-    for (key, value) in &server.values {
+    for (key, value) in server.into_iter().flat_map(|server| &server.values) {
         let Some(entry) = schema.entry(key) else {
             // Q-1967: a key that is no profile key replaces the value of the `<namespace>/constants` row it names.
             let row = super::constants::find(content, key)?.ok_or_else(|| {
@@ -3708,6 +3718,8 @@ fn server_profile(
     let mut packages = Vec::new();
     // Q-1967: whether a rewritten constants table reaches the client (role `both`), so the client mounts the copy.
     let mut client = false;
+    // Q-1993: the start zone's server file, until the copy rewrites it.
+    let mut zone_file = facings;
     for package in manifest.packages() {
         let mut package = package.clone();
         let parsed = cs_pack_core::PackageManifest::read(&source, package.manifest_hash)?;
@@ -3728,6 +3740,8 @@ fn server_profile(
             } else if let Some(edits) = tables.remove(asset.id.as_str()) {
                 client |= matches!(asset.role, cs_pack_core::Role::Both | cs_pack_core::Role::Client);
                 super::constants::rewrite(&source.read_asset(asset)?, &edits)?
+            } else if let Some(facings) = zone_file.take_if(|facings| facings.asset == asset.id.as_str()) {
+                super::facing::face_spawns(&source.read_asset(asset)?, &facings.rows)?
             } else {
                 continue;
             };
@@ -3757,6 +3771,18 @@ fn server_profile(
     if let Some(file) = files.keys().chain(tables.keys()).next() {
         return Err(format!("session.start.server: the release has no {file} (Q-1905, Q-1967)").into());
     }
+    if let Some(facings) = zone_file {
+        return Err(format!(
+            "session.start.npc_facing: the release has no {} (Q-1993)",
+            facings.asset
+        )
+        .into());
+    }
+    notes.extend(
+        facings
+            .into_iter()
+            .flat_map(|facings| facings.notes.iter().cloned()),
+    );
     let identity = manifest.identity();
     let path = dir.join("channels").join(format!("{}.release", identity.channel));
     let bytes = cs_pack_core::ReleaseManifest::new(

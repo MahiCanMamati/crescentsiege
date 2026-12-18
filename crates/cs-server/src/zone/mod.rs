@@ -1448,6 +1448,7 @@ impl ZoneSupervisor {
             tick_at: Instant::now(),
             applying_moves: false,
             war_npc_links: BTreeMap::new(),
+            quest_saves_pending: false,
             switch_links: objects::switch_links(&map.server.data.switches),
             closed_gates: map
                 .server
@@ -1646,6 +1647,9 @@ struct Zone {
     switch_links: BTreeMap<u32, objects::SwitchLink>,
     closed_gates: BTreeSet<u32>,
     war_npc_links: BTreeMap<EntityId, u32>,
+    /// A resident has quest readiness updates waiting for their save (NQS-024): the transfer loop
+    /// finishes them between ticks, as it does event runs.
+    quest_saves_pending: bool,
 }
 
 impl Zone {
@@ -1671,7 +1675,7 @@ impl Zone {
                     simulation::log_tick(self.world, self.map.server.id, self.tick, duration, period);
                     continue;
                 }
-                _ = transfers.tick(), if !self.castle_warps.is_empty() || !self.pending_events.is_empty() || !self.event_queue.is_empty() || !self.item_transfers.is_empty() || !self.clan_writes.is_empty() || !self.social_writes.is_empty() || !self.name_writes.is_empty() || self.has_storage_reads() || !self.service_checks.is_empty() || self.mall_work.pending() || !self.pending_fortunes.is_empty() || !self.pending_seals.is_empty() || !self.award_retries.is_empty() => {
+                _ = transfers.tick(), if !self.castle_warps.is_empty() || !self.pending_events.is_empty() || !self.event_queue.is_empty() || !self.item_transfers.is_empty() || !self.clan_writes.is_empty() || !self.social_writes.is_empty() || !self.name_writes.is_empty() || self.has_storage_reads() || !self.service_checks.is_empty() || self.mall_work.pending() || !self.pending_fortunes.is_empty() || !self.pending_seals.is_empty() || !self.award_retries.is_empty() || self.quest_saves_pending => {
                     self.complete_item_transfers().await;
                     self.complete_mall_reads();
                     self.release_mall_waiters();
@@ -2255,6 +2259,15 @@ impl Zone {
             self.finish_event_placements().await;
             self.flush_stall_changes();
             self.flush_item_gains();
+            // NQS-024: a command's quest readiness changes start their save now, and the transfer loop
+            // sends them once it commits, as an event run's are; not a tick or two later.
+            if self
+                .residents
+                .values()
+                .any(|player| player.inventory.quest_save_pending())
+            {
+                self.complete_quest_inventory_updates();
+            }
             command_work = command_work.saturating_add(began.elapsed());
         }
     }

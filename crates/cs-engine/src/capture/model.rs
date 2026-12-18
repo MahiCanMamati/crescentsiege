@@ -46,6 +46,8 @@ pub struct Capture {
     /// the list the replay's own open windows stand in.
     pub windows: Option<Vec<String>>,
     pub milestone: Option<Milestone>,
+    /// REF-035 (Q-1996): `shared` for a capture recorded from the shared setup; absent for one recorded before it.
+    pub setup: Option<Setup>,
     pub frames: Option<Vec<Frame>>,
     pub tolerance: Option<Tolerance>,
     #[serde(default)]
@@ -72,6 +74,15 @@ fn refused(key: &str) -> Result<(), String> {
         return Err(format!("unknown field `{key}` (Q-1979: nothing is masked)"));
     }
     Ok(())
+}
+
+/// REF-035 (Q-1996): how a capture was recorded. Checks only a shared-setup recording can meet (`NO_ARRIVE`, Q-1994)
+/// are errors for `shared` and warnings for a capture without the field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Setup {
+    /// Recorded from the shared setup (REF-035).
+    Shared,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1177,6 +1188,21 @@ height = 240
     /// read without an unknown-field warning, and refuses an empty name.
     /// Q-1979: `[[mask]]`, a frame's `mask`, `vary`, `log_text` and `compare` are refused as unknown keys, at the root
     /// and in a `[[frames]]` entry, with an error naming the key; other unknown keys stay warnings.
+    #[test]
+    fn q1996_setup_is_shared_or_absent() {
+        let manifest =
+            |setup: &str| format!("kind = 'sequence'\n{setup}\n{VIEW}\n[[frames]]\nfile = 'a.png'\nt = 0\n");
+        let (capture, warnings) = parse(manifest("setup = 'shared'").as_bytes()).unwrap();
+        assert_eq!((capture.setup, warnings.len()), (Some(Setup::Shared), 0));
+        assert_eq!(parse(manifest("").as_bytes()).unwrap().0.setup, None);
+        for setup in ["setup = 'other'", "setup = 'Shared'", "setup = true"] {
+            let error = parse(manifest(setup).as_bytes())
+                .err()
+                .unwrap_or_else(|| panic!("{setup} loaded"));
+            assert!(error.contains("setup"), "{setup}: {error}");
+        }
+    }
+
     #[test]
     fn q1979_old_mask_keys_are_refused_naming_the_key() {
         let frame = "[[frames]]\nfile = 'a.png'\nt = 0\n";

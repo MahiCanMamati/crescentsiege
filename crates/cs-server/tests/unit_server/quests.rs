@@ -1974,3 +1974,95 @@ async fn bls_020_a_hand_in_complete_event_scene_comes_after_the_reward_and_befor
     drop(bot);
     world.end().await;
 }
+
+/// NQS-024, NQS-046: taking a ground item that makes a quest step ready starts the readiness save at
+/// once and sends `QuestUpdate { ready }` as soon as it commits, without waiting for a zone tick (an
+/// event run's update does the same). Each round drops one of the needed items (unready), takes it back
+/// from the ground and counts the manual ticks until the update: none, every time.
+#[tokio::test]
+async fn nqs_024_046_a_looted_quest_item_sends_ready_the_tick_after_the_pickup() {
+    use cs_bot::proto::ItemCode;
+
+    let _timed = Timed::start("nqs_024_loot");
+    let world = quest_world(quest_content(false, "")).await;
+    let record = QuestRecord {
+        variant: 1,
+        counters: [2, 1, 0, 0],
+        ..stored(StoredStatus::Active, 1, 0, None)
+    };
+    let id = seed_player(&world, "QuestLooter", 11, BTreeMap::from([(41, record)])).await;
+    let (mut looter, _, _) = world.join("QuestLooter", id).await;
+    gm(&mut looter, "give 501 2").await;
+    settle(&world).await;
+    assert_eq!(update(&mut looter, 41).await.reason, QuestUpdateReason::Ready);
+    // The taken item stacks back onto the same slot, so the slot is read once.
+    looter.request_inventory().unwrap();
+    let slot = recv(&mut looter, |message| match message {
+        ServerMessage::Inventory(value) => value.slots.into_iter().find(|slot| slot.inst.item == 501),
+        _ => None,
+    })
+    .await;
+    let mut ticks = Vec::new();
+    for round in 0..20u16 {
+        let seq = 100 + round * 2;
+        looter
+            .drop_item(ItemDrop {
+                seq,
+                at: slot.pos.clone(),
+                serial: slot.inst.serial,
+                count: 1,
+            })
+            .unwrap();
+        let mut bundle = None;
+        let code = recv(&mut looter, |message| match message {
+            ServerMessage::LootAvailable(available) => {
+                bundle = Some(available.bundle);
+                None
+            }
+            ServerMessage::ItemResult(result) if result.seq == seq => Some(result.code),
+            _ => None,
+        })
+        .await;
+        assert_eq!(code, ItemCode::Ok);
+        settle(&world).await;
+        assert_eq!(update(&mut looter, 41).await.reason, QuestUpdateReason::Unready);
+        let bundle = bundle.expect("the dropped item's bundle");
+        looter.open_loot(bundle).unwrap();
+        looter.take_loot(seq + 1, bundle, Some(0)).unwrap();
+        let code = recv(&mut looter, |message| match message {
+            ServerMessage::ItemResult(result) if result.seq == seq + 1 => Some(result.code),
+            _ => None,
+        })
+        .await;
+        assert_eq!(code, ItemCode::Ok, "round {round}");
+        let mut waited = 0;
+        loop {
+            let ready = timeout(Duration::from_millis(100), async {
+                loop {
+                    if let ServerMessage::QuestUpdate(update) = looter.recv().await.unwrap()
+                        && update.record.quest == 41
+                    {
+                        break update.reason;
+                    }
+                }
+            })
+            .await;
+            if let Ok(reason) = ready {
+                assert_eq!(reason, QuestUpdateReason::Ready, "round {round}");
+                break;
+            }
+            assert!(
+                waited < 40,
+                "round {round}: no QuestUpdate after {waited} ticks; storage holds {:?}",
+                records(&world, id).await.get(&41).map(|record| record.status)
+            );
+            world.tick(1).await.unwrap();
+            waited += 1;
+        }
+        ticks.push(waited);
+    }
+    assert!(
+        ticks.iter().all(|&waited| waited == 0),
+        "ticks to Ready per round: {ticks:?}"
+    );
+}

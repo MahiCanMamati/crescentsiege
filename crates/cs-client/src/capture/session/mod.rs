@@ -3,6 +3,8 @@
 mod arrive;
 mod bots;
 mod constants;
+mod facing;
+pub(super) mod fit;
 pub(super) mod input;
 mod live;
 mod model;
@@ -100,6 +102,10 @@ pub(super) fn is_session(file: &Path) -> Result<bool> {
     Ok(manifest.get("kind").and_then(toml::Value::as_str) == Some("session"))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a reference replay's inputs from the capture runner"
+)]
 pub(super) fn execute_reference(
     file: &Path,
     sidecars: Option<(
@@ -113,6 +119,8 @@ pub(super) fn execute_reference(
     source: Arc<Content>,
     out: &Path,
     gpu: &mut Option<GpuDevice>,
+    warnings: &mut Vec<String>,
+    fit: Option<&fit::Request>,
 ) -> Result<()> {
     use super::timeline::CURRENT_MILESTONE;
     let folder = file.parent().ok_or("capture manifest has no parent directory")?;
@@ -122,6 +130,8 @@ pub(super) fn execute_reference(
         }
         None => model::Recording::read(folder, false)?,
     };
+    // Q-1996: the files' `NO_ARRIVE` warnings of a capture without `setup = "shared"`.
+    warnings.extend(recording.arrivals.iter().map(|(_, warning)| warning.clone()));
     if let Some(milestone) = recording
         .manifest
         .milestone
@@ -135,7 +145,16 @@ pub(super) fn execute_reference(
         Some(copy) => Content::open(copy)?,
         None => source,
     };
-    let run = execute_recording(recording, source, Target::Embedded(&local), root, out, gpu, false);
+    let run = execute_recording(
+        recording,
+        source,
+        Target::Embedded(&local),
+        (root, out),
+        gpu,
+        false,
+        warnings,
+        fit,
+    );
     let stopped = local.shutdown();
     if run? {
         stopped?;
@@ -152,27 +171,36 @@ pub(super) fn execute(
     out: &Path,
     gpu: &mut Option<GpuDevice>,
     record: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<bool> {
     let recording = model::Recording::read(folder, record)?;
+    warnings.extend(recording.arrivals.iter().map(|(_, warning)| warning.clone()));
     execute_recording(
         recording,
         source,
         Target::External(server),
-        folder,
-        out,
+        (folder, out),
         gpu,
         record,
+        warnings,
+        None,
     )
 }
 
+/// Replays `recording`; the run's own `NO_ARRIVE` warnings (Q-1996) go to `warnings`, whether it passes or not.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a replay's recording, target and outputs, its warnings and the developer facing fit"
+)]
 fn execute_recording(
     recording: model::Recording,
     source: Arc<Content>,
     target: Target<'_>,
-    font_root: &Path,
-    out: &Path,
+    (font_root, out): (&Path, &Path),
     gpu: &mut Option<GpuDevice>,
     record: bool,
+    warnings: &mut Vec<String>,
+    fit: Option<&fit::Request>,
 ) -> Result<bool> {
     let output = out.join(recording.manifest.name());
     let gpu = match gpu {
@@ -181,15 +209,28 @@ fn execute_recording(
     };
     let mut live = live::Live::open(&recording, source, target, font_root, gpu, record)?;
     live.notes.extend(recording.warnings.iter().cloned());
+    live.notes
+        .extend(recording.arrivals.iter().map(|(_, warning)| warning.clone()));
     if record {
         let output = out.join("session").join(recording.manifest.name());
         let mut writer = Recorder::new(&recording, output)?;
-        live.drive(&recording, None, Some(&mut writer))?;
+        let run = live.drive(&recording, None, Some(&mut writer));
+        warnings.append(&mut live.warnings);
+        run?;
         writer.finish(live.link.borrow().rows(), &live.notes)?;
         return Ok(true);
     }
+    if let Some(request) = fit {
+        live.fit = Some(fit::Fit::new(request, &recording, &output)?);
+    }
     let mut report = report::Report::new(&recording, &output)?;
     let run = live.drive(&recording, Some(&mut report), None);
+    warnings.append(&mut live.warnings);
+    // REF-035 (Q-1993): a replay with the developer facing fit ends with the fit, and writes no report.
+    if let Some(fit) = live.fit.take() {
+        run?;
+        return fit.finish();
+    }
     let interruption = run.as_ref().err().map(ToString::to_string);
     let passed = report.finish(&live.notes, interruption.as_deref())?;
     run.map(|()| passed)

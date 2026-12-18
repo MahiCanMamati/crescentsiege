@@ -763,6 +763,16 @@ impl<'a> Report<'a> {
         })
     }
 
+    /// REF-035 (Q-1993): the recorded frame of the checkpoint `name` that a frame compared at this tick (after
+    /// [`Self::observe`]) is compared with, for the developer facing fit; None when none is.
+    pub fn compared_frame(&self, name: &str) -> Option<PathBuf> {
+        self.active.iter().find_map(|&id| {
+            let sample = self.samples.get(id)?;
+            (self.recording.checkpoints.get(sample.checkpoint)?.name == name)
+                .then(|| self.recording.folder.join(&sample.frame.file))
+        })
+    }
+
     pub fn wants_categories(&self) -> bool {
         !self.active.is_empty() || self.holding()
     }

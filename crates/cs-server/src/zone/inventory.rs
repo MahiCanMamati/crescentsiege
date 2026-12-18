@@ -329,6 +329,10 @@ impl Zone {
                 }
             }
         }
+        self.quest_saves_pending = self
+            .residents
+            .values()
+            .any(|player| player.inventory.quest_save_pending());
     }
 
     pub(super) async fn tick_inventory(&mut self) {

@@ -370,6 +370,10 @@ t = 0.1
 action = "key"
 name = "Enter"
 [[step]]
+t = 1.0
+action = "arrive"
+what = "world"
+[[step]]
 t = 1.5
 action = "mark"
 name = "arrival"
@@ -1262,6 +1266,10 @@ t = 0.60
 action = "mark"
 name = "notice"
 [[step]]
+t = 1.0
+action = "arrive"
+what = "zone"
+[[step]]
 t = 1.25
 action = "mark"
 name = "arrival"
@@ -1290,16 +1298,20 @@ name = "death"
     let summary: serde_json::Value =
         serde_json::from_slice(&fs::read(report.join("timed-setup/summary.json")).unwrap()).unwrap();
     // Q-1768: the setup states no time_of_day, so the replay sets 12:00 and notes it; Q-1880: nor a cloud_offset;
-    // Q-1802: the fixed seed.
+    // Q-1802: the fixed seed. Q-1994: the zone change's `arrive` step notes the run's arrival.
+    let (arrivals, notes): (Vec<_>, Vec<_>) = setup_notes(&summary)
+        .into_iter()
+        .partition(|note| note.starts_with("arrive step 2 (zone): the run drew its first zone frame at "));
     assert_eq!(
-        summary["setup_notes"],
-        serde_json::json!([
+        notes,
+        [
             "embedded server world.simulation_seed = 1592596482 (Q-1802)",
             "time_of_day not given: the replay sets 12:00 (Q-1768)",
             "cloud_offset not given: the replay sets [0, 0, 0, 0] at t = 0 (Q-1880)"
-        ]),
+        ],
         "{summary}"
     );
+    assert_eq!(arrivals.len(), 1, "{summary}");
     for (checkpoint, name) in summary["checkpoints"]
         .as_array()
         .unwrap()
@@ -2686,6 +2698,129 @@ async fn q1746_zone_arrive_aligns_on_the_runs_first_frame_of_the_new_zone() {
     assert!((recorded - 3.5).abs() < 1e-6, "{zoned}");
     assert!((run - (arrival + 0.5)).abs() < 1e-6, "{zoned}");
     assert_eq!(zoned["status"], "passed", "{zoned}");
+}
+
+/// Marks the synthetic session `session/<id>` under `root` as recorded from the shared setup (`setup = "shared"`,
+/// REF-035, Q-1996).
+fn shared_setup(root: &Path, id: &str) {
+    let file = root.join("session").join(id).join("capture.toml");
+    let manifest = fs::read_to_string(&file).unwrap();
+    let shared = manifest.replacen(
+        "kind = \"session\"\n",
+        "kind = \"session\"\nsetup = \"shared\"\n",
+        1,
+    );
+    assert_ne!(shared, manifest);
+    fs::write(file, shared).unwrap();
+}
+
+/// Q-1994 (REF-033), Q-1996: a zone change the files do not show as one (the start gives its zone as a row, the
+/// `zone_change` event as an asset path) is found by the run. Its first frame in the new zone without an awaited
+/// `arrive` step with what = "zone" fails a shared-setup capture as NO_ARRIVE; an older capture (no `setup`) replays
+/// unaligned and its report entry carries the NO_ARRIVE warning once, as does one whose files show the change (a row
+/// to a row), which the run does not warn of again. The same session with the step replays.
+#[tokio::test]
+async fn q1994_a_zone_change_without_an_arrive_step_fails_the_run_as_no_arrive() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("reference");
+    let start = "character = { name = 'ReplayWalker', race = 1, class = 1, level = 1, zone = 2, position = [15, 0, 15], heading = 0 }\n\
+         [[session.start.server_events]]\nt = 0.5\nevent = 'zone_change'\nzone = 'zones/synthetic.cszone'\nposition = [12, 0, 12]\nheading = 180";
+    let mark = "[[step]]\nt = 3.5\naction = 'mark'\nname = 'zoned'\n";
+    let checkpoint = "zoned,3.5,70,still,0,20\n";
+    arrive_session(&root, "zone-unannounced", start, mark, checkpoint, &[3.5]);
+    shared_setup(&root, "zone-unannounced");
+    arrive_session(&root, "zone-older", start, mark, checkpoint, &[3.5]);
+    arrive_session(
+        &root,
+        "zone-older-files",
+        &start.replace("zone = 'zones/synthetic.cszone'", "zone = 1"),
+        mark,
+        checkpoint,
+        &[3.5],
+    );
+    arrive_session(
+        &root,
+        "zone-announced",
+        start,
+        &format!("[[step]]\nt = 3.0\naction = 'arrive'\nwhat = 'zone'\n{mark}"),
+        checkpoint,
+        &[3.5],
+    );
+    shared_setup(&root, "zone-announced");
+    let output = arrive_replay(fixture.path(), &root, |files| fixture_files(files, false)).await;
+    assert!(!output.status.success(), "{}", describe(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let reason = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("FAILED session/zone-unannounced/capture.toml ("))
+        .unwrap_or_else(|| panic!("{}", describe(&output)));
+    assert!(
+        reason.starts_with("NO_ARRIVE: the run entered the zone at ")
+            && reason.contains(
+                "without an `arrive` step with what = \"zone\" awaiting it; no `arrive` step is left"
+            )
+            && reason.ends_with("(Q-1994))"),
+        "{}",
+        describe(&output)
+    );
+    for id in ["zone-announced", "zone-older", "zone-older-files"] {
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line == format!("PASS session/{id}/capture.toml")),
+            "{id}: {}",
+            describe(&output)
+        );
+    }
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.path().join("report/zone-announced/summary.json")).unwrap())
+            .unwrap();
+    run_arrival(
+        &summary,
+        "arrive step 1 (zone): the run drew its first zone frame at ",
+    );
+    assert_eq!(summary["checkpoints"][0]["status"], "passed", "{summary}");
+    // Q-1996: each older capture's report entry warns once, with the NO_ARRIVE text.
+    let suite: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.path().join("report/report.json")).unwrap()).unwrap();
+    let warnings = |id: &str| -> Vec<String> {
+        let entry = suite["captures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == format!("session/{id}/capture.toml"))
+            .unwrap_or_else(|| panic!("{id}: {suite}"));
+        entry["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|warning| warning.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let suffix = "; a warning, as the capture has no setup = \"shared\" (Q-1996)";
+    let [run] = &warnings("zone-older")[..] else {
+        panic!("{suite}")
+    };
+    assert!(
+        run.starts_with("NO_ARRIVE: the run entered the zone at ") && run.ends_with(suffix),
+        "{run}"
+    );
+    let [files] = &warnings("zone-older-files")[..] else {
+        panic!("{suite}")
+    };
+    assert!(
+        files.starts_with("NO_ARRIVE: server_events entry 1 (zone_change at t = 0.5) ")
+            && files.ends_with(suffix),
+        "{files}"
+    );
+    assert!(warnings("zone-announced").is_empty(), "{suite}");
+    for id in ["zone-older", "zone-older-files"] {
+        let summary: serde_json::Value = serde_json::from_slice(
+            &fs::read(fixture.path().join(format!("report/{id}/summary.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(summary["checkpoints"][0]["status"], "passed", "{id}: {summary}");
+    }
 }
 
 /// The fill colour of the synthetic loading window's progress bar.

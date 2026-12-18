@@ -236,6 +236,13 @@ impl Scene {
         self.zones.entered()?.session_entity_point(entity)
     }
 
+    /// REF-035 (Q-1993): draws the character `id` of the entered zone at `heading` from the next draw on; see
+    /// [`PlaceholderWorld::session_draw_heading`].
+    #[cfg(feature = "dev")]
+    pub(super) fn session_draw_heading(&mut self, id: u32, heading: f32) -> Option<f32> {
+        self.zones.entered_mut()?.session_draw_heading(id, heading)
+    }
+
     /// TST-042: a window point where a left press selects the character `id` in the entered zone's pick, as last
     /// drawn, skipping points `window_at` names a UI window for; see [`PlaceholderWorld::session_entity_press_point`].
     #[cfg(feature = "dev")]

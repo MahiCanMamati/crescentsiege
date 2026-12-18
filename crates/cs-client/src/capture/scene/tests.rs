@@ -2308,3 +2308,83 @@ zone = 1
     assert_eq!(right(0).as_deref(), Some("characters/hero/sword.csplug"));
     assert_eq!(right(1), None);
 }
+
+/// REF-035 (Q-1993): the developer facing fit finds, to within its 5° step, the heading an NPC is drawn at. An NPC of
+/// [`MERCHANT_TEMPLATE`] stands in view 4 m ahead of the player and 1.5 m to its side, spawned at 68.75° (1.2 CS
+/// radians); the frame drawn with it at its own heading is the recording. The fit picks it by its template and place,
+/// turns only its drawn heading and draws the same frame again at each step, so the step nearest its heading (70°)
+/// matches best; the frame is drawn the same again afterwards.
+#[test]
+fn q1993_facing_fit_recovers_the_heading_an_npc_is_drawn_at() {
+    use crate::capture::session::fit;
+    const HEADING: f32 = 1.2;
+    let mut session = Session::in_world_from(with_counter_effect, with_merchants);
+    let own = session.front.world_entities().unwrap().own_entity().unwrap();
+    let ahead = own.motion.displayed.heading;
+    let place = own.motion.displayed.position
+        + 4.0 * Vec3::new(ahead.sin(), 0.0, ahead.cos())
+        + 1.5 * Vec3::new(ahead.cos(), 0.0, -ahead.sin());
+    let mut spawn = merchant();
+    let ServerMessage::EntitySpawn {
+        heading, position, ..
+    } = &mut spawn
+    else {
+        unreachable!()
+    };
+    (*heading, *position) = (HEADING, place.to_array());
+    session.inject.borrow_mut().push_back(spawn);
+    session.until("the NPC drawn in view with its look", |front, scene| {
+        scene.entity_clips(MERCHANT).is_some()
+            && front
+                .world_entities()
+                .and_then(|store| store.get(MERCHANT))
+                .is_some_and(|entity| scene.session_entity_point(entity).is_some())
+    });
+    let store = session.front.world_entities().unwrap();
+    let held = fit::of_template(
+        store.entities().map(|entity| {
+            let at = entity.motion.displayed.position;
+            (entity.id, entity.kind, entity.template, [at.x, at.z])
+        }),
+        MERCHANT_TEMPLATE,
+    );
+    assert_eq!(
+        fit::pick(MERCHANT_TEMPLATE, &held, Some([place.x, place.z])),
+        Ok(MERCHANT)
+    );
+    let content = Content::open(session._folder.path()).unwrap();
+    let gpu = session.scene.gpu.clone();
+    // Drawn larger than the session's frames, so that the NPC covers more pixels.
+    let size = PixelSize::new(512, 384);
+    let mut renderer =
+        crate::capture::render::Renderer::new(content, &gpu, &session.front, size, |_| None).unwrap();
+    std::mem::swap(&mut *renderer.scene, &mut session.scene);
+    renderer.scene.resize(size);
+    let time = session.front.front_time().now;
+    let recording = renderer
+        .frame_with_categories(
+            &mut session.front,
+            None,
+            time,
+            time,
+            false,
+            crate::capture::render::ReportPasses::default(),
+        )
+        .unwrap()
+        .image;
+    let swept = fit::sweep(&mut session.front, &mut renderer, MERCHANT, time, &recording)
+        .unwrap()
+        .expect("the NPC's draw changes with its heading");
+    assert!((swept.drawn - HEADING).abs() < 1e-6, "{}", swept.drawn);
+    assert!(swept.repeatable);
+    assert!(
+        swept.region.width < 512 && swept.region.height < 384,
+        "{:?}",
+        swept.region
+    );
+    let ranking = fit::Ranking::of(&swept.scores).unwrap();
+    let error = (f64::from(ranking.best.0) - f64::from(HEADING).to_degrees()).abs();
+    assert!(error <= 5.0, "{} of {:?}", ranking.line(), swept.scores);
+    assert_eq!(ranking.best.0, 70, "{}", ranking.line());
+    assert!(ranking.margin().unwrap() > 0.0, "{}", ranking.line());
+}

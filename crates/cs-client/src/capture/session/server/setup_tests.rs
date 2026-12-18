@@ -1,3 +1,4 @@
+use cs_formats::zone_server::SpawnHeading;
 use cs_storage::{
     StorageOwner, clans,
     world::{WorldRequest, WorldResponse},
@@ -130,14 +131,20 @@ fn replay_files(
 
 /// Writes a REF-020A setup folder under `root` holding `start` and starts its replay server on `release`.
 fn replay_release(root: &Path, start: &str, release: &Path) -> Result<Embedded> {
+    replay_release_steps(
+        root,
+        start,
+        release,
+        "[[step]]\nt = 0\naction = 'mark'\nname = 'image'\n",
+    )
+}
+
+/// As [`replay_release`], with `steps` as the setup's `steps.toml` (ending with its `image` mark).
+fn replay_release_steps(root: &Path, start: &str, release: &Path, steps: &str) -> Result<Embedded> {
     let folder = root.join("hud/setup");
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("start.toml"), start).unwrap();
-    fs::write(
-        folder.join("steps.toml"),
-        "[[step]]\nt = 0\naction = 'mark'\nname = 'image'\n",
-    )
-    .unwrap();
+    fs::write(folder.join("steps.toml"), steps).unwrap();
     let capture: cs_engine::capture::model::Capture =
         toml::from_str("kind = 'screenshot'\nviewport = { width = 1024, height = 768 }").unwrap();
     let recording =
@@ -537,6 +544,171 @@ fn q1731_npc_without_position_binds_to_the_zone_spawn() {
     );
 }
 
+/// Q-1993: replays a start in zone 1 with `facings` (its `[[session.start.npc_facing]]` entries) on a release whose zone 1
+/// server file holds `spawns` (its `[[spawn]]` rows after the start point).
+fn facing_replay(root: &Path, facings: &str, spawns: &str) -> Result<Embedded> {
+    let zone = format!("format = 1\nstart = {{ position = [7.0, 0.25, 7.0], heading = 0.0 }}\n{spawns}");
+    let [_, templates, combat] = ZONE_SPAWN;
+    replay_files(
+        root,
+        &placement_start("", facings),
+        (None, "per_level"),
+        &[("zones/synthetic.cszsrv", &zone), templates, combat],
+    )
+}
+
+/// The keeper's spawn row: template 1 standing at [20, 12], its heading `heading`.
+fn keeper_spawn(heading: &str) -> String {
+    format!(
+        "[[spawn]]\ntemplate = 1\nposition = [20.0, 0.0, 12.0]\nmove = 'stand'\nrespawn_mode = 'never'\n{heading}\n"
+    )
+}
+
+/// An `[[npc_facing]]` entry for template 1 at `at`, facing `heading` radians.
+fn npc_facing(at: &str, heading: f32) -> String {
+    format!("[[session.start.npc_facing]]\ntemplate = 1\nat = {at}\nheading = {heading:?}\n")
+}
+
+/// The heading the replay's server gives zone 1's spawn of template 1.
+fn keeper_heading(local: &Embedded) -> f32 {
+    let (_, zone) = local.replay.unwrap();
+    let (_, _, heading) = local
+        .runtime
+        .block_on(local.server.adopt_zone_npc_for_test(local.world, zone, 1))
+        .unwrap();
+    heading
+}
+
+/// Q-1993 (REF-030): an `[[npc_facing]]` entry gives the start zone's spawn of its template at its `at` (within 0.5 m)
+/// that heading in place of the server's random draw, through the replay's copy of the release, and the setup notes
+/// it; without the entry the spawn keeps its random draw. A spawn whose heading the release fixes takes the entry's
+/// too, and the note gives the release's heading.
+#[test]
+fn q1993_npc_facing_gives_the_matching_spawn_its_heading() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = facing_replay(
+        &temp.path().join("faced"),
+        &npc_facing("[20.3, 11.65]", 2.25),
+        &keeper_spawn(""),
+    )
+    .unwrap();
+    assert_eq!(keeper_heading(&local), 2.25);
+    let spawn = &local.content().hosted_zones.get(&1).unwrap().data.spawns[0];
+    assert_eq!(spawn.heading, SpawnHeading::Radians(2.25));
+    assert!(local.release_hash.is_some());
+    assert!(
+        local.notes.iter().any(|note| note
+            == "session.start.npc_facing entry 1 (template 1 at [20.3, 11.65]): zone 1's spawn row 1 faces 2.25 rad \
+                in place of its random draw (Q-1993)"),
+        "{:?}",
+        local.notes
+    );
+    local.shutdown().unwrap();
+
+    // A spawn fixed by an area with no extent (a point rect, as converted data writes it, or a circle of radius 0)
+    // is matched as one with a `position`.
+    for (case, area) in [
+        ("point-rect", "area = { rect = [20.0, 12.0, 20.0, 12.0] }"),
+        ("point-circle", "area = { circle = [20.0, 12.0, 0.0] }"),
+    ] {
+        let spawn = keeper_spawn("").replace("position = [20.0, 0.0, 12.0]", area);
+        let local = facing_replay(
+            &temp.path().join(case),
+            &npc_facing("[20.3, 11.65]", 2.25),
+            &spawn,
+        )
+        .unwrap();
+        assert_eq!(keeper_heading(&local), 2.25, "{case}");
+        local.shutdown().unwrap();
+    }
+
+    // Without the entry the server runs the release as it is, and the spawn faces its own draw.
+    let local = facing_replay(&temp.path().join("random"), "", &keeper_spawn("")).unwrap();
+    let spawn = &local.content().hosted_zones.get(&1).unwrap().data.spawns[0];
+    assert_eq!(spawn.heading, SpawnHeading::Random);
+    assert!(local.release_hash.is_none());
+    let drawn = keeper_heading(&local);
+    assert!((0.0..std::f32::consts::TAU).contains(&drawn), "{drawn}");
+    assert_ne!(drawn, 2.25);
+    local.shutdown().unwrap();
+
+    // A heading the release fixes is replaced too; a heading past a whole turn is the same facing within it.
+    let local = facing_replay(
+        &temp.path().join("fixed"),
+        &npc_facing("[20, 12]", 2.25 + std::f32::consts::TAU),
+        &keeper_spawn("heading = 0.5"),
+    )
+    .unwrap();
+    let heading = keeper_heading(&local);
+    assert!((heading - 2.25).abs() < 1e-5, "{heading}");
+    assert!(
+        local
+            .notes
+            .iter()
+            .any(|note| note.starts_with("session.start.npc_facing entry 1 ")
+                && note.ends_with("in place of the release's heading 0.5 (Q-1993)")),
+        "{:?}",
+        local.notes
+    );
+    local.shutdown().unwrap();
+}
+
+/// Q-1993 (REF-030): an `[[npc_facing]]` entry must name one spawn row of the start zone: none with its template and a
+/// fixed position within 0.5 m of its `at` (an area spawn has none), two such rows, or a row an earlier entry faces is
+/// a setup error naming the entry.
+#[test]
+fn q1993_npc_facing_matching_no_spawn_or_two_is_a_setup_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let area = "[[spawn]]\ntemplate = 1\narea = { rect = [18.0, 10.0, 22.0, 14.0] }\n";
+    for (case, facings, spawns, expected) in [
+        (
+            "far",
+            npc_facing("[20.4, 12.4]", 1.0),
+            keeper_spawn(""),
+            "session.start.npc_facing entry 1 (template 1 at [20.4, 12.4]): zone 1 has no spawn of template 1 with \
+             a fixed position within 0.5 m of it (Q-1993)",
+        ),
+        (
+            "template",
+            npc_facing("[20, 12]", 1.0).replace("template = 1", "template = 2"),
+            keeper_spawn(""),
+            "session.start.npc_facing entry 1 (template 2 at [20, 12]): zone 1 has no spawn of template 2 with a \
+             fixed position within 0.5 m of it (Q-1993)",
+        ),
+        (
+            "area",
+            npc_facing("[20, 12]", 1.0),
+            area.to_owned(),
+            "session.start.npc_facing entry 1 (template 1 at [20, 12]): zone 1 has no spawn of template 1 with a \
+             fixed position within 0.5 m of it (Q-1993)",
+        ),
+        (
+            "two",
+            npc_facing("[20, 12]", 1.0),
+            format!(
+                "{}{}",
+                keeper_spawn(""),
+                keeper_spawn("").replace("[20.0, 0.0, 12.0]", "[20.4, 0.0, 12.0]")
+            ),
+            "session.start.npc_facing entry 1 (template 1 at [20, 12]): 2 spawns of zone 1 (rows 1, 2) have \
+             template 1 and a fixed position within 0.5 m of it; an entry must name one (Q-1993)",
+        ),
+        (
+            "again",
+            format!("{}{}", npc_facing("[20, 12]", 1.0), npc_facing("[20.1, 12]", 2.0)),
+            keeper_spawn(""),
+            "session.start.npc_facing entry 2 (template 1 at [20.1, 12]): zone 1's spawn row 1 is faced by an \
+             earlier entry (Q-1993)",
+        ),
+    ] {
+        let error = facing_replay(&temp.path().join(case), &facings, &spawns)
+            .err()
+            .unwrap_or_else(|| panic!("{case}: the entry must be refused"));
+        assert!(!error.is::<PrerequisiteMissing>(), "{case}: {error}");
+        assert_eq!(error.to_string(), expected, "{case}");
+    }
+}
+
 fn keeper_placement() -> Placement {
     Placement {
         id: "keeper".into(),
@@ -867,11 +1039,13 @@ fn q1731_war_open_without_a_war_to_open_is_refused() {
         "[[war]]\nid = 3\nname = 'war.one'\nzones = [1]\n[[war]]\nid = 4\nname = 'war.two'\nzones = [1]\n",
     )];
     let zone = "[[session.start.server_events]]\nt = 1\nevent = 'zone_change'\nzone = 2\n";
-    let error = replay_files(
-        &temp.path().join("two"),
+    let root = temp.path().join("two");
+    // Q-1994: the zone change has its `arrive` step.
+    let error = replay_release_steps(
+        &root,
         &placement_start("", &format!("{events}{zone}")),
-        (None, "per_level"),
-        &wars,
+        &release(&root.join("content"), None, "per_level", &wars, &[]),
+        "[[step]]\nt = 1.5\naction = 'arrive'\nwhat = 'zone'\n[[step]]\nt = 2\naction = 'mark'\nname = 'image'\n",
     )
     .err()
     .unwrap();
