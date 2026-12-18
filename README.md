@@ -23,23 +23,24 @@ The client needs Windows 10 22H2 or later, or Linux (Ubuntu 22.04 or later), and
 
 ## About
 
-Crescent Siege is an open-source online RPG about a river at war. The Lunar Accord and the Solar Dominion share one
-waterway, and whoever holds its weirs, gates and crossings holds the valley. Take contracts from the towns that
-work the river, grow your character from Bellwater Reach to Siltglass Weir, and fight with your clan for the
-crossings.
+Crescent Siege is an open-source online RPG. Someone has stolen the clapper from Bellrest's dawn bell. Travellers
+of the Lunar Accord and the Solar Dominion start together in Twinlight Vale, a valley about 400 metres across.
+Follow the two road loops from Bellrest to Glasswater and the Crown Elm, take on contracts from the people of the
+Vale, and climb to Hushback at Split Crown. The earlier river campaign, from Bellwater Reach to Siltglass Weir, is
+archived in the assets repository.
 
 <table>
   <tr>
-    <td><img src="docs/media/stillmere-quay.jpg" alt="In-game screenshot: two Lunar Accord travellers on the market road at Stillmere Quay" width="400"><br>In-game: Stillmere Quay</td>
-    <td><img src="docs/media/embercut-court.jpg" alt="In-game screenshot: a Solar Dominion beastfolk Warrior walking towards a crimson awning in Embercut Court" width="400"><br>In-game: Embercut Court</td>
+    <td><img src="docs/media/twinlight-market.jpg" alt="In-game screenshot: an elf Mage visits Pella under blue moth pennants. Sen stands by the green cottage beyond the stall." width="400"><br>In-game: Pella’s market stall</td>
+    <td><img src="docs/media/twinlight-crossing.jpg" alt="In-game screenshot: two travellers approach a fork in the meadow. A gold shell marks the left path and a white flower marks the right." width="400"><br>In-game: The shell and blossom fork</td>
   </tr>
   <tr>
-    <td><img src="docs/media/bellwater-green.webp" alt="In-game screenshot: a traveller by the market well on Bellwater Green, with the game's interface" width="400"><br>In-game: Bellwater Green</td>
-    <td><img src="docs/media/gate-step.webp" alt="In-game screenshot: a Solar Dominion warrior casting Gate Step at the Cistern Stair in Embercut Court" width="400"><br>In-game: Gate Step in Embercut Court</td>
+    <td><img src="docs/media/twinlight-contract.webp" alt="In-game screenshot: the contract map marks the player in green and Bellcap crawlers in red. Nara’s directions lead past the gold shell." width="400"><br>In-game: Nara’s map to the Bellcaps</td>
+    <td><img src="docs/media/twinlight-combat.webp" alt="In-game screenshot: Linnet fights the stone guardian Hushback. Health bars, the target ring and the combat log show the fight in progress." width="400"><br>In-game: Hushback at the Split Crown</td>
   </tr>
   <tr>
-    <td><img src="docs/media/siltglass-weir.jpg" alt="In-game screenshot: a Lunar guard and a Solar shield bearer before the closed gate of Siltglass Weir at dusk" width="400"><br>In-game: Siltglass Weir at dusk</td>
-    <td><img src="docs/media/embercut-inventory.jpg" alt="In-game screenshot: the inventory window of a beastfolk Warrior in Embercut Court" width="400"><br>In-game: the inventory, Embercut Court</td>
+    <td><img src="docs/media/twinlight-shore.jpg" alt="In-game screenshot: a reed-lined path curves around a lake beneath pale cliffs and a pink evening sky." width="400"><br>In-game: Dusk on the western shore</td>
+    <td><img src="docs/media/twinlight-inventory.jpg" alt="In-game screenshot: a beastfolk Warrior wears the Bell guard coat and leggings. The travel pack holds reed silk, a bell pin and the Dawn clapper." width="400"><br>In-game: The Bell guard set</td>
   </tr>
 </table>
 

@@ -1,0 +1,17 @@
+# Twinlight Vale, next to the Bell Keeper in the town square.
+time_of_day = "13:48"
+weather = [{ t = 0, type = 1, amount = 0 }]
+camera = { yaw = 160, pitch = 12, distance = 6 }
+
+[character]
+name = "Dunereeve"
+nation = 2
+race = 8
+class = 1
+level = 10
+zone = 1
+position = [256.0, 12.0, 246.0]
+heading = 25
+money = 125
+equipment = [{ slot = 0, item = 218 }, { slot = 1, item = 219 }, { slot = 2, item = 1318 }, { slot = 3, item = 1319 }]
+inventory = [{ slot = 0, item = 400, count = 8 }, { slot = 1, item = 410, count = 3 }, { slot = 2, item = 415, count = 1 }, { slot = 3, item = 416, count = 1 }, { slot = 4, item = 221, count = 1 }, { slot = 5, item = 222, count = 1 }]

@@ -1869,6 +1869,7 @@ file = "17-zones.md"
 implemented = ["crates/cs-world/src/zone/mod.rs", "crates/cs-world/src/zone/objects.rs", "crates/cs-engine/src/scene/world/effects.rs", "crates/cs-engine/src/scene/world.rs"]
 tested = [
     "cs-engine::scene::world::effects::tests::t_zon_035_runs_at_zone_load_and_first_show",
+    "cs-engine::scene::world::effects::tests::q2001_zon_035_object_effect_scale_is_the_target_scale",
     "cs-engine::scene::world::effects::tests::zon_035_effect_tracks_placed_root_and_keeps_world_offset",
     "cs-world/tests/zone_objects.rs::shared_links_movement_collision_snap_visibility_and_one_shot_effects",
 ]
@@ -10996,6 +10997,7 @@ tested = [
     "cs-client::hud::chat::window::tests::hud_108_follow_rules_run_at_the_first_layout_and_after_each_resize_after_the_stretch", # Q-1886
     "cs-client::hud::chat::window::tests::hud_108_a_follow_rule_naming_a_missing_control_is_skipped_with_one_warning", # Q-1886
     "cs-client::hud::chat::window::tests::hud_108_a_follow_rule_names_a_nested_control_by_its_qualified_path", # Q-1968
+    "cs-client::hud::chat::window::tests::hud_108_a_stretched_control_a_keep_height_rule_moves_keeps_its_layout_height",
     "cs-profile::engine::hud::rows::tests::hud_108_follow_rules_read_in_order_and_refuse_an_unknown_edge", # Q-1886
 ]
 

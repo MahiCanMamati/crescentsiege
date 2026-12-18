@@ -1,0 +1,85 @@
+# Twinlight Vale. A Mage visits Pella beside the moth pennants.
+id = "readme/twinlight-market"
+kind = "screenshot"
+zone = "zones/twinlight.cszone"
+# 16:31:00 zone-local, in game seconds.
+time_of_day = 59460
+weather = { preset = 1, percent = 0 }
+
+[camera]
+position = [225.25, 13.55, 256.6]
+look_at = [222.3, 13.35, 252.25]
+up = [0.0, 1.0, 0.0]
+vertical_fov_deg = 53.0
+near = 0.1
+far = 400.0
+
+[viewport]
+width = 3200
+height = 1800
+
+[settings]
+"video.msaa" = "x4"
+"video.texture_quality" = "high"
+"video.shadows" = true
+"video.character_detail" = "normal"
+"effects.detail" = "full"
+"effects.weapon_effects" = true
+
+
+# Town residents at their assigned spawn positions and headings.
+[[scene.objects]]
+asset = "npc/quest-giver/resident.cschr"
+position = [259.0, 12.0, 250.0]
+heading = 3.785094
+clip = "idle"
+
+[[scene.objects]]
+asset = "npc/guard/resident.cschr"
+position = [279.0, 12.0, 237.0]
+heading = 5.402835
+clip = "idle"
+
+[[scene.objects]]
+asset = "npc/merchant/resident.cschr"
+position = [222.0, 12.0, 252.0]
+heading = 1.453688
+clip = "idle"
+
+[[scene.objects]]
+asset = "npc/smith/resident.cschr"
+position = [295.0, 12.0, 258.0]
+heading = 4.661152
+clip = "idle"
+
+[[scene.objects]]
+asset = "npc/healer/resident.cschr"
+position = [231.0, 12.0, 277.0]
+heading = 2.269456
+clip = "idle"
+
+[[scene.objects]]
+asset = "npc/banker/resident.cschr"
+position = [278.0, 12.0, 279.0]
+heading = 3.904772
+clip = "idle"
+
+[[scene.objects]]
+asset = "npc/lockkeeper/resident.cschr"
+position = [224.0, 12.0, 239.0]
+heading = 1.082462
+clip = "idle"
+
+[[scene.objects]]
+asset = "npc/quest-giver/resident.cschr"
+position = [293.0, 12.0, 222.0]
+heading = 5.455559
+clip = "idle"
+
+# Elf Mage in the Lunar starter kit: Forked Reed Staff, Stillwater upper and lower.
+[[scene.objects]]
+asset = "chr/lunar_elf_f/player.cschr"
+position = [223.6, 12.0, 252.7]
+heading = -1.95
+clip = "idle_staff"
+equipment = [{ slot = 0, item = 211 }, { slot = 2, item = 212 }, { slot = 3, item = 213 }]

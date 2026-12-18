@@ -1,0 +1,44 @@
+# Twinlight Vale. The shell and blossom at the inner loop east of Nara.
+id = "readme/twinlight-crossing"
+kind = "screenshot"
+zone = "zones/twinlight.cszone"
+# 15:11:40 zone-local, in game seconds.
+time_of_day = 54700
+weather = { preset = 1, percent = 0 }
+
+[camera]
+position = [319.5, 13.8, 218.6]
+look_at = [331.0, 12.2, 230.8]
+up = [0.0, 1.0, 0.0]
+vertical_fov_deg = 51.0
+near = 0.1
+far = 400.0
+
+[viewport]
+width = 3200
+height = 1800
+
+[settings]
+"video.msaa" = "x4"
+"video.texture_quality" = "high"
+"video.shadows" = true
+"video.character_detail" = "normal"
+"effects.detail" = "full"
+"effects.weapon_effects" = true
+
+# Human Warrior in the Lunar starter kit: Crescent Sabre, Reed Shield, Tideguard upper and lower.
+[[scene.objects]]
+asset = "chr/lunar_human_m/player.cschr"
+position = [324.0, 11.2267, 221.0]
+heading = 1.5
+clip = "walk_shield"
+equipment = [{ slot = 0, item = 201 }, { slot = 1, item = 202 }, { slot = 2, item = 204 }, { slot = 3, item = 205 }]
+
+# Elf Mage in the Lunar starter kit: Forked Reed Staff, Stillwater upper and lower.
+[[scene.objects]]
+asset = "chr/lunar_elf_f/player.cschr"
+position = [323.0, 11.3420, 224.0]
+heading = 0.3
+clip = "walk_staff"
+equipment = [{ slot = 0, item = 211 }, { slot = 2, item = 212 }, { slot = 3, item = 213 }]
+

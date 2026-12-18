@@ -1,6 +1,5 @@
-# Embercut Court, caravan turn: the inventory window of a Solar Dominion beastfolk Warrior in the
-# Solar starter kit. Live session capture at the session renderer's fixed 1024 x 768.
-id = "readme/embercut-inventory"
+# A Solar Warrior tries on the Bell guard set in Twinlight Vale.
+id = "readme/twinlight-inventory"
 kind = "screenshot"
 
 [viewport]

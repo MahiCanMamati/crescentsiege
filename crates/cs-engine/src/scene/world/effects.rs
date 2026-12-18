@@ -1517,7 +1517,8 @@ impl WorldEffects {
                 .ok_or("missing loaded object effect")?;
             let mut instance = self.runtime.create_persistent(Arc::clone(bundle))?;
             instance.placement.position = start.position;
-            instance.placement.plug_scale = start.scale;
+            // ZON-035 (Q-2001): the zone's scale is the effect's target scale, so it sizes the effect only when the
+            // effect has `scale_by_target` (FXR-010); the plug scale stays 1.
             instance.placement.target_scale = start.scale;
             instance
                 .placement

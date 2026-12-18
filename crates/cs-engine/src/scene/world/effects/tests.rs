@@ -208,12 +208,16 @@ fn board() -> EffectPart {
 }
 
 fn effects() -> WorldEffects {
+    effects_with_flags(1)
+}
+
+fn effects_with_flags(flags: u8) -> WorldEffects {
     let bundle = Arc::new(Effect {
         life: 0.0,
         speed: 0.0,
         shake_delay: 0.0,
         forward: 1,
-        flags: 1,
+        flags,
         parts: vec![board()],
     });
     WorldEffects {
@@ -422,6 +426,24 @@ fn t_zon_035_runs_at_zone_load_and_first_show() {
     assert_eq!(effects.objects[&2].instance.serial(), 3);
     assert_eq!(effects.objects[&2].instance.clock(), 0.5);
     assert_eq!(effects.objects[&0].instance.clock(), 0.75);
+}
+
+// ZON-035 (Q-2001): an object effect's zone scale is its target scale. With `scale_by_target` it sizes the effect;
+// without it the effect keeps its own size, and the plug scale stays 1 either way.
+#[test]
+fn q2001_zon_035_object_effect_scale_is_the_target_scale() {
+    let zone = zone();
+    let shape = ShapeAsset::from_slice(&shape_bytes()).unwrap();
+    for (flags, scale, applies) in [(1, 2.0, true), (0, 1.0, false)] {
+        let mut objects = PlacedObjects::new(&zone, |_| Some(&shape)).unwrap();
+        let mut effects = effects_with_flags(flags);
+        effects.start_objects(objects.drain_effect_starts()).unwrap();
+        let placement = effects.objects[&0].instance.placement;
+        assert_eq!(placement.plug_scale, 1.0, "flags {flags}");
+        assert_eq!(placement.target_scale, 2.0, "flags {flags}");
+        assert_eq!(placement.scale(), scale, "flags {flags}");
+        assert_eq!(placement.scale_applies(), applies, "flags {flags}");
+    }
 }
 
 #[test]

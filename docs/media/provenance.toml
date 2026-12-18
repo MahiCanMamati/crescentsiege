@@ -1,0 +1,23 @@
+[[file]]
+path = "twinlight-contract.webp"
+made_by = "tool"
+tools = ["cs-client 1854ef1fd49a90e1bc76f22a62084c793454daa4", "cs-server 1854ef1fd49a90e1bc76f22a62084c793454daa4", "Pillow 13.0.0"]
+seed = 0
+prompt = ""
+author = "Crescent Siege"
+licence = "CC-BY-4.0"
+notes = "Linnet opens Location from Nara’s Shell lesson offer at (293, 219). The full client window shows the destination and directions. Full 1600 by 900 client window. WebP quality 91, method 6. Assets 6fd1d9305cd75c742083cd67861d5be0805caa7c."
+sources = [{ path = "package/zones/twinlight.zone.toml", attribution = "Crescent Siege", licence = "CC-BY-4.0" }]
+capture_sha256 = ["1ffd689dd0782ed2cd215e63ed77b26d7ef364743926b1f411c03d45c8930a33"]
+
+[[file]]
+path = "twinlight-combat.webp"
+made_by = "tool"
+tools = ["cs-client 1854ef1fd49a90e1bc76f22a62084c793454daa4", "cs-server 1854ef1fd49a90e1bc76f22a62084c793454daa4", "Pillow 13.0.0"]
+seed = 0
+prompt = ""
+author = "Crescent Siege"
+licence = "CC-BY-4.0"
+notes = "Linnet attacks Hushback on the north ridge with Slipthorn in the first hotbar slot. Full 1600 by 900 client window. WebP quality 91, method 6. Assets 6fd1d9305cd75c742083cd67861d5be0805caa7c."
+sources = [{ path = "package/zones/twinlight.zone.toml", attribution = "Crescent Siege", licence = "CC-BY-4.0" }]
+capture_sha256 = ["1c771e8c8ca620e304f0f2f3e9b2aeeb8253f28a38f69fa249a292a9eabd1b74"]

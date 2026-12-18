@@ -1159,12 +1159,19 @@ impl Window {
         self.applied = Some(region);
         let Some(window) = ui.window_mut(id) else { return };
         for (&id, geometry) in &self.geometry {
+            // HUD-108 (Q-2000): a stretched control that a `keep_height` follow rule moves only widens; the rule
+            // then moves it at its layout height.
+            let kept = self
+                .follow
+                .iter()
+                .any(|rule| rule.keep_height && rule.control == id);
+            let grow = if kept { 0 } else { dy };
             if let Some(node) = window.tree.node_mut(id) {
                 let adjust = |[l, t, r, b]: Rect| {
                     let mut rect = [l, t, r, b];
                     if geometry.stretch {
                         rect[2] = r.saturating_add(dx);
-                        rect[3] = b.saturating_add(dy);
+                        rect[3] = b.saturating_add(grow);
                     } else {
                         if role == WindowRole::InfoBox {
                             rect[0] = l.saturating_add(dx);
@@ -1197,10 +1204,11 @@ impl Window {
 
 /// HUD-108 follow rules (Q-1886), in list order, so a rule sees the places earlier rules gave: the control's top
 /// becomes `to`'s edge plus the offset. With `keep_height` the control moves, its bottom with it, and so does its
-/// subtree, its hit and drag rects included, as any move of a control moves its children. Without it only the
-/// control's own top changes, and the top of a hit or drag rect that shares that top edge with it; its children and
-/// any other hit or drag rect keep the places the stretch gave them, since each control is placed on its own and a
-/// control that must move names its own rule.
+/// subtree, its hit and drag rects included, as any move of a control moves its children; a stretched control keeps
+/// its layout height then, as `place` only widened it (Q-2000). Without it only the control's own top changes, and
+/// the top of a hit or drag rect that shares that top edge with it; its children and any other hit or drag rect keep
+/// the places the stretch gave them, since each control is placed on its own and a control that must move names its
+/// own rule.
 fn follow(tree: &mut UiTree, rules: &[Follow]) {
     for rule in rules {
         let Some(edge) = tree.node(rule.to).map(|node| match rule.edge {
@@ -1401,7 +1409,15 @@ mod tests {
     }
 
     fn fixture_with(layout: &str, hud_values: &str) -> (Profile, Catalog, WindowManager, Windows) {
-        let registry = "[chat]\nlayout='ui/chat.cslayout'\n";
+        fixture_in("[chat]\nlayout='ui/chat.cslayout'\n", layout, hud_values)
+    }
+
+    /// The windows `registry` names, all with `layout`.
+    fn fixture_in(
+        registry: &str,
+        layout: &str,
+        hud_values: &str,
+    ) -> (Profile, Catalog, WindowManager, Windows) {
         let profile = Profile::load(
             &MemorySource::new()
                 .with(
@@ -1429,9 +1445,19 @@ mod tests {
         (profile, Catalog::new("en").unwrap(), ui, windows)
     }
 
-    /// The rect and drag rect of the control at `path`, relative to the window's top-left corner.
+    /// The rect and drag rect of the chat window's control at `path`, relative to the window's top-left corner.
     fn placed(ui: &WindowManager, windows: &Windows, path: &[&str]) -> (Rect, Option<Rect>) {
-        let window = ui.window(windows.id(WindowRole::Chat).unwrap()).unwrap();
+        placed_in(ui, windows, WindowRole::Chat, path)
+    }
+
+    /// [placed] in the window of `role`.
+    fn placed_in(
+        ui: &WindowManager,
+        windows: &Windows,
+        role: WindowRole,
+        path: &[&str],
+    ) -> (Rect, Option<Rect>) {
+        let window = ui.window(windows.id(role).unwrap()).unwrap();
         let node = window
             .tree
             .node(window.tree.find(path.iter().copied()).unwrap())
@@ -1542,6 +1568,84 @@ mod tests {
         assert_eq!(placed(&ui, &windows, &["mover"]).0, [60, 112, 100, 122]);
         assert_eq!(placed(&ui, &windows, &["chained"]).0, [160, 123, 190, 133]);
         assert_eq!(placed(&ui, &windows, &["grower"]).0, [110, 30, 150, 140]);
+    }
+
+    // HUD-108 (Q-2000): in the chat window and the info box alike, a stretched control that a `keep_height` rule
+    // moves widens with the window but keeps its layout height (its drag rect too), its top on the followed edge plus
+    // the offset. Stretched controls without such a rule still grow in height: `wide` has no rule, and `tall`'s rule
+    // moves only its top.
+    #[test]
+    fn hud_108_a_stretched_control_a_keep_height_rule_moves_keeps_its_layout_height() {
+        const STRETCHED: &str = "format=1\ndesign_size=[200,100]\n[root]\nkind='window'\nrect=[0,0,200,100]\n\
+            [[root.children]]\nid='anchor'\nkind='window'\nrect=[0,40,50,60]\n\
+            [[root.children]]\nid='line'\nkind='image'\nrect=[0,20,120,27]\ndrag=[0,20,120,27]\n\
+            [[root.children]]\nid='wide'\nkind='window'\nrect=[0,0,150,30]\n\
+            [[root.children]]\nid='tall'\nkind='window'\nrect=[130,10,180,90]\n\
+            [[root.children]]\nid='img_sizechange'\nkind='image'\nrect=[186,0,200,14]\n";
+        const RULES: &str = "chat.stretch=['anchor','line','wide','tall']\n\
+            chat.follow=[{control='line',to='anchor',edge='bottom',offset=2,keep_height=true},\
+            {control='tall',to='anchor',edge='top',offset=-20}]\n\
+            info.follow=[{control='line',to='anchor',edge='bottom',offset=2,keep_height=true},\
+            {control='tall',to='anchor',edge='top',offset=-20}]";
+        let registry = "[chat]\nlayout='ui/chat.cslayout'\n[info_box]\nlayout='ui/chat.cslayout'\n";
+        let (profile, catalog, mut ui, windows) = fixture_in(registry, STRETCHED, RULES);
+        let text = Text {
+            profile: &profile,
+            catalog: &catalog,
+            language: "en",
+        };
+        let mut chat = Chat::new(&profile);
+        chat.bind(&mut ui, &windows, text);
+        chat.restore(&mut ui, &windows, text, None);
+        // A drag of `img_sizechange` 30 px up and 30 px outwards grows each window by 30 px each way: the chat
+        // window's top and right edges move, the info box's top and left edges.
+        let drags = [
+            (WindowRole::Chat, [420.0, 275.0], [100, 270, 330, 400]),
+            (WindowRole::InfoBox, [360.0, 275.0], [70, 270, 300, 400]),
+        ];
+        for (index, (role, to, region)) in drags.into_iter().enumerate() {
+            let layout_size = [
+                (&["anchor"][..], ([0, 40, 50, 60], None)),
+                (&["line"], ([0, 62, 120, 69], Some([0, 62, 120, 69]))),
+                (&["wide"], ([0, 0, 150, 30], None)),
+                (&["tall"], ([130, 20, 180, 90], None)),
+            ];
+            for (path, expected) in layout_size {
+                assert_eq!(
+                    placed_in(&ui, &windows, role, path),
+                    expected,
+                    "{role:?} {path:?} at the layout's size"
+                );
+            }
+
+            let id = windows.id(role).unwrap();
+            ui.move_to(id, [100, 300]);
+            let handle = windows
+                .tree(&ui, role)
+                .and_then(|tree| tree.find(["img_sizechange"]))
+                .unwrap();
+            let frames = [
+                held([390.0, 305.0], vec![UiEvent::Down { node: handle }]),
+                held(to, Vec::new()),
+            ];
+            for frame in &frames {
+                chat.resize_input(&mut ui, &windows, text, index, frame);
+            }
+            assert_eq!(ui.window(id).unwrap().rect(), region, "{role:?}");
+            let resized = [
+                (&["anchor"][..], ([0, 40, 80, 90], None)),
+                (&["line"], ([0, 92, 150, 99], Some([0, 92, 150, 99]))),
+                (&["wide"], ([0, 0, 180, 60], None)),
+                (&["tall"], ([130, 20, 210, 120], None)),
+            ];
+            for (path, expected) in resized {
+                assert_eq!(
+                    placed_in(&ui, &windows, role, path),
+                    expected,
+                    "{role:?} {path:?} after a resize"
+                );
+            }
+        }
     }
 
     // HUD-108, HUD-002 (Q-1968): a rule names a nested control by its qualified path, as a chat window's scroll up

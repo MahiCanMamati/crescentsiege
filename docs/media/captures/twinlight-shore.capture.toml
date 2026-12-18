@@ -1,0 +1,27 @@
+# Twinlight Vale. Dusk at the western shore.
+id = "readme/twinlight-shore"
+kind = "screenshot"
+zone = "zones/twinlight.cszone"
+# 17:24:00 zone-local, in game seconds.
+time_of_day = 62640
+weather = { preset = 1, percent = 0 }
+
+[camera]
+position = [86.0, 9.2, 191.0]
+look_at = [78.0, 8.2, 294.0]
+up = [0.0, 1.0, 0.0]
+vertical_fov_deg = 50.0
+near = 0.1
+far = 400.0
+
+[viewport]
+width = 3200
+height = 1800
+
+[settings]
+"video.msaa" = "x4"
+"video.texture_quality" = "high"
+"video.shadows" = true
+"video.character_detail" = "normal"
+"effects.detail" = "full"
+"effects.weapon_effects" = true

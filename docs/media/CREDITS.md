@@ -1,56 +1,52 @@
 # README media credits
 
-The screenshots in this folder are in-game captures of Crescent Siege's own content, the `crescent.base`
-package from the Crescent Siege assets repository. Nothing in them was painted over or composited. The banner
-is concept art, not a screenshot.
-
-The JPEG screenshots were rendered for this README by engine commit `ee3b77a2cb93ae045dc65d8754b134ba0ab8c8da`
-from the package at assets commit `b24c2d6672fe2c747d53c183ca75ad21b3455e3a`, then downscaled (world shots)
-and encoded as JPEG; times are zone-local and the weather is clear. The two WebP screenshots are full-window
-captures of the live client and server taken for the assets repository, copied here unchanged from assets
-commit `76456a8051858b30907b25d1aedadcafc3e09de5`, where `media/provenance.toml` records their capture.
+The six screenshots show Twinlight Vale in the live Crescent Siege package. The world views use the engine viewer with posed travellers and clear weather. Times are local to the zone. The interface shots show the game client connected to a local server. No screenshot has been painted over or composited. The existing banner is concept art.
 
 | File | What it shows | Kind | Engine commit | Assets commit | Capture manifest |
 |---|---|---|---|---|---|
 | `banner.webp` | Title banner, concept art. Combines the original Crescent Siege crescent-and-water-gauge emblem, Noto Serif lettering and a crop of *The crossing at Siltglass Weir* (concept art). Illustration and composition by Crescent Siege, CC BY 4.0. Generated with OpenAI ImageGen, model family gpt-image, request exec-e4f61b3b-657b-4058-b0bc-b20a1c1fe36c; the complete prompt is request A in the assets repository's CREDITS.md (README gallery section). Copied from assets commit 2002c0388ef1cee1812aa5b5a11af6fd8340bee8. | concept art | — | `2002c0388ef1cee1812aa5b5a11af6fd8340bee8` | — |
-| `stillmere-quay.jpg` | Stillmere Quay, market road, 13:48. Two Lunar Accord travellers on the road above the shore: a human Warrior (Crescent Sabre, Reed Shield, Tideguard) and an elf Mage (Forked Reed Staff, Stillwater). The quay residents stand at their home positions. Eye moved 8.6 m along the road from the planned (38, 7.56, 109), because a market stall hid the travellers. | in-game capture | `ee3b77a2cb93ae045dc65d8754b134ba0ab8c8da` | `b24c2d6672fe2c747d53c183ca75ad21b3455e3a` | [`captures/stillmere-quay.capture.toml`](captures/stillmere-quay.capture.toml) |
-| `embercut-court.jpg` | Embercut Court, caravan turn, 13:48. A Solar Dominion beastfolk Warrior in the Solar starter kit (Sun Cleaver, Disc Shield, Gatekeeper) walking towards the crimson awning. Eye moved about 6 m along the view line from the planned (118, 13.49, 62), so the Warrior is larger and a brazier leaves the frame edge. | in-game capture | `ee3b77a2cb93ae045dc65d8754b134ba0ab8c8da` | `b24c2d6672fe2c747d53c183ca75ad21b3455e3a` | [`captures/embercut-court.capture.toml`](captures/embercut-court.capture.toml) |
-| `bellwater-green.webp` | Bellwater Green market well, Bellwater Reach (zone 1) at (30, 36). A traveller by the well with one local chat line, the market residents around the square and the in-game interface. Native 1600 × 900 window. | in-game capture | `46edf796ccd0399d4f41b8b02b96f24193b9664c` | `76456a8051858b30907b25d1aedadcafc3e09de5` | none: live client capture (assets `media/provenance.toml`) |
-| `gate-step.webp` | The Cistern Stair, Embercut Court (zone 10) at (105, 92). A Solar Dominion warrior casting Gate Step: the expanding ring, with the cast and its 4 MP cost in the Activity panel. Native 1600 × 900 window. | in-game capture | `46edf796ccd0399d4f41b8b02b96f24193b9664c` | `76456a8051858b30907b25d1aedadcafc3e09de5` | none: live client capture (assets `media/provenance.toml`) |
-| `siltglass-weir.jpg` | Siltglass Weir, the Crown gate at dusk, 17:30. A Lunar Accord human Warrior in the Hingeward set (Hinge Sabre, Glass Board) and a Solar Dominion human Priest shield bearer in the Dawn Scale set (Knuckle Maul, Sun Buckler) on the court before the closed gate, with the standard on the gate tower. Eye raised from the planned 10.19 m to 11.2 m so the gate's lift arm does not cross the shield bearer's head. | in-game capture | `ee3b77a2cb93ae045dc65d8754b134ba0ab8c8da` | `b24c2d6672fe2c747d53c183ca75ad21b3455e3a` | [`captures/siltglass-weir.capture.toml`](captures/siltglass-weir.capture.toml) |
-| `embercut-inventory.jpg` | Embercut Court, 13:48. The inventory window of the Solar Dominion beastfolk Warrior: the equipped Solar starter kit on the paper doll and a filled travel pack. The inventory opens as a full-screen view, so the awning behind it is not visible. | in-game capture (live session, 1024 × 768) | `ee3b77a2cb93ae045dc65d8754b134ba0ab8c8da` | `b24c2d6672fe2c747d53c183ca75ad21b3455e3a` | [`captures/embercut-inventory/`](captures/embercut-inventory/) |
+| `twinlight-market.jpg` | Pella and Sen at their assigned town positions with a Lunar elf Mage, 16:31. | viewer, 1600 × 900 | `1854ef1fd49a90e1bc76f22a62084c793454daa4` | `6fd1d9305cd75c742083cd67861d5be0805caa7c` | [`captures/twinlight-market.capture.toml`](captures/twinlight-market.capture.toml) |
+| `twinlight-crossing.jpg` | A Lunar Warrior and Mage approach the two signs east of Nara, 15:11:40. | viewer, 1600 × 900 | `1854ef1fd49a90e1bc76f22a62084c793454daa4` | `6fd1d9305cd75c742083cd67861d5be0805caa7c` | [`captures/twinlight-crossing.capture.toml`](captures/twinlight-crossing.capture.toml) |
+| `twinlight-contract.webp` | Linnet opens Location from Nara’s Shell lesson offer at (293, 219). The full client window shows the destination and directions. | live client, 1600 × 900 | `1854ef1fd49a90e1bc76f22a62084c793454daa4` | `6fd1d9305cd75c742083cd67861d5be0805caa7c` | [`provenance.toml`](provenance.toml) · `twinlight-contract.webp` |
+| `twinlight-combat.webp` | Linnet attacks Hushback on the north ridge with Slipthorn in the first hotbar slot. | live client, 1600 × 900 | `1854ef1fd49a90e1bc76f22a62084c793454daa4` | `6fd1d9305cd75c742083cd67861d5be0805caa7c` | [`provenance.toml`](provenance.toml) · `twinlight-combat.webp` |
+| `twinlight-shore.jpg` | The western lake seen from the bank, 17:24. | viewer, 1600 × 900 | `1854ef1fd49a90e1bc76f22a62084c793454daa4` | `6fd1d9305cd75c742083cd67861d5be0805caa7c` | [`captures/twinlight-shore.capture.toml`](captures/twinlight-shore.capture.toml) |
+| `twinlight-inventory.jpg` | A Solar Warrior inspects the Bell guard set in Twinlight Vale, 13:48. The open inventory sits over the square. | live session, 1024 × 768 | `1854ef1fd49a90e1bc76f22a62084c793454daa4` | `6fd1d9305cd75c742083cd67861d5be0805caa7c` | [`captures/twinlight-inventory`](captures/twinlight-inventory) |
 
 ## Reproducing the captures
 
-Build the tools and pack the assets checkout into a scratch folder outside both repositories:
+Use the live `package/` at assets `6fd1d9305cd75c742083cd67861d5be0805caa7c`. All six images use the same checked `crescent.base` package. The viewer, client and server are from engine `1854ef1fd49a90e1bc76f22a62084c793454daa4`. The package was built with `cs-pack` from `1a164615eb8ea86edd30414650daa275440472ce`. Its manifest SHA-256 is `ce89f9faafdedc73767054bf65a5e24b79eee286379f7e8a66de38bb4a221032`.
+
+Use a scratch store. The commands below assume the engine checkout as the working directory and `ASSETS` set to the assets checkout.
 
 ```sh
-cargo build --locked --release -p cs-pack -p cs-viewer
+cargo build --locked --release -p cs-pack -p cs-viewer -p cs-server
 cargo build --locked --release -p cs-client --features dev
-target/release/cs-pack build /path/to/assets/package --out /tmp/readme-store --set pack.compression_level=3
-target/release/cs-pack release --out /tmp/readme-store --realm readme --channel live --number 1 \
-  --created 2026-12-08T00:00:00Z --package crescent.base@0.1.0
+STORE=$(mktemp -d)
+target/release/cs-pack build "$ASSETS/package" --out "$STORE" --jobs 1
+target/release/cs-pack release --out "$STORE" --realm crescent-dev --channel asset-check --number 1 --created "$(date -u +%FT%TZ)" --package crescent.base@0.1.0
+for view in market crossing shore
+do
+  shot=twinlight-$view
+  target/release/cs-viewer "$STORE" --unsigned --channel asset-check --capture "docs/media/captures/$shot.capture.toml" --out "$shot.png"
+  magick "$shot.png" -filter Lanczos -resize 1600x -strip -sampling-factor 4:2:0 -quality 90 -interlace Plane "$shot.jpg"
+done
 ```
 
-The world shots render at 3200 × 1800 with the highest video settings in each manifest (4× multisampling,
-high textures, shadows, full effects) and are downscaled to 1600 × 900 with a Lanczos filter:
+The three viewer manifests set 3200 × 1800 and 4× multisampling. The inventory uses the session renderer at 1024 × 768. Its capture job starts a local server and presses I after entering town. The placeholder exists only to make the runner save the actual frame. A difference against that blank image is expected.
 
 ```sh
-target/release/cs-viewer /tmp/readme-store --unsigned \
-  --capture docs/media/captures/stillmere-quay.capture.toml --out stillmere-quay.png
-magick stillmere-quay.png -filter Lanczos -resize 1600x -strip -sampling-factor 4:2:0 \
-  -quality 90 -interlace Plane stillmere-quay.jpg
+JOB=$(mktemp -d)
+mkdir "$JOB/session" "$JOB/windows"
+cp -R docs/media/captures/twinlight-inventory "$JOB/windows/"
+magick -size 1024x768 xc:black "$JOB/windows/twinlight-inventory/image.png"
+REPORT=$(mktemp -d)
+target/release/cs-client --dev --run-captures "$JOB" --content "$STORE/channels/asset-check.release" --report "$REPORT"
+magick "$REPORT/twinlight-inventory/image/actual.png" -strip -sampling-factor 4:2:0 -quality 90 -interlace Plane twinlight-inventory.jpg
 ```
 
-The inventory is a live session: the developer client starts a disposable local server, creates
-the character from `start.toml`, plays `steps.toml` and keeps the frame at the `image` mark. The session
-renderer draws at a fixed 1024 × 768. Copy its folder under `windows/` in a new capture root that also has an
-empty `session/` folder, add a placeholder `image.png` (any 1024 × 768 PNG; the comparison against it is
-expected to fail), and run:
+For the two WebPs, use a local client and server with the same content. Capture the whole 1600 × 900 game window after the arrival title fades. The two local saves stage a Lunar Rogue at the indicated level and location. Assign Slipthorn to slot 1 from the skill journal.
 
-```sh
-target/release/cs-client --dev --run-captures <capture-root> \
-  --content /tmp/readme-store/channels/live.release --report <report-dir>
-```
+- For the contract, use level 6 with contracts 1 through 5 complete. Talk to Scout Nara at (293, 219), open *Shell lesson* and select Location. The map is the offer’s own screen.
+- For combat, use level 10 with contracts 1 through 9 complete. Stand at (256, 101) on Split Crown and orbit the camera until the two fighters are apart in the frame. Select Hushback with Z, attack with R and use 1. Capture the green streak during the strike.
 
-The rendered frame is `<report-dir>/<name>/image/actual.png`, encoded with the same JPEG settings.
+Encode each full frame as RGB WebP with Pillow 13.0.0, quality 91, method 6. The PNG hashes in [the capture record](provenance.toml) identify the chosen frames. Live motion and combat timing vary.
