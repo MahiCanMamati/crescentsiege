@@ -421,13 +421,18 @@ fn preview_camera(dimensions: LookDimensions, settings: InventoryPreview, non_si
     }
 }
 
+/// The preview's point light, placed from the model's origin in the camera's horizontal frame: x right, y the
+/// world's up, z towards the camera along the ground. Only the view is pitched; the light is not (Q-2017).
 fn preview_light(camera: &Camera, settings: PreviewLight) -> Light {
     let [x, y, z] = settings.position;
     let [_, r, g, b] = settings.colour.to_be_bytes();
     let colour = [r, g, b].map(|channel| f32::from(channel) / 255.0);
+    let forward = camera.forward();
+    let ground = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
+    let right = Vec3::new(-ground.z, 0.0, ground.x);
     Light {
         kind: LightKind::Point {
-            position: camera.right() * x + camera.up() * y - camera.forward() * z,
+            position: right * x + Vec3::Y * y - ground * z,
             attenuation: [settings.attenuation, 0.0, 0.0],
             range: settings.range,
         },
@@ -534,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn inventory_preview_light_uses_camera_axes_from_the_model_origin() {
+    fn inventory_preview_light_uses_the_camera_s_horizontal_frame_from_the_model_origin() {
         let settings = preview_settings();
         let camera = preview_camera(
             LookDimensions {
@@ -557,9 +562,11 @@ mod tests {
         else {
             panic!("expected point light");
         };
-        let (sin, cos) = settings.pitch.to_radians().sin_cos();
-        let expected = Vec3::new(3.0, 2.0 * cos + 10.0 * sin, 10.0 * cos - 2.0 * sin);
-        assert!((position - expected).length() < 1e-5);
+        // Q-2017: the view is pitched, the light is not.
+        assert!(settings.pitch.abs() > 1.0);
+        assert!((camera.right() - Vec3::X).length() < 1e-5);
+        let expected = Vec3::new(3.0, 2.0, 10.0);
+        assert!((position - expected).length() < 1e-5, "{position:?}");
         assert_eq!(attenuation, [0.5, 0.0, 0.0]);
         assert_eq!(range, 100.0);
     }

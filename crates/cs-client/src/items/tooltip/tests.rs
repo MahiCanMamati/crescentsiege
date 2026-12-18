@@ -311,6 +311,7 @@ rect=[50,0,90,40]
             rows: &fixture.rows,
             body_limit: None,
             money_items: &[],
+            extras_at: None,
         };
         let mut parts = Vec::new();
         let lines = composer.hovered(&hovered, &view, &player, (0, None), |item, context, part| {
@@ -419,6 +420,7 @@ lines=[
         rows: &fixture.rows,
         body_limit: None,
         money_items: &[],
+        extras_at: None,
     };
     let ctx = ItemContext {
         item,
@@ -492,6 +494,7 @@ lines=[
         rows: &fixture.rows,
         body_limit: None,
         money_items: &[],
+        extras_at: None,
     };
     let lines = composer.item(&ctx, None, |_, _| vec![]);
 
@@ -605,6 +608,7 @@ lines=[
         rows: &fixture.rows,
         body_limit: Some(&limit),
         money_items: &[ITEM + 1],
+        extras_at: None,
     };
     for kind in [
         Kind::Inventory,
@@ -818,6 +822,7 @@ fn t_iwn_12_loot_cell_tooltips_follow_the_money_cell_shift() {
                     rows: &fixture.rows,
                     body_limit: None,
                     money_items: &[MONEY_ICON],
+                    extras_at: None,
                 };
                 let lines = composer.hovered(&money_cell, &view, &values, (0, None), |_, _, _| vec![]);
                 assert_eq!(
@@ -969,6 +974,7 @@ fn iwn_101_40_line_tooltip_rebuild() {
         rows: &fixture.rows,
         body_limit: None,
         money_items: &[],
+        extras_at: None,
     };
     let item = entry(BAG, 1);
     let data = source::Data {
@@ -1082,6 +1088,7 @@ rows=[{when='sealed_level >= 12',text='{sealed_name} {sealed_level} {sealed_prog
         rows: &fixture.rows,
         body_limit: None,
         money_items: &[],
+        extras_at: None,
     };
     let entry = entry(BAG, 2);
     let data = source::Data {
@@ -1150,6 +1157,7 @@ rows=[{text='{sealed_name} {sealed_level}'},{text='At {sealed_progress}'}]
         rows: &fixture.rows,
         body_limit: None,
         money_items: &[],
+        extras_at: None,
     };
     let entry = entry(BAG, 2);
     let data = source::Data {
@@ -1184,6 +1192,83 @@ rows=[{text='{sealed_name} {sealed_level}'},{text='At {sealed_progress}'}]
     let mut expected = ordinary.clone();
     expected.extend(["Bound Sample 12".to_owned(), "At 73".to_owned()]);
     assert_eq!(bound, expected);
+}
+
+// IXC-049, IWN-051, STR-010 (Q-2019): the seal rows go at the tooltip's `extras` row, which adds no line, and the
+// composer records where that row sits; `{value:2.0}` pads the progress to two characters as C's `%2.f`.
+// Without a record the marker still adds nothing.
+#[test]
+fn ixc_049_q2019_seal_rows_go_at_the_extras_row_and_progress_takes_a_width() {
+    let mut fixture = Fixture::with_seal_rows(
+        r#"[tooltip]
+lines=[{text='{name}'},{extras=true},{text='Ordinary level {level}'}]"#,
+        Some(
+            r#"
+[ixc.seal]
+progress_format='{value:2.0}'
+[ixc.seal.tooltip]
+rows=[{text='{sealed_name} {sealed_level}'},{text='EXP : {sealed_progress}'}]
+"#,
+        ),
+    );
+    let profile = fixture.profile.profile();
+    let status = Status::default();
+    let values = status.values(&fixture.character, &fixture.tables, profile, 0, 0, 0);
+    let mut composer = Composer {
+        strings: Strings {
+            text: Text {
+                profile,
+                catalog: &fixture.catalog,
+                language: "en",
+            },
+            formats: &mut fixture.formats,
+        },
+        settings: &fixture.settings,
+        rows: &fixture.rows,
+        body_limit: None,
+        money_items: &[],
+        extras_at: None,
+    };
+    let entry = entry(BAG, 2);
+    let data = source::Data {
+        profile: Some(&fixture.profile),
+        tables: &fixture.tables,
+    };
+    let record = |progress| SealRecord {
+        serial: 2,
+        name: "Bound Sample".into(),
+        level: 12,
+        progress,
+        race: 8,
+        class: 6,
+        nation: 1,
+    };
+    let fields = WindowFields::default();
+    let ctx = ItemContext {
+        item: data.item(&entry.inst),
+        kind: Kind::Inventory,
+        window: &fields,
+        player: &values,
+        now: 0,
+    };
+    let texts = |lines: Vec<Line>| lines.into_iter().map(|line| line.text).collect::<Vec<_>>();
+    let ordinary = texts(composer.item(&ctx, None, |_, _| vec![]));
+    assert_eq!(ordinary.len(), 2, "{ordinary:?}");
+    assert!(ordinary[1].starts_with("Ordinary level"));
+    assert_eq!(composer.extras_at, Some(1));
+    for (progress, shown) in [(0, "EXP :  0"), (700, "EXP :  7"), (1_234, "EXP : 12")] {
+        let bound = texts(composer.item(&ctx, Some(&record(progress)), |_, _| vec![]));
+        assert_eq!(
+            bound,
+            [
+                ordinary[0].as_str(),
+                "Bound Sample 12",
+                shown,
+                ordinary[1].as_str()
+            ]
+        );
+        assert_eq!(composer.extras_at, Some(3));
+    }
 }
 
 // FAM-011 (T-FAM-02): a familiar item whose serial has a record gets `fam.tooltip.rows` (default name, level and
@@ -1268,6 +1353,7 @@ fn t_fam_02_fam_011_familiar_items_with_a_record_get_the_tooltip_rows() {
             rows: &fixture.rows,
             body_limit: None,
             money_items: &[],
+            extras_at: None,
         };
         let ctx = ItemContext {
             item,
@@ -1308,6 +1394,67 @@ fn t_fam_02_fam_011_familiar_items_with_a_record_get_the_tooltip_rows() {
         ["Name: Pip", "Level: 3", "Progress: 0.00", "Satiety: 100.00"]
     );
     assert!(rows(&records, &second).is_empty(), "no record, no rows");
+    let mut placed = |records: &BTreeMap<u64, FamiliarRecord>, inst: &ItemInst| -> Vec<String> {
+        let item = Item {
+            number: inst.item,
+            view: data.view(inst.item),
+            instance: Some(inst),
+            count: None,
+        };
+        let Some(record) = familiar_record(item, records) else {
+            return Vec::new();
+        };
+        let mut composer = Composer {
+            strings: Strings {
+                text: Text {
+                    profile: fixture.profile.profile(),
+                    catalog: &fixture.catalog,
+                    language: "en",
+                },
+                formats: &mut fixture.formats,
+            },
+            settings: &fixture.settings,
+            rows: &fixture.rows,
+            body_limit: None,
+            money_items: &[],
+            extras_at: Some(1),
+        };
+        let ctx = ItemContext {
+            item,
+            kind: Kind::Inventory,
+            window: &fields,
+            player: &player,
+            now: 0,
+        };
+        let mut lines = vec![
+            Line {
+                text: "Title".into(),
+                colour: WHITE,
+                style: "title".into(),
+                align: Align::Centre,
+            },
+            Line {
+                text: "Weight".into(),
+                colour: WHITE,
+                style: "body".into(),
+                align: Align::Left,
+            },
+        ];
+        composer.familiar_rows(&ctx, record, &mut lines);
+        lines.into_iter().map(|line| line.text).collect()
+    };
+    // IWN-051 (Q-2019): at the tooltip's `extras` row (here after its first line) the rows go there, not last.
+    assert_eq!(
+        placed(&records, &first),
+        [
+            "Title",
+            "Name: Pip",
+            "Level: 3",
+            "Progress: 0.00",
+            "Satiety: 100.00",
+            "Weight"
+        ]
+    );
 }
 
 // T-ITM-04, ITM-028: the shown name is a replacing variant's name, else the base name, with `selfname` filled in; a

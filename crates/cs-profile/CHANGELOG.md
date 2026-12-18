@@ -4,6 +4,13 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Profile API 2.2: `tooltip.lines` rows gain `extras` (bool, default false). Such a row adds no line and marks where
+  the sealed character's and the familiar's tooltip rows go; without one they follow every row (IWN-051, Q-2019).
+  Number formats such as `ixc.seal.progress_format` also take `{value:W.N}`, padded to W characters (STR-010).
+
+- Profile API 2.1: the `hud.chat.follow` and `hud.info.follow` rules gain `left` (bool, default false). With it the
+  control's left edge also becomes the followed control's left edge, its right staying (HUD-108, Q-2018).
+
 - Declare `nqp.viewer.dialogue_close` (bool, default false): a viewer dialogue of one choice also shows
   `group_bottom/btn_close`, which closes as `btn_hide` (NQP-044, Q-1939).
 

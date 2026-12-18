@@ -100,7 +100,8 @@ enum Spec<'a> {
     Grouped,
     /// `int:0N`: at least N digits, zero-padded (Q-1570).
     Padded(i16),
-    Float(usize),
+    /// `float:N`, `.N` or `W.N`: N decimals, padded with spaces on the left to at least W characters (Q-2019).
+    Float(usize, usize),
     Time,
     Plural(Branches<'a>),
 }
@@ -213,20 +214,33 @@ fn parse_slot(inner: &str) -> Option<Slot<'_>> {
                     _ => return None,
                 }
             } else if let Some(digits) = format.strip_prefix("float:") {
-                if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return None;
+                Spec::Float(precision(digits)?, 0)
+            } else if let Some((width, digits)) = format.split_once('.')
+                && let Some(width) = match width.as_bytes() {
+                    [] => Some(0),
+                    // W is one digit, 1 to 9 (Q-2019).
+                    [digit @ b'1'..=b'9'] => Some(usize::from(digit - b'0')),
+                    _ => None,
                 }
-                let precision = digits.parse().ok()?;
-                if precision > MAX_PRECISION {
-                    return None;
-                }
-                Spec::Float(precision)
+            {
+                Spec::Float(precision(digits)?, width)
             } else {
                 Spec::Plural(parse_branches(format.strip_prefix("plural:")?)?)
             }
         }
     };
     Some(Slot { name, spec })
+}
+
+/// A `float:N`, `.N` or `W.N` precision: one or more ASCII digits, at most [`MAX_PRECISION`].
+fn precision(digits: &str) -> Option<usize> {
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits
+        .parse()
+        .ok()
+        .filter(|&precision| precision <= MAX_PRECISION)
 }
 
 fn parse_branches(input: &str) -> Option<Branches<'_>> {
@@ -356,7 +370,7 @@ impl Formatter {
                 Value::Text(text) | Value::Shown { text, .. } => emit(text, false),
                 Value::Time(time) => emit(&self.duration(time), false),
                 Value::Float(_) if let Some(precision) = self.default_float_precision => {
-                    return self.render_slot(value, Spec::Float(precision), emit);
+                    return self.render_slot(value, Spec::Float(precision, 0), emit);
                 }
                 number => {
                     let Some(number) = number.decimal() else {
@@ -377,7 +391,7 @@ impl Formatter {
                 }
                 emit(&self.number(&number, matches!(spec, Spec::Grouped)), false);
             }
-            Spec::Float(precision) => {
+            Spec::Float(precision, width) => {
                 let number = match value {
                     Value::Float(value) if value.is_finite() => format!("{value:.precision$}").parse().ok(),
                     value => value.decimal().map(|mut number| {
@@ -389,7 +403,10 @@ impl Formatter {
                 let Some(number) = number else {
                     return false;
                 };
-                emit(&self.number(&number, false), false);
+                let text = self.number(&number, false);
+                // `W.N` (Q-2019): spaces on the left up to W characters, as C's `%W.Nf`.
+                let pad = width.saturating_sub(text.chars().count());
+                emit(&format!("{:pad$}{text}", ""), false);
             }
             Spec::Time => {
                 let duration = match value {
@@ -727,6 +744,39 @@ mod tests {
             ["b", "a", "b", "c", "e"]
         );
         assert_eq!(placeholders("no slots {{here}}").count(), 0);
+    }
+
+    // STR-010 (Q-2019): `.N` is `float:N`, and `W.N` pads it with spaces on the left to at least W characters (W one
+    // digit, 1 to 9), as C's `%W.Nf`: `{value:2.0}` prints 0 as " 0". A wider number shows in full; anything else
+    // after the colon stays malformed.
+    #[test]
+    fn str_010_q2019_dot_n_and_w_dot_n_number_formats() {
+        let en = Formatter::new("en");
+        for (template, value, expected) in [
+            ("{v:.0}", Value::Float(72.6), "73"),
+            ("{v:.2}", Value::Float(7.25), "7.25"),
+            ("{v:.2}", Value::UInt(3), "3.00"),
+            ("{v:2.0}", Value::Float(0.0), " 0"),
+            ("{v:2.0}", Value::Float(7.0), " 7"),
+            ("{v:2.0}", Value::Float(12.0), "12"),
+            ("{v:2.0}", Value::Float(123.0), "123"),
+            ("{v:6.2}", Value::Float(7.5), "  7.50"),
+            ("{v:1.0}", Value::UInt(0), "0"),
+            ("{v:9.0}", Value::UInt(5), "        5"),
+            ("EXP : {v:2.0}", Value::Float(0.0), "EXP :  0"),
+        ] {
+            assert_eq!(validate(template), Ok(()), "{template}");
+            assert_eq!(
+                en.format(template, |_| Some(value)),
+                expected,
+                "{template} {value:?}"
+            );
+        }
+        for template in [
+            "{v:0.1}", "{v:10.1}", "{v:.}", "{v:2.}", "{v:a.1}", "{v:2.x}", "{v:.99}",
+        ] {
+            assert!(validate(template).is_err(), "{template}");
+        }
     }
 
     #[test]

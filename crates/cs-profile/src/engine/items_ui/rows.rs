@@ -196,6 +196,8 @@ row!(TooltipLine {
     #[serde(default)] rule: bool, #[serde(default)] tail: bool,
     // IWN-051 (Q-1038): passed to `tooltip_extra` by a `rule` row.
     #[serde(default)] part: String,
+    // IWN-051 (Q-2019): adds no line; other rules' rows (seal, familiar) go here.
+    #[serde(default)] extras: bool,
 });
 row!(TooltipStyle {
     size: f32,
@@ -409,6 +411,7 @@ pub(in crate::engine) fn tooltip_line() -> V {
             ("rule", V::Bool),
             ("tail", V::Bool),
             ("part", V::string(32)),
+            ("extras", V::Bool),
         ],
     )
 }
@@ -557,6 +560,7 @@ fn default_tooltip_lines() -> Vec<TooltipLine> {
             rule: false,
             tail,
             part: String::new(),
+            extras: false,
         })
         .collect()
 }

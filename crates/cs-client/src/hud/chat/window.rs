@@ -54,6 +54,7 @@ struct Follow {
     edge: FollowEdge,
     offset: i32,
     keep_height: bool,
+    left: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -131,6 +132,7 @@ impl Chat {
                         edge: rule.edge,
                         offset: (f64::from(rule.offset) * scale).round() as i32,
                         keep_height: rule.keep_height,
+                        left: rule.left,
                     });
                     continue;
                 }
@@ -1208,19 +1210,29 @@ impl Window {
 /// its layout height then, as `place` only widened it (Q-2000). Without it only the control's own top changes, and
 /// the top of a hit or drag rect that shares that top edge with it; its children and any other hit or drag rect keep
 /// the places the stretch gave them, since each control is placed on its own and a control that must move names its
-/// own rule.
+/// own rule. With `left` the control's own left edge then becomes `to`'s left edge, its right staying, and so does
+/// the left of a hit or drag rect sharing that left edge; its children stay (Q-2018).
 fn follow(tree: &mut UiTree, rules: &[Follow]) {
     for rule in rules {
-        let Some(edge) = tree.node(rule.to).map(|node| match rule.edge {
-            FollowEdge::Top => node.rect[1],
-            FollowEdge::Bottom => node.rect[3],
-        }) else {
+        let Some(to) = tree.node(rule.to).map(|node| node.rect) else {
             continue;
+        };
+        let edge = match rule.edge {
+            FollowEdge::Top => to[1],
+            FollowEdge::Bottom => to[3],
         };
         let Some(top) = tree.node(rule.control).map(|node| node.rect[1]) else {
             continue;
         };
         let dy = edge.saturating_add(rule.offset).saturating_sub(top);
+        if rule.left
+            && let Some(node) = tree.node_mut(rule.control)
+        {
+            let left = node.rect[0];
+            node.rect = shift_left(node.rect, left, to[0]);
+            node.hit = node.hit.map(|rect| shift_left(rect, left, to[0]));
+            node.drag = node.drag.map(|rect| shift_left(rect, left, to[0]));
+        }
         if dy == 0 {
             continue;
         }
@@ -1239,6 +1251,11 @@ fn follow(tree: &mut UiTree, rules: &[Follow]) {
             node.drag = node.drag.map(|rect| shift_top(rect, top, dy));
         }
     }
+}
+
+/// `rect` with its left edge put at `to` when that edge is `left`, its right kept.
+fn shift_left([l, t, r, b]: Rect, left: i32, to: i32) -> Rect {
+    [if l == left { to } else { l }, t, r, b]
 }
 
 /// `rect` with its top moved by `dy` when that top is `top`, its bottom kept.
@@ -1645,6 +1662,92 @@ mod tests {
                     "{role:?} {path:?} after a resize"
                 );
             }
+        }
+    }
+
+    // HUD-108 (Q-2018): a rule with `left` also puts the control's left edge on the followed control's left edge,
+    // its right kept: at the layout's size and after a resize, after the stretch. A drag rect sharing that left edge
+    // moves with it; `other`'s drag rect, starting further right, and its child `part` stay. Without `left` (the chat
+    // window's rules here) the left edge stays where the stretch put it.
+    #[test]
+    fn hud_108_a_follow_rule_with_left_puts_the_control_s_left_edge_on_the_followed_control_s() {
+        const BOX: &str = "format=1\ndesign_size=[200,100]\n[root]\nkind='window'\nrect=[0,0,200,100]\n\
+            [[root.children]]\nid='img_sizechange'\nkind='image'\nrect=[0,0,14,14]\n\
+            [[root.children]]\nid='text_message'\nkind='text'\nfont={role='ui',size=12}\nrect=[1,14,190,100]\ndrag=[1,14,190,30]\n\
+            [[root.children]]\nid='other'\nkind='window'\nrect=[3,16,50,30]\ndrag=[10,16,50,30]\n\
+            [[root.children.children]]\nid='part'\nkind='window'\nrect=[0,2,8,8]\n";
+        const RULES: &str = "chat.stretch=['text_message']\n\
+            chat.follow=[{control='text_message',to='img_sizechange',edge='bottom'},\
+            {control='other',to='img_sizechange',edge='bottom',offset=2,keep_height=true}]\n\
+            info.follow=[{control='text_message',to='img_sizechange',edge='bottom',left=true},\
+            {control='other',to='img_sizechange',edge='bottom',offset=2,keep_height=true,left=true}]";
+        let registry = "[chat]\nlayout='ui/chat.cslayout'\n[info_box]\nlayout='ui/chat.cslayout'\n";
+        let (profile, catalog, mut ui, windows) = fixture_in(registry, BOX, RULES);
+        let text = Text {
+            profile: &profile,
+            catalog: &catalog,
+            language: "en",
+        };
+        let mut chat = Chat::new(&profile);
+        chat.bind(&mut ui, &windows, text);
+        chat.restore(&mut ui, &windows, text, None);
+        let at_layout = |role| {
+            [
+                (&["text_message"][..], ([0, 14, 190, 100], Some([0, 14, 190, 30]))),
+                (&["other"], ([0, 16, 50, 30], Some([10, 16, 50, 30]))),
+                (&["other", "part"], ([3, 18, 11, 24], None)),
+            ]
+            .map(|(path, (mut rect, mut drag))| {
+                if role == WindowRole::Chat {
+                    let layout_left = if path == ["text_message"] { 1 } else { 3 };
+                    rect[0] = layout_left;
+                    drag = drag.map(|[l, t, r, b]| [if path == ["text_message"] { 1 } else { l }, t, r, b]);
+                }
+                (path, (rect, drag))
+            })
+        };
+        for role in [WindowRole::Chat, WindowRole::InfoBox] {
+            for (path, expected) in at_layout(role) {
+                assert_eq!(
+                    placed_in(&ui, &windows, role, path),
+                    expected,
+                    "{role:?} {path:?} at the layout's size"
+                );
+            }
+        }
+
+        // The info box grows 30 px up and 30 px to the left, its handle staying at its top-left: the stretch widens
+        // `text_message` and moves `other` 30 px right and down; the rules put both lefts back on the handle's, and
+        // `other` (with its child and drag rect) back under the handle.
+        let id = windows.id(WindowRole::InfoBox).unwrap();
+        ui.move_to(id, [100, 300]);
+        let handle = windows
+            .tree(&ui, WindowRole::InfoBox)
+            .and_then(|tree| tree.find(["img_sizechange"]))
+            .unwrap();
+        let frames = [
+            held([105.0, 305.0], vec![UiEvent::Down { node: handle }]),
+            held([75.0, 275.0], Vec::new()),
+        ];
+        for frame in &frames {
+            chat.resize_input(&mut ui, &windows, text, 1, frame);
+        }
+        assert_eq!(ui.window(id).unwrap().rect(), [70, 270, 300, 400]);
+        let handle_left = placed_in(&ui, &windows, WindowRole::InfoBox, &["img_sizechange"]).0[0];
+        let resized = [
+            (
+                &["text_message"][..],
+                ([handle_left, 14, 220, 130], Some([handle_left, 14, 220, 60])),
+            ),
+            (&["other"], ([handle_left, 16, 80, 30], Some([40, 16, 80, 30]))),
+            (&["other", "part"], ([33, 18, 41, 24], None)),
+        ];
+        for (path, expected) in resized {
+            assert_eq!(
+                placed_in(&ui, &windows, WindowRole::InfoBox, path),
+                expected,
+                "{path:?} after a resize"
+            );
         }
     }
 

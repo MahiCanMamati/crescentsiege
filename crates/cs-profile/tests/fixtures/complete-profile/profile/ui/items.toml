@@ -129,6 +129,7 @@ accept = "stack_max > 1 | use_skill != null"
 [tooltip]
 lines = [
     { text = "{name}", style = "title" },
+    { extras = true },
     { when = "description != null", text = "{description}", style = "body", split = true, tail = true },
 ]
 styles = { title = { size = 13, bold = true }, body = { size = 11 } }

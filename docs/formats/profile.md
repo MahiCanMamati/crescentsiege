@@ -1,7 +1,7 @@
-# Profile format (profile API 2.0)
+# Profile format (profile API 2.2)
 
 Normative for `cs-profile` (ARCH-012). Implements 02-architecture §5.1 (ARCH-040 to ARCH-043) and 11-tables §2
-(TBL-010 to TBL-012). Current profile API version is **2.0** (`cs_profile::PROFILE_API`).
+(TBL-010 to TBL-012). Current profile API version is **2.2** (`cs_profile::PROFILE_API`).
 
 A **profile** is the data that makes the engine a particular game. It lives in a content package under the asset
 IDs `profile/...` (PKG-033); it is never compiled into the engine. The engine itself ships no profile values,

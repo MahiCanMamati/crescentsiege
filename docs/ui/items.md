@@ -151,6 +151,10 @@ a fallback colour. Integer masks can use a condition such as `player.title overl
 when the profile supplies the two values. The condition holds when they share a set bit.
 `tooltip.body_limit` can cap the body differently in priced and plain contexts.
 
+A row with `extras = true` adds no line. It marks where rows added by other rules go: a sealed
+character's rows (`ixc.seal.tooltip.rows`) and a familiar's rows (`fam.tooltip.rows`). Without
+such a row they follow every other row.
+
 A row with `rule = true` uses `tooltip_extra(item, ctx)`. The context supplies the window kind,
 the viewer and equipment keyed by slot, the item's local position when known, and the values
 supplied by that window. The worn flag identifies the viewer's actual equipped instance.

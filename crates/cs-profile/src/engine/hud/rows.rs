@@ -605,7 +605,8 @@ pub enum FollowEdge {
 }
 
 /// HUD-108 (Q-1886): `control`'s top becomes `to`'s `edge` plus `offset` px; with `keep_height` its bottom moves
-/// with it, else the bottom stays.
+/// with it, else the bottom stays. With `left` its left edge also becomes `to`'s left edge, its right staying
+/// (Q-2018).
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct FollowRule {
     pub control: String,
@@ -615,6 +616,8 @@ pub struct FollowRule {
     pub offset: i32,
     #[serde(default)]
     pub keep_height: bool,
+    #[serde(default)]
+    pub left: bool,
 }
 
 fn follow_rules() -> V {
@@ -625,7 +628,11 @@ fn follow_rules() -> V {
                 ("to", control()),
                 ("edge", V::enumeration(&["top", "bottom"])),
             ],
-            &[("offset", V::int(-U16, U16)), ("keep_height", V::Bool)],
+            &[
+                ("offset", V::int(-U16, U16)),
+                ("keep_height", V::Bool),
+                ("left", V::Bool),
+            ],
         ),
         MAX_LIST,
     )
@@ -1236,15 +1243,16 @@ mod tests {
             .map_err(|error| error.to_string())
     }
 
-    // HUD-108 (Q-1886): the follow rules of both windows read in order, `offset` and `keep_height` default to 0 and
-    // false, and an edge other than "top" or "bottom" is refused like every other enumerated value.
+    // HUD-108 (Q-1886, Q-2018): the follow rules of both windows read in order, `offset`, `keep_height` and `left`
+    // default to 0, false and false, and an edge other than "top" or "bottom" is refused like every other enumerated
+    // value.
     #[test]
     fn hud_108_follow_rules_read_in_order_and_refuse_an_unknown_edge() {
         use super::{FollowEdge, FollowRule, chat_follow, info_follow};
 
         let profile = load_hud(
             "chat.follow=[{control='a',to='b',edge='bottom',offset=-3,keep_height=true},{control='c',to='a',edge='top'}]\n\
-             info.follow=[{control='d',to='e',edge='top',offset=2}]",
+             info.follow=[{control='d',to='e',edge='top',offset=2,left=true}]",
         )
         .unwrap();
         assert_eq!(
@@ -1256,6 +1264,7 @@ mod tests {
                     edge: FollowEdge::Bottom,
                     offset: -3,
                     keep_height: true,
+                    left: false,
                 },
                 FollowRule {
                     control: "c".into(),
@@ -1263,11 +1272,13 @@ mod tests {
                     edge: FollowEdge::Top,
                     offset: 0,
                     keep_height: false,
+                    left: false,
                 },
             ]
         );
         assert_eq!(info_follow(&profile).len(), 1);
         assert!(info_follow(&profile)[0].offset == 2 && !info_follow(&profile)[0].keep_height);
+        assert!(info_follow(&profile)[0].left);
         assert!(chat_follow(&load_hud("").unwrap()).is_empty());
         let refused = load_hud("chat.follow=[{control='a',to='b',edge='left'}]").unwrap_err();
         assert!(refused.contains("chat.follow"), "{refused}");

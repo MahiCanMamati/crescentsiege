@@ -1068,6 +1068,7 @@ tested = [
     "cs-formats::strings::format::tests::t_str_02_numbers_times_and_braces",
     "cs-formats::strings::format::tests::t_str_02_numeric_text_fills_typed_slots",
     "cs-formats::strings::format::tests::t_str_02_padded_int",
+    "cs-formats::strings::format::tests::str_010_q2019_dot_n_and_w_dot_n_number_formats", # Q-2019
     "cs-formats::strings::format::tests::t_str_02_shown_numbers_keep_their_text_in_untyped_slots",
     "cs-client::hud::tests::str_010_message_arguments_fill_typed_slots",
     "cs-client::m12::war_status::tests::wkc_020_timer_text_fills_typed_slots",
@@ -11027,6 +11028,7 @@ tested = [
     "cs-client::hud::chat::window::tests::hud_108_a_follow_rule_naming_a_missing_control_is_skipped_with_one_warning", # Q-1886
     "cs-client::hud::chat::window::tests::hud_108_a_follow_rule_names_a_nested_control_by_its_qualified_path", # Q-1968
     "cs-client::hud::chat::window::tests::hud_108_a_stretched_control_a_keep_height_rule_moves_keeps_its_layout_height",
+    "cs-client::hud::chat::window::tests::hud_108_a_follow_rule_with_left_puts_the_control_s_left_edge_on_the_followed_control_s", # Q-2018
     "cs-profile::engine::hud::rows::tests::hud_108_follow_rules_read_in_order_and_refuse_an_unknown_edge", # Q-1886
 ]
 
@@ -12860,7 +12862,7 @@ tested = [
     "cs-client::items::preview::tests::t_iwn_023_a_wide_model_is_cut_at_its_area",
     "cs-client/tests/world_session/item_windows.rs::t_iwn_023_inventory_model_keeps_its_area_and_place_in_the_drawing_order",
     "cs-client::items::preview::tests::non_siege_form_fit_uses_the_larger_of_padded_height_and_diameter",
-    "cs-client::items::preview::tests::inventory_preview_light_uses_camera_axes_from_the_model_origin",
+    "cs-client::items::preview::tests::inventory_preview_light_uses_the_camera_s_horizontal_frame_from_the_model_origin",
     "cs-client/tests/world_session/m12_wave_c.rs::t_wkc_110_cloak_turn_controls_wrap_and_leave_inventory_turn_alone",
 ]
 
@@ -12939,7 +12941,7 @@ tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quot
 [id."IWN-051"]
 file = "2C-item-windows.md"
 implemented = ["crates/cs-client/src/items/tooltip.rs::item", "crates/cs-client/src/items/tooltip.rs::tooltip_extra", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info", "crates/cs-profile/src/engine/items_ui/rows.rs", "crates/cs-client/src/items/tooltip.rs::sell_price", "crates/cs-client/src/items/tooltip/source.rs::carried_item"]
-tested = ["cs-client::items::tooltip::tests::t_iwn_06_extra_uses_instance_identity_language_and_tail_order", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_051_line_breaks_in_a_row_start_new_lines", "cs-client::items::tooltip::tests::iwn_053_description_lines_are_centred_in_a_box_sized_by_the_longest_line", "cs-client::items::tooltip::tests::t_iwn_06_sell_and_repair_tooltips_quote_the_shared_price_rules"]
+tested = ["cs-client::items::tooltip::tests::t_iwn_06_extra_uses_instance_identity_language_and_tail_order", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_051_line_breaks_in_a_row_start_new_lines", "cs-client::items::tooltip::tests::iwn_053_description_lines_are_centred_in_a_box_sized_by_the_longest_line", "cs-client::items::tooltip::tests::t_iwn_06_sell_and_repair_tooltips_quote_the_shared_price_rules", "cs-client::items::tooltip::tests::ixc_049_q2019_seal_rows_go_at_the_extras_row_and_progress_takes_a_width"]
 
 [id."IWN-052"]
 file = "2C-item-windows.md"
@@ -16774,6 +16776,7 @@ implemented = [
 tested = [
     "cs-client::items::tooltip::tests::character_seal_tooltip_rows_use_the_bound_character_and_replace_level_rows",
     "cs-client::items::tooltip::tests::ixc_049_seal_rows_follow_the_own_rows_without_replace_and_need_a_record",
+    "cs-client::items::tooltip::tests::ixc_049_q2019_seal_rows_go_at_the_extras_row_and_progress_takes_a_width", # Q-2019
 ]
 
 [id."IXC-050"]

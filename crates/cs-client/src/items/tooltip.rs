@@ -670,6 +670,7 @@ impl Tooltip {
             rows,
             body_limit: self.limit.as_ref(),
             money_items: &self.money_items,
+            extras_at: None,
         };
         let lines = if let Some(id) = Status::title(windows, ui, rows, owner, point) {
             composer.plain(id)
@@ -1145,6 +1146,7 @@ fn seal_tooltip_rows(profile: &Profile) -> Vec<TooltipLine> {
                 rule: flag("rule"),
                 tail: flag("tail"),
                 part: text("part", ""),
+                extras: flag("extras"),
             }
         })
         .collect()
@@ -1166,6 +1168,9 @@ struct Composer<'a, 'b> {
     rows: &'a Rows,
     body_limit: Option<&'a TooltipBodyLimit>,
     money_items: &'a [u32],
+    /// IWN-051 (Q-2019): where the last composed tooltip's `extras` row sits among its lines, for the rows other
+    /// rules add afterwards (FAM-011); `None` without such a row.
+    extras_at: Option<usize>,
 }
 
 impl Composer<'_, '_> {
@@ -1207,6 +1212,7 @@ impl Composer<'_, '_> {
         mut extra: impl FnMut(Item<'_>, &str) -> Vec<ExtraLine>,
     ) -> Vec<Line> {
         let max = usize::from(self.settings.tooltip_max_lines).min(LINE_COUNT);
+        self.extras_at = None;
         let name = shown_name(
             &mut self.strings,
             ctx.item.view,
@@ -1278,24 +1284,29 @@ impl Composer<'_, '_> {
             )
         });
         let progress = seal.map(|seal| {
+            // IXC-049: the progress ÷ 100 as `{value}` in a STR-010 number format (`{value:2.0}`, Q-2019); the
+            // unnamed `{:.N}` form names it `value`.
             let format = profile.str("ixc.seal.progress_format").unwrap_or("{:.0}");
-            let precision = format
-                .strip_prefix("{:.")
-                .and_then(|value| value.strip_suffix('}'))
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(0);
-            Formatter::new(text.language)
-                .with_default_float_precision(precision)
-                .format("{progress}", |_| {
-                    Some(Argument::Float(f64::from(seal.progress) / 100.0))
-                })
+            let format = format
+                .strip_prefix("{:")
+                .map_or_else(|| format.to_owned(), |rest| format!("{{value:{rest}"));
+            Formatter::new(text.language).format(&format, |name| {
+                (name == "value").then(|| Argument::Float(f64::from(seal.progress) / 100.0))
+            })
         });
+        // IWN-051 (Q-2019): the first `extras` row places the seal rows (their lines take its index, so the final
+        // sort puts them there); without one they follow every row.
+        let marker = self.rows.tooltip_lines.iter().position(|row| row.extras);
         for (index, row) in self.rows.tooltip_lines.iter().chain(&seal_rows).enumerate() {
             if replace && index < self.rows.tooltip_lines.len() && self.has_level_or_progress(&row.text) {
                 continue;
             }
-            let target = if row.tail { &mut tail } else { &mut body };
             let bound_row = index >= self.rows.tooltip_lines.len();
+            if row.extras && !bound_row {
+                continue;
+            }
+            let key = if bound_row { marker.unwrap_or(index) } else { index };
+            let target = if row.tail { &mut tail } else { &mut body };
             let applies = |condition: &str| {
                 holds(profile, condition, ctx)
                     || bound_row
@@ -1322,7 +1333,7 @@ impl Composer<'_, '_> {
                                 .strings
                                 .id(id, |name| line.args.get(name).map(RuleArgument::value));
                             Some((
-                                index,
+                                key,
                                 Line {
                                     text,
                                     colour: line.colour,
@@ -1353,7 +1364,7 @@ impl Composer<'_, '_> {
             let colour = row_colour(row, applies).unwrap_or(WHITE);
             let add = |text: &str| {
                 target.push((
-                    index,
+                    key,
                     Line {
                         text: text.into(),
                         colour,
@@ -1375,7 +1386,9 @@ impl Composer<'_, '_> {
         }
         body.append(&mut tail);
         body.sort_by_key(|&(index, _)| index);
-        body.into_iter().take(max).map(|(_, line)| line).collect()
+        body.truncate(max);
+        self.extras_at = marker.map(|marker| body.partition_point(|&(index, _)| index <= marker));
+        body.into_iter().map(|(_, line)| line).collect()
     }
 
     fn has_level_or_progress(&self, template: &str) -> bool {
@@ -1433,6 +1446,9 @@ impl Composer<'_, '_> {
             _ => None,
         };
         let max = usize::from(self.settings.tooltip_max_lines).min(LINE_COUNT);
+        // IWN-051 (Q-2019): the rows go at the tooltip's `extras` row, else after every row.
+        let at = self.extras_at.map_or(lines.len(), |at| at.min(lines.len()));
+        let mut added = Vec::new();
         for row in rows {
             let ProfileValue::Record(row) = row else { continue };
             let value = |field| match row.get(field) {
@@ -1478,18 +1494,15 @@ impl Composer<'_, '_> {
             } else {
                 vec![&label]
             };
-            lines.extend(
-                chunks
-                    .into_iter()
-                    .take(max.saturating_sub(lines.len()))
-                    .map(|text| Line {
-                        text: text.into(),
-                        style: style.into(),
-                        align,
-                        colour,
-                    }),
-            );
+            let room = max.saturating_sub(lines.len() + added.len());
+            added.extend(chunks.into_iter().take(room).map(|text| Line {
+                text: text.into(),
+                style: style.into(),
+                align,
+                colour,
+            }));
         }
+        lines.splice(at..at, added);
     }
 
     fn plain(&mut self, id: &str) -> Vec<Line> {

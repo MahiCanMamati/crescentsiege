@@ -155,6 +155,7 @@ Malformed fragments render as literal text.
 | `{name}` | Text, a number or a duration in its default display form. |
 | `{n:int}`, `{n:int:grouped}` | Signed or unsigned integer with localized digits. The grouped variant also uses the locale's grouping rules. |
 | `{n:float:N}` | Number rounded to exactly `N` decimal places with a localized decimal symbol. `N` ranges from 0 to 18. |
+| `{n:.N}`, `{n:W.N}` | `{n:.N}` is `{n:float:N}`. `{n:W.N}` also pads the number with spaces on the left to at least `W` characters, `W` from 1 to 9, as C's `%W.Nf`: `{n:2.0}` prints 0 as " 0". |
 | `{d:time}` | Duration or nonnegative whole seconds. Uses CLDR's digital minutes-seconds pattern below an hour and its hours-minutes-seconds pattern from one hour. Subsecond parts are discarded. |
 | `{n:plural:one=# item\|other=# items}` | CLDR cardinal category in the template's language. Categories are `zero`, `one`, `two`, `few`, `many` and required `other`. Each may appear once. A branch can include doubled braces and `#` for the localized count. The pipe is reserved as the branch separator. |
 
