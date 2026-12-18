@@ -25,7 +25,7 @@ mod tests {
         fs::write(input.join("package.toml"), "name = 'test'\nversion = '1.0.0'").unwrap();
         fs::write(
             input.join("profile/profile.toml"),
-            "name = 'test'\nversion = '1.0.0'\nprofile_api = '1.0'",
+            "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'",
         )
         .unwrap();
         let layout_id = "ui/panel.cslayout";

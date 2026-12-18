@@ -135,12 +135,24 @@ id = 102
 name = 'item.stone'
 stack_max = 4
 weight = 3
+[[row]]
+id = 103
+name = 'item.tonic'
+stack_max = 10
+weight = 2
+carry_weight = 5
+[[row]]
+id = 104
+name = 'item.feather'
+stack_max = 10
+weight = 2
+carry_weight = 0
 "#;
 
 fn model(areas: &str) -> Result<InventoryProfile, String> {
     let mut assets = MemorySource::new().with(
         "profile/profile.toml",
-        "name = 'inventory-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+        "name = 'inventory-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
     );
     let profile = ItemProfile::load(&assets, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();
     for (name, text) in [("items", ITEMS), ("inventory_areas", areas)] {
@@ -333,6 +345,25 @@ fn t_isv_01_area_kinds_and_free_place_order() {
             .unwrap_err()
             .contains("1024 places")
     );
+}
+
+/// ISV-020 (Q-2009): an item with a `carry_weight` counts that instead of its `weight`, a set 0
+/// included; one without counts its `weight`.
+#[test]
+fn isv_020_q_2009_carried_weight_counts_carry_weight_where_set() {
+    let model = model(AREAS).unwrap();
+    let item = |id: u32, count: u32| {
+        let mut item = initial_item(model.catalog.resolve(id).unwrap(), 0);
+        item.count = count;
+        item
+    };
+    let places = Places::from([
+        (ItemPlace { area: 3, index: 0 }, item(102, 2)),
+        (ItemPlace { area: 3, index: 1 }, item(103, 3)),
+        (ItemPlace { area: 3, index: 2 }, item(104, 7)),
+    ]);
+    // 2 stones × 3 + 3 tonics × 5 (not 2) + 7 feathers × 0 (not 2).
+    assert_eq!(model.weight(&places, false), 21);
 }
 
 #[test]

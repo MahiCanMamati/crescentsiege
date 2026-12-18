@@ -34,7 +34,7 @@ pub fn source() -> Result<MemorySource, Box<dyn std::error::Error>> {
     )?;
     source.insert(
         MANIFEST_ID,
-        "name='test-hud-fidelity'\nversion='1.0.0'\nprofile_api='1.4'\n[parts]\nvalues=['hud','effects','skills']\n",
+        "name='test-hud-fidelity'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','skills']\n",
     );
     source.insert(
         "fonts/hud-fixture.ttf",
@@ -77,6 +77,11 @@ pub fn source() -> Result<MemorySource, Box<dyn std::error::Error>> {
     }
     source.insert(registry::ASSET_ID, registry);
     source.insert("profile/skills.toml", HOTKEYS);
+    // SKC-090: a profile with a skills file supplies the class offer in its default language.
+    source.insert(
+        "strings/en/skills.toml",
+        "\"skills.class.offer\" = \"Change class?\"\n",
+    );
     source.insert(
         "strings/en/items.toml",
         r#"

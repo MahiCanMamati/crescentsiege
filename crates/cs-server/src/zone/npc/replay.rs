@@ -76,7 +76,7 @@ impl Zone {
             .ok_or(ZoneError::NpcTemplate)?;
         let id = self
             .population
-            .allocate_entities(1)
+            .allocate_npcs(1)
             .and_then(|mut ids| ids.next())
             .ok_or(ZoneError::EntityIds)?;
         let mut npc = Npc::new(

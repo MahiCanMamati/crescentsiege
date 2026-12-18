@@ -1124,25 +1124,31 @@ async fn t_isv_110_item_log_rows_older_than_log_days_are_deleted_daily() {
             .collect::<Result<_, _>>()
             .unwrap()
     };
-    // Each prune is a storage-queue write; poll the file without advancing the paused clock.
-    let wait_for = async |expected: &[i64]| {
-        let deadline = std::time::Instant::now() + WAIT;
+    // Each prune is a storage-queue write; poll the file, moving the paused clock a second at a
+    // time. The maintenance loop arms its 60 s interval when its task first runs, which a served
+    // Hello does not promise has happened: on a loaded machine it can come after the test pauses
+    // time, so the pass falls due up to that much later than the test's first jump.
+    let advance_until = async |expected: &[i64]| {
+        let deadline = std::time::Instant::now() + WAIT / 2;
         while kept() != expected {
             assert!(
                 std::time::Instant::now() < deadline,
                 "item log kept {:?}, expected {expected:?}",
                 kept()
             );
-            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
         }
     };
     let server = Server::start(config).await.unwrap();
-    // A served Hello shows the maintenance loop has run, so its first pass is due 60 s from now.
+    // A served Hello shows the server is up; its first maintenance pass falls due about 60 s on.
     drop(begin(server.login_addr().unwrap(), tls).await);
     crate::network_support::with_paused_time(async {
         assert_eq!(kept(), [1, 2, 3]);
-        tokio::time::advance(Duration::from_secs(61)).await;
-        wait_for(&[2]).await;
+        tokio::time::advance(Duration::from_secs(59)).await;
+        advance_until(&[2]).await;
 
         server
             .storage()
@@ -1158,8 +1164,8 @@ async fn t_isv_110_item_log_rows_older_than_log_days_are_deleted_daily() {
         }
         item_storage_barrier(&server).await;
         assert_eq!(kept(), [2, 4]);
-        tokio::time::advance(Duration::from_secs(SECS_PER_DAY.unsigned_abs())).await;
-        wait_for(&[2]).await;
+        tokio::time::advance(Duration::from_secs(SECS_PER_DAY.unsigned_abs() - 300)).await;
+        advance_until(&[2]).await;
     })
     .await;
     server.shutdown().await.unwrap();

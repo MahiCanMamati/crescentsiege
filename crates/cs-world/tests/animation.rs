@@ -448,7 +448,7 @@ fn profile(anim: &str) -> Profile {
     let source = MemorySource::new()
         .with(
             "profile/profile.toml",
-            "name = \"synthetic\"\nversion = \"1.0.0\"\nprofile_api = \"1.0\"\n[parts]\nvalues = [\"anim\"]\n",
+            "name = \"synthetic\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n[parts]\nvalues = [\"anim\"]\n",
         )
         .with("profile/anim.toml", anim);
     Profile::load(&source, &schema, &EngineTables::new()).unwrap()

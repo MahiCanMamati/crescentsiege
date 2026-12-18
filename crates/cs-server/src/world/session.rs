@@ -386,6 +386,14 @@ fn retryable(error: &CharacterError) -> bool {
 }
 
 impl WorldSession {
+    /// WLD-098 (Q-2008): a message from the client arrived; with `regen.check = client` every one
+    /// counts, whatever its fate.
+    pub(crate) fn client_message(&self) {
+        if let Some(presence) = &self.presence {
+            presence.session.client_message();
+        }
+    }
+
     pub(crate) async fn dispatch(&mut self, ctx: WorldContext<'_>, message: ClientMessage) -> bool {
         // A TownReturn received while still in_world can race an accepted transfer.
         // Let the zone return Busy in that case, before announcing the pending ZoneChange.
@@ -971,11 +979,12 @@ impl WorldSession {
                 .acknowledge_battle_return(ctx.storage, ctx.world.config.id, id, conflict)
                 .await;
         }
-        let entity = ctx.world.entity().ok_or(CharacterError::Preparation)?;
+        let player_entity = ctx.world.entity().ok_or(CharacterError::Preparation)?;
+        let entity = player_entity.id();
         let presence = ctx.data.simulation.register_session(
             selection,
             &mut character,
-            entity,
+            player_entity,
             account.gm_level,
             ctx.output.clone(),
         );

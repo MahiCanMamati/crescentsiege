@@ -818,7 +818,7 @@ fn t_fxr_04_profile_tuning_is_applied_to_the_runtime() {
             "profile/profile.toml",
             "name = 'effects'
 version = '1.0.0'
-profile_api = '1.0'
+profile_api = '2.0'
 [parts]
 values = ['effects']",
         )

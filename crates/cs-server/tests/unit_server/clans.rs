@@ -422,7 +422,7 @@ fn profile_problems(social: &str) -> String {
     files.insert("profile/social.toml".to_owned(), social.as_bytes().to_vec());
     files.insert(
         "profile/profile.toml".to_owned(),
-        b"name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks', 'social']\n".to_vec(),
+        b"name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'social']\n".to_vec(),
     );
     let mut source = cs_profile::MemorySource::new();
     for (id, bytes) in &files {

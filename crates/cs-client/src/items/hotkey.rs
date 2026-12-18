@@ -1467,7 +1467,7 @@ rect=[0,35,60,65]
             let source = MemorySource::new()
                 .with(
                     MANIFEST_ID,
-                    "name='hotkey-test'\nversion='1.0.0'\nprofile_api='1.24'\n[parts]\nvalues=['skills']",
+                    "name='hotkey-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']",
                 )
                 .with(
                     "profile/skills.toml",
@@ -1582,7 +1582,7 @@ rect=[0,35,60,65]
         let player = core::Player::default();
         for shared in [false, true] {
             let source = MemorySource::new()
-                .with(MANIFEST_ID, "name='hotkey-mirror'\nversion='1.0.0'\nprofile_api='1.26'")
+                .with(MANIFEST_ID, "name='hotkey-mirror'\nversion='1.0.0'\nprofile_api='2.0'")
                 .with(
                     "profile/ui/items.toml",
                     "[hotkeys]\nitem_mode='use_skill'\nmirror_layouts=true",
@@ -1690,7 +1690,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let source = MemorySource::new().with(
             MANIFEST_ID,
-            "name='light-check'\nversion='1.0.0'\nprofile_api='1.26'",
+            "name='light-check'\nversion='1.0.0'\nprofile_api='2.0'",
         );
         let profile = Profile::load(&source, &profile_schema()?, &definitions)?;
         let rows = items_ui::Rows::from_profile(&profile);
@@ -1864,7 +1864,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let files = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotkey-no-form'\nversion='1.0.0'\nprofile_api='1.26'",
+            "name='hotkey-no-form'\nversion='1.0.0'\nprofile_api='2.0'",
         );
         let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
         let rows = items_ui::Rows::from_profile(&profile);
@@ -1934,7 +1934,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let files = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotkey-carried'\nversion='1.0.0'\nprofile_api='1.26'",
+            "name='hotkey-carried'\nversion='1.0.0'\nprofile_api='2.0'",
         );
         let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
         let rows = items_ui::Rows::from_profile(&profile);
@@ -2007,7 +2007,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let files = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotkey-count-mode'\nversion='1.0.0'\nprofile_api='1.26'",
+            "name='hotkey-count-mode'\nversion='1.0.0'\nprofile_api='2.0'",
         );
         let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
         let mut rows = items_ui::Rows::from_profile(&profile);
@@ -2081,7 +2081,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let files = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotkey-use-skill-icon'\nversion='1.0.0'\nprofile_api='1.26'",
+            "name='hotkey-use-skill-icon'\nversion='1.0.0'\nprofile_api='2.0'",
         );
         let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
         let rows = items_ui::Rows::from_profile(&profile);
@@ -2165,7 +2165,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let files = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotkey-replay'\nversion='1.0.0'\nprofile_api='1.26'",
+            "name='hotkey-replay'\nversion='1.0.0'\nprofile_api='2.0'",
         );
         let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
         let mut rows = items_ui::Rows::from_profile(&profile);

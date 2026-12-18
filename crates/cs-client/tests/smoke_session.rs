@@ -77,7 +77,7 @@ fn tst_042_rule_fallback_fails_skill_step() {
         let manifest = input.join(cs_profile::MANIFEST_ID);
         let mut profile: toml::Table = fs::read_to_string(&manifest).unwrap().parse().unwrap();
         // The client only installs scripted rules for profiles newer than API 1.0.
-        profile["profile_api"] = "1.1".into();
+        profile["profile_api"] = cs_profile::PROFILE_API.to_string().into();
         profile["parts"]["rules"]
             .as_array_mut()
             .unwrap()

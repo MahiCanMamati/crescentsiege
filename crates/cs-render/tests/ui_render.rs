@@ -399,3 +399,84 @@ fn t_hud_15_minimap_gpu_uv_alpha_arrow_and_opaque_overlays() {
         assert_eq!(get(25, 8), [255, 0, 0, 255]);
     });
 }
+
+/// A `size` × `size` texture whose texel (u, v) is (17u, 17v, 0), so each pixel names the texel it shows.
+fn coordinate_texture(gpu: &GpuDevice, size: u32) -> wgpu::TextureView {
+    let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("synthetic coordinate image"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let texels = (0..size)
+        .flat_map(|v| (0..size).flat_map(move |u| [17 * u as u8, 17 * v as u8, 0, 255]))
+        .collect::<Vec<_>>();
+    gpu.queue().write_texture(
+        texture.as_image_copy(),
+        &texels,
+        wgpu::TexelCopyBufferLayout {
+            bytes_per_row: Some(size * 4),
+            ..Default::default()
+        },
+        wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+    );
+    texture.create_view(&Default::default())
+}
+
+#[test]
+fn lay_051_q2006_point_sampled_pixels_on_a_texel_boundary_show_the_higher_texel() {
+    common::gpu_test(
+        "lay_051_q2006_point_sampled_pixels_on_a_texel_boundary_show_the_higher_texel",
+        || {
+            let size = PixelSize::new(14, 14);
+            let mut target = OffscreenTarget::new(size).unwrap();
+            let gpu = target.gpu().clone();
+            let mut renderer = UiRenderer::new(&gpu, target.options()).unwrap();
+            let texture = coordinate_texture(&gpu, 14);
+            // 12 texels from texel 1 over 10 pixels from pixel 2 (x) and 3 (y), as the HP bar's fill rows.
+            let list = UiDrawList {
+                quads: vec![UiQuad {
+                    texture: UiTexture::Asset("textures/test.ktx2".into()),
+                    rect: [2.0, 3.0, 12.0, 13.0],
+                    uv: [1.0, 1.0, 13.0, 13.0],
+                    colour: 0xffff_ffff,
+                    filter: UiFilter::Point,
+                }],
+                ..Default::default()
+            };
+            let ui = renderer.prepare(size, &list, |_| Some(texture.clone())).unwrap();
+            target.render_with_ui(Color::BLACK, |_| {}, &ui).unwrap();
+
+            // ⌊1 + (i + ½) × 12 ÷ 10⌋: pixels 2 and 7 sample exactly 3.0 and 9.0 and show texels 4 and 10.
+            let texel = |i: u32| 1 + (2 * i + 1) * 12 / 20;
+            assert_eq!(
+                (0..10).map(texel).collect::<Vec<_>>(),
+                [1, 2, 4, 5, 6, 7, 8, 10, 11, 12]
+            );
+            let expected = (0..size.height)
+                .flat_map(|y| {
+                    (0..size.width).map(move |x| {
+                        if (2..12).contains(&x) && (3..13).contains(&y) {
+                            [17 * texel(x - 2) as u8, 17 * texel(y - 3) as u8, 0, 255]
+                        } else {
+                            [0, 0, 0, 255]
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(pixels(&target), expected);
+        },
+    );
+}

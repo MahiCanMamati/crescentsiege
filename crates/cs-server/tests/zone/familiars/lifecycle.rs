@@ -242,7 +242,7 @@ async fn t_fms_02_live_refusals_trade_storage_mail_and_restart() {
         BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks', 'companions', 'items', 'social']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks', 'companions', 'items', 'social']",
             ),
             (
                 "profile/items.toml",

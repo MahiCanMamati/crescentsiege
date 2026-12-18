@@ -43,7 +43,7 @@ async fn msg_142_each_town_return_gets_exactly_one_town_result_with_its_seq() {
         Content::new()
             .file(
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks', 'helper_world']\n",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'helper_world']\n",
             )
             .file("profile/world/helper.toml", "[town]\ncooldown = 30\n"),
     )

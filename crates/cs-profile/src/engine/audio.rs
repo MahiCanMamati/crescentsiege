@@ -320,7 +320,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = \"test\"\nversion = \"1.0.0\"\nprofile_api = \"1.0\"\n[parts]\nvalues = [\"audio\", \"front\"]\n",
+                "name = \"test\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n[parts]\nvalues = [\"audio\", \"front\"]\n",
             )
             .with(
                 "profile/audio.toml",

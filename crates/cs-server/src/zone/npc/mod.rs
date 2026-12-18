@@ -601,20 +601,30 @@ impl Zone {
     pub(super) fn spawn_initial_npcs(&mut self) -> Result<(), ZoneError> {
         let data = self.simulation.data.clone();
         let zone = self.map.server.id;
-        self.spawn_file_npcs(data.spawns(zone))?;
+        self.spawn_file_npcs(data.spawns(zone), true)?;
         self.restore_war_spawns()
     }
 
-    fn spawn_file_npcs<'a>(
+    /// `initial`: the zone's start-up copies, which take the ids reserved for this zone in zone order
+    /// (SVD-012); otherwise (war spawns) the running NPC index continues.
+    pub(in crate::zone) fn spawn_file_npcs<'a>(
         &mut self,
         spawns: impl Iterator<Item = crate::data::ResolvedSpawn<'a>>,
+        initial: bool,
     ) -> Result<(), ZoneError> {
         let data = self.simulation.data.clone();
+        let zone = self.map.server.id;
         for resolved in spawns {
-            let ids = self
-                .population
-                .allocate_entities(u32::from(resolved.spawn.count))
-                .ok_or(ZoneError::EntityIds)?;
+            let count = u32::from(resolved.spawn.count);
+            // Q-2014: a spawn with `id_index` names its ids, at start-up or later (a war, a restart).
+            let ids = if let Some(index) = resolved.spawn.id_index {
+                self.population.fixed_npcs(index, count)
+            } else if initial {
+                self.population.allocate_initial_npcs(zone, count)
+            } else {
+                self.population.allocate_npcs(count)
+            }
+            .ok_or(ZoneError::EntityIds)?;
             let origin = Origin {
                 index: Some(resolved.index),
                 zone_object_override: resolved.spawn.zone_object,
@@ -660,7 +670,7 @@ impl Zone {
         let definition = data.npc(template).ok_or(ZoneError::NpcTemplate)?;
         let ids = self
             .population
-            .allocate_entities(u32::from(count))
+            .allocate_npcs(u32::from(count))
             .ok_or(ZoneError::EntityIds)?;
         for id in ids.clone() {
             let heading = placement::heading(SpawnHeading::Random, &self.npcs.rng);
@@ -691,7 +701,7 @@ impl Zone {
         let heading = player.spawn.heading;
         let nation = player.spawn.nation;
         let position = self.companion_position(owner);
-        let id = self.population.allocate_entities(1)?.next()?;
+        let id = self.population.allocate_npcs(1)?.next()?;
         let mut npc = Npc::new(
             id,
             definition,

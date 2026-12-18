@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use cs_profile::{Profile, engine::items_ui::CellRole};
+use cs_profile::{
+    Profile,
+    engine::{items_ui::CellRole, ui_bindings::Kind as BindingKind},
+};
 use cs_ui::{
     controls::Controls,
     draw::UiDrawList,
@@ -132,7 +135,7 @@ impl Showcase {
             ui.set_text(NAME, path, name.clone());
         }
         // A missing `area_icon` leaves the icon and its hover out (IXC-001).
-        self.cell = ui.control(NAME, ICON).map(|node| Cell {
+        self.cell = ui.control_as(NAME, ICON, BindingKind::Area).map(|node| Cell {
             window,
             node,
             count: None,

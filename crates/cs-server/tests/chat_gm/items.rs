@@ -7,7 +7,7 @@ use cs_bot::proto::{
 use cs_pack_core::Role as AssetRole;
 
 fn item_release(empty: bool) -> BuiltRelease {
-    let manifest = "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\n";
+    let manifest = "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\n";
     let without_items = format!("{manifest}values = ['looks']\n");
     let with_items = format!("{manifest}values = ['looks', 'items']\n");
     let mut files = BTreeMap::from([

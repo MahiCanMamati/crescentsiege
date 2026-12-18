@@ -17,7 +17,7 @@ interval = [60, 120]
 fn load(weather: Option<&str>) -> Result<Profile, LoadError> {
     let mut source = MemorySource::new().with(
         cs_profile::MANIFEST_ID,
-        "name = 'weather-test'\nversion = '1.0.0'\nprofile_api = '1.1'\n",
+        "name = 'weather-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
     );
     if let Some(weather) = weather {
         source.insert(WORLD_WEATHER_FILE, weather);

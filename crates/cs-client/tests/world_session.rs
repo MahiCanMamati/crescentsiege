@@ -421,7 +421,7 @@ fn movement_session_with(
             cs_profile::MANIFEST_ID,
             "name = 'test-front'
 version = '1.0.0'
-profile_api = '1.2'
+profile_api = '2.0'
 [parts]
 values = ['entities']",
         );
@@ -1195,7 +1195,7 @@ fn t_inp_08_and_10_ground_direction_custom_report_interval_and_speed_update() {
     let source = MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name='movement-fixture'\nversion='1.0.0'\nprofile_api='1.0'",
+            "name='movement-fixture'\nversion='1.0.0'\nprofile_api='2.0'",
         )
         .with(
             CONTROLS_FILE,
@@ -1351,7 +1351,7 @@ fn t_ent_08_remote_arrival_plays_the_nation_respawn_effect() {
     for enabled in [false, true] {
         let source = cs_testdata::hud::source("", false)
             .unwrap()
-            .with(cs_profile::MANIFEST_ID, "name='test-hud'\nversion='1.0.0'\nprofile_api='1.2'\n[parts]\nvalues=['hud','effects','entities']")
+            .with(cs_profile::MANIFEST_ID, "name='test-hud'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','entities']")
             .with(cs_profile::engine::entities::FILE, format!("arrival_effect={enabled}"))
             .with("profile/effects.toml", "[events.respawn]\nids=[70,71]\nchoice='nation'");
         let script = WorldScript::new(OWN)
@@ -2928,7 +2928,7 @@ fn t_inp_06_t_ent_08_target_death_corpse_picking_and_bundle_geometry() {
 
     let source = cs_testdata::hud::source("target.keep_dead = true", false)
         .unwrap()
-        .with(cs_profile::MANIFEST_ID, "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '1.2'\n[parts]\nvalues = ['hud', 'effects', 'entities']")
+        .with(cs_profile::MANIFEST_ID, "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['hud', 'effects', 'entities']")
         .with(
             cs_profile::engine::entities::FILE,
             "die_max = 0.5\n[corpse]\nremain = 1.0\nfade = 0.0",
@@ -2994,7 +2994,7 @@ fn q_1606_a_dying_target_keeps_its_bar_until_its_corpse_then_prints_attack_stop(
 
     let source = cs_testdata::hud::source("target.clear_dead = 'corpse'", false)
         .unwrap()
-        .with(cs_profile::MANIFEST_ID, "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '1.2'\n[parts]\nvalues = ['hud', 'effects', 'entities']")
+        .with(cs_profile::MANIFEST_ID, "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['hud', 'effects', 'entities']")
         .with(cs_profile::engine::entities::FILE, "die_max = 0.5")
         .with(
             cs_profile::engine::controls::CONTROLS_FILE,

@@ -56,7 +56,7 @@ fn setup_with(
     source.insert(layout::registry::ASSET_ID, registry);
     source.insert(
         cs_profile::MANIFEST_ID,
-        "name='trade-tests'\nversion='1.0.0'\nprofile_api='1.4'",
+        "name='trade-tests'\nversion='1.0.0'\nprofile_api='2.0'",
     );
     let mut strings = String::from(
         r#"

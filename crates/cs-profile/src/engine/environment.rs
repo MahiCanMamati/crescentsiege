@@ -144,7 +144,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['sky','weather']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['sky','weather']",
             )
             .with("profile/sky.toml", "")
             .with("profile/weather.toml", "");

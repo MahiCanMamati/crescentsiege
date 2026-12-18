@@ -45,6 +45,7 @@ fn t_svd_03_reads_every_spawn_field_and_trigger() {
     assert_eq!(spawn.marks.get("x"), Some(&-3));
     assert_eq!(spawn.objective, Some(9));
     assert_eq!(spawn.war, Some(2));
+    assert_eq!(spawn.id_index, Some(152));
     assert_eq!(spawn.zone_object, Some(7));
     assert_eq!(
         spawn.area,
@@ -59,7 +60,28 @@ fn t_svd_03_reads_every_spawn_field_and_trigger() {
     assert_eq!(defaulted.respawn, 60.0);
     assert_eq!(defaulted.movement, SpawnMove::Stand);
     assert!(defaulted.path.is_empty());
+    assert_eq!(defaulted.id_index, None);
     validate(ALL_FIELDS.as_bytes()).unwrap();
+}
+
+#[test]
+fn q2014_spawn_id_index_is_an_optional_u32() {
+    let source = format!("{MINIMAL}[[spawn]]\ntemplate = 4\nposition = [1, 0, 1]\nid_index = 4294967295\n");
+    let server = ZoneServer::from_slice(source.as_bytes()).unwrap();
+    assert_eq!(server.spawns[0].id_index, Some(u32::MAX));
+    validate(source.as_bytes()).unwrap();
+    for bad in [
+        "id_index = -1",
+        "id_index = 4294967296",
+        "id_index = 1.5",
+        "id_index = '7'",
+    ] {
+        let source = format!("{MINIMAL}[[spawn]]\ntemplate = 4\nposition = [1, 0, 1]\n{bad}\n");
+        assert!(
+            ZoneServer::from_slice(source.as_bytes()).is_err(),
+            "{bad} was accepted"
+        );
+    }
 }
 
 #[test]

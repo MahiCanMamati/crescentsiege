@@ -87,12 +87,19 @@ pub fn manifest(api: &str, values: &[&str], tables: &[&str]) -> String {
 /// A profile with a manifest declaring `files` (`(group, contents)`) and those value files.
 pub fn profile_with(files: &[(&str, &str)]) -> MemorySource {
     let groups: Vec<&str> = files.iter().map(|(g, _)| *g).collect();
-    let mut src = MemorySource::new().with("profile/profile.toml", manifest("1.0", &groups, &[]));
+    let mut src = MemorySource::new().with("profile/profile.toml", manifest("2.0", &groups, &[]));
     for (g, text) in files {
         src.insert(format!("profile/{g}.toml"), *text);
     }
+    if groups.contains(&"skills") {
+        // SKC-090: a profile with a skills file supplies the class offer in its default language.
+        src.insert("strings/en/skills.toml", SKILLS_OFFER);
+    }
     src
 }
+
+/// The one required skill string (SKC-090), as loose development TOML.
+pub const SKILLS_OFFER: &str = "skills.class.offer = 'Change class?'";
 
 pub fn load(src: &MemorySource) -> Result<Profile, LoadError> {
     Profile::load(src, &test_schema(), &EngineTables::new())

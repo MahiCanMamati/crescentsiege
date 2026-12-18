@@ -10,7 +10,7 @@ use std::time::Duration;
 use cs_net::limits::{Limits, MaintenanceTask};
 use cs_net::{AdmissionCheck, Listener, ListenerConfig, ServerTls};
 use cs_pack_core::{BlobHash, MAX_REALM_FILE_BYTES, Realm, ReleaseError, ReleaseManifest};
-use cs_proto::{EntityId, HelloOk, PROTOCOL_VERSION, WorldPopulation};
+use cs_proto::{HelloOk, PROTOCOL_VERSION, WorldPopulation};
 #[cfg(feature = "test-hooks")]
 use cs_storage::{CharId, ZoneId};
 use cs_storage::{StorageHandle, WorldId};
@@ -402,8 +402,9 @@ impl HostedWorld {
         self.population.count()
     }
 
-    pub(crate) fn entity(&self) -> Option<EntityId> {
-        self.population.allocate_entities(1).map(|ids| ids.start)
+    /// A free player entity id (SVD-012), held until the guard drops.
+    pub(crate) fn entity(&self) -> Option<crate::zone::PlayerEntity> {
+        self.population.allocate_player()
     }
 
     fn population(&self) -> WorldPopulation {

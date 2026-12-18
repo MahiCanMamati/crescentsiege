@@ -209,6 +209,7 @@ fn items_columns() -> Vec<ColumnDef> {
         integer("grade", U8).with_default(0),
         bounded_int("stack_max", U32, 1, Some(2_147_483_647)).with_default(1),
         integer("weight", U32).with_default(0),
+        integer("carry_weight", U32).nullable(),
         integer("price", U64).with_default(0),
         integer("durability_max", U32).with_default(0),
         list("races", ScalarType::int(U16), 32),
@@ -1459,7 +1460,7 @@ mod tests {
         source
             .insert(
                 crate::MANIFEST_ID,
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.3'\n",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
             )
             .insert(file, chunk);
 
@@ -1498,5 +1499,26 @@ mod tests {
         ] {
             assert!(tables.get(table).is_some(), "missing engine table {table}");
         }
+    }
+
+    #[test]
+    fn carry_weight_is_a_nullable_u32_without_default_after_weight() {
+        let tables = engine_tables().unwrap();
+        let items = tables.get(ITEMS).expect("engine table items");
+        let column = items.column("carry_weight").expect("items.carry_weight");
+        assert_eq!(
+            column.ty,
+            ColumnType::Scalar(ScalarType::Int {
+                ty: IntType::U32,
+                min: None,
+                max: None,
+            })
+        );
+        assert!(column.nullable, "carry_weight must be nullable");
+        assert_eq!(column.default, None, "carry_weight has no default value");
+        assert!(!column.key);
+        let names: Vec<&str> = items.columns().iter().map(|c| c.name.as_str()).collect();
+        let weight = names.iter().position(|n| *n == "weight").expect("items.weight");
+        assert_eq!(names.get(weight + 1), Some(&"carry_weight"), "{names:?}");
     }
 }

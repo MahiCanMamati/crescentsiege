@@ -482,7 +482,7 @@ fn q_1541_chase_waits_for_the_last_own_swing_when_enabled() {
             .unwrap()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='test-front'\nversion='1.0.0'\nprofile_api='1.24'\n[parts]\nvalues=['entities']",
+                "name='test-front'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['entities']",
             )
             .with(
                 CONTROLS_FILE,
@@ -856,11 +856,13 @@ fn t_inp_06_matching_automatic_skill_sends_one_start_and_never_approaches() {
                 )],
             );
         let source = attack_source("orbit")
-            .with(cs_profile::MANIFEST_ID, "name = 'attack-test'\nversion = '1.0.0'\nprofile_api = '1.2'\n[parts]\nvalues = ['skills']")
+            .with(cs_profile::MANIFEST_ID, "name = 'attack-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['skills']")
             .with(
             "profile/skills.toml",
             "auto_attack = [{classes = [1], weapon_kinds = [7], hand = 'left', skill = 17}]\nauto_attack_on_fail = 'continue'",
-        );
+        )
+            // SKC-090: a profile with a skills file supplies the class offer in its default language.
+            .with("strings/en/skills.toml", "'skills.class.offer'='Change class?'");
         let (mut front, mut clock, log) = movement_session_from(script, &source, |content| {
             npc_templates(content);
             targeting_items(content);

@@ -15,7 +15,7 @@ fn guide_source(
 ) -> cs_profile::MemorySource {
     use cs_profile::ProfileSource;
     let mut source = npc_source(&[])
-        .with(cs_profile::MANIFEST_ID, "name='guide-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui']")
+        .with(cs_profile::MANIFEST_ID, "name='guide-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui']")
         .with(cs_profile::engine::controls::BINDINGS_FILE, bindings)
         .with("profile/ui/helper.toml", helper)
         .with("profile/ui/quests_party.toml", journal);
@@ -365,7 +365,7 @@ fn t_hlp_07_world_map_hides_all_and_restores_hud_and_previous_minimap() {
         "",
         "bind=[{action='hud.world_map',keys=['F10']},{action='hide_all',keys=['F9']},{action='hud.minimap',keys=['F8']},{action='window:task_bar_sub',keys=['F7']}]",
     )
-    .with(cs_profile::MANIFEST_ID, "name='guide-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','ui']")
+    .with(cs_profile::MANIFEST_ID, "name='guide-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','ui']")
     .with("profile/ui.toml", "hide_all.restore = [{window='hp_bar'}, {window='minimap'}]");
     use cs_profile::ProfileSource;
     let path = cs_formats::layout::registry::ASSET_ID;
@@ -1098,7 +1098,7 @@ buttons=[
         "",
         "bind=[{action='window:task_bar_sub',keys=['F10']},{action='hud.minimap',keys=['F9']},{action='window:command_list',keys=['F8']}]",
     )
-    .with(cs_profile::MANIFEST_ID, "name='guide-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','ui']")
+    .with(cs_profile::MANIFEST_ID, "name='guide-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','ui']")
     .with("profile/ui.toml", "hide_all.restore = []");
     use cs_profile::ProfileSource;
     let path = cs_formats::layout::registry::ASSET_ID;
@@ -1161,7 +1161,7 @@ fn t_iwn_05_status_displays_and_spends_only_the_configured_pool() {
         "",
         "bind=[{action='window:status',keys=['F10']}]",
     )
-    .with(cs_profile::MANIFEST_ID, "name='guide-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','items']")
+    .with(cs_profile::MANIFEST_ID, "name='guide-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','items']")
     .with("profile/items.toml", "[stats]\npoints_stat='training_credit'")
     .with("profile/ui/items.toml", "
 [iwn.status]
@@ -2026,7 +2026,7 @@ fn t_hlp_10_warp_list_banner_depends_on_result_order_and_zone_event_wins() {
 [hlp.events]
 zones=[{zones=[15],nations=[1],event='fixture_arrival',clear=true}]
 "#, "", "bind=[]")
-        .with(cs_profile::MANIFEST_ID,"name='guide-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['hud','effects','zone','helper_ui','quests_party_ui']")
+        .with(cs_profile::MANIFEST_ID,"name='guide-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','zone','helper_ui','quests_party_ui']")
         .with("profile/zone.toml","arrival_notice_colour=0xff235ca1");
     let warp_list = ServerMessage::WarpList {
         token: 10,
@@ -2174,7 +2174,7 @@ fn t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view() {
     let helper = format!("{MAP_PROFILE}\n[hlp.minimap]\nnote_tip_offset=[24, 31]");
     let mut source = guide_source(&[("world_map",MAP),("minimap",&minimap)], &helper, "",
         "bind=[{action='wkc.war_map',keys=['F10']}]")
-        .with(cs_profile::MANIFEST_ID,"name='guide-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
+        .with(cs_profile::MANIFEST_ID,"name='guide-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
         .with("profile/wkc.toml","[[wkc.war_map]]\nwindow='minimap'\nzones=[14]\nfull_view='whole'");
     use cs_profile::ProfileSource;
     let path = cs_profile::engine::hud::FILE;
@@ -2440,7 +2440,7 @@ pictures=[{owner=1,texture='tex/mini-red.ktx2',uv=[0,0,16,16]}]
         };
         let source = guide_source(&[("world_map", &map), ("minimap", &base_minimap)], MAP_PROFILE, "",
             "bind=[{action='wkc.war_map',keys=['F10']}]")
-            .with(cs_profile::MANIFEST_ID,"name='war-map-fixture'\nversion='1.0.0'\nprofile_api='1.13'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
+            .with(cs_profile::MANIFEST_ID,"name='war-map-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
             .with("profile/wkc.toml", profile)
             .with("strings/en/war_test.toml", r#"
 "war_test.timeout"="No objectives reply"
@@ -2729,7 +2729,7 @@ fn t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone() {
             profile += "default_owner=2\n";
         }
         let source = guide_source(&[("minimap", &minimap)], MAP_PROFILE, "", "bind=[{action='wkc.war_map',keys=['F10']}]")
-            .with(cs_profile::MANIFEST_ID, "name='war-map-fixture'\nversion='1.0.0'\nprofile_api='1.13'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
+            .with(cs_profile::MANIFEST_ID, "name='war-map-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
             .with("profile/wkc.toml", profile);
         use cs_profile::ProfileSource;
         let hud_path = cs_profile::engine::hud::FILE;
@@ -2847,7 +2847,7 @@ fn t_wkc_03_war_map_full_view_draws_its_own_image() {
         );
         minimap += "texture='tex/mini-frame.ktx2'\n";
         let source = guide_source(&[("minimap", &minimap)], MAP_PROFILE, "", "bind=[{action='wkc.war_map',keys=['F10']}]")
-            .with(cs_profile::MANIFEST_ID, "name='war-map-fixture'\nversion='1.0.0'\nprofile_api='1.13'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
+            .with(cs_profile::MANIFEST_ID, "name='war-map-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
             .with("profile/wkc.toml", "[[wkc.war_map]]\nwindow='minimap'\nzones=[14]\nfull_view='whole'\n");
         use cs_profile::ProfileSource;
         let hud_path = cs_profile::engine::hud::FILE;

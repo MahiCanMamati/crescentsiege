@@ -824,7 +824,7 @@ mod tests {
 
     fn load(doc: &str) -> Result<Profile, LoadError> {
         let source = MemorySource::new()
-            .with(MANIFEST_ID, "name='test'\nversion='1.0.0'\nprofile_api='1.0'")
+            .with(MANIFEST_ID, "name='test'\nversion='1.0.0'\nprofile_api='2.0'")
             .with("profile/ui/windows.toml", "[demo]")
             .with(FILE, doc);
         Profile::load(

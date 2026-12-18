@@ -105,7 +105,7 @@ fn profile(x: &str, z: &str, flag_pass: &str) -> Profile {
     let source = MemorySource::new()
         .with(
             "profile/profile.toml",
-            "name='draw-test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['objects','flags']",
+            "name='draw-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['objects','flags']",
         )
         .with("profile/objects.toml", format!("cell_range=['{x}','{z}']"))
         .with("profile/flags.toml", format!("pass='{flag_pass}'"));

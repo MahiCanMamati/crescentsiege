@@ -318,7 +318,7 @@ mod tests {
             MemorySource::new()
                 .with(
                     "profile/profile.toml",
-                    "name = 'test'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['strings']\n",
+                    "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['strings']\n",
                 )
                 .with(STRINGS_FILE, text)
                 .with(roles::ASSET_ID, role)
@@ -369,7 +369,7 @@ mod name_filter_tests {
         let source = MemorySource::new()
             .with(
                 crate::MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['strings']",
+                "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['strings']",
             )
             .with(
                 "tables/name_filter.cstbl",

@@ -469,7 +469,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name='fixture'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['war']",
+                "name='fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['war']",
             )
             .with(
                 "profile/war.toml",
@@ -520,7 +520,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name='fixture'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['war']",
+                "name='fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['war']",
             )
             .with(
                 "profile/war.toml",
@@ -582,7 +582,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='fixture'\nversion='1.0.0'\nprofile_api='1.15'\n[parts]\nvalues=['war','wkc']",
+                "name='fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['war','wkc']",
             )
             .with(
                 "profile/war.toml",

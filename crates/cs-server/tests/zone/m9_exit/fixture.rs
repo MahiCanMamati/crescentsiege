@@ -367,10 +367,12 @@ hostility = 1",
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks','skills','npc','level','combat']",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks','skills','npc','level','combat']",
             ),
             ("profile/combat.toml", "gm_immune = false"),
             ("profile/skills.toml", ""),
+            // SKC-090: a profile with a skills file supplies the class offer in its default language.
+            ("strings/en/skills.toml", "'skills.class.offer'='Change class?'"),
             ("profile/npc.toml", "think_interval = 0.05\nheal_threshold = 0.9"),
             ("profile/level.toml", "max = 2"),
             ("profile/rules/exit.luau", RULES),

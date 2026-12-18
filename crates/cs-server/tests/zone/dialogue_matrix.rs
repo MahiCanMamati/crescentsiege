@@ -426,7 +426,7 @@ fn matrix_release() -> BuiltRelease {
         [
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['effects','looks','quests_party','items']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['effects','looks','quests_party','items']",
             ),
             ("profile/items.toml", "[inventory]\nmoney_max=1000\ncapacity=10"),
             ("profile/effects.toml", "[events.procession]\nids=[7001]"),

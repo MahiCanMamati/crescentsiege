@@ -171,7 +171,7 @@ fn national_points_release_with(rules: &str, clans: &str) -> BuiltRelease {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','social','war']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','social','war']",
             ),
             ("profile/social.toml", social.as_str()),
             (
@@ -1191,7 +1191,7 @@ async fn t_css_09_party_rules_see_clan_views_and_relations() {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','level','quests_party','social']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','level','quests_party','social']",
             ),
             ("profile/level.toml", "max=20"),
             ("profile/social.toml", "[clans]\n"),
@@ -1384,10 +1384,12 @@ async fn t_css_09_zone_combat_and_targeting_rules_follow_clan_relation() {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','skills','social']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','skills','social']",
             ),
             ("profile/social.toml", "[clans]\n"),
             ("profile/skills.toml", "global_cooldown = 0.0\n"),
+            // SKC-090: a profile with a skills file supplies the class offer in its default language.
+            ("strings/en/skills.toml", "'skills.class.offer'='Change class?'"),
             ("profile/rules/zone_relations.luau", ZONE_RELATION_RULES),
             ("profile/rules/regen.luau", NO_REGEN),
             // Every other player is Hostile (WAR-006), so only the rules refuse a strike.

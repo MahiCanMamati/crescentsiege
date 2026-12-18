@@ -158,7 +158,7 @@ fn t_svd_04_generated_walk_grid_is_deterministic_and_blocks_wall_and_ramp() {
     fs::create_dir(source.join("profile")).unwrap();
     fs::write(
         source.join("profile/profile.toml"),
-        "name='demo'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['terrain','move']\n",
+        "name='demo'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['terrain','move']\n",
     )
     .unwrap();
     fs::write(

@@ -128,7 +128,7 @@ mods = [{modifiers}]
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks', 'level', 'check']",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'level', 'check']",
             ),
             ("profile/level.toml", "max = 4"),
             ("profile/check.toml", options.damage_level_max),

@@ -346,7 +346,7 @@ mod tests {
         let hash =
             crate::build::package(&input, &out, None, &store, &crate::progress::Progress::default()).unwrap();
         let manifest = PackageManifest::read(&store, hash).unwrap();
-        assert_eq!(manifest.profile_api(), Some(1));
+        assert_eq!(manifest.profile_api(), Some(cs_profile::PROFILE_API.major));
 
         let familiar_file = input.join(cs_profile::engine::familiar_profile::FILE);
         let familiar = fs::read_to_string(&familiar_file).unwrap();
@@ -392,7 +392,7 @@ mod tests {
         .unwrap()
         .0;
         // Golden hashes from the pre-TBL-005 writer, except for forms whose schema gained siege (INP-064)
-        // and skills whose flags gained locks_background (Q-1262).
+        // and skills whose flags gained locks_background (Q-1262); items last changed with carry_weight (Q-2009).
         let golden: &[(&str, &str)] = &[
             (
                 "chat_filter",
@@ -440,7 +440,7 @@ mod tests {
             ),
             (
                 "items",
-                "dae19bed13c4c80ffe57b27707a6a7b06ce0b4b343ec76ea6c61a5a888f93cf9",
+                "bb24c9df4a139bea51be434c5402118ad08fde0a40c57662217b4bf71d11623b",
             ),
             (
                 "levels",

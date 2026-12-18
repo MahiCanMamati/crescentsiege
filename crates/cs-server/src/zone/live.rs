@@ -542,9 +542,11 @@ impl Zone {
             super::skills::persistence::Clock::sample(self.tick, self.hz),
             self.simulation.skill_cooldowns_persist,
         );
-        let gm_revocations = removed
-            .session
-            .begin_transfer(removed.character.state.clone(), removed.skill_timers);
+        let gm_revocations = removed.session.begin_transfer(
+            removed.character.state.clone(),
+            removed.skill_timers,
+            removed.regen_clock.depart(self.tick),
+        );
         if let Some(parties) = self.simulation.parties(self.world) {
             parties.transferring(removed.character.id);
         }

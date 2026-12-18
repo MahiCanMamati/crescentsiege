@@ -332,7 +332,7 @@ fn untextured_passes_shared(shared: bool) -> PassSettings {
         .with(
             "profile/profile.toml",
             format!(
-                "name = 'object-fx-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = {parts}"
+                "name = 'object-fx-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = {parts}"
             ),
         )
         .with(
@@ -606,7 +606,7 @@ fn q1989_wrn_052_effect_clock_profile_key() {
         };
         let mut source = MemorySource::new().with(
             "profile/profile.toml",
-            format!("name = 'object-clock-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n{parts}"),
+            format!("name = 'object-clock-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n{parts}"),
         );
         if let Some(values) = values {
             source.insert("profile/objects.toml", values);
@@ -1146,7 +1146,7 @@ fn eng_121_effect_counts_include_gameplay_requests_and_their_refusals() {
     let source = MemorySource::new()
         .with(
             "profile/profile.toml",
-            "name = 'fx-count-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['effects']",
+            "name = 'fx-count-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['effects']",
         )
         .with("profile/effects.toml", "max_instances = 16");
     let profile = Profile::load(

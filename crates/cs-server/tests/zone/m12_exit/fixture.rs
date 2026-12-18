@@ -139,7 +139,7 @@ server = "zones/duel.cszsrv"
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.20'\n[parts]\nvalues=['looks','war','npc','items']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','war','npc','items']",
             ),
             ("profile/war.toml", WAR),
             ("profile/npc.toml", "corpse_time = 0.0"),

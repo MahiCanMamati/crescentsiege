@@ -1199,7 +1199,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='hud-fixture'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['hud']",
+                "name='hud-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud']",
             )
             .with(super::FILE, format!("taskbar.buttons=[{buttons}]"));
         Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap())
@@ -1229,7 +1229,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='hud-fixture'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['hud']",
+                "name='hud-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud']",
             )
             .with(super::FILE, values);
         Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap())

@@ -349,7 +349,7 @@ pub fn add_exit_fight(files: &mut BTreeMap<String, Vec<u8>>) {
         cs_profile::MANIFEST_ID.into(),
         b"name = 'synthetic'
 version = '1.0.0'
-profile_api = '1.0'
+profile_api = '2.0'
 [parts]
 values = ['looks', 'logout', 'respawn', 'npc', 'level', 'combat']"
             .to_vec(),

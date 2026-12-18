@@ -235,7 +235,7 @@ fn effective_skill_table_accepts_profile_columns() {
     let extension = schema.trim_end().strip_suffix(']').unwrap().to_owned()
         + "{ name = \"custom\", type = \"bool\", default = false }]";
     let source = MemorySource::new()
-        .with(MANIFEST_ID, common::manifest("1.5", &[], &[SKILLS]))
+        .with(MANIFEST_ID, common::manifest("2.0", &[], &[SKILLS]))
         .with("profile/tables/skills.schema.toml", extension);
     let profile = Profile::load(&source, &profile_schema().unwrap(), &engine).unwrap();
     let tables = profile.tables();
@@ -540,7 +540,7 @@ fn skill_rule_exports_and_signatures_round_trip() {
         "class_change_allowed",
         "npc_action",
     ];
-    let mut src = MemorySource::new().with(MANIFEST_ID, common::manifest("1.5", &[], &[]));
+    let mut src = MemorySource::new().with(MANIFEST_ID, common::manifest("2.0", &[], &[]));
     for name in rules {
         let signature = engine_rule(name).unwrap();
         assert_eq!(

@@ -1618,7 +1618,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name = 'display-test'\nversion = '1.0.0'\nprofile_api = '1.0'",
+                "name = 'display-test'\nversion = '1.0.0'\nprofile_api = '2.0'",
             )
             .with("profile/ui/settings.toml", settings);
         Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()

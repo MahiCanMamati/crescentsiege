@@ -213,7 +213,7 @@ impl Content {
             sources.insert(
                 "profile/profile.toml".to_owned(),
                 format!(
-                    "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = {parts:?}\n"
+                    "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = {parts:?}\n"
                 ),
             );
         }
@@ -233,11 +233,25 @@ impl Content {
             sources.insert("zones/synthetic.cszsrv".to_owned(), server);
         }
         files.extend(sources.into_iter().map(|(id, text)| (id, text.into_bytes())));
+        // SKC-090: a profile with a skills file supplies the class offer in its default language. A test
+        // that ships its own skills strings keeps them.
+        let ships_skill_strings =
+            |id: &str| id == "strings/en/skills.toml" || id == "strings/en/skills.csstr";
+        if files.contains_key("profile/skills.toml")
+            && !files.keys().any(|id| ships_skill_strings(id))
+            && !self.assets.iter().any(|(id, ..)| ships_skill_strings(id))
+        {
+            files.insert(
+                "strings/en/skills.toml".to_owned(),
+                b"'skills.class.offer' = 'Change class?'\n".to_vec(),
+            );
+        }
 
         // The profile decides each table's schema, as it does for the packer.
         let mut profile_files = MemorySource::new();
         for (id, bytes) in &files {
-            if id.starts_with("profile/") && !id.ends_with(".luau") {
+            // Strings too: the skills file needs its offer in the default language (SKC-090).
+            if (id.starts_with("profile/") && !id.ends_with(".luau")) || id.starts_with("strings/") {
                 profile_files.insert(id, bytes.clone());
             }
         }
@@ -272,6 +286,23 @@ impl Content {
                 "tables/item_looks.toml" | "tables/looks.toml" | "tables/effects.toml" | "tables/sound.toml"
             ) {
                 role = Role::Client;
+            }
+            if let Some(path) = rel
+                .strip_prefix("strings/")
+                .and_then(|path| path.strip_suffix(".toml"))
+            {
+                // A release carries compiled strings, as `cs-pack build` writes them (STR-004).
+                // A bad fixture names itself: each step fails with the asset ID.
+                let (language, namespace) = path.split_once('/').expect(rel);
+                let table = cs_formats::strings::parse_source(language, namespace, raw).expect(rel);
+                let bytes = cs_formats::strings::write(&table).expect(rel);
+                assets.push((
+                    format!("strings/{path}.csstr").parse().expect(rel),
+                    kind,
+                    role,
+                    bytes,
+                ));
+                continue;
             }
             if kind != AssetKind::Table {
                 assets.push((source_id, kind, role, raw.clone()));

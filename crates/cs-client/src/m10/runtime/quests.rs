@@ -1996,7 +1996,7 @@ rect=[0,0,30,30]
             &MemorySource::new()
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='viewer-fixture'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['quests_party_ui']",
+                    "name='viewer-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['quests_party_ui']",
                 )
                 .with(
                     registry::ASSET_ID,
@@ -2460,7 +2460,7 @@ tags=[{{when='id = 2',tag=true,shade=true}}]
         );
         let source = cs_profile::MemorySource::new()
             .with(cs_profile::MANIFEST_ID,
-                "name='marker-fixture'\nversion='1.0.0'\nprofile_api='1.14'\n[parts]\nvalues=['quests_party_ui']")
+                "name='marker-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['quests_party_ui']")
             .with("profile/ui/quests_party.toml", "[nqp.markers]\nhide_zero_experience_at=1");
         front.content.profile = Profile::load(&source, &engine::profile_schema().unwrap(), &tables).unwrap();
         front.refresh_nqp_markers();
@@ -2538,7 +2538,7 @@ tags=[{{when='id = 2',tag=true,shade=true}}]
             let source = cs_profile::MemorySource::new()
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='strip-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\n\
+                    "name='strip-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\n\
                      values=['quests_party_ui','wkc']",
                 )
                 .with("profile/ui/quests_party.toml", explicit)

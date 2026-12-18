@@ -263,7 +263,7 @@ fn profile_rejects_non_wire_reply_operations_and_overlapping_board_columns() {
         ),
     ] {
         let manifest =
-            format!("name = 'test'\nversion = '1.0.0'\nprofile_api = '1.10'\n[parts]\nvalues = ['{group}']");
+            format!("name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['{group}']");
         let source = MemorySource::new()
             .with(MANIFEST_ID, manifest)
             .with(file, contents);
@@ -277,16 +277,16 @@ fn map_vote_views_are_named_and_unique_in_current_profiles() {
     let schema = profile_schema().unwrap();
     let tables = engine_tables().unwrap();
     for (api, pages, expected) in [
-        ("1.12", "{page = 0}", None),
-        ("1.13", "{page = 0}", Some("map-vote page requires a view")),
-        ("1.13", "{page = 0, view = 'board'}", Some("view")),
+        ("1.13", "{page = 0}", Some("loads only 2.x profiles")),
+        ("2.0", "{page = 0}", Some("map-vote page requires a view")),
+        ("2.0", "{page = 0, view = 'board'}", Some("view")),
         (
-            "1.13",
+            "2.0",
             "{page = 0, view = 'menu'}, {page = 1, view = 'menu'}",
             Some("duplicate view"),
         ),
         (
-            "1.13",
+            "2.0",
             "{page = 0, view = 'menu'}, {page = 1, view = 'maps'}, {page = 2, view = 'chosen'}, {page = 3, view = 'voted'}, {page = 4, view = 'results'}, {page = 5, view = 'not_authorised'}, {page = 6, view = 'already_voted'}, {page = 7, view = 'vote_over'}",
             None,
         ),
@@ -315,7 +315,7 @@ fn hud_002_nqp_nation_remaps_validate_bounds_and_paths() {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='1.10'\n[parts]\nvalues=['quests_party_ui']",
+                "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['quests_party_ui']",
             )
             .with(
                 "profile/ui/quests_party.toml",
@@ -501,7 +501,7 @@ fn wkc_130_wkc_keys_default_and_bound_as_specified() {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name = 'test'\nversion = '1.0.0'\nprofile_api = '1.15'\n[parts]\nvalues = ['wkc']",
+                "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['wkc']",
             )
             .with("profile/wkc.toml", contents);
         Profile::load(&source, &schema, &tables)

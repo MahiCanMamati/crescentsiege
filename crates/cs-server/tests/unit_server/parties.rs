@@ -45,7 +45,7 @@ fn party_content(both: &str, world: &str) -> Content {
     Content::new()
         .file(
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n\
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n\
              [parts]\nvalues = ['looks', 'level', 'quests_party']\n",
         )
         .file("profile/level.toml", "max=20")

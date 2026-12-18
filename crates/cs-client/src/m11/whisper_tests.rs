@@ -423,7 +423,7 @@ mod drawn {
             |source| {
                 source.insert(
                     MANIFEST_ID,
-                    "name='social-fixture'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['social','hud','ui']",
+                    "name='social-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['social','hud','ui']",
                 );
                 source.insert("profile/ui.toml", "copy_reverses_children = true");
                 source.insert("profile/hud.toml", format!("{DEFAULT_HUD}\n{hud}"));

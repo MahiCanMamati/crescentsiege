@@ -29,7 +29,7 @@ fuzz_target!(|data: &[u8]| {
     let file = FILES[usize::from(selector) % FILES.len()];
     let source = MemorySource::new()
         .with_deferred_references()
-        .with(MANIFEST_ID, "name='fuzz'\nversion='1.0.0'\nprofile_api='1.0'\n")
+        .with(MANIFEST_ID, "name='fuzz'\nversion='1.0.0'\nprofile_api='2.0'\n")
         .with("profile/ui/windows.toml", "[splash]\n[loading]\n[demo]\n")
         .with(file, bytes);
     match Profile::load(&source, &SCHEMA, &TABLES) {

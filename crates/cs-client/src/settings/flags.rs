@@ -851,7 +851,7 @@ mod tests {
                     for (id, bytes) in [
                         (
                             cs_profile::MANIFEST_ID,
-                            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+                            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
                         ),
                         ("profile/ui/settings.toml", settings_toml),
                     ] {

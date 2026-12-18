@@ -30,7 +30,7 @@ fn skill_source(values: &str) -> MemorySource {
     MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name='test-skills'\nversion='1.0.0'\nprofile_api='1.7'\n[parts]\nvalues=['skills']",
+            "name='test-skills'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']",
         )
         .with(skills_ui::FILE, values)
 }
@@ -284,7 +284,7 @@ fn skc_090_requires_the_offer_in_the_default_language() {
     let source = source
         .with(
             MANIFEST_ID,
-            "name='test-skills'\nversion='1.0.0'\nprofile_api='1.7'\n[parts]\nvalues=['skills','strings']",
+            "name='test-skills'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills','strings']",
         )
         .with("profile/strings.toml", "default_language='fr-CA'");
     let profile = load(&source).unwrap();
@@ -305,7 +305,7 @@ fn skc_090_requires_the_offer_in_the_default_language() {
     let previous = MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name='legacy'\nversion='1.0.0'\nprofile_api='1.4'\n[parts]\nvalues=['aim']",
+            "name='legacy'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['aim']",
         )
         .with("profile/aim.toml", "marker_effect=22");
     let profile = load(&previous).unwrap();
@@ -315,11 +315,19 @@ fn skc_090_requires_the_offer_in_the_default_language() {
         Some(&ProfileValue::Unset)
     );
 
+    // Before SKC-090 (profile API 1.7) the server settings alone could supply this file. Profiles of that age
+    // are now refused by version, and every loadable profile needs the offer.
     let shared_skills = skill_source("range_margin = 0.5").with(
         MANIFEST_ID,
         "name='shared-skills'\nversion='1.0.0'\nprofile_api='1.6'\n[parts]\nvalues=['skills']",
     );
-    let profile = load(&shared_skills).unwrap();
+    let error = load(&shared_skills).unwrap_err().to_string();
+    assert!(error.contains("loads only 2.x profiles"), "{error}");
+    let profile = load(&shared_skills.with("strings/en/skills.toml", OFFER).with(
+        MANIFEST_ID,
+        "name='shared-skills'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']",
+    ))
+    .unwrap();
     assert_eq!(
         profile.get("skills.range_margin"),
         Some(&ProfileValue::Float(0.5))

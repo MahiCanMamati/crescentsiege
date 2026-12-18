@@ -227,7 +227,7 @@ fn quest_content(auto_offers: bool, settings: &str) -> Content {
     talk_content(EVENTS, RULES, &settings, "")
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','quests_party','items']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','items']",
         )
         .file("profile/items.toml", "[ground]\nplayer_drop=true")
         .file("tables/quests.toml", &quests)
@@ -1320,7 +1320,7 @@ async fn nqs_070_quest_state_bits_follow_the_record_on_entry_and_change() {
     let content = small_content("", "", quests, steps)
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','quests_party','entities']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','entities']",
         )
         .file(
             "profile/entities/entities.toml",
@@ -1889,7 +1889,7 @@ async fn bls_020_a_hand_in_complete_event_scene_comes_after_the_reward_and_befor
         .combat(&combat)
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','quests_party','items']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','items']",
         )
         .file("profile/items.toml", "")
         .file("tables/quest_scripts.toml", "[[row]]\nquest=130\ncomplete_event=30")
@@ -2065,4 +2065,71 @@ async fn nqs_024_046_a_looted_quest_item_sends_ready_the_tick_after_the_pickup()
         ticks.iter().all(|&waited| waited == 0),
         "ticks to Ready per round: {ticks:?}"
     );
+}
+
+/// SVD-012 (Q-2007): NPC and monster copies take 10000 plus a running index in creation order,
+/// the zone's start-up copies in file order; a GM `spawn` continues it; the player's id is below
+/// 10000; a ground bundle takes an id above the NPC range.
+#[tokio::test]
+async fn svd_012_npc_ids_follow_the_spawn_file_and_later_copies_continue_the_index() {
+    use cs_bot::proto::{EntityKind, ItemCode};
+
+    let _timed = Timed::start("svd_012_ids");
+    let world = quest_world(quest_content(false, "")).await;
+    let id = seed_player(&world, "IdKeeper", 11, BTreeMap::new()).await;
+    let (mut keeper, keeper_entity, entry) = world.join("IdKeeper", id).await;
+    assert!((1..10_000).contains(&keeper_entity), "{keeper_entity}");
+    let mut seen: Vec<_> = entry.npcs().map(|npc| (npc.id, npc.template)).collect();
+    seen.sort_unstable();
+    let expected: Vec<_> = NPCS
+        .iter()
+        .enumerate()
+        .map(|(index, &(template, _, _))| (10_000 + index as u32, template))
+        .collect();
+    assert_eq!(seen, expected);
+
+    keeper.gm_command("spawn 18 2").unwrap();
+    let mut spawned = Vec::new();
+    recv(&mut keeper, |message| {
+        if let ServerMessage::EntitySpawn(spawn) = message
+            && matches!(spawn.kind, EntityKind::Npc | EntityKind::Monster)
+        {
+            spawned.push(spawn.id);
+        }
+        (spawned.len() == 2).then_some(())
+    })
+    .await;
+    spawned.sort_unstable();
+    let next = 10_000 + NPCS.len() as u32;
+    assert_eq!(spawned, [next, next + 1]);
+
+    gm(&mut keeper, "give 501 1").await;
+    keeper.request_inventory().unwrap();
+    let slot = recv(&mut keeper, |message| match message {
+        ServerMessage::Inventory(value) => value.slots.into_iter().find(|slot| slot.inst.item == 501),
+        _ => None,
+    })
+    .await;
+    keeper
+        .drop_item(ItemDrop {
+            seq: 7,
+            at: slot.pos,
+            serial: slot.inst.serial,
+            count: 1,
+        })
+        .unwrap();
+    let mut bundle = None;
+    let code = recv(&mut keeper, |message| match message {
+        ServerMessage::LootAvailable(available) => {
+            bundle = Some(available.bundle);
+            None
+        }
+        ServerMessage::ItemResult(result) if result.seq == 7 => Some(result.code),
+        _ => None,
+    })
+    .await;
+    assert_eq!(code, ItemCode::Ok);
+    let bundle = bundle.expect("the dropped item's bundle");
+    assert!(bundle >= 0x8000_0000, "{bundle}");
+    world.end().await;
 }

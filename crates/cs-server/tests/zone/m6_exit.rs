@@ -85,7 +85,7 @@ return {
                 "profile/profile.toml",
                 "name = 'synthetic'
 version = '1.0.0'
-profile_api = '1.0'
+profile_api = '2.0'
 [parts]
 values = ['looks', 'respawn']",
             ),

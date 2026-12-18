@@ -1971,6 +1971,39 @@ fn item_requests(recording: &Recording) -> Vec<ClientMessage> {
         .collect()
 }
 
+/// IWN-050 (Q-2013): a right click that only asks for seal information sets no right-click suppression. The
+/// request's lock hides the tooltip; once the reply unlocks the window and nothing covers the cell, it shows again
+/// with the cursor unmoved.
+#[test]
+fn iwn_050_q2013_an_information_right_click_leaves_the_tooltip() {
+    let request = ClientMessage::SealInfoRequest {
+        seq: 0,
+        serial: SEALED_SERIAL,
+    };
+    let script = WorldScript::new(OWN)
+        .at(1, snapshot(0, 0, 100, vec![(at(BAG, 0), sealed_item())]))
+        .at(1, seal_records())
+        .on_send(request.clone(), [(12, seal_info()), (13, ack(0, ItemCode::Ok))]);
+    let (mut front, mut clock, recording) = seal_click_session(script, "");
+    open(&mut front, &mut clock);
+    hover(&mut front, &mut clock, "inventory", "bag0");
+    assert_eq!(value(&front, "item_info", "string_1"), "Fixture Record");
+    let bag = point(&front, "inventory", "bag0");
+    let inventory = front.ui.windows.named_window("inventory").unwrap();
+    click_at(&mut front, &mut clock, bag, MouseButton::Right);
+    assert_eq!(item_requests(&recording), std::slice::from_ref(&request));
+    assert!(item_core(&front).locked(inventory));
+    run_until(&mut front, &mut clock, |front| {
+        !item_core(front).locked(inventory)
+    });
+    // The information window opens over the cell; hiding it keeps the cursor still over the bag cell.
+    let info = front.ui.windows.named_window(INFO).unwrap();
+    front.ui.windows.hide_immediately(info);
+    frames(&mut front, &mut clock, 2);
+    assert!(shown(&front, "item_info"));
+    assert_eq!(value(&front, "item_info", "string_1"), "Fixture Record");
+}
+
 #[test]
 fn sealed_bag_item_right_click_requests_and_renders_information() {
     let request = ClientMessage::SealInfoRequest {
@@ -2000,7 +2033,7 @@ fn sealed_bag_item_right_click_requests_and_renders_information() {
         value(&front, INFO, "text_character"),
         "Fixture Sealed Character / 13 / Fixture Race / Fixture Class / 12,345"
     );
-    assert_eq!(value(&front, INFO, "text_points"), "0 / 5 / -2 / 0 / [] / []");
+    assert_eq!(value(&front, INFO, "text_points"), "0 / 5 / -2 / 0 / [0] / []");
     assert_eq!(value(&front, INFO, "text_item_count"), "6");
     let tree = window_tree(&front, INFO);
     assert!(tree.is_visible(control(&front, INFO, "text_matching_page")));
@@ -2084,7 +2117,7 @@ fn t_ixc_09_replacing_seal_information_clears_missing_values_and_preserves_zero(
     let initial_icons = asset_count(&mut front);
     let first = point(&front, "inventory", "bag0");
     click_at(&mut front, &mut clock, first, MouseButton::Right);
-    assert_eq!(value(&front, INFO, "text_points"), "0 / 5 / -2 / 0 / [] / []");
+    assert_eq!(value(&front, INFO, "text_points"), "0 / 5 / -2 / 0 / [0] / []");
     assert_eq!(value(&front, INFO, "text_item_count"), "6");
     assert_eq!(asset_count(&mut front), initial_icons + 1);
     hover(&mut front, &mut clock, INFO, "area_item");
@@ -2103,7 +2136,8 @@ fn t_ixc_09_replacing_seal_information_clears_missing_values_and_preserves_zero(
         value(&front, INFO, "text_character"),
         "Second Sealed Character / 13 / Fixture Race /  / 12,345"
     );
-    assert_eq!(value(&front, INFO, "text_points"), "0 / 5 /  /  / [0] / [0]");
+    // Q-2012: a page with no row prints 0; a missing stat stays empty.
+    assert_eq!(value(&front, INFO, "text_points"), "0 / 5 /  / 0 / [0] / [0]");
     assert_eq!(value(&front, INFO, "text_item_count"), "");
     assert_eq!(asset_count(&mut front), initial_icons);
     hover(&mut front, &mut clock, INFO, "area_item");

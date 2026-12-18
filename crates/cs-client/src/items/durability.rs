@@ -164,7 +164,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='wear-test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks']",
+                "name='wear-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks']",
             )
             .with(
                 "profile/looks.toml",

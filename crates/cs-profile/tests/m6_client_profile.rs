@@ -45,7 +45,7 @@ fn q1031_hud_012_validates_own_nation_terms() {
 
 fn source(group: &str, values: &str) -> MemorySource {
     let groups = if group.is_empty() { vec![] } else { vec![group] };
-    let src = MemorySource::new().with(MANIFEST_ID, common::manifest("1.2", &groups, &[]));
+    let src = MemorySource::new().with(MANIFEST_ID, common::manifest("2.0", &groups, &[]));
     if group.is_empty() {
         src
     } else {

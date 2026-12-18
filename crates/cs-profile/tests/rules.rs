@@ -141,7 +141,7 @@ fn t_wld_16_registry_contains_typed_signatures_and_defaults() {
 #[test]
 fn t_wld_16_profile_loads_exported_rules_by_name() {
     let source = MemorySource::new()
-        .with(MANIFEST_ID, manifest("1.1", &[], &[]))
+        .with(MANIFEST_ID, manifest("2.0", &[], &[]))
         .with(FILE, CHUNK);
     let mut calls = 0;
     let schema = profile_schema().unwrap();
@@ -177,7 +177,7 @@ fn t_wld_16_unknown_duplicate_and_invalid_rule_exports_fail_profile_load() {
     let schema = profile_schema().unwrap();
     let tables = engine_tables().unwrap();
     let source = MemorySource::new()
-        .with(MANIFEST_ID, manifest("1.1", &[], &[]))
+        .with(MANIFEST_ID, manifest("2.0", &[], &[]))
         .with(FILE, "return { unregistered = function() end }");
     let error = Profile::load_with_rule_exports(&source, &schema, &tables, |_, _, _| {
         Ok(vec!["unregistered".into()])
@@ -218,7 +218,7 @@ fn t_wld_16_unbound_rules_use_registry_defaults() {
         MANIFEST_ID,
         format!(
             "{}rules = ['derive_stats', 'weapon_visuals']\n",
-            manifest("1.1", &[], &[]),
+            manifest("2.0", &[], &[]),
         ),
     );
     let schema = profile_schema().unwrap();
@@ -227,7 +227,7 @@ fn t_wld_16_unbound_rules_use_registry_defaults() {
     assert!(profile.rule_bindings().is_empty());
     let source = source.with(
         MANIFEST_ID,
-        format!("{}rules = ['unregistered']\n", manifest("1.1", &[], &[]),),
+        format!("{}rules = ['unregistered']\n", manifest("2.0", &[], &[]),),
     );
     let error = Profile::load(&source, &schema, &tables).unwrap_err().to_string();
     assert!(
@@ -255,7 +255,7 @@ const M6_RULES: [&str; 14] = [
 
 #[test]
 fn t_wld_16_loads_each_m6_export() {
-    let mut source = MemorySource::new().with(MANIFEST_ID, manifest("1.3", &[], &[]));
+    let mut source = MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[]));
     for name in M6_RULES {
         source = source.with(
             format!("profile/rules/{name}.luau"),

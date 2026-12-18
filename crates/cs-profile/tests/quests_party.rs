@@ -42,7 +42,7 @@ const SHARED_KEYS: &[&str] = &[
     "quests.reset_weekday",
 ];
 const SERVER: &str = "[board]\nmax_entries=32\n[quests]\nmax_active=25\n[party]\nsame_zone=true";
-const MANIFEST: &str = "name='test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['quests_party']";
+const MANIFEST: &str = "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['quests_party']";
 
 fn load(files: &[(&str, &str)]) -> Result<Profile, LoadError> {
     let mut source = MemorySource::new().with(MANIFEST_ID, MANIFEST);
@@ -215,7 +215,7 @@ fn map_547_validates_full_numbers_in_needs_and_rewards() {
 
     let tables = engine::engine_tables().unwrap();
     let schema = engine::profile_schema().unwrap();
-    let manifest = "name='test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['items']";
+    let manifest = "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['items']";
     let compile = |name, file, input: &str| {
         compile_with_schema(
             tables.get(name).unwrap(),

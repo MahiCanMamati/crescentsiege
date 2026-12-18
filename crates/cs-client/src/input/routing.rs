@@ -758,7 +758,7 @@ mod tests {
     fn hud_117_gm_level_survives_leaving_the_world_for_a_zone_change() {
         let source = MemorySource::new().with(
             MANIFEST_ID,
-            "name = 'input-test'\nversion = '1.0.0'\nprofile_api = '1.0'",
+            "name = 'input-test'\nversion = '1.0.0'\nprofile_api = '2.0'",
         );
         let profile = Profile::load(
             &source,
@@ -778,7 +778,7 @@ mod tests {
     fn held_cursor_motion_replaces_sampled_motion_for_the_current_drag() {
         let source = MemorySource::new().with(
             MANIFEST_ID,
-            "name = 'input-test'\nversion = '1.0.0'\nprofile_api = '1.0'",
+            "name = 'input-test'\nversion = '1.0.0'\nprofile_api = '2.0'",
         );
         let profile = Profile::load(
             &source,
@@ -820,7 +820,7 @@ mod tests {
     fn drag_input() -> ClientInput {
         let source = MemorySource::new().with(
             MANIFEST_ID,
-            "name = 'drag-test'\nversion = '1.0.0'\nprofile_api = '1.0'",
+            "name = 'drag-test'\nversion = '1.0.0'\nprofile_api = '2.0'",
         );
         let profile = Profile::load(
             &source,
@@ -967,7 +967,7 @@ mod tests {
     fn map_close_restores_only_eligible_windows_hidden_by_hide_all() {
         let source = MemorySource::new().with(
             MANIFEST_ID,
-            "name = 'window-test'\nversion = '1.0.0'\nprofile_api = '1.0'",
+            "name = 'window-test'\nversion = '1.0.0'\nprofile_api = '2.0'",
         );
         let profile = Profile::load(
             &source,

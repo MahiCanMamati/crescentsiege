@@ -1145,7 +1145,7 @@ commands=[
     let source = source(extra, None, false)
         .with(
             cs_profile::MANIFEST_ID,
-            "name='ruler-commands'\nversion='1.0.0'\nprofile_api='1.14'\n[parts]\nvalues=['hud','effects','wkc','war']",
+            "name='ruler-commands'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','wkc','war']",
         )
         .with("profile/war.toml", "[ruler]\nweathers=[2,3]")
         .with(
@@ -1676,7 +1676,7 @@ fn t_wkc_08_cloak_row_swatches_toggle_and_absent_tint_sends_zero() {
     let fixture = source("", None, false)
         .with(
             cs_profile::MANIFEST_ID,
-            "name='cloak-tints'\nversion='1.0.0'\nprofile_api='1.14'\n[parts]\nvalues=['hud','effects','wkc','social']",
+            "name='cloak-tints'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','wkc','social']",
         )
         .with(
             "profile/social.toml",
@@ -1899,7 +1899,7 @@ fn t_wkc_08_castle_owner_uses_the_zone_emblem_slot_and_symbol_cache() {
         symbol: 3,
     };
     let source = source("", None, false)
-        .with(cs_profile::MANIFEST_ID, "name='castle-flags'\nversion='1.0.0'\nprofile_api='1.15'\n[parts]\nvalues=['hud','effects','wkc','war','social']")
+        .with(cs_profile::MANIFEST_ID, "name='castle-flags'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','wkc','war','social']")
         .with("profile/war.toml", "[[castle]]\nid=3\nname='war_test.siege'\nwar=2\nchallengers=3\ntowns=[[14]]")
         .with("profile/social.toml", "[clans.symbol]\nplaceholder='texture/emblem.ktx2'")
         .with("texture/emblem.ktx2", picker());

@@ -61,6 +61,8 @@ pub(in crate::zone) struct Settings {
     npc_regen: f64,
     combat_window: f64,
     pause_protected: bool,
+    /// WLD-098 (Q-2008): `regen.check = client`, with `regen.alive_interval` in seconds.
+    client_regen: Option<f64>,
     target_hp_push: bool,
     target_hp_zero_reply: bool,
     /// `combat.stand_on_miss` (WLD-081 step 6, Q-1609): a `miss` also stands a sitting target.
@@ -86,6 +88,8 @@ impl Settings {
             npc_regen: if npc_regen == 0.0 { player_regen } else { npc_regen },
             combat_window: profile.float("regen.combat_window").unwrap_or(5.0),
             pause_protected: profile.bool("regen.pause_protected").unwrap_or(true),
+            client_regen: (profile.str("regen.check") == Some("client"))
+                .then(|| profile.float("regen.alive_interval").unwrap_or(10.0)),
             target_hp_push: profile.bool("combat.target_hp_push").unwrap_or(false),
             target_hp_zero_reply: profile.str("combat.target_hp_reply_change") == Some("zero"),
             stand_on_miss: profile.bool("combat.stand_on_miss").unwrap_or(true),
@@ -106,6 +110,14 @@ pub(in crate::zone) struct RegenTimers {
     players: Cadence,
     npcs: Cadence,
     combat_window: u64,
+    /// WLD-098 (Q-2008) `regen.check = client`: `regen.interval` and `regen.alive_interval` in ticks.
+    client: Option<ClientRegen>,
+}
+
+#[derive(Clone, Copy)]
+struct ClientRegen {
+    interval: u64,
+    alive: u64,
 }
 
 impl RegenTimers {
@@ -114,7 +126,73 @@ impl RegenTimers {
             players: Cadence::new(settings.player_regen, hz),
             npcs: Cadence::new(settings.npc_regen, hz),
             combat_window: ticks(settings.combat_window, hz),
+            client: settings.client_regen.map(|alive| ClientRegen {
+                interval: ticks(settings.player_regen, hz),
+                alive: ticks(alive, hz).max(1),
+            }),
         }
+    }
+}
+
+/// WLD-098 (Q-2008): one player's regeneration clock for `regen.check = client`, in the zone's ticks.
+/// Entering the game counts as a tick; a zone change keeps the clock.
+#[derive(Clone, Copy)]
+pub(in crate::zone) struct PlayerRegen {
+    /// The tick the player entered the game, and of its last regeneration tick (negative when they
+    /// came before this zone's tick 0).
+    entered: i64,
+    last: i64,
+    /// Modelled alive messages counted so far, and the session's client message count last seen.
+    alive_seen: u64,
+    messages_seen: u64,
+}
+
+impl PlayerRegen {
+    /// The clock of a player entering this zone at `tick`: the one carried from the previous zone,
+    /// otherwise a fresh one (entering the game).
+    pub(in crate::zone) fn arrive(carried: Option<Self>, tick: u64, messages: u64) -> Self {
+        let now = i64::try_from(tick).unwrap_or(i64::MAX);
+        match carried {
+            // Carried as ages: `entered` and `last` count back from the arrival tick.
+            Some(ages) => Self {
+                entered: now - ages.entered,
+                last: now - ages.last,
+                ..ages
+            },
+            None => Self {
+                entered: now,
+                last: now,
+                alive_seen: 0,
+                messages_seen: messages,
+            },
+        }
+    }
+
+    /// The clock to carry to the next zone, leaving this one at `tick`.
+    pub(in crate::zone) fn depart(self, tick: u64) -> Self {
+        let now = i64::try_from(tick).unwrap_or(i64::MAX);
+        Self {
+            entered: now - self.entered,
+            last: now - self.last,
+            ..self
+        }
+    }
+
+    /// Whether the player's regeneration tick comes at `tick`: a client message (real, or the
+    /// modelled one at every whole alive interval since entering) more than `regen.interval` after
+    /// the previous tick.
+    fn due(&mut self, tick: u64, messages: u64, settings: ClientRegen) -> bool {
+        let now = i64::try_from(tick).unwrap_or(i64::MAX);
+        let alive = u64::try_from(now - self.entered).unwrap_or(0) / settings.alive;
+        let message = alive > self.alive_seen || messages != self.messages_seen;
+        self.alive_seen = alive;
+        self.messages_seen = messages;
+        let since = u64::try_from(now - self.last).unwrap_or(0);
+        if message && since > settings.interval {
+            self.last = now;
+            return true;
+        }
+        false
     }
 }
 
@@ -1140,20 +1218,33 @@ fn recent(now: u64, window: u64, last: Option<u64>) -> bool {
 }
 
 fn tick_regen(ctx: &mut Zone) {
-    let players = ctx.regen.players.due(ctx.tick);
-    let npcs = ctx.regen.npcs.due(ctx.tick);
-    if !players && !npcs {
+    let tick = ctx.tick;
+    // WLD-098 (Q-2008): with `regen.check = client` each player has their own clock, checked every tick.
+    let client_due: BTreeSet<EntityId> = match ctx.regen.client {
+        Some(settings) => ctx
+            .residents
+            .iter_mut()
+            .filter_map(|(&id, player)| {
+                let messages = player.session.client_messages();
+                player.regen_clock.due(tick, messages, settings).then_some(id)
+            })
+            .collect(),
+        None => BTreeSet::new(),
+    };
+    let players = ctx.regen.client.is_none() && ctx.regen.players.due(tick);
+    let npcs = ctx.regen.npcs.due(tick);
+    if !players && !npcs && client_due.is_empty() {
         return;
     }
+    let pause_protected = ctx.simulation.combat.pause_protected;
     let mut due = BTreeSet::new();
-    if players {
-        due.extend(ctx.residents.iter().filter_map(|(&id, player)| {
-            (!player.frozen
-                && player.alive()
-                && (!ctx.simulation.combat.pause_protected || player.spawn.state & PROTECTED == 0))
-                .then_some((id, player.targeting.last_combat))
-        }));
-    }
+    due.extend(ctx.residents.iter().filter_map(|(&id, player)| {
+        ((players || client_due.contains(&id))
+            && !player.frozen
+            && player.alive()
+            && (!pause_protected || player.spawn.state & PROTECTED == 0))
+            .then_some((id, player.targeting.last_combat))
+    }));
     if npcs {
         due.extend(ctx.npcs.entities.values().filter_map(|npc| {
             (npc.alive() && (npc.vitals.hp < npc.vitals.hp_max || npc.vitals.mp < npc.vitals.mp_max))
@@ -1289,5 +1380,40 @@ pub(in crate::zone) fn finish_skill_hit(
 fn publish_vitals(ctx: &Zone, id: EntityId) {
     if let Some(entity) = ctx.entity_ref(id) {
         ctx.publish_state_at(id, entity.position());
+    }
+}
+
+#[cfg(test)]
+mod regen_clock_tests {
+    use super::{ClientRegen, PlayerRegen};
+
+    /// WLD-098 (Q-2008): a zone change keeps the clock: a player who entered the game at tick 50
+    /// of one zone and moved at its tick 120 to a zone at tick 7 has its next modelled alive
+    /// message 100 ticks after entering, and its last tick still counts.
+    #[test]
+    fn wld_098_q_2008_a_zone_change_keeps_the_regen_clock() {
+        let settings = ClientRegen {
+            interval: 30,
+            alive: 100,
+        };
+        let mut clock = PlayerRegen::arrive(None, 50, 4);
+        assert!(
+            !clock.due(79, 5, settings),
+            "29 ticks after entering is not more than 30"
+        );
+        assert!(clock.due(81, 6, settings));
+        let mut moved = PlayerRegen::arrive(Some(clock.depart(120)), 7, 6);
+        // Tick 7 here is tick 120 there; entering was tick -63, the last tick -32.
+        assert!(!moved.due(8, 6, settings), "no message");
+        assert!(!moved.due(36, 6, settings), "the alive message is not yet due");
+        assert!(
+            moved.due(37, 6, settings),
+            "the alive message at 100 ticks after entering"
+        );
+        assert!(
+            !moved.due(60, 7, settings),
+            "a message 23 ticks after the last tick"
+        );
+        assert!(moved.due(68, 8, settings), "a message 31 ticks after it");
     }
 }

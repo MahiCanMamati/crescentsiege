@@ -5,7 +5,7 @@ use cs_formats::{
 };
 use cs_profile::{
     Profile,
-    engine::{companion_tables::COMPANION_KINDS, npcs::NPC_TEMPLATES},
+    engine::{companion_tables::COMPANION_KINDS, npcs::NPC_TEMPLATES, ui_bindings::Kind as BindingKind},
 };
 use cs_ui::{
     NodeId, UiBehaviour,
@@ -718,9 +718,9 @@ pub(super) fn cells(core: &Core, data: &Data<'_>, bindings: &Windows, window: Wi
             Some((0..area.size).map_while(move |index| {
                 Some(Cell {
                     window,
-                    node: bindings.control(ITEMS, &format!("{prefix}{index}"))?,
+                    node: bindings.control_as(ITEMS, &format!("{prefix}{index}"), BindingKind::Area)?,
                     count: count
-                        .then(|| bindings.control(ITEMS, &format!("txt_count_{index}")))
+                        .then(|| bindings.control_as(ITEMS, &format!("txt_count_{index}"), BindingKind::Text))
                         .flatten(),
                     role: cs_profile::engine::items_ui::CellRole::Copy,
                     source: Source::Place((area.id, index)),

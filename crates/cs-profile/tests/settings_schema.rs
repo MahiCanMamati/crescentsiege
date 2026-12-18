@@ -436,7 +436,7 @@ fn set_015_only_remembered_state_is_remembered() {
 #[test]
 fn set_005_a_profile_value_gives_the_default_and_the_bound() {
     let source = MemorySource::new()
-        .with(MANIFEST_ID, common::manifest("1.2", &["hud", "controls"], &[]))
+        .with(MANIFEST_ID, common::manifest("2.0", &["hud", "controls"], &[]))
         .with(
             cs_profile::value_file("hud"),
             "alerts.enabled = false\nminimap.alpha_steps = 5\nbuffs.per_row = 12\n",

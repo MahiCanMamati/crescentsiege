@@ -217,7 +217,7 @@ fn generate_fixture(folder: &Path, drops: Option<DropScenario>) -> Result<(), Bo
         "[world_map]\nlayout = \"ui/smoke/world_map.cslayout\"\nstyles = ['hides_others']",
     );
     put(&mut files, layout::registry::ASSET_ID, &registry);
-    let manifest = "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','front','hud','skills','controls','combat','quests_party_ui']\nrules=['derive_stats','damage']\n";
+    let manifest = "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','front','hud','skills','controls','combat','quests_party_ui']\nrules=['derive_stats','damage']\n";
     put(&mut files, "profile/profile.toml", manifest);
     put(
         &mut files,
@@ -318,6 +318,12 @@ fn generate_fixture(folder: &Path, drops: Option<DropScenario>) -> Result<(), Bo
 'items.destroy_confirm'='Destroy this item?'
 'items.count.quantity'='Quantity'
 ",
+    );
+    // SKC-090: a profile with a skills file supplies the class offer in its default language.
+    put(
+        &mut files,
+        "strings/en/skills.toml",
+        "'skills.class.offer'='Change class?'\n",
     );
     put(
         &mut files,

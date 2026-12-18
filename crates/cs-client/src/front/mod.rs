@@ -415,6 +415,8 @@ pub struct FrontRuntime {
     outbox: outbox::Outbox,
     /// Between F1 and F10 of a frame: messages produced then wait for F8 (ENG-094).
     frame_open: bool,
+    /// This frame's right click only asked for seal information, so it leaves the item tooltip (IWN-050, Q-2013).
+    seal_info_click: bool,
     commands: Vec<FrontCommand>,
     exit_code: Option<u8>,
     settings_scale: Option<toml::Value>,
@@ -630,6 +632,7 @@ impl FrontRuntime {
             commands: Vec::new(),
             outbox,
             frame_open: false,
+            seal_info_click: false,
             exit_code: None,
             settings_scale,
             settings_cursor,
@@ -2342,7 +2345,7 @@ mod audio_tests {
         let source = cs_profile::MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='sound-fixture'\nversion='1.0.0'\nprofile_api='1.2'\n[parts]\nvalues=['audio']",
+                "name='sound-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['audio']",
             )
             .with("profile/audio.toml", "ui_channel_gain=0.5");
         cs_profile::Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()

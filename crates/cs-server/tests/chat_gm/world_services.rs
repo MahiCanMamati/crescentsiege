@@ -88,7 +88,7 @@ heading=0.0
 
 const QUESTS_PROFILE: &str = "name = 'synthetic'
 version = '1.0.0'
-profile_api = '1.9'
+profile_api = '2.0'
 [parts]
 values = ['looks', 'quests_party']
 ";

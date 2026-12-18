@@ -1182,7 +1182,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = 'world-test'\nversion = '1.0.0'\nprofile_api = '1.1'\n",
+                "name = 'world-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
             )
             .with(
                 "profile/rules/derive_stats.luau",

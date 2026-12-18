@@ -963,7 +963,7 @@ mod tests {
             let source = MemorySource::new()
                 .with(
                     MANIFEST_ID,
-                    "name='social-bounds'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['social']",
+                    "name='social-bounds'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['social']",
                 )
                 .with("profile/social.toml", social);
             Profile::load(&source, &schema, &tables)
@@ -1031,7 +1031,7 @@ whisper.flash_period=60
             let source = MemorySource::new()
                 .with(
                     MANIFEST_ID,
-                    "name='title-symbols'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['social']",
+                    "name='title-symbols'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['social']",
                 )
                 .with("profile/social.toml", format!("clans.title_symbols=[{rows}]"));
             Profile::load(&source, &schema, &tables)

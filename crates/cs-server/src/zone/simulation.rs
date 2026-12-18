@@ -608,10 +608,11 @@ impl Simulation {
         self: &Arc<Self>,
         mut selection: CharacterSelection<'_>,
         character: &mut Character,
-        entity: EntityId,
+        player_entity: super::PlayerEntity,
         level: GmLevel,
         output: SessionOutput,
     ) -> WorldPresence {
+        let entity = player_entity.id();
         let world = selection.key.0;
         let key = (world, fold_name(&character.name));
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
@@ -642,6 +643,7 @@ impl Simulation {
         let (snapshot, state) = watch::channel(character.state.clone());
         output.set_gm_level(level);
         let session = ZoneSession {
+            client_messages: Arc::new(AtomicU64::new(0)),
             char_id: character.id,
             account: character.account_id,
             nation: character.nation,
@@ -693,6 +695,7 @@ impl Simulation {
                 whispers: VecDeque::new(),
                 summon: None,
                 transfer_skill_timers: None,
+                transfer_regen: None,
                 transfer_fortunes: Vec::new(),
                 party_awards: Vec::new(),
                 war_awards: sessions
@@ -712,6 +715,7 @@ impl Simulation {
             directory: Arc::downgrade(self),
             departing: false,
             grace: true,
+            _entity: player_entity,
         }
     }
 
@@ -1054,6 +1058,8 @@ pub(super) struct LiveSession {
     pub(super) next_recommend: Option<tokio::time::Instant>,
     pub(super) transfer_fortunes: Vec<u16>,
     pub(super) transfer_skill_timers: Option<super::skills::persistence::LiveTimers>,
+    /// WLD-098 (Q-2008): the player's regeneration clock, carried to the next zone.
+    pub(super) transfer_regen: Option<super::npc::combat::PlayerRegen>,
     /// NQS-071 rows for this character, held until a zone it is resident in applies them.
     pub(super) party_awards: Vec<super::party_award::Award>,
     /// WAR-042 kill awards for this character, held as `party_awards`.
@@ -1113,6 +1119,8 @@ pub(crate) struct ZoneSession {
     /// The last `SelfStats.attack_centre_limit` sent in this world session (Q-1780), as `sent_attack_reach`.
     sent_attack_centre_limit: Arc<Mutex<Option<f32>>>,
     live: Arc<Mutex<LiveSession>>,
+    /// WLD-098 (Q-2008): how many messages this player's client has sent the world server.
+    client_messages: Arc<AtomicU64>,
 }
 
 /// The `SelfStats` presence rule of Q-1753 and Q-1780: with `entry` the current value, otherwise the current
@@ -1133,6 +1141,15 @@ impl std::fmt::Debug for ZoneSession {
 }
 
 impl ZoneSession {
+    /// WLD-098 (Q-2008): a message from this player's client arrived.
+    pub(crate) fn client_message(&self) {
+        self.client_messages.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn client_messages(&self) -> u64 {
+        self.client_messages.load(Ordering::Relaxed)
+    }
+
     pub(super) fn fortune_count(&self, day: i64) -> u32 {
         let current = self
             .fortune_day_count
@@ -1348,10 +1365,12 @@ impl ZoneSession {
         &self,
         destination: CharacterState,
         timers: super::skills::persistence::LiveTimers,
+        regen: super::npc::combat::PlayerRegen,
     ) -> u64 {
         let mut live = self.live();
         self.snapshot.send_replace(destination);
         live.transfer_skill_timers = Some(timers);
+        live.transfer_regen = Some(regen);
         if matches!(live.phase, Phase::Resident(_)) {
             live.phase = Phase::Loading;
         }
@@ -1433,6 +1452,8 @@ pub(crate) struct WorldPresence {
     /// Whether the party keeps the departing member for `party.disconnect_grace` (NQS-064); a
     /// ban takes it out at once (GM-010, Q-1700).
     grace: bool,
+    /// The player's entity id, free again once the character has left the world (SVD-012).
+    _entity: super::PlayerEntity,
 }
 
 impl Drop for WorldPresence {

@@ -271,7 +271,7 @@ fn svd_023_generate_blocks_the_wall_and_cells_too_steep_to_climb() {
     put(
         root,
         "profile/profile.toml",
-        "name='demo'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['terrain','move']\n",
+        "name='demo'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['terrain','move']\n",
     );
     put(root, "profile/terrain.toml", "edge_flat = 0.0\nedge_margin = 0.0");
     put(root, "profile/move.toml", "max_slope = 0.65");

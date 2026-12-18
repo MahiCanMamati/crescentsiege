@@ -203,7 +203,7 @@ pub fn source_with_strings(
     }
     Ok(source
         .with("tables/effects.cstbl", effects.finish(&NoResolver)?.bytes())
-        .with(MANIFEST_ID, "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '1.2'\n[parts]\nvalues = ['hud', 'effects']\n")
+        .with(MANIFEST_ID, "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['hud', 'effects']\n")
         .with(registry::ASSET_ID, registry)
         .with(BINDINGS_FILE, BINDINGS)
         .with("profile/hud.toml", hud)

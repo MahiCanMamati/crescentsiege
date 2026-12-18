@@ -186,7 +186,7 @@ return {{
         let combat_part = if extras.target_hp { ", 'combat'" } else { "" };
         let respawn_part = if wave_b.is_some() { ", 'respawn'" } else { "" };
         let manifest = format!(
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks', 'interest', 'skills', 'npc'{respawn_part}{level_part}{combat_part}]"
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'skills', 'npc'{respawn_part}{level_part}{combat_part}]"
         );
         let npc_rows = if wave_b.is_some() {
             include_str!("combat_rows.toml").replace(
@@ -203,6 +203,8 @@ return {{
             ("profile/interest.toml", "region_size = 8.0\nradius = 1"),
             ("profile/npc.toml", "heal_notice_range = 8.0"),
             ("profile/skills.toml", settings.as_str()),
+            // SKC-090: a profile with a skills file supplies the class offer in its default language.
+            ("strings/en/skills.toml", "'skills.class.offer'='Change class?'"),
             ("profile/rules/cast.luau", rules.as_str()),
             ("profile/rules/regen.luau", NO_REGEN),
             // These fixtures exercise damaging casts and debuffs between peers.

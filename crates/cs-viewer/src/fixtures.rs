@@ -126,14 +126,12 @@ end }";
 /// [`dressed`] whose profile binds [`VISUALS_RULE`] as its scripted `weapon_visuals` (ARCH-055), shipped to both sides.
 pub(crate) fn scripted(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     dressed(path)?;
-    let manifest = path.join("profile/profile.toml");
-    let profile =
-        std::fs::read_to_string(&manifest)?.replace("profile_api = \"1.0\"", "profile_api = \"1.1\"");
+    // Rule binding needs a profile newer than API 1.0, which the synthetic profile already targets.
+    let profile = std::fs::read_to_string(path.join("profile/profile.toml"))?;
     assert!(
-        profile.contains("profile_api = \"1.1\""),
+        profile.contains("profile_api = \"2.0\""),
         "the synthetic profile's API version changed"
     );
-    std::fs::write(manifest, profile)?;
     std::fs::create_dir_all(path.join("profile/rules"))?;
     std::fs::write(path.join("profile/rules/visuals.luau"), VISUALS_RULE)?;
     // A client-side rule ships to both sides (ARCH-054); the package's `[roles]` table ends its descriptor.

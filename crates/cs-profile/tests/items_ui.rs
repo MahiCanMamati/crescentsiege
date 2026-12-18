@@ -28,7 +28,7 @@ fn source(values: &str) -> MemorySource {
     MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name = 'items-test'\nversion = '1.0.0'\nprofile_api = '1.4'",
+            "name = 'items-test'\nversion = '1.0.0'\nprofile_api = '2.0'",
         )
         .with(items_ui::FILE, values)
         .with(ENGLISH, REQUIRED)

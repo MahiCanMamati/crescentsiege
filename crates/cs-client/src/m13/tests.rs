@@ -75,7 +75,7 @@ impl Fixture {
     pub(super) fn new(layouts: &[(&str, &[&str])], edit: impl FnOnce(&mut MemorySource)) -> Self {
         let mut source = MemorySource::new().with(
             cs_profile::MANIFEST_ID,
-            "name='m13-ui-test'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['boards','boards_ui','item_extras','item_extras_ui']",
+            "name='m13-ui-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['boards','boards_ui','item_extras','item_extras_ui']",
         )
         .with("profile/boards.toml", "")
         .with("profile/ui/boards.toml", "")
@@ -400,6 +400,49 @@ template=true
     });
 }
 
+// HUD-002: an item-cell area and its count text share the ID "5". The cell binding finds the area and the count
+// binding the text, each keeping its own node in the window's control map.
+#[test]
+fn hud_002_item_cell_area_and_count_text_sharing_an_id_resolve_by_required_kind() {
+    use cs_profile::engine::ui_bindings::Kind as BindingKind;
+
+    const ITEMS: &str = "char_seal_items";
+    let mut fixture = Fixture::new(&[(ITEMS, &["5", "5"])], |source| {
+        source.insert(
+            "profile/ui/item_extras.toml",
+            "[ixc.cells.char_seal_items]\ncopy=['5']\ncopy_counts=['5']\n",
+        );
+    });
+    // The fixture makes both digit IDs texts: the first becomes the cell area.
+    let window = fixture.bindings.id(&fixture.windows, ITEMS).unwrap();
+    let tree = &mut fixture.windows.window_mut(window).unwrap().tree;
+    let [area, text] = tree.node(tree.root().unwrap()).unwrap().children().to_vec()[..] else {
+        panic!("two root children");
+    };
+    tree.node_mut(area).unwrap().kind = NodeKind::Area {
+        area_kind: layout::AreaKind::Name("fixture".into()),
+    };
+    fixture
+        .bindings
+        .diagnose(&fixture.windows, &fixture.profile, &fixture.tables, |_, _, _| {});
+    assert_eq!(
+        fixture.bindings.control_as(ITEMS, "5", BindingKind::Area),
+        Some(area)
+    );
+    assert_eq!(
+        fixture.bindings.control_as(ITEMS, "5", BindingKind::Text),
+        Some(text)
+    );
+    assert_eq!(fixture.bindings.control_as(ITEMS, "5", BindingKind::Button), None);
+    fixture.ui(0.0, |ui| {
+        assert_eq!(ui.control_as(ITEMS, "5", BindingKind::Area), Some(area));
+        ui.set_text(ITEMS, "5", "3".into());
+        let tree = &ui.windows.window(window).unwrap().tree;
+        assert_eq!(tree.node(text).unwrap().text.as_deref(), Some("3"));
+        assert_eq!(tree.node(area).unwrap().text, None);
+    });
+}
+
 #[test]
 fn seal_uses_a_root_child_mapping_and_merchant_empty_ids_are_unused() {
     let mut fixture = Fixture::new(
@@ -417,7 +460,7 @@ fn seal_uses_a_root_child_mapping_and_merchant_empty_ids_are_unused() {
             ("stall_buy", &[]),
         ],
         |source| {
-            source.insert(cs_profile::MANIFEST_ID, "name='ui-fixture'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['boards','boards_ui','item_extras','item_extras_ui','stalls_ui']");
+            source.insert(cs_profile::MANIFEST_ID, "name='ui-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['boards','boards_ui','item_extras','item_extras_ui','stalls_ui']");
             source.insert(
                 "profile/ui/item_extras.toml",
                 r#"

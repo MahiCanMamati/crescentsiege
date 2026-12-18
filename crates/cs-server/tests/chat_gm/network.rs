@@ -28,7 +28,7 @@ return { derive_stats = function(c)
 end }
 "#;
 const STATS: &str = "[[row]]\nid = 19\nkey = 'move_speed'\n";
-const WEATHER_MANIFEST: &str = "name = 'test-synthetic'\nversion = '1.0.0'\nprofile_api = '1.1'\n[parts]\nvalues = ['looks', 'time', 'weather']\n";
+const WEATHER_MANIFEST: &str = "name = 'test-synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'time', 'weather']\n";
 
 struct Player<'a> {
     name: &'a str,
@@ -133,7 +133,7 @@ fn gm_release_with(hud: Option<&str>) -> BuiltRelease {
     );
     let parts = if hud.is_some() { ", 'hud'" } else { "" };
     let manifest = format!(
-        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks', 'npc'{parts}]"
+        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'npc'{parts}]"
     );
     let mut files = BTreeMap::from([
         ("profile/profile.toml", manifest.as_str()),

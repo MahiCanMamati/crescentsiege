@@ -29,7 +29,7 @@ use cs_ui::{
 
 use crate::hud::windows::BindingTree;
 pub(crate) use companion::{paths, window_names};
-use cs_profile::engine::ui_bindings::companion;
+use cs_profile::engine::ui_bindings::{Kind as BindingKind, companion};
 
 pub(crate) fn apply_window_layouts(profile: &Profile, registry: &mut WindowRegistry) {
     registry.remove(item_extras::TABS);
@@ -55,7 +55,9 @@ pub(crate) fn apply_window_layouts(profile: &Profile, registry: &mut WindowRegis
 pub(crate) struct Windows {
     ids: BTreeMap<String, WindowId>,
     nation: u32,
-    controls: BTreeMap<String, BTreeMap<String, NodeId>>,
+    /// Each window's resolved controls by binding path, each with the kind its binding required, in binding order.
+    /// HUD-002: a text and an area that share an ID are two bindings of one path, each keeping its own node.
+    controls: BTreeMap<String, BTreeMap<String, Vec<(BindingKind, NodeId)>>>,
 }
 
 impl Windows {
@@ -125,10 +127,15 @@ impl Windows {
             for path in bindings.missing_required() {
                 missing(name, window.layout_asset().unwrap_or(name), path);
             }
-            self.controls
-                .entry(name.into())
-                .or_default()
-                .extend(bindings.controls());
+            let controls = self.controls.entry(name.into()).or_default();
+            for binding in bindings.bindings {
+                if let Some(node) = binding.node {
+                    controls
+                        .entry(binding.path)
+                        .or_default()
+                        .push((binding.kind, node));
+                }
+            }
         }
     }
 
@@ -138,8 +145,26 @@ impl Windows {
         Some(id)
     }
 
+    /// The node of the last binding of `path` that resolved, whatever kind it required. A path bound with one kind
+    /// only has one node; use [Self::control_as] where a text and an area can share the ID (HUD-002).
     pub(crate) fn control(&self, window: &str, path: &str) -> Option<NodeId> {
-        self.controls.get(window)?.get(path).copied()
+        self.controls
+            .get(window)?
+            .get(path)?
+            .last()
+            .map(|&(_, node)| node)
+    }
+
+    /// The node `path` resolved to when bound with the required `kind` (HUD-002): when a text and an area share an
+    /// ID, each binding finds the control of its own kind.
+    pub(crate) fn control_as(&self, window: &str, path: &str, kind: BindingKind) -> Option<NodeId> {
+        self.controls
+            .get(window)?
+            .get(path)?
+            .iter()
+            .rev()
+            .find(|&&(bound, _)| bound == kind)
+            .map(|&(_, node)| node)
     }
 }
 

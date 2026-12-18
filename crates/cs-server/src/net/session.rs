@@ -611,6 +611,7 @@ impl Session {
     }
 
     async fn dispatch(&mut self, message: ClientMessage) -> bool {
+        self.world_state.client_message();
         match &message {
             ClientMessage::GmCommand(command) if lock_verdicts(&self.gm_verdicts).over(message.id()) => {
                 return self.gm_rate_limited(&command.line);

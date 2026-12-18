@@ -347,12 +347,14 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='reuse-test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['skills']",
+                "name='reuse-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']",
             )
             .with(
                 "profile/skills.toml",
                 "global_cooldown=0.411\ncooldown_tolerance=0.06",
-            );
+            )
+            // SKC-090: a profile with a skills file supplies the class offer in its default language.
+            .with("strings/en/skills.toml", "skills.class.offer='Change class?'");
         let profile = Profile::load(&source, &profile_schema()?, &engine_tables()?)?;
         let schema = Schema::from_toml(
             "column=[{name='id',type='u32',key=true},\n\

@@ -229,6 +229,8 @@ fn player_cast_errors(skills: &str, bindings: &str) -> Vec<String> {
             ("tables/skills.toml", skills),
             (ZONE, ZONE_START),
             ("profile/entities/bindings.toml", ""),
+            // SKC-090: a profile with a skills file supplies the class offer in its default language.
+            ("strings/en/skills.toml", "'skills.class.offer'='Change class?'"),
         ]),
         // Look-specific bindings are validated once the compiled looks table is packaged.
         replace_assets: BTreeMap::from([

@@ -25,7 +25,7 @@ fuzz_target!(|data: &[u8]| {
     let source = MemorySource::new()
         .with(
             MANIFEST_ID,
-            format!("name = 'fuzz'\nversion = '0.0.0'\nprofile_api = '1.2'\n[parts]\nvalues = {values}\n"),
+            format!("name = 'fuzz'\nversion = '0.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = {values}\n"),
         )
         .with(file, bytes)
         .with_deferred_references();

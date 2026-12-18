@@ -701,7 +701,7 @@ pub(super) mod tests {
         mesh.base_scale = [1.0, 0.3, 1.0];
         for (profile_text, growth_times) in [("", [0.25, 0.5]), ("mesh_grow_clock = true", [0.25, 0.75])] {
             let source = MemorySource::new()
-                .with("profile/profile.toml", "name = 'mesh-growth-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['effects']")
+                .with("profile/profile.toml", "name = 'mesh-growth-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['effects']")
                 .with("profile/effects.toml", profile_text);
             let profile = Profile::load(
                 &source,

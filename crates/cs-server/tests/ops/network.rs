@@ -225,7 +225,7 @@ fn market_reload_release(
         extra_files: std::collections::BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks', 'stalls', 'stalls_world']",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'stalls', 'stalls_world']",
             ),
             ("profile/stalls.toml", switches.as_str()),
             ("profile/world/stalls.toml", limits.as_str()),

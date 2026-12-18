@@ -1615,7 +1615,7 @@ fn npc_release() -> BuiltRelease {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks', 'interest', 'spawn', 'npc']\n",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'spawn', 'npc']\n",
             ),
             ("profile/interest.toml", "region_size = 8.0\nradius = 1\n"),
             ("profile/spawn.toml", "whole_metres = true\nmin_span = 0.75\n"),
@@ -1718,7 +1718,14 @@ async fn t_svd_03_t_wld_03_spawns_all_non_war_copies_in_file_order() {
         .chain(std::iter::repeat_n(8, 16))
         .chain([7, 8, 8, 8]);
     assert!(spawns.iter().map(|spawn| spawn.template).eq(expected));
-    assert!(spawns.iter().map(|spawn| spawn.id).eq(1..entry.entity));
+    // SVD-012: 10000 plus the index in file order; the player is below 10000.
+    assert!(
+        spawns
+            .iter()
+            .map(|spawn| spawn.id)
+            .eq(10_000..10_000 + spawns.len() as u32)
+    );
+    assert!(entry.entity < 10_000);
     assert_eq!(spawns[0].position, [17.0, 0.75, 6.0]);
     assert_eq!(spawns[1].position, spawns[0].position);
     assert_eq!(spawns[0].heading, -0.25);
@@ -1830,7 +1837,7 @@ async fn wld_002_npc_spawn_and_despawn_on_interest_boundary() {
 
     bot.move_input(input([8.1, 0.0, 6.0], 1, MoveMode::Walk, None))
         .unwrap();
-    for expected in [1, 2] {
+    for expected in [10_000, 10_001] {
         let spawn = timeout(WAIT, bot.entity_spawn()).await.unwrap().unwrap();
         assert_eq!(
             (spawn.id, spawn.kind, spawn.zone_object),
@@ -1851,7 +1858,7 @@ async fn wld_002_npc_spawn_and_despawn_on_interest_boundary() {
     // A succeeding world command confirms combat traffic did not close the session.
     bot.move_input(input([7.9, 0.0, 6.0], 2, MoveMode::Walk, None))
         .unwrap();
-    for expected in [1, 2] {
+    for expected in [10_000, 10_001] {
         let despawn = timeout(WAIT, bot.entity_despawn()).await.unwrap().unwrap();
         assert_eq!(
             (despawn.id, despawn.reason),

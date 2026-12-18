@@ -152,6 +152,9 @@ pub struct Spawn {
     pub marks: BTreeMap<String, i32>,
     pub objective: Option<u32>,
     pub war: Option<u16>,
+    /// SVD-010, SVD-012: the running index of this spawn's first copy; its copies take `id_index`, `id_index` + 1, …
+    /// in copy order. Absent: the copies take indexes above every index the release gives (Q-2014).
+    pub id_index: Option<u32>,
 }
 
 const fn default_count() -> u16 {

@@ -48,6 +48,16 @@ Format and public-interface changes (ARCH-012).
 - Register UI defaults and validate the optional `profile/ui/windows.toml` descriptor (LAY-040, LAY-041, UIS).
 - Register `ui.text.wrap` with `plain` as the default and `carry` as an opt-in (UIS-033, Q-319).
 
+### Profile API 2.0
+
+- The engine columns of `items` gain `carry_weight` (u32, nullable, no default; ITM-010, Q-2009), after `weight`: the
+  weight the server counts toward carried weight (ISV-020); null counts `weight`, which stays the weight tooltips show
+  and the client checks. Adding a column to an engine table is a major profile-API change (TBL-011, Q-126), so
+  `PROFILE_API` goes from 1.28 to 2.0: an engine at 2.0 refuses profiles that target 1.x and package manifests whose
+  `profile_api` is 1, and packages built before it must be rebuilt. A profile that restates the `items` schema must add
+  the column (TBL-011). `ApiVersion`'s documentation now lists a column added to an engine table under the major
+  version.
+
 ### Profile API 1.28
 
 - Declare `client.window_icon` in `profile/client.toml`, an optional texture asset ID (unset by default): the window icon, RGBA, square, each side at most 256 px. Unset means no icon. `engine::window::load_icon` decodes and checks it; the decoder shared with hardware cursors is `engine::cursors::decode_rgba` (PLAT-013, Q-1567).

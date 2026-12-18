@@ -1035,7 +1035,7 @@ mod tests {
         // The mark follows the role through a profile override; a path shared with a required role is required.
         let mut source = MemorySource::new().with(
             cs_profile::MANIFEST_ID,
-            "name = 'marks'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+            "name = 'marks'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
         );
         source.insert(
             front::SCREENS_FILE,
@@ -1101,7 +1101,7 @@ mod tests {
     fn profile_with(files: &[(&str, &str)], parts: &str) -> Profile {
         let mut source = MemorySource::new().with(
             cs_profile::MANIFEST_ID,
-            format!("name='bindings'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=[{parts}]"),
+            format!("name='bindings'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=[{parts}]"),
         );
         for &(file, text) in files {
             source.insert(file, text);

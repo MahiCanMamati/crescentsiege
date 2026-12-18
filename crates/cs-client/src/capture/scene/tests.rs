@@ -1179,7 +1179,7 @@ fn with_merchants(source: &mut cs_profile::MemorySource) {
     use cs_formats::table::{NoResolver, RowInput, TableBuilder};
     source.insert(
         cs_profile::MANIFEST_ID,
-        "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '1.18'\n[parts]\nvalues = ['stalls_ui']\n",
+        "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['stalls_ui']\n",
     );
     let declarations = engine_tables().unwrap();
     let mut templates = TableBuilder::new(declarations.get("npc_templates").unwrap());
@@ -1469,7 +1469,7 @@ fn t_hud_03_a_layer_effect_starts_once_while_it_plays() {
         use cs_formats::table::{NoResolver, RowInput, TableBuilder};
         source.insert(
             cs_profile::MANIFEST_ID,
-            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '1.2'\n[parts]\nvalues = ['hud']\n",
+            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['hud']\n",
         );
         source.insert(
             "profile/hud.toml",

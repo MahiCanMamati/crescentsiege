@@ -148,6 +148,32 @@ impl WorldData {
         clock: &Arc<clock::WorldClock>,
         supervisor: &mut ZoneSupervisor,
     ) -> Result<Zones, ZoneError> {
+        // SVD-012 (Q-2007, Q-2014): a spawn with `id_index` takes 10000 + those indexes; the other
+        // start-up copies take the next indexes above every one the release gives, in the release's
+        // zone order (zone ids ascending), each zone's in file order, whatever order the zones
+        // start in.
+        let fixed_end = self
+            .maps
+            .values()
+            .flat_map(|map| map.server.data.spawns.iter())
+            .filter_map(|row| row.id_index?.checked_add(u32::from(row.count)))
+            .max()
+            .unwrap_or(0);
+        population
+            .reserve_initial_npcs(
+                fixed_end,
+                self.maps.keys().map(|&id| {
+                    let count = self
+                        .simulation
+                        .data
+                        .spawns(id)
+                        .filter(|spawn| spawn.spawn.id_index.is_none())
+                        .map(|spawn| u32::from(spawn.spawn.count))
+                        .sum::<u32>();
+                    (id, count)
+                }),
+            )
+            .ok_or(ZoneError::EntityIds)?;
         self.maps
             .iter()
             .map(|(&id, map)| {
@@ -250,7 +276,7 @@ mod tests {
         let source = cs_profile::MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='1.9'\n[parts]\nvalues=['characters']",
+                "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['characters']",
             )
             .with("profile/characters.toml", characters);
         cs_profile::Profile::load(

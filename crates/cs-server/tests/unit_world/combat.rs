@@ -1206,7 +1206,7 @@ pub(super) fn with_reach_radius(content: Content, values: &[&str]) -> Content {
         .file(
             "profile/profile.toml",
             &format!(
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\n\
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\n\
                  values = {values:?}\ntables = ['npc_templates']\n"
             ),
         )
@@ -1312,4 +1312,58 @@ async fn wld_080_q_1561_players_strike_to_the_reach_radius_else_the_body_radius(
         arena.messages(0).await;
     }
     arena.stop().await;
+}
+
+/// WLD-098 (Q-2008) `regen.check = client`: the ticks (counted from the player entering) at which
+/// the player's hp rose over `ticks` ticks, sending a client message before every tick whose
+/// number is a multiple of `every` (none with 0).
+async fn client_regen_rises(every: u64, ticks: u64) -> Vec<u64> {
+    let mut arena = Arena::start(
+        regen_content("check = 'client'\ninterval = 5.0\nalive_interval = 10.0\ncombat_window = 0.0\n"),
+        &[hurt("Ticker", 50, 10)],
+    )
+    .await;
+    let mut hp = arena.player_vitals(0).await.0;
+    let mut rises = Vec::new();
+    for tick in 1..=ticks {
+        if every != 0 && tick % every == 0 {
+            // One message (a `TargetHpRequest`), counted by the session once the zone answers it.
+            arena.messages(0).await;
+        }
+        arena.tick(1).await;
+        let now = arena.player_vitals(0).await.0;
+        if now != hp {
+            assert_eq!(now, hp + 1, "tick {tick}");
+            rises.push(tick);
+            hp = now;
+        }
+    }
+    arena.stop().await;
+    rises
+}
+
+/// WLD-098 (Q-2008): an idle player under `regen.check = client` recovers at every whole
+/// `regen.alive_interval` (10 s) from entering the game, the first 10 s in, though `regen.interval`
+/// is 5 s.
+#[tokio::test]
+async fn wld_098_q_2008_an_idle_client_checked_player_recovers_every_alive_interval() {
+    let _timed = Timed::start("wld_098_client_idle");
+    let alive = 10 * HZ;
+    assert_eq!(
+        client_regen_rises(0, 3 * alive + 5).await,
+        [alive, 2 * alive, 3 * alive]
+    );
+}
+
+/// WLD-098 (Q-2008): a player sending a message every 2 s recovers on the first message more than
+/// `regen.interval` (5 s) after the previous tick: every 6 s, each message counted in the tick after
+/// it arrives; the modelled alive messages at 10 s and 20 s come too soon after a tick to count.
+#[tokio::test]
+async fn wld_098_q_2008_an_active_client_checked_player_recovers_at_most_every_interval() {
+    let _timed = Timed::start("wld_098_client_active");
+    let every = 2 * HZ;
+    assert_eq!(
+        client_regen_rises(every, 20 * HZ).await,
+        [3 * every, 6 * every, 9 * every]
+    );
 }

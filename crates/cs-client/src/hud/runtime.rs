@@ -1278,7 +1278,7 @@ mod presentation_tests {
             .with(
                 MANIFEST_ID,
                 format!(
-                    "name='minimap-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=[{}]",
+                    "name='minimap-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=[{}]",
                     if values.is_some() { "'hud'" } else { "" }
                 ),
             )

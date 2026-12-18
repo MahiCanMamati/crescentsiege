@@ -80,7 +80,7 @@ impl Fixture {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='price-test'\nversion='1.0.0'\nprofile_api='1.7'",
+                "name='price-test'\nversion='1.0.0'\nprofile_api='2.0'",
             )
             .with("tables/items.cstbl", items.bytes())
             .with("tables/equipment_slots.cstbl", slots.bytes());

@@ -73,7 +73,7 @@ impl Drop for Timed {
 
 /// The profile manifest naming the value files of a test (`profile/<name>.toml`).
 fn manifest(values: &[&str]) -> String {
-    format!("name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = {values:?}\n")
+    format!("name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = {values:?}\n")
 }
 
 /// A running harness and the release folder it loaded.

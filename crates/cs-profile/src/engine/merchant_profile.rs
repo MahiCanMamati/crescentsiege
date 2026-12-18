@@ -1008,6 +1008,12 @@ fn register_extras_ui(schema: &mut ProfileSchema) -> Result<(), RegisterError> {
         "Class-dependent page label controls.",
     ))?;
     schema.register(Entry::binding(
+        "ixc.seal.info.single_cell",
+        super::profile_fields::optional(CONTROL),
+        ProfileValue::Unset,
+        "One control that shows the record's last item instead of every place cell (Q-2010).",
+    ))?;
+    schema.register(Entry::binding(
         "ixc.fortune.greeting",
         TEXT,
         "ixc.fortune.greeting_text",

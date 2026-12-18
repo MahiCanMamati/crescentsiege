@@ -307,7 +307,7 @@ pub(super) fn client_content(release: &ReleaseProfile<'_>) -> FrontContent {
     .unwrap()
     .with(
         MANIFEST_ID,
-        "name='war-hud'\nversion='1.0.0'\nprofile_api='1.20'\n[parts]\nvalues=['hud','effects','wkc','social','war']",
+        "name='war-hud'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','wkc','social','war']",
     )
     .with("strings/en/war14.toml", STRINGS)
     .with("profile/wkc.toml", include_str!("wkc.toml"))

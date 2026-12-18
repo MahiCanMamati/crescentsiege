@@ -12,7 +12,7 @@ use cs_pack_core::AssetKind;
 const PROFILE: &str = r#"
 name = "preview"
 version = "1.0.0"
-profile_api = "1.0"
+profile_api = "2.0"
 [parts]
 values = ["strings"]
 "#;

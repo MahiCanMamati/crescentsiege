@@ -75,6 +75,7 @@ can use the first corner. A `confine` rectangle must contain the fixed position 
 | `confine`, `zone_object` | Optional rectangle and u32 event ID |
 | `room`, `marks` | u16 defaulting to 0, and up to eight named i32 marks defaulting to an empty table |
 | `objective`, `war` | Optional u32 objective link and u16 war ID |
+| `id_index` | Optional u32: the running index of the spawn's first copy; its copies take the next `count` indexes |
 
 ## Package checks
 
@@ -82,6 +83,7 @@ The packer checks each warp destination against the `zones` table, each grid ref
 `.cswalk`, and each spawn template key against `npc_templates` (SVD-011). Terrain checks use
 the terrain of each zone row naming the server file and the profile's edge margin (TER-033). A spawn point,
 path point, or entire area outside the terrain fails validation. A partly outside area produces a warning.
+Two spawns whose `id_index` ranges overlap fail validation, whichever server files they are in (SVD-012).
 
 Folder builds with dependencies or overlays can defer checks for assets or tables supplied externally.
 Release composition checks the winning assets and rows after overlays. [Walk grid assets](walk.md)

@@ -317,7 +317,7 @@ pub(crate) fn validate(profile: &Profile, source: &dyn ProfileSource, problems: 
     if profile.structured_file(FILE).is_some()
         && profile
             .manifest()
-            .is_some_and(|manifest| manifest.profile_api.minor >= 7)
+            .is_some_and(|manifest| manifest.profile_api >= crate::ApiVersion { major: 1, minor: 7 })
     {
         strings::validate(profile, source, problems);
     }

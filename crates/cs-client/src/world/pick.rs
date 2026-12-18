@@ -2665,7 +2665,7 @@ mod attack_distance_tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name = 'reach-test'\nversion = '1.0.0'\nprofile_api = '1.2'\n[parts]\nvalues = ['combat']",
+                "name = 'reach-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['combat']",
             )
             .with(
                 "profile/combat.toml",
@@ -3469,7 +3469,7 @@ mod hold_steer_tests {
             let source = MemorySource::new()
                 .with(
                     MANIFEST_ID,
-                    "name = 'hold-test'\nversion = '1.0.0'\nprofile_api = '1.2'\n[parts]\nvalues = ['move']",
+                    "name = 'hold-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['move']",
                 )
                 .with("profile/move.toml", "report_interval = 2.0");
             let profile =
@@ -3758,7 +3758,7 @@ mod audit_tests {
         let mut source = MemorySource::new().with(
             MANIFEST_ID,
             format!(
-                "name = 'audit-test'\nversion = '1.0.0'\nprofile_api = '1.14'\n[parts]\nvalues = [{}]",
+                "name = 'audit-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = [{}]",
                 parts.join(", ")
             ),
         );

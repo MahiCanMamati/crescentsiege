@@ -44,7 +44,7 @@ impl Realm {
             extra_files: BTreeMap::from([
                 (
                     "profile/profile.toml",
-                    "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','items','boards']",
+                    "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','items','boards']",
                 ),
                 ("profile/boards.toml", shared.as_str()),
                 ("profile/world/boards.toml", world.as_str()),

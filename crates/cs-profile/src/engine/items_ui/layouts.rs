@@ -1120,7 +1120,7 @@ mod tests {
     #[test]
     fn iwn_002_paired_count_text_only_with_count_offset_zero() {
         let source = MemorySource::new()
-            .with(MANIFEST_ID, "name='layout-test'\nversion='1.0.0'\nprofile_api='1.4'")
+            .with(MANIFEST_ID, "name='layout-test'\nversion='1.0.0'\nprofile_api='2.0'")
             .with(
                 FILE,
                 "[iwn]\narea_kinds = [\n\

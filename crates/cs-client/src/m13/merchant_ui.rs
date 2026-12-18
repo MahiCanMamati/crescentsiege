@@ -9,6 +9,7 @@ use cs_profile::{
         front::MessageStyle,
         items_ui::{CellRole, Options, layouts::Layouts},
         merchant_profile::PreviewStoreAction,
+        ui_bindings::Kind as BindingKind,
     },
 };
 use cs_ui::{
@@ -150,14 +151,22 @@ impl Ui<'_, '_> {
         self.bindings.control(name, id)
     }
 
+    /// The node `id` resolved to when bound with the required `kind` (HUD-002).
+    pub fn control_as(&self, name: &str, id: &str, kind: BindingKind) -> Option<NodeId> {
+        self.bindings.control_as(name, id, kind)
+    }
+
     pub fn visible(&self, name: &str) -> bool {
         self.id(name)
             .and_then(|id| self.windows.window(id))
             .is_some_and(|window| window.accepts_input())
     }
 
+    /// Writes `value` into `control`, taking its text binding when a text and an area share the ID (HUD-002).
     pub fn set_text(&mut self, name: &str, control: &str, value: String) {
-        if let Some(node) = self.control(name, control)
+        if let Some(node) = self
+            .control_as(name, control, BindingKind::Text)
+            .or_else(|| self.control(name, control))
             && let Some(window) = self.id(name).and_then(|id| self.windows.window_mut(id))
             && let Some(node) = window.tree.node_mut(node)
         {

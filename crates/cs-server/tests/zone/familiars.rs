@@ -204,7 +204,7 @@ pub(super) fn release_with(overrides: BTreeMap<&'static str, &str>, zones: Optio
         ),
     ]);
     if overrides.contains_key("profile/world/companions.toml") {
-        files.insert("profile/profile.toml", "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks', 'companions', 'companions_world']");
+        files.insert("profile/profile.toml", "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks', 'companions', 'companions_world']");
     }
     files.extend(overrides);
     build_synthetic_release(ReleaseOverrides {

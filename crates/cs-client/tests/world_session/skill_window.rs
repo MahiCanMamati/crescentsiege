@@ -225,7 +225,7 @@ fn source(window: &str, tips: &[&str], scripted: bool, bill: bool, confirm: bool
     source.insert(
         cs_profile::MANIFEST_ID,
         format!(
-            "name='skill-tests'\nversion='1.0.0'\nprofile_api='1.7'\n[parts]\nvalues=['skills']\n{}",
+            "name='skill-tests'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']\n{}",
             if scripted {
                 "rules=['skill_tooltip','skill_cost','skill_timing','skill_known','quest_done']"
             } else {

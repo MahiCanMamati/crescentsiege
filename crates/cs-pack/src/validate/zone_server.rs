@@ -67,6 +67,7 @@ impl References<'_> {
         for (id, server) in files {
             self.check_targets(id, server)?;
         }
+        check_id_indexes(files)?;
         let global = events::GLOBAL_ID.parse().context(events::GLOBAL_ID)?;
         if (self.asset)(&global).is_some() {
             self.expect_event_set("global event set", events::GLOBAL_ID)?;
@@ -236,6 +237,37 @@ impl References<'_> {
     }
 }
 
+/// SVD-012 (Q-2014): no two spawns' copy index ranges, `id_index` to `id_index` + `count` - 1, overlap anywhere in
+/// the release.
+fn check_id_indexes(files: &BTreeMap<AssetId, Arc<ZoneServer>>) -> Result<()> {
+    let mut ranges: Vec<(u64, u64, &AssetId, usize)> = files
+        .iter()
+        .flat_map(|(id, server)| {
+            // The format keeps `count` at 1 or more, so every range holds at least one index.
+            server.spawns.iter().enumerate().filter_map(move |(i, spawn)| {
+                let start = u64::from(spawn.id_index?);
+                Some((start, start + u64::from(spawn.count), id, i))
+            })
+        })
+        .collect();
+    ranges.sort_unstable();
+    for pair in ranges.windows(2) {
+        let &[(start, end, id, i), (next, next_end, next_id, j)] = pair else {
+            continue;
+        };
+        if next < end {
+            return Err(format!(
+                "{next_id}: spawn[{j}].id_index: copies {next} to {} overlap {id} spawn[{i}], copies {start} to {} \
+                 (SVD-012)",
+                next_end - 1,
+                end - 1
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 struct TerrainBounds {
     x: (f64, f64),
@@ -335,7 +367,7 @@ path = [[2, 2], [30, 30]]
         put(
             folder,
             "profile/profile.toml",
-            "name = 'demo'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+            "name = 'demo'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
         );
         put(folder, "tables/zones.toml", ZONES);
         put(
@@ -463,6 +495,70 @@ path = [[2, 2], [30, 30]]
         assert!(!bounds.overlaps(SpawnArea::Circle {
             circle: [0.5, 2.0, 100.0]
         }));
+    }
+
+    // SVD-012 (Q-2014): two spawns whose copy index ranges overlap are refused, within one server file or across
+    // files; ranges that only touch build.
+    #[test]
+    fn svd_012_build_refuses_overlapping_spawn_id_index_ranges() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("dock");
+        dock(&folder);
+        let spawns = |rows: &[&str]| {
+            let mut text = SERVER.to_owned();
+            for row in rows {
+                text.push_str(&format!("[[spawn]]\ntemplate = 1\nposition = [2, 0, 2]\n{row}\n"));
+            }
+            text
+        };
+        for rows in [
+            &["id_index = 152", "id_index = 153"][..],
+            &[
+                "id_index = 150\ncount = 2",
+                "id_index = 152\ncount = 3",
+                "id_index = 155",
+            ],
+            &["id_index = 4294967295\ncount = 2", "id_index = 0"],
+        ] {
+            put(&folder, "zones/dock.cszsrv", spawns(rows));
+            assert_eq!(build_error(&folder), None, "{rows:?}");
+        }
+        for (rows, expected) in [
+            (
+                &["id_index = 152", "id_index = 152"][..],
+                "spawn[3].id_index: copies 152 to 152 overlap zones/dock.cszsrv spawn[2], copies 152 to 152 (SVD-012)",
+            ),
+            (
+                &["id_index = 150\ncount = 3", "id_index = 152\ncount = 2"],
+                "spawn[3].id_index: copies 152 to 153 overlap zones/dock.cszsrv spawn[2], copies 150 to 152 (SVD-012)",
+            ),
+        ] {
+            assert_refused(&folder, "zones/dock.cszsrv", &spawns(rows), expected);
+        }
+        // Across server files: only the id ranges matter, not which zone names the file.
+        let parse = |rows: &[&str]| Arc::new(ZoneServer::from_slice(spawns(rows).as_bytes()).unwrap());
+        let files = BTreeMap::from([
+            (
+                "zones/a.cszsrv".parse().unwrap(),
+                parse(&["id_index = 10\ncount = 5"]),
+            ),
+            ("zones/b.cszsrv".parse().unwrap(), parse(&["id_index = 14"])),
+        ]);
+        let error = check_id_indexes(&files).unwrap_err().to_string();
+        assert!(
+            error.contains(
+                "zones/b.cszsrv: spawn[2].id_index: copies 14 to 14 overlap zones/a.cszsrv spawn[2]"
+            ),
+            "{error}"
+        );
+        let files = BTreeMap::from([
+            (
+                "zones/a.cszsrv".parse().unwrap(),
+                parse(&["id_index = 10\ncount = 5"]),
+            ),
+            ("zones/b.cszsrv".parse().unwrap(), parse(&["id_index = 15"])),
+        ]);
+        check_id_indexes(&files).unwrap();
     }
 
     // SVD-011, SVD-022, ZON-022: warps, spawns, walk grids and event sets name existing targets of the right kind and role,

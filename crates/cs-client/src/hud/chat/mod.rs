@@ -767,7 +767,7 @@ mod tests {
         let source = cs_profile::MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='chat-fixture'\nversion='1.0.0'\nprofile_api='1.2'\n[parts]\nvalues=['hud']",
+                "name='chat-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud']",
             )
             .with("profile/hud.toml", extra);
         Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()

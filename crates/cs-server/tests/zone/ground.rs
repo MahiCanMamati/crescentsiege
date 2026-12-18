@@ -138,7 +138,7 @@ fn release_with_drop_entries(items: &str, npc: &str, money_rule: &str, drop_entr
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks', 'items', 'npc', 'interest']\n",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'items', 'npc', 'interest']\n",
             ),
             ("profile/interest.toml", "region_size = 8.0\nradius = 1\n"),
             ("profile/items.toml", items),

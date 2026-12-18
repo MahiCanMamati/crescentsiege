@@ -46,7 +46,7 @@ font={role='ui',size=12}
 fn source(windows: &[(&str, &str)], boards: &str, strip: &str) -> MemorySource {
     let mut source = super::npc_source(windows).with(
         cs_profile::MANIFEST_ID,
-        "name='scene-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['hud','effects','boards_ui','wkc']",
+        "name='scene-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','boards_ui','wkc']",
     )
         .with("fonts/fixture.ttf", include_bytes!("../../../../cs-testdata/fixtures/captures/regular.ttf").as_slice())
         .with("profile/ui/boards.toml", boards)

@@ -2174,7 +2174,7 @@ mod tests {
         let source = cs_profile::MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name = 'busy-test'\nversion = '1.0.0'\nprofile_api = '1.7'\n[parts]\nvalues = ['skills']",
+                "name = 'busy-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['skills']",
             )
             .with("profile/skills.toml", "busy_through_action = true");
         let profile = Profile::load(

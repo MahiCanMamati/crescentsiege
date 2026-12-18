@@ -267,7 +267,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = 'events'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['effects']",
+                "name = 'events'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['effects']",
             )
             .with(
                 "profile/effects.toml",
@@ -338,7 +338,7 @@ mod motion_binding_tests {
         let source = MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['effects']",
+                "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['effects']",
             )
             .with(
                 "profile/effects.toml",
@@ -386,7 +386,7 @@ mod profile_event_tests {
         let source = MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['effects']",
+                "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['effects']",
             )
             .with("profile/effects.toml", effects);
         let profile = Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();

@@ -246,7 +246,7 @@ pub fn write_content(root: &Path) -> io::Result<()> {
     for (id, text) in [
         (
             "profile/profile.toml",
-            "name = 'capture'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+            "name = 'capture'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
         ),
         (
             "profile/front/splash.toml",

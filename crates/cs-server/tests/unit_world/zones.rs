@@ -441,9 +441,9 @@ count = 4
         );
     let mut arena = Arena::start(content, &[player("Watcher", 20.0, 20.0)]).await;
     let npcs: Vec<_> = arena.entries[0].npcs().cloned().collect();
-    // Ten copies in file order, numbered before the first player.
-    assert!(npcs.iter().map(|npc| npc.id).eq(1..=10));
-    assert_eq!(arena.ids[0], 11);
+    // Ten copies in file order from 10000 (SVD-012); the player takes an id below 10000.
+    assert!(npcs.iter().map(|npc| npc.id).eq(10_000..10_010));
+    assert_eq!(arena.ids[0], 1);
     assert!(
         npcs.iter()
             .map(|npc| npc.template)
@@ -467,7 +467,7 @@ count = 4
     }
 
     // The entry's respawn time: one second after its death the copy is back under its id.
-    arena.apply(Command::Kill(1)).await;
+    arena.apply(Command::Kill(10_000)).await;
     arena.tick(HZ - 1).await;
     let early = arena.messages(0).await;
     assert!(
@@ -482,7 +482,7 @@ count = 4
             _ => None,
         })
         .await;
-    assert_eq!((back.id, back.template, back.heading), (1, 1, 0.5));
+    assert_eq!((back.id, back.template, back.heading), (10_000, 1, 0.5));
     arena.stop().await;
 }
 
@@ -859,5 +859,63 @@ async fn wld_010_zero_stall_allowance_keeps_the_tick_bound() {
         .await;
     stall(&arena, Duration::from_millis(1500)).await;
     assert_eq!(move_corrections(&arena.messages(0).await), 1);
+    arena.stop().await;
+}
+
+/// SVD-012 (Q-2014): a spawn with `id_index` gives its copies 10000 + `id_index`, … in copy order;
+/// the copies of spawns without one take the next indexes above every index the release gives;
+/// a copy with a given id keeps it through respawn.
+#[tokio::test]
+async fn q_2014_spawns_with_id_index_take_those_ids_and_the_rest_follow_above() {
+    let _timed = Timed::start("q_2014");
+    let content = Content::new()
+        .part("npc", "corpse_time = 0.0\n")
+        .templates(&rows(&[(1, "kind = 'npc'\nnation = 2"), (2, "nation = 2")]))
+        .combat(&rows(&[
+            (1, "aggression = 'peaceful'"),
+            (2, "aggression = 'peaceful'"),
+        ]))
+        .zone(
+            "
+[[spawn]]
+template = 1
+position = [10.0, 0.0, 10.0]
+count = 2
+id_index = 40
+respawn = 1.0
+
+[[spawn]]
+template = 2
+position = [12.0, 0.0, 10.0]
+count = 1
+
+[[spawn]]
+template = 2
+position = [14.0, 0.0, 10.0]
+count = 2
+id_index = 10
+",
+        );
+    let mut arena = Arena::start(content, &[player("Watcher", 12.0, 12.0)]).await;
+    let mut ids: Vec<_> = arena.entries[0]
+        .npcs()
+        .map(|npc| (npc.id, npc.template))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        [(10_010, 2), (10_011, 2), (10_040, 1), (10_041, 1), (10_042, 2)]
+    );
+    assert!(arena.ids[0] < 10_000);
+
+    arena.apply(Command::Kill(10_041)).await;
+    arena.tick(HZ).await;
+    let back = arena
+        .wait(0, |message| match message {
+            ServerMessage::EntitySpawn(spawn) => Some(spawn),
+            _ => None,
+        })
+        .await;
+    assert_eq!((back.id, back.template), (10_041, 1));
     arena.stop().await;
 }

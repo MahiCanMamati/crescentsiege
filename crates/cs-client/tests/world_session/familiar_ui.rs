@@ -185,7 +185,7 @@ fn requests(log: &super::Recording) -> Vec<Request> {
 fn familiar_source(feed_text: bool) -> cs_profile::MemorySource {
     let mut source = cs_testdata::hud::source(cs_testdata::hud::HUD, false).unwrap().with(
         cs_profile::MANIFEST_ID,
-        "name='familiar-test'\nversion='1.0.0'\nprofile_api='1.22'\n[parts]\nvalues=['hud','effects','companions_ui']",
+        "name='familiar-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','companions_ui']",
     );
     source.insert(
         "fonts/familiar-fixture.ttf",
@@ -288,7 +288,7 @@ fn familiar_cast_session(
         .unwrap()
         .with(
             cs_profile::MANIFEST_ID,
-            "name='familiar-cast-test'\nversion='1.0.0'\nprofile_api='1.22'\n[parts]\nvalues=['hud','effects','companions_ui','skills']",
+            "name='familiar-cast-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','companions_ui','skills']",
         )
         .with("profile/skills.toml", "")
         .with(
@@ -695,7 +695,7 @@ fn t_fam_01_t_fam_09_hatch_rename_and_transform_through_service_window() {
         .unwrap()
         .with(
             cs_profile::MANIFEST_ID,
-            "name='familiar-service-test'\nversion='1.0.0'\nprofile_api='1.22'\n[parts]\nvalues=['hud','effects','companions_ui','items']",
+            "name='familiar-service-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','companions_ui','items']",
         )
         .with("profile/items.toml", "")
         .with("profile/ui/items.toml", SERVICE_SETTINGS)
@@ -1008,7 +1008,7 @@ fn companion_names_on_plates_target_bar_and_windows() {
         .unwrap()
         .with(
             cs_profile::MANIFEST_ID,
-            "name='familiar-test'\nversion='1.0.0'\nprofile_api='1.22'\n[parts]\nvalues=['hud','effects','companions_ui']",
+            "name='familiar-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','companions_ui']",
         )
         .with(
             "strings/en/npc.toml",

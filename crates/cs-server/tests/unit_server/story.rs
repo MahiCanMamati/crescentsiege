@@ -21,7 +21,7 @@ fn story_content() -> Content {
     Content::new()
         .file(
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks', 'quests_party']\n",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'quests_party']\n",
         )
         .file("profile/world/quests_party.toml", "[party]\nsame_zone = false\ninvite_interval = 0.0\n")
         .templates("[[row]]\nid = 1\nkind = 'npc'\n[[row]]\nid = 10\nkind = 'npc'\n")

@@ -109,7 +109,7 @@ impl Zone {
         }
         let id = self
             .population
-            .allocate_entities(1)
+            .allocate_other(1)
             .and_then(|mut ids| ids.next())
             .ok_or(ItemCode::Other)?;
         let mut row = log(

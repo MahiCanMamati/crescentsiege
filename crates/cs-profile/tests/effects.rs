@@ -9,7 +9,7 @@ fn load(effect: &str, render: &str, camera: &str) -> Result<Profile, cs_profile:
             "profile/profile.toml",
             "name = 'effects-test'
 version = '1.0.0'
-profile_api = '1.0'
+profile_api = '2.0'
 [parts]
 values = ['effects', 'render', 'camera']",
         )

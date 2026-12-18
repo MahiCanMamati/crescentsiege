@@ -202,11 +202,53 @@ impl From<crate::inventory::ItemError> for ZoneError {
     }
 }
 
+/// The ids a player may take (SVD-012, Q-2007: players 0 – 9999; 0 stays unused, as before).
+pub(crate) const PLAYER_IDS: std::ops::RangeInclusive<EntityId> = 1..=9_999;
+/// The first NPC id: NPC and monster copies are this plus a world-wide running index (SVD-012).
+pub(crate) const NPC_BASE: EntityId = 10_000;
+/// The first id of other entities (ground bundles), above every id an NPC can take (SVD-012). They
+/// still count up, so a lower bundle id is an older bundle (ISV-051, FMS-081).
+pub(crate) const OTHER_BASE: EntityId = 0x8000_0000;
+
 pub(crate) struct Population {
     count: AtomicU32,
     capacity: u32,
-    next_entity: AtomicU32,
+    ids: std::sync::Mutex<EntityIds>,
     next_status: AtomicU32,
+}
+
+/// The world's entity id space (SVD-012, Q-2007): players in [`PLAYER_IDS`], reused in rotation;
+/// NPC and monster copies from [`NPC_BASE`] up in creation order, each zone's start-up copies in
+/// a block reserved in zone order, below [`OTHER_BASE`]; everything else (ground bundles) from
+/// [`OTHER_BASE`] up, so that nothing else takes an id an NPC could hold.
+struct EntityIds {
+    players: std::collections::BTreeSet<EntityId>,
+    /// The player id after the last one taken.
+    player_cursor: EntityId,
+    next_npc: EntityId,
+    next_other: EntityId,
+    initial: BTreeMap<ZoneId, std::ops::Range<EntityId>>,
+}
+
+/// A player's entity id, given back when dropped; taken again only after every other free player
+/// id has been (SVD-012).
+pub(crate) struct PlayerEntity {
+    id: EntityId,
+    population: std::sync::Weak<Population>,
+}
+
+impl PlayerEntity {
+    pub(crate) fn id(&self) -> EntityId {
+        self.id
+    }
+}
+
+impl Drop for PlayerEntity {
+    fn drop(&mut self) {
+        if let Some(population) = self.population.upgrade() {
+            population.ids().players.remove(&self.id);
+        }
+    }
 }
 
 impl Population {
@@ -214,21 +256,118 @@ impl Population {
         Self {
             count: AtomicU32::new(0),
             capacity,
-            next_entity: AtomicU32::new(1),
+            ids: std::sync::Mutex::new(EntityIds {
+                players: std::collections::BTreeSet::new(),
+                player_cursor: *PLAYER_IDS.start(),
+                next_npc: NPC_BASE,
+                next_other: OTHER_BASE,
+                initial: BTreeMap::new(),
+            }),
             next_status: AtomicU32::new(1),
         }
+    }
+
+    fn ids(&self) -> std::sync::MutexGuard<'_, EntityIds> {
+        self.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn count(&self) -> u32 {
         self.count.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn allocate_entities(&self, count: u32) -> Option<std::ops::Range<EntityId>> {
-        let first = self
-            .next_entity
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(count))
-            .ok()?;
-        Some(first..first + count)
+    /// A free player id, the next after the last one taken (wrapping), or `None` when all are in use.
+    pub(crate) fn allocate_player(self: &Arc<Self>) -> Option<PlayerEntity> {
+        let mut ids = self.ids();
+        let span = PLAYER_IDS.end() - PLAYER_IDS.start() + 1;
+        let id = (0..span)
+            .map(|step| PLAYER_IDS.start() + (ids.player_cursor - PLAYER_IDS.start() + step) % span)
+            .find(|id| !ids.players.contains(id))?;
+        ids.players.insert(id);
+        ids.player_cursor = if id == *PLAYER_IDS.end() {
+            *PLAYER_IDS.start()
+        } else {
+            id + 1
+        };
+        Some(PlayerEntity {
+            id,
+            population: Arc::downgrade(self),
+        })
+    }
+
+    /// Reserve, in zone order, a block of NPC ids for each zone's start-up copies (SVD-012): `counts`
+    /// iterates the zones in the release's zone order. Run before any zone starts.
+    ///
+    /// `fixed_end`: one above the highest index a spawn's `id_index` gives (Q-2014); the running
+    /// index starts there, so the indexes the release gives stay free for their spawns.
+    pub(crate) fn reserve_initial_npcs(
+        &self,
+        fixed_end: u32,
+        counts: impl IntoIterator<Item = (ZoneId, u32)>,
+    ) -> Option<()> {
+        let mut ids = self.ids();
+        let above_fixed = NPC_BASE.checked_add(fixed_end).filter(|&end| end <= OTHER_BASE)?;
+        ids.next_npc = ids.next_npc.max(above_fixed);
+        for (zone, count) in counts {
+            let first = ids.next_npc;
+            let end = first.checked_add(count).filter(|&end| end <= OTHER_BASE)?;
+            ids.next_npc = end;
+            ids.initial.insert(zone, first..end);
+        }
+        Some(())
+    }
+
+    /// Ids for `count` start-up copies of `zone`, from its reserved block while it lasts (a zone
+    /// started again, or one without a block, continues the running index).
+    pub(crate) fn allocate_initial_npcs(
+        &self,
+        zone: ZoneId,
+        count: u32,
+    ) -> Option<std::ops::Range<EntityId>> {
+        let mut ids = self.ids();
+        if let Some(block) = ids.initial.get_mut(&zone)
+            && block.len() >= count as usize
+        {
+            let first = block.start;
+            block.start += count;
+            if block.start >= block.end {
+                ids.initial.remove(&zone);
+            }
+            return Some(first..first + count);
+        }
+        ids.initial.remove(&zone);
+        Self::next_npcs(&mut ids, count)
+    }
+
+    /// The ids of a spawn with `id_index` (SVD-012, Q-2014): 10000 + `id_index`, … in copy order. They
+    /// lie below the running index (see [`Population::reserve_initial_npcs`]), and the build refuses
+    /// overlapping ranges, so no other copy holds them.
+    pub(crate) fn fixed_npcs(&self, index: u32, count: u32) -> Option<std::ops::Range<EntityId>> {
+        let first = NPC_BASE.checked_add(index)?;
+        let end = first.checked_add(count).filter(|&end| end <= OTHER_BASE)?;
+        Some(first..end)
+    }
+
+    /// Ids for `count` NPC or monster copies created after start-up (war spawns, `GmCommand spawn`,
+    /// companions, replays): the running index continues.
+    pub(crate) fn allocate_npcs(&self, count: u32) -> Option<std::ops::Range<EntityId>> {
+        Self::next_npcs(&mut self.ids(), count)
+    }
+
+    fn next_npcs(ids: &mut EntityIds, count: u32) -> Option<std::ops::Range<EntityId>> {
+        let first = ids.next_npc;
+        let end = first.checked_add(count).filter(|&end| end <= OTHER_BASE)?;
+        ids.next_npc = end;
+        Some(first..end)
+    }
+
+    /// Ids for entities that are neither players nor NPCs (ground bundles), from [`OTHER_BASE`] up;
+    /// `EntityId::MAX` is never handed out.
+    pub(crate) fn allocate_other(&self, count: u32) -> Option<std::ops::Range<EntityId>> {
+        let mut ids = self.ids();
+        let first = ids.next_other;
+        let end = first.checked_add(count)?;
+        ids.next_other = end;
+        Some(first..end)
     }
 
     fn allocate_status(&self) -> Option<u32> {
@@ -384,6 +523,8 @@ struct Resident {
     last_striker: Option<CharId>,
     snapshot: watch::Sender<CharacterState>,
     _slot: Arc<PopulationSlot>,
+    /// WLD-098 (Q-2008): when the player's regeneration tick comes with `regen.check = client`.
+    regen_clock: npc::combat::PlayerRegen,
     gm_level: GmLevel,
     session: ZoneSession,
     // Current HP, MP and experience come from character.state when an update is sent.
@@ -2447,6 +2588,11 @@ impl Zone {
         let clock = skills::persistence::Clock::sample(self.tick, self.hz);
         let skill_tables = &self.simulation.data.skills;
         refund_pageless_skill_points(&mut character, skill_tables, &self.simulation.stats);
+        let regen_clock = npc::combat::PlayerRegen::arrive(
+            live.transfer_regen.take(),
+            self.tick,
+            session.client_messages(),
+        );
         let mut skill_timers = live.transfer_skill_timers.take().unwrap_or_else(|| {
             skills::persistence::LiveTimers::restore(
                 &character.state.skill_timers,
@@ -2671,6 +2817,7 @@ impl Zone {
             data: self.simulation.data.clone(),
             character,
             skill_timers,
+            regen_clock,
             status_effects,
             casts: skills::Casts::default(),
             inventory,
@@ -2798,3 +2945,7 @@ fn refund_pageless_skill_points(
         );
     }
 }
+
+#[cfg(test)]
+#[path = "entity_ids_tests.rs"]
+mod entity_ids_tests;

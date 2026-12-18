@@ -46,7 +46,7 @@
 //! let source = MemorySource::new()
 //!     .with(
 //!         "profile/profile.toml",
-//!         "name = \"demo\"\nversion = \"1.0.0\"\nprofile_api = \"1.0\"\n[parts]\nvalues = [\"movement\"]\n",
+//!         "name = \"demo\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n[parts]\nvalues = [\"movement\"]\n",
 //!     )
 //!     .with("profile/movement.toml", "walk_speed = 99.0\n");
 //! let error = Profile::load(&source, &schema, &EngineTables::new()).unwrap_err();

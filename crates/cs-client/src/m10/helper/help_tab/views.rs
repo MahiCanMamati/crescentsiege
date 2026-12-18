@@ -769,7 +769,7 @@ rect=[0,105,90,130]
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='help-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['quests_party_ui']",
+                "name='help-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['quests_party_ui']",
             )
             .with("profile/ui/quests_party.toml", helper);
         Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()

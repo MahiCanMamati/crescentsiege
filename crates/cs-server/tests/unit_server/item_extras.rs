@@ -277,7 +277,7 @@ cost=9
     );
     let parts = if options.social.is_some() { ",'social'" } else { "" };
     let manifest = format!(
-        "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','quests_party','item_extras','item_extras_world','characters'{parts}]"
+        "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','item_extras','item_extras_world','characters'{parts}]"
     );
     let forms = (1..=302).rev().fold(String::new(), |mut text, id| {
         let tag = u8::from(id == 2);

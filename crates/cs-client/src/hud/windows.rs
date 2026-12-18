@@ -455,7 +455,7 @@ pub(crate) mod tests {
             &MemorySource::new()
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='binding-test'\nversion='1.0.0'\nprofile_api='1.0'\n",
+                    "name='binding-test'\nversion='1.0.0'\nprofile_api='2.0'\n",
                 )
                 .with(registry::ASSET_ID, registry),
             &schema,
@@ -501,7 +501,7 @@ pub(crate) mod tests {
             &MemorySource::new()
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='binding-test'\nversion='1.0.0'\nprofile_api='1.0'\n",
+                    "name='binding-test'\nversion='1.0.0'\nprofile_api='2.0'\n",
                 )
                 .with(registry::ASSET_ID, registry)
                 .with(
@@ -598,7 +598,7 @@ pub(crate) mod tests {
             &MemorySource::new()
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='binding-test'\nversion='1.0.0'\nprofile_api='1.0'\n",
+                    "name='binding-test'\nversion='1.0.0'\nprofile_api='2.0'\n",
                 )
                 .with(registry::ASSET_ID, registry)
                 .with(
@@ -699,7 +699,7 @@ pub(crate) mod tests {
             &MemorySource::new()
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='binding-test'\nversion='1.0.0'\nprofile_api='1.0'\n",
+                    "name='binding-test'\nversion='1.0.0'\nprofile_api='2.0'\n",
                 )
                 .with(registry::ASSET_ID, registry),
             &profile_schema().unwrap(),
@@ -768,7 +768,7 @@ pub(crate) mod tests {
             &MemorySource::new()
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='binding-test'\nversion='1.0.0'\nprofile_api='1.0'\n",
+                    "name='binding-test'\nversion='1.0.0'\nprofile_api='2.0'\n",
                 )
                 .with(registry::ASSET_ID, registry),
             &profile_schema().unwrap(),

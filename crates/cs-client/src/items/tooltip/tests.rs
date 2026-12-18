@@ -68,7 +68,7 @@ impl Fixture {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='tooltip-test'\nversion='1.0.0'\nprofile_api='1.4'",
+                "name='tooltip-test'\nversion='1.0.0'\nprofile_api='2.0'",
             )
             .with(
                 "strings/en/items.toml",
@@ -83,7 +83,7 @@ impl Fixture {
         let source = if let Some(seal) = seal {
             source.with(
                 MANIFEST_ID,
-                "name='tooltip-test'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['item_extras_ui']",
+                "name='tooltip-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['item_extras_ui']",
             )
             .with("profile/ui/item_extras.toml", seal)
         } else {
@@ -104,7 +104,7 @@ impl Fixture {
             source
                 .with(
                     MANIFEST_ID,
-                    "name='tooltip-test'\nversion='1.0.0'\nprofile_api='1.26'",
+                    "name='tooltip-test'\nversion='1.0.0'\nprofile_api='2.0'",
                 )
                 .with(cs_profile::compiled_table_id("item_services"), services.clone())
         } else {
@@ -1347,7 +1347,7 @@ fn t_itm_04_itm_028_shown_name_takes_replacing_variant_names_upgrades_and_selfna
     let source = MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name='name-test'\nversion='1.0.0'\nprofile_api='1.4'\n[parts]\nvalues=['items']",
+            "name='name-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['items']",
         )
         .with("profile/items.toml", "variant_divisor = 1000")
         .with("tables/items.cstbl", items.finish(&NoResolver).unwrap().bytes())

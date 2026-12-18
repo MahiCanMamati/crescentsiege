@@ -39,7 +39,7 @@ fn death_release(mut overrides: ReleaseOverrides<'_>) -> BuiltRelease {
         parts.push("quests_party");
     }
     let manifest =
-        format!("name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = {parts:?}\n");
+        format!("name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = {parts:?}\n");
     let extra_files = std::iter::once(("profile/profile.toml", manifest.as_str()))
         .chain(overrides.extra_files)
         .collect();

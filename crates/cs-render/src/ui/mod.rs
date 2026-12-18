@@ -16,7 +16,7 @@ use crate::{
 
 use self::atlas::GlyphAtlases;
 
-const INSTANCE_STRIDE: usize = 68;
+const INSTANCE_STRIDE: usize = 84;
 
 #[derive(Debug, thiserror::Error)]
 pub enum UiError {
@@ -343,6 +343,8 @@ impl UiRenderer {
                     let [x, y] = ndc([x, y]);
                     (3, 0.0, [x, y, 0.0, 0.0])
                 }
+                // LAY-051 (Q-2006): point-sampled images pick each pixel's texel exactly in the shader.
+                _ if quad.filter == UiFilter::Point => (4, 0.0, quad.uv),
                 _ => (0, 0.0, quad.uv),
             };
             for value in rect.into_iter().chain(uv) {
@@ -363,7 +365,10 @@ impl UiRenderer {
                 return Err(UiError::QuadCoordinates);
             }
             let (sin, cos) = angle.sin_cos();
-            for value in [sin, cos, width / height, height / width] {
+            for value in [sin, cos, width / height, height / width]
+                .into_iter()
+                .chain(quad.rect)
+            {
                 bytes.extend_from_slice(&value.to_ne_bytes());
             }
         }
@@ -483,7 +488,7 @@ fn quad_pipeline(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: INSTANCE_STRIDE as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Uint32, 4 => Float32x4],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Uint32, 4 => Float32x4, 5 => Float32x4],
             })],
         },
         primitive: wgpu::PrimitiveState {

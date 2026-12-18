@@ -2875,7 +2875,7 @@ tested = ["cs-ui/tests/core_placement.rs::t_lay_03_places_every_rule_at_each_vie
 [id."LAY-051"]
 file = "1A-ui-layouts.md"
 implemented = ["crates/cs-ui/src/placement.rs::filter", "crates/cs-ui/src/placement.rs::LayoutScale", "crates/cs-render/src/ui/mod.rs"]
-tested = ["cs-render/tests/ui_render.rs::t_lay_04_scale_one_matches_every_pixel_with_mirrored_texels", "cs-render/tests/ui_render.rs::lay_051_scaled_images_sample_linearly_from_the_base_mip", "cs-ui/tests/core_placement.rs::t_lay_03_scaled_windows_use_design_edges_fonts_and_filter_on_resize"]
+tested = ["cs-render/tests/ui_render.rs::t_lay_04_scale_one_matches_every_pixel_with_mirrored_texels", "cs-render/tests/ui_render.rs::lay_051_scaled_images_sample_linearly_from_the_base_mip", "cs-render/tests/ui_render.rs::lay_051_q2006_point_sampled_pixels_on_a_texel_boundary_show_the_higher_texel", "cs-ui/tests/core_placement.rs::t_lay_03_scaled_windows_use_design_edges_fonts_and_filter_on_resize"]
 
 [id."LAY-060"]
 file = "1A-ui-layouts.md"
@@ -3590,7 +3590,10 @@ implemented = [
     "crates/cs-profile/src/engine/looks.rs::MAX_LOOKS_ROWS",
     "crates/cs-proto/protocol/messages.toml",
 ]
-tested = ["cs-world::items::tests::itm_101_list_slot_and_part_slot_limits"]
+tested = [
+    "cs-world::items::tests::itm_101_list_slot_and_part_slot_limits",
+    "cs-profile::engine::items::tests::carry_weight_is_a_nullable_u32_without_default_after_weight",
+]
 
 [id."ITM-102"]
 file = "1D-items-looks.md"
@@ -8321,7 +8324,7 @@ tested = [
 [id."UIS-060"]
 file = "26-ui-system.md"
 implemented = ["crates/cs-ui/src/draw.rs", "crates/cs-render/src/ui/mod.rs"]
-tested = ["cs-ui/tests/core_windows.rs::t_uis_06_frame_orders_cursor_keys_mouse_ticks_and_draw_layers", "cs-render/tests/ui_render.rs::t_uis_05_markup_colours_and_shadow_copies_draw_over_world_in_order"]
+tested = ["cs-ui/tests/core_windows.rs::t_uis_06_frame_orders_cursor_keys_mouse_ticks_and_draw_layers", "cs-render/tests/ui_render.rs::t_uis_05_markup_colours_and_shadow_copies_draw_over_world_in_order", "cs-render/tests/ui_render.rs::lay_051_q2006_point_sampled_pixels_on_a_texel_boundary_show_the_higher_texel"]
 
 [id."UIS-061"]
 file = "26-ui-system.md"
@@ -10391,8 +10394,8 @@ tested = [
 
 [id."HUD-002"]
 file = "29-hud.md"
-implemented = ["crates/cs-profile/src/engine/ui_bindings/hud.rs", "crates/cs-profile/src/engine/ui_bindings/mod.rs::expand_for_class", "crates/cs-client/src/hud/windows.rs::Lookup", "crates/cs-profile/src/engine/hud/windows.rs"]
-tested = ["cs-client/tests/hud_core.rs::t_hud_01_profile_layouts_remaps_and_missing_features", "cs-client/tests/hud_core.rs::hud_002_resolves_controls_for_the_playing_nation", "cs-profile/tests/m6_client_profile.rs::hud_002_loads_nation_remaps_and_validates_every_entry"]
+implemented = ["crates/cs-profile/src/engine/ui_bindings/hud.rs", "crates/cs-profile/src/engine/ui_bindings/mod.rs::expand_for_class", "crates/cs-client/src/hud/windows.rs::Lookup", "crates/cs-profile/src/engine/hud/windows.rs", "crates/cs-client/src/m13/mod.rs::Windows::control_as"]
+tested = ["cs-client/tests/hud_core.rs::t_hud_01_profile_layouts_remaps_and_missing_features", "cs-client/tests/hud_core.rs::hud_002_resolves_controls_for_the_playing_nation", "cs-profile/tests/m6_client_profile.rs::hud_002_loads_nation_remaps_and_validates_every_entry", "cs-client::m13::tests::hud_002_item_cell_area_and_count_text_sharing_an_id_resolve_by_required_kind"]
 
 [id."HUD-003"]
 file = "29-hud.md"
@@ -12931,7 +12934,7 @@ file = "2C-item-windows.md"
 # cursor (a unit staged in a service window, an item offered in trade) loses its tooltip at once.
 # A storage cell names the place its window draws on the current page (IWN-070), through the window's own map.
 implemented = ["crates/cs-client/src/items/tooltip.rs::present", "crates/cs-client/src/items/tooltip.rs::hovered", "crates/cs-client/src/items/tooltip.rs::track_drag", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info", "crates/cs-client/src/items/tooltip/source.rs::hover_on_page", "crates/cs-client/src/items/runtime.rs::drawn_item_cells", "crates/cs-client/src/items/service.rs::drawn_cells", "crates/cs-client/src/items/core.rs::drawn_counts", "crates/cs-client/src/items/storage.rs::page_view", "crates/cs-client/src/items/loot.rs::cell_source"]
-tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_right_click_on_an_icon_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_a_copy_cell_emptied_by_right_click_staging_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_trade_bag_cell_emptied_by_an_offer_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_storage_cell_on_a_later_page_names_the_item_drawn_there", "cs-client::items::tooltip::tests::iwn_050_a_partly_staged_copy_cell_tooltip_counts_the_units_the_cell_draws", "cs-client::items::tooltip::tests::iwn_050_a_partly_offered_trade_bag_cell_tooltip_counts_the_units_the_cell_draws", "cs-client::items::tooltip::tests::t_iwn_12_loot_cell_tooltips_follow_the_money_cell_shift"]
+tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_right_click_on_an_icon_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_a_copy_cell_emptied_by_right_click_staging_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_trade_bag_cell_emptied_by_an_offer_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_storage_cell_on_a_later_page_names_the_item_drawn_there", "cs-client::items::tooltip::tests::iwn_050_a_partly_staged_copy_cell_tooltip_counts_the_units_the_cell_draws", "cs-client::items::tooltip::tests::iwn_050_a_partly_offered_trade_bag_cell_tooltip_counts_the_units_the_cell_draws", "cs-client::items::tooltip::tests::t_iwn_12_loot_cell_tooltips_follow_the_money_cell_shift", "cs-client/tests/world_session/item_windows/extras.rs::iwn_050_q2013_an_information_right_click_leaves_the_tooltip"]
 
 [id."IWN-051"]
 file = "2C-item-windows.md"
@@ -16782,12 +16785,14 @@ implemented = [
 ]
 tested = [
     "cs-client::m13::seal::tests::ixc_050_information_fills_every_placeholder_cell_and_page_label",
+    "cs-client::m13::seal::tests::ixc_050_information_resolves_cells_and_counts_sharing_an_id_by_kind",
     "cs-client::m13::seal::tests::seal_records_inspection_rate_limit_and_missing_arguments",
     "cs-client/tests/world_session/item_windows/extras.rs::t_ixc_07_information_from_the_trade_context",
     "cs-client/tests/world_session/item_windows/extras.rs::t_ixc_07_information_from_the_stall_context",
     "cs-client/tests/world_session/item_windows/extras.rs::t_ixc_07_information_from_the_shop_sell_context",
     "cs-client/tests/world_session/item_windows/extras.rs::t_ixc_07_shop_buy_listing_of_serial_0_never_asks",
     "cs-client/tests/world_session/item_windows/extras.rs::t_ixc_07_information_from_the_service_context",
+    "cs-client::m13::seal::tests::ixc_050_q2010_single_cell_shows_only_the_record_s_last_item_in_binding_order",
 ]
 
 [id."IXC-051"]
@@ -18654,8 +18659,8 @@ tested = ["cs-server/tests/zone/death.rs::t_wld_15_all_distinct_respawn_source_o
 # is excluded), so a window of 0 never sets the combat flag (combat.rs `recent`).
 [id."WLD-098"]
 file = "43-world.md"
-implemented = ["crates/cs-server/src/zone/npc/combat.rs::tick_regen", "crates/cs-server/src/zone/respawn.rs::expire_protection"]
-tested = ["cs-server/tests/zone/death.rs::t_wld_15_protection_and_regen_context", "cs-server/tests/unit_world/combat.rs::wld_098_player_regen_is_capped_pauses_while_protected_and_tells_posture_and_combat", "cs-server/tests/unit_world/combat.rs::wld_098_q_1724_the_combat_window_excludes_its_end", "cs-server/tests/unit_world/combat.rs::wld_098_q_1724_a_window_of_0_never_sets_the_combat_flag"]
+implemented = ["crates/cs-server/src/zone/npc/combat.rs::tick_regen", "crates/cs-server/src/zone/npc/combat.rs::PlayerRegen", "crates/cs-server/src/zone/respawn.rs::expire_protection", "crates/cs-profile/src/engine/server.rs"]
+tested = ["cs-server/tests/zone/death.rs::t_wld_15_protection_and_regen_context", "cs-server/tests/unit_world/combat.rs::wld_098_q_2008_an_idle_client_checked_player_recovers_every_alive_interval", "cs-server/tests/unit_world/combat.rs::wld_098_q_2008_an_active_client_checked_player_recovers_at_most_every_interval", "cs-server::wld_098_q_2008_a_zone_change_keeps_the_regen_clock", "cs-server/tests/unit_world/combat.rs::wld_098_player_regen_is_capped_pauses_while_protected_and_tells_posture_and_combat", "cs-server/tests/unit_world/combat.rs::wld_098_q_1724_the_combat_window_excludes_its_end", "cs-server/tests/unit_world/combat.rs::wld_098_q_1724_a_window_of_0_never_sets_the_combat_flag"]
 
 [id."WLD-099"]
 file = "43-world.md"
@@ -19076,7 +19081,7 @@ tested = ["cs-server/tests/zone/familiars/lifecycle.rs::t_fms_02_live_refusals_t
 [id."ISV-020"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/inventory/profile.rs::weight", "crates/cs-server/src/inventory/mod.rs", "crates/cs-server/src/zone/inventory/shops.rs", "crates/cs-server/src/zone/inventory/trade.rs"]
-tested = ["cs-server::t_isv_04_weight_money_and_inventory_batching", "cs-server/tests/world/shops.rs::t_isv_08_buy_order_quotes_and_t_isv_04_limits", "cs-server/tests/world/items.rs::t_isv_04_open_storage_move_checks_weight_and_commits_before_reply", "cs-server/tests/world/transfers.rs::t_isv_10_trade_rechecks_capacity_and_places_before_commit"]
+tested = ["cs-server::t_isv_04_weight_money_and_inventory_batching", "cs-server::isv_020_q_2009_carried_weight_counts_carry_weight_where_set", "cs-server/tests/world/shops.rs::t_isv_08_buy_order_quotes_and_t_isv_04_limits", "cs-server/tests/world/items.rs::t_isv_04_open_storage_move_checks_weight_and_commits_before_reply", "cs-server/tests/world/transfers.rs::t_isv_10_trade_rechecks_capacity_and_places_before_commit"]
 
 [id."ISV-021"]
 file = "46-items-server.md"
@@ -21824,6 +21829,7 @@ tested = [
     "cs-formats::t_svd_03_reads_every_spawn_field_and_trigger",
     "cs-formats::t_zon_12_and_t_svd_03_reject_ranges_and_inconsistent_fields",
     "cs-formats::zone_server::tests::q1749_spawn_type_overrides_the_template_type_and_defaults_to_none",
+    "cs-formats::zone_server::tests::q2014_spawn_id_index_is_an_optional_u32", # Q-2014
     "cs-server::data::tables::tests::q_1749_type_template_is_the_lowest_id_template_of_the_type",
     "cs-server::zone::npc::search::tests::q_1749_an_assigned_type_differing_from_the_template_is_kept_and_spawned",
     "cs-server/tests/unit_world/npc.rs::q_1749_an_assigned_npc_type_reaches_spawns_and_routes_interact",
@@ -21848,10 +21854,18 @@ tested = [
 
 [id."SVD-012"]
 file = "4G-server-data.md"
-implemented = ["crates/cs-server/src/zone/npc/mod.rs::spawn_initial_npcs", "crates/cs-server/src/zone/npc/mod.rs::spawn_copies"]
+implemented = ["crates/cs-server/src/zone/npc/mod.rs::spawn_initial_npcs", "crates/cs-server/src/zone/npc/mod.rs::spawn_copies", "crates/cs-server/src/zone/mod.rs::Population", "crates/cs-server/src/world/mod.rs::start_zones", "crates/cs-pack/src/validate/zone_server.rs::check_id_indexes"]
 tested = [
     "cs-server::t_svd_03_t_wld_03_spawns_all_non_war_copies_in_file_order",
     "cs-server/tests/unit_world/zones.rs::svd_012_zone_start_spawns_non_war_copies_in_file_order_and_gm_copies_never_respawn",
+    "cs-server/tests/unit_world/zones.rs::wld_020_spawn_entries_give_template_place_count_heading_respawn_and_entity_ids",
+    "cs-server/tests/unit_server/quests.rs::svd_012_npc_ids_follow_the_spawn_file_and_later_copies_continue_the_index",
+    "cs-server::svd_012_start_up_copies_take_blocks_in_zone_order_whatever_order_the_zones_start_in",
+    "cs-server::svd_012_other_entities_count_up_above_every_id_an_npc_can_take",
+    "cs-server::svd_012_player_ids_stay_below_the_npc_range_and_are_reused_in_rotation",
+    "cs-server::q_2014_indexes_a_release_gives_stay_below_the_running_index",
+    "cs-server/tests/unit_world/zones.rs::q_2014_spawns_with_id_index_take_those_ids_and_the_rest_follow_above",
+    "cs-pack::validate::zone_server::tests::svd_012_build_refuses_overlapping_spawn_id_index_ranges", # Q-2014
 ]
 
 [id."SVD-020"]

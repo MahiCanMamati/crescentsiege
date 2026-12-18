@@ -873,7 +873,13 @@ impl InventoryProfile {
                     && self.exists(**place, places, familiar)
             })
             .filter_map(|(_, item)| {
-                Some(u64::from(column(self.catalog.resolve(item.item)?, "weight")) * u64::from(item.count))
+                let view = self.catalog.resolve(item.item)?;
+                // ISV-020 (Q-2009): the server's own weight where the item has one.
+                let weight = view
+                    .get("carry_weight")
+                    .and_then(|value| value.as_u32())
+                    .unwrap_or_else(|| column(view, "weight"));
+                Some(u64::from(weight) * u64::from(item.count))
             })
             .fold(0, u64::saturating_add)
     }

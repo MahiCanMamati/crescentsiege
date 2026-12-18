@@ -12,14 +12,15 @@ use std::fmt;
 /// A profile API version, `major.minor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ApiVersion {
-    /// Incompatible changes: an entry, file or rule removed, renamed or changed in type or meaning.
+    /// Incompatible changes: an entry, file or rule removed, renamed or changed in type or meaning, or a column
+    /// added to an engine table (a profile that restates that table's schema must add it, TBL-011).
     pub major: u32,
-    /// Compatible additions: new entries, switches, bindings, engine tables or columns with defaults.
+    /// Compatible additions: new entries, switches, bindings or engine tables.
     pub minor: u32,
 }
 
 /// The profile API version this engine implements.
-pub const PROFILE_API: ApiVersion = ApiVersion { major: 1, minor: 28 };
+pub const PROFILE_API: ApiVersion = ApiVersion { major: 2, minor: 0 };
 
 /// Why a profile's API version is not loadable by this engine.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -146,11 +147,13 @@ mod tests {
     #[test]
     fn compatibility() {
         let engine = PROFILE_API;
-        assert!(engine.check_profile(ApiVersion { major: 1, minor: 0 }).is_ok());
-        assert!(engine.check_profile(ApiVersion { major: 1, minor: 2 }).is_ok());
-        assert!(engine.check_profile(ApiVersion { major: 1, minor: 4 }).is_ok());
-        assert!(engine.check_profile(ApiVersion { major: 1, minor: 6 }).is_ok());
+        for minor in 0..=engine.minor {
+            assert!(engine.check_profile(ApiVersion { minor, ..engine }).is_ok());
+        }
         assert!(engine.check_profile(PROFILE_API).is_ok());
+        let later = ApiVersion { major: 1, minor: 5 };
+        assert!(later.check_profile(ApiVersion { major: 1, minor: 0 }).is_ok());
+        assert!(later.check_profile(ApiVersion { major: 1, minor: 5 }).is_ok());
         assert!(matches!(
             engine.check_profile(ApiVersion {
                 minor: engine.minor + 1,
@@ -159,15 +162,27 @@ mod tests {
             Err(ApiVersionError::NewerMinor { .. })
         ));
         assert!(matches!(
-            engine.check_profile(ApiVersion { major: 2, minor: 0 }),
+            engine.check_profile(ApiVersion {
+                major: engine.major + 1,
+                minor: 0
+            }),
             Err(ApiVersionError::WrongMajor { .. })
         ));
         assert!(matches!(
-            engine.check_profile(ApiVersion { major: 0, minor: 9 }),
+            engine.check_profile(ApiVersion {
+                major: engine.major - 1,
+                minor: 99
+            }),
             Err(ApiVersionError::WrongMajor { .. })
         ));
-        assert!(engine.check_package_major(1).is_ok());
-        let e = engine.check_package_major(2).unwrap_err().to_string();
-        assert!(e.contains('2') && e.contains(&engine.to_string()), "{e}");
+        assert!(engine.check_package_major(engine.major).is_ok());
+        let e = engine
+            .check_package_major(engine.major + 1)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains(&(engine.major + 1).to_string()) && e.contains(&engine.to_string()),
+            "{e}"
+        );
     }
 }

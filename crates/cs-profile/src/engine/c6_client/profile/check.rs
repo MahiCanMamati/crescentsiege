@@ -110,7 +110,7 @@ pub(crate) fn validate(profile: &Profile, complete: bool, problems: &mut Vec<Pro
     let mut views = BTreeSet::new();
     let require_view = profile
         .manifest()
-        .is_some_and(|manifest| manifest.profile_api.minor >= 13);
+        .is_some_and(|manifest| manifest.profile_api >= crate::ApiVersion { major: 1, minor: 13 });
     for (index, row) in profile
         .list("wkc.map_vote.pages")
         .unwrap_or_default()

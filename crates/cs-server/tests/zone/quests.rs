@@ -230,7 +230,7 @@ fn release_with_settings(auto_offers: bool, settings: &str) -> BuiltRelease {
         [
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','quests_party','items']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','items']",
             ),
             ("profile/items.toml", "[ground]\nplayer_drop=true"),
             ("tables/quests.toml", quests.as_str()),
@@ -752,7 +752,7 @@ async fn q_1498_national_points_reward_applies_war_042_and_is_reported() {
         [
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','quests_party','war']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','war']",
             ),
             ("profile/war.toml", "[points]\nmin = 0\nmax = 300\n"),
             (
@@ -881,7 +881,7 @@ async fn q_1498_national_points_and_clan_share_commit_with_the_completion() {
         [
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','quests_party','social','war']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','social','war']",
             ),
             (
                 "profile/social.toml",

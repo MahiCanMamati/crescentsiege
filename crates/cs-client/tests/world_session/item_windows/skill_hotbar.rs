@@ -43,7 +43,7 @@ fn hotbar_source() -> cs_profile::MemorySource {
         r#"
 name='skill-hotbar-test'
 version='1.0.0'
-profile_api='1.7'
+profile_api='2.0'
 [parts]
 values=['skills']
 rules=['skill_known']

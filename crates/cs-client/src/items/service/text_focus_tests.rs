@@ -137,7 +137,7 @@ impl Fixture {
         )
         .unwrap();
         let source = MemorySource::new()
-            .with(MANIFEST_ID, "name='service-fixture'\nversion='1.0.0'\nprofile_api='1.26'")
+            .with(MANIFEST_ID, "name='service-fixture'\nversion='1.0.0'\nprofile_api='2.0'")
             .with("profile/ui/items.toml", "[iwn]\n")
             .with(
                 "strings/en/items.toml",

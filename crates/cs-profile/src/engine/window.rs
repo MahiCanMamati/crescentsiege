@@ -123,7 +123,7 @@ mod tests {
         assert_eq!(entry.default, ProfileValue::Unset);
         assert_eq!(entry.file(), "profile/client.toml");
         // The key arrived with profile API 1.28.
-        assert_eq!(PROFILE_API, crate::ApiVersion { major: 1, minor: 28 });
+        assert!(PROFILE_API >= crate::ApiVersion { major: 1, minor: 28 });
 
         let (source, profile) = load_profile(None);
         assert_eq!(icon_asset(&profile), None);

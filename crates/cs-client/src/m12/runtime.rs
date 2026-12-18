@@ -499,7 +499,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='fixture'\nversion='1.0.0'\nprofile_api='1.15'\n[parts]\nvalues=['wkc']",
+                "name='fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['wkc']",
             )
             .with(
                 "profile/wkc.toml",

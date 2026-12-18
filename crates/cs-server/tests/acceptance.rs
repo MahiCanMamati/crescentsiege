@@ -242,7 +242,8 @@ fn build_synthetic_release(overrides: ReleaseOverrides<'_>) -> BuiltRelease {
     // Load the synthetic profile in memory so we can compile the synthetic tables accurately.
     let mut mem = MemorySource::new();
     for (id, bytes) in &files {
-        if id.starts_with("profile/") && !id.ends_with(".luau") {
+        // Strings too: a profile with a skills file needs the SKC-090 offer in its default language.
+        if (id.starts_with("profile/") && !id.ends_with(".luau")) || id.starts_with("strings/") {
             mem.insert(id, bytes.clone());
         }
     }
@@ -307,6 +308,16 @@ fn build_synthetic_release(overrides: ReleaseOverrides<'_>) -> BuiltRelease {
             let _ = Table::from_bytes_expecting(&compiled.bytes, table_schema).unwrap();
             let compiled_id: AssetId = cs_profile::compiled_table_id(name).parse().unwrap();
             (compiled_id, compiled.bytes)
+        } else if let Some(path) = rel
+            .strip_prefix("strings/")
+            .and_then(|path| path.strip_suffix(".toml"))
+        {
+            // A release carries compiled strings, as `cs-pack build` writes them (STR-004).
+            // A bad fixture names itself: each step fails with the asset ID.
+            let (language, namespace) = path.split_once('/').expect(rel);
+            let table = cs_formats::strings::parse_source(language, namespace, raw_bytes).expect(rel);
+            let compiled_id: AssetId = format!("strings/{path}.csstr").parse().expect(rel);
+            (compiled_id, cs_formats::strings::write(&table).expect(rel))
         } else if rel == "profile/profile.toml" {
             let data = overrides
                 .profile_manifest
@@ -831,10 +842,13 @@ fn t_srv_01_accepts_declared_empty_profile() {
 #[test]
 fn t_srv_01_refuses_unsupported_profile_api_versions() {
     for (manifest_api, pkg_api, omit_profile) in [
-        (Some("2.0"), None, false),
-        (Some("1.99"), None, false),
-        (None, Some(2), false),
-        (None, Some(2), true),
+        // Wrong major (newer, and the last 1.x before Q-2009's engine column), newer minor.
+        (Some("3.0"), None, false),
+        (Some("1.28"), None, false),
+        (Some("2.99"), None, false),
+        (None, Some(3), false),
+        (None, Some(1), false),
+        (None, Some(3), true),
     ] {
         let profile_manifest = manifest_api.map(|api| {
             format!(

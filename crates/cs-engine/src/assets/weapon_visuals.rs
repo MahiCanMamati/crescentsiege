@@ -219,7 +219,7 @@ attack = 0
         let mut source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = 'visuals-rule'\nversion = '1.0.0'\nprofile_api = '1.1'\n[parts]\nvalues = ['items']\n",
+                "name = 'visuals-rule'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['items']\n",
             )
             .with("profile/items.toml", "");
         if let Some(script) = script {

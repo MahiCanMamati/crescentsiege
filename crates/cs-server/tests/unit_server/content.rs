@@ -526,7 +526,7 @@ fn market(enabled: bool, maximum: u64, places: u32) -> Content {
     Content::new()
         .file(
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\n\
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\n\
              values = ['looks', 'stalls', 'stalls_world']\n",
         )
         .file(

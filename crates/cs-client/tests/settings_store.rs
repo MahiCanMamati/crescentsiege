@@ -22,7 +22,7 @@ fn profile(settings: &str, controls: &str, bindings: &str) -> Profile {
     let source = MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name = 'test'\nversion = '1.0.0'\nprofile_api = '1.0'",
+            "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'",
         )
         .with("profile/ui/settings.toml", settings)
         .with("profile/controls/controls.toml", controls)

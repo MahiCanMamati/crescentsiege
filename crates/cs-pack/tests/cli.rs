@@ -30,7 +30,7 @@ const OVERLAY: &str = "overlay@1.0.0";
 const PROFILE: &str = r#"
 name = "synthetic"
 version = "1.0.0"
-profile_api = "1.0"
+profile_api = "2.0"
 [parts]
 tables = ["test_items", "test_groups"]
 "#;
@@ -784,7 +784,7 @@ fn t_pkg_04_refuses_invalid_release_stacks_and_unvalidated_kinds() {
 
     descriptor(&one, "base", "");
     descriptor(&two, "overlay", "");
-    let minimal = "name = \"synthetic\"\nversion = \"1.0.0\"\nprofile_api = \"1.0\"\n";
+    let minimal = "name = \"synthetic\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n";
     put(&one, "profile/profile.toml", minimal);
     put(&two, "profile/profile.toml", minimal);
     success(&mut build(&one, &root));
@@ -929,7 +929,7 @@ fn map_413_build_defers_shop_numbers_until_items_are_available() {
     put(
         &shops,
         "profile/profile.toml",
-        "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'",
+        "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'",
     );
     put(&shops, "tables/shops.csv", "id\n1\n");
     put(
@@ -1080,11 +1080,7 @@ fn t_arch_055_build_and_release_validate_rule_exports() {
     let root = dir.path().join("store");
     let input = dir.path().join("input");
     base(&input, ITEMS_TOML);
-    put(
-        &input,
-        "profile/profile.toml",
-        PROFILE.replace("profile_api = \"1.0\"", "profile_api = \"1.3\""),
-    );
+    put(&input, "profile/profile.toml", PROFILE);
 
     success(&mut build(&input, &root));
     success(dated(&mut compose(&root, 1, &[BASE])));
@@ -1097,11 +1093,7 @@ fn t_arch_055_build_rejects_invalid_rule_chunks() {
     let root = dir.path().join("store");
     let input = dir.path().join("input");
     base(&input, ITEMS_TOML);
-    put(
-        &input,
-        "profile/profile.toml",
-        PROFILE.replace("profile_api = \"1.0\"", "profile_api = \"1.3\""),
-    );
+    put(&input, "profile/profile.toml", PROFILE);
     let file = "profile/rules/custom/damage.luau";
     let duplicate = "profile/rules/custom/duplicate.luau";
 
@@ -1660,7 +1652,7 @@ fn str_004_build_warns_once_for_each_shown_string_the_default_language_lacks() {
     put(
         &input,
         "profile/profile.toml",
-        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
     );
     put(
         &input,
@@ -1817,7 +1809,7 @@ fn t_str_06_release_requires_its_profile_default_language() {
     put(
         &base,
         "profile/profile.toml",
-        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['strings']",
+        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['strings']",
     );
     put(&base, "profile/strings.toml", "default_language = 'pt-BR'");
     put(&base, "strings/en/ui.toml", "ui.ok = 'Continue'");
@@ -1951,7 +1943,7 @@ fn t_svd_02_build_checks_npc_tables_and_assigns_their_roles() {
     put(
         &input,
         "profile/profile.toml",
-        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
     );
     put(
         &input,
@@ -2058,7 +2050,7 @@ fn t_svd_03_build_resolves_server_zone_spawn_templates() {
     put(
         &input,
         "profile/profile.toml",
-        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
     );
     put(&input, "tables/npc_templates.toml", "[[row]]\nid = 1\n");
     put(&input, "tables/npc_combat.csv", "id\n1\n");
@@ -2085,7 +2077,7 @@ fn t_svd_03_build_resolves_server_zone_spawn_templates() {
     );
 }
 
-const WAR_PROFILE: &str = "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n";
+const WAR_PROFILE: &str = "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n";
 
 fn put_war_profile(folder: &Path) {
     put(

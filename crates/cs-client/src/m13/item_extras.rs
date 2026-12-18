@@ -10,6 +10,7 @@ use cs_profile::{
         items_ui::CellRole,
         merchant_profile::{preview_light, preview_store_action},
         merchant_tables::PREVIEW_ITEMS,
+        ui_bindings::Kind as BindingKind,
     },
 };
 use cs_ui::{
@@ -474,7 +475,7 @@ impl Preview {
             .into_iter()
             .enumerate()
             .filter_map(|(index, path)| {
-                let node = ui.control(PREVIEW, path)?;
+                let node = ui.control_as(PREVIEW, path, BindingKind::Area)?;
                 let index = index as u16;
                 if let Some(item) = page.get(usize::from(index)).and_then(|row| {
                     row.get("icon")

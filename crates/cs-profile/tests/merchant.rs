@@ -16,15 +16,12 @@ use cs_profile::{
 };
 
 fn load(group: &str, file: &str, contents: &str) -> Result<Profile, cs_profile::LoadError> {
-    let source =
-        MemorySource::new()
-            .with(
-                MANIFEST_ID,
-                format!(
-                    "name='merchant-test'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['{group}']",
-                ),
-            )
-            .with(file, contents);
+    let source = MemorySource::new()
+        .with(
+            MANIFEST_ID,
+            format!("name='merchant-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['{group}']",),
+        )
+        .with(file, contents);
     Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap())
 }
 

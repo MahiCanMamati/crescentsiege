@@ -129,7 +129,7 @@ impl Fixture {
         let schema = profile_schema().unwrap();
         let definitions = engine_tables().unwrap();
         let source = MemorySource::new()
-            .with(MANIFEST_ID, "name='inventory-fixture'\nversion='1.0.0'\nprofile_api='1.14'")
+            .with(MANIFEST_ID, "name='inventory-fixture'\nversion='1.0.0'\nprofile_api='2.0'")
             .with("profile/ui/items.toml", items)
             .with(
                 "strings/en/items.toml",

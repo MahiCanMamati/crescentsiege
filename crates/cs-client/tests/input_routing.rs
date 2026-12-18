@@ -46,7 +46,7 @@ font = { role = "ui", size = 10 }
 fn profile(files: &[(&str, &str)]) -> Profile {
     let mut source = MemorySource::new().with(
         MANIFEST_ID,
-        "name = 'input-test'\nversion = '1.0.0'\nprofile_api = '1.0'",
+        "name = 'input-test'\nversion = '1.0.0'\nprofile_api = '2.0'",
     );
     for &(path, body) in files {
         source.insert(path, body);
@@ -791,7 +791,7 @@ fn t_uis_023_hide_all_restores_the_profile_set_without_opening_it() {
     let profile = profile(&[
         (
             MANIFEST_ID,
-            "name = 'input-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['ui']",
+            "name = 'input-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['ui']",
         ),
         (
             "profile/ui/windows.toml",

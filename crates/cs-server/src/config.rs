@@ -339,9 +339,10 @@ pub fn registry() -> Result<Registry, config::Error> {
         Key::new(
             "world",
             "capacity",
-            Kind::Integer(1..=100_000),
+            Kind::Integer(1..=9_999),
             "1000",
-            "Maximum characters allowed online in the world (SRV-001).",
+            "Maximum characters allowed online in the world (SRV-001); players take entity ids \
+             1 to 9999 (SVD-012).",
         ),
         Key::new(
             "world",

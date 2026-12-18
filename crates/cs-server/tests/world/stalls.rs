@@ -152,7 +152,7 @@ radius=1",
                 r#"
 name='synthetic'
 version='1.0.0'
-profile_api='1.0'
+profile_api='2.0'
 [parts]
 values=['looks','items','interest','stalls','stalls_world']
 "#,

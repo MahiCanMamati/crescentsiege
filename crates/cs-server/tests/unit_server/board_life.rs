@@ -26,7 +26,7 @@ fn board_content(settings: &str) -> Content {
     Content::new()
         .file(
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n\
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n\
              [parts]\nvalues = ['looks', 'items', 'boards']\n",
         )
         .file("profile/boards.toml", &format!("[sale_board]\n{}\n", shared.join("\n")))

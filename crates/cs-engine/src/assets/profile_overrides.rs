@@ -248,7 +248,7 @@ mod tests {
         let world_only = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['quests_party']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['quests_party']",
             )
             .with(WORLD, "[board]\nmax_entries=128\n[quests]\nmax_active=25");
         for source in [world_only.clone(), world_only.with(SHARED, "[party]\nmax_size=5")] {

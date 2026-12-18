@@ -12,6 +12,7 @@ column = [
     { name = "grade", type = "u8", default = 0 },
     { name = "stack_max", type = "u32", min = 1, max = 2147483647, default = 1 },
     { name = "weight", type = "u32", default = 0 },
+    { name = "carry_weight", type = "u32", nullable = true },
     { name = "price", type = "u64", default = 0 },
     { name = "durability_max", type = "u32", default = 0 },
     { name = "races", type = "list<u16>", max_items = 32, default = [] },

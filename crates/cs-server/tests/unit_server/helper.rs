@@ -13,7 +13,7 @@ pub(super) fn helper_content(profile: &str, rules: &str) -> Content {
     Content::new()
         .file(
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.20'\n[parts]\nvalues = ['looks', 'helper_world']\n",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'helper_world']\n",
         )
         .file(cs_profile::engine::helper_server::FILE, profile)
         .file("profile/rules/helper.luau", rules)

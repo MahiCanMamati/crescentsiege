@@ -224,7 +224,7 @@ pub(crate) fn bind(
     let Some(manifest) = profile.manifest() else {
         return bindings;
     };
-    if manifest.profile_api.minor == 0 && read.is_none() {
+    if manifest.profile_api == (crate::ApiVersion { major: 1, minor: 0 }) && read.is_none() {
         return bindings;
     }
     let unknown = |name: &str| ProblemKind::UnknownKey(format!("the engine defines no rule `{name}`"));

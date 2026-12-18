@@ -735,7 +735,7 @@ preload = false
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = 'hits'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['effects']",
+                "name = 'hits'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['effects']",
             )
             .with(
                 "profile/effects.toml",

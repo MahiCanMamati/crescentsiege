@@ -200,7 +200,7 @@ name = "tag"
 type = "string"
 "#;
     let source = MemorySource::new()
-        .with(MANIFEST_ID, common::manifest("1.4", &[], &[SHOPS]))
+        .with(MANIFEST_ID, common::manifest("2.0", &[], &[SHOPS]))
         .with("profile/tables/shops.schema.toml", schema);
     let profile = Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();
     let schema = profile.tables().schema(SHOPS).unwrap();
@@ -251,7 +251,7 @@ fn item_values_default_load_and_reject_invalid_values() {
             _ => "0".into(),
         };
         let source = MemorySource::new()
-            .with(MANIFEST_ID, common::manifest("1.4", &["items"], &[]))
+            .with(MANIFEST_ID, common::manifest("2.0", &["items"], &[]))
             .with(ITEMS_FILE, format!("{key} = {invalid}\n"));
         let error = Profile::load(&source, &schema, &tables).unwrap_err().to_string();
         assert!(error.contains(ITEMS_FILE) && error.contains(key), "{error}");
@@ -260,7 +260,7 @@ fn item_values_default_load_and_reject_invalid_values() {
 
 #[test]
 fn item_rule_exports_are_accepted_and_signatures_round_trip() {
-    let mut source = MemorySource::new().with(MANIFEST_ID, common::manifest("1.4", &[], &[]));
+    let mut source = MemorySource::new().with(MANIFEST_ID, common::manifest("2.0", &[], &[]));
     for name in RULES {
         let signature = engine_rule(name).unwrap();
         let toml = toml::to_string(signature).unwrap();
@@ -354,7 +354,7 @@ fn compiled_npc_references_skip_absent_tables_and_reject_missing_rows() {
     )
     .unwrap();
     let mut source = MemorySource::new()
-        .with(MANIFEST_ID, common::manifest("1.4", &[], &[]))
+        .with(MANIFEST_ID, common::manifest("2.0", &[], &[]))
         .with("tables/npc_combat.cstbl", combat.bytes);
     assert!(Profile::load(&source, &schema, &tables).is_ok());
     let skills = tables.get("skills").unwrap();
@@ -392,7 +392,7 @@ fn compiled_shop_entries_must_fit_their_shop_layout() {
     )
     .unwrap();
     let mut source = MemorySource::new()
-        .with(MANIFEST_ID, common::manifest("1.4", &[], &[]))
+        .with(MANIFEST_ID, common::manifest("2.0", &[], &[]))
         .with("tables/shops.cstbl", shops.bytes);
     for (page, place, invalid) in [(2, 0, Some("page")), (0, 3, Some("place")), (1, 2, None)] {
         let entries = compile(
@@ -484,7 +484,7 @@ fn isv_053_q_1440_party_range_from_defaults_to_bundle_and_accepts_taker() {
     assert_eq!(defaults.str("ground.party_range_from"), Some("bundle"));
     let load = |value: &str| {
         let source = MemorySource::new()
-            .with(MANIFEST_ID, common::manifest("1.4", &["items"], &[]))
+            .with(MANIFEST_ID, common::manifest("2.0", &["items"], &[]))
             .with(ITEMS_FILE, format!("ground.party_range_from = {value}\n"));
         Profile::load(&source, &schema, &tables)
     };
@@ -506,7 +506,7 @@ fn isv_051_q_1694_max_bundles_defaults_to_1000_and_is_bounded_by_the_zone_limit(
     assert_eq!(defaults.int("ground.max_bundles"), Some(1_000));
     let load = |value: &str| {
         let source = MemorySource::new()
-            .with(MANIFEST_ID, common::manifest("1.4", &["items"], &[]))
+            .with(MANIFEST_ID, common::manifest("2.0", &["items"], &[]))
             .with(ITEMS_FILE, format!("[ground]\nmax_bundles = {value}\n"));
         Profile::load(&source, &schema, &tables)
     };

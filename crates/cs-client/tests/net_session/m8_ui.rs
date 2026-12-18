@@ -46,7 +46,7 @@ pub(super) fn source(server: &Server) -> MemorySource {
     }
     source.insert(
         cs_profile::MANIFEST_ID,
-        "name='test-hud'\nversion='1.0.0'\nprofile_api='1.4'\n[parts]\nvalues=['hud','effects','items']",
+        "name='test-hud'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','items']",
     );
     source.insert(
         "profile/items.toml",

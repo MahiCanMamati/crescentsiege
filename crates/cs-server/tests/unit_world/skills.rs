@@ -222,7 +222,7 @@ return {{
         let settings = format!("{settings}\n{}", extras.settings);
         let respawn_part = if wave_b.is_some() { ", 'respawn'" } else { "" };
         let manifest = format!(
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['looks', 'interest', 'skills', 'npc'{respawn_part}]"
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'skills', 'npc'{respawn_part}]"
         );
         let npc_rows = if wave_b.is_some() {
             include_str!("../zone/combat_rows.toml").replace(

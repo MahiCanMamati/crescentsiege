@@ -21,7 +21,7 @@ fn profile(render: &str) -> Profile {
             r#"
             name = "shading-test"
             version = "0.1.0"
-            profile_api = "1.0"
+            profile_api = "2.0"
             [parts]
             values = ["render", "effects", "camera", "view", "cull"]
         "#,

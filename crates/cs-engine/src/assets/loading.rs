@@ -37,13 +37,13 @@ pub fn load_item_profile(
     schema: &ProfileSchema,
     tables: &EngineTables,
 ) -> Result<(ItemProfile, Option<ScriptHost>)> {
-    // Profile API 1.0 predates rule binding: its scripts are not bound or checked, as before ARCH-055, so
-    // releases packed for 1.0 keep loading. Errors in the manifest itself are reported by the full load.
+    // Profile API 1.0 predated rule binding: its scripts were not bound or checked, as before ARCH-055. Since
+    // profile API 2.0 a 1.0 manifest does not parse, so this path is not taken; the full load reports it.
     let api_1_0 = source
         .read(cs_profile::MANIFEST_ID, cs_profile::MAX_FILE_BYTES)
         .ok()
         .and_then(|bytes| cs_profile::Manifest::parse(&bytes).ok())
-        .is_some_and(|manifest| manifest.profile_api.major == 1 && manifest.profile_api.minor == 0);
+        .is_some_and(|manifest| manifest.profile_api == (cs_profile::ApiVersion { major: 1, minor: 0 }));
     if api_1_0 {
         return Ok((ItemProfile::load(source, schema, tables)?, None));
     }
@@ -972,7 +972,7 @@ mod tests {
     }
 
     fn rule_release(store: &BlobStore, scripts: &[(&str, Role, &str)]) -> Resolver {
-        rule_release_api(store, "1.3", scripts)
+        rule_release_api(store, &cs_profile::PROFILE_API.to_string(), scripts)
     }
 
     fn rule_release_api(store: &BlobStore, api: &str, scripts: &[(&str, Role, &str)]) -> Resolver {
@@ -989,7 +989,7 @@ mod tests {
             .into_bytes();
         let mut builder =
             PackageBuilder::new(store, "test.client-rules".parse().unwrap(), Version::new(1, 0, 0));
-        builder.set_profile_api(Some(1));
+        builder.set_profile_api(Some(cs_profile::PROFILE_API.major));
         builder
             .add_asset(PackageAsset {
                 id: cs_profile::MANIFEST_ID.parse().unwrap(),
@@ -1081,14 +1081,17 @@ mod tests {
         assert_client_rule(&RuntimeProfile::load(&resolver, &[]).unwrap());
     }
 
-    // Profile API 1.0 predates rule binding: a 1.0 release whose script returns nothing still loads, unbound.
+    // Profile API 2.0 added an engine column (TBL-011): a 1.0 release no longer loads, rules or not.
     #[test]
-    fn t_issue_12_client_keeps_loading_api_1_0_releases() {
+    fn t_issue_12_client_refuses_api_1_0_releases() {
         let temp = tempfile::tempdir().unwrap();
         let store = BlobStore::new(temp.path(), Limits::default());
         let resolver = rule_release_api(&store, "1.0", &[(CLIENT_RULE, Role::Both, "local x = 1")]);
-        let profile = RuntimeProfile::load(&resolver, &[]).unwrap();
-        assert!(profile.rules.is_none());
+        let error = RuntimeProfile::load(&resolver, &[]).unwrap_err().to_string();
+        assert!(
+            error.contains("profile API 1.0") && error.contains("loads only 2.x profiles"),
+            "{error}"
+        );
     }
 
     // Issue #12 acceptance, ARCH-055: invalid chunks identify their asset.
@@ -1152,8 +1155,8 @@ mod tests {
             "test.client-values".parse().unwrap(),
             Version::new(1, 0, 0),
         );
-        builder.set_profile_api(Some(1));
-        let manifest = b"name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '1.0'\n[parts]\nvalues = ['logout', 'quests_party', 'render']\n";
+        builder.set_profile_api(Some(cs_profile::PROFILE_API.major));
+        let manifest = b"name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['logout', 'quests_party', 'render']\n";
         let shared = "profile/quests_party.toml";
         let world = "profile/world/quests_party.toml";
         for (id, role, bytes) in [
@@ -1306,7 +1309,7 @@ mod tests {
             "test.complete-profile".parse().unwrap(),
             Version::new(1, 0, 0),
         );
-        builder.set_profile_api(Some(1));
+        builder.set_profile_api(Some(cs_profile::PROFILE_API.major));
         let server_profile_files = [
             cs_profile::engine::helper_server::FILE,
             "profile/world/item_extras.toml",

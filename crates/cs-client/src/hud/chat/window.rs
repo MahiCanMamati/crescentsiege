@@ -1422,7 +1422,7 @@ mod tests {
             &MemorySource::new()
                 .with(
                     MANIFEST_ID,
-                    "name='chat-window'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['hud']",
+                    "name='chat-window'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud']",
                 )
                 .with(registry::ASSET_ID, registry)
                 .with(hud::FILE, hud_values),

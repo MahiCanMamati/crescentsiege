@@ -542,7 +542,7 @@ fn prepare(
 }
 
 fn synthetic(place_keeper: bool, binding: &str) -> BuiltRelease {
-    let profile = "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks', 'companions', 'companions_world', 'level']";
+    let profile = "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks', 'companions', 'companions_world', 'level']";
     let combat = format!(
         "[[row]]\nid=1\n{binding}=1\naggression='peaceful'\n[[row]]\nid=2\nhp_max=1\nexperience=20\ndrop_table=1\nmoney_min=7\nmoney_max=7\naggression='peaceful'\n[[row]]\nid=3\n{binding}=1\naggression='peaceful'"
     );

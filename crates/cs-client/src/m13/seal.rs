@@ -6,7 +6,10 @@ use cs_formats::{
     strings::format::{Formatter, Value},
     table,
 };
-use cs_profile::{Profile, ProfileValue, engine::items_ui::CellRole};
+use cs_profile::{
+    Profile, ProfileValue,
+    engine::{items_ui::CellRole, ui_bindings::Kind as BindingKind},
+};
 use cs_ui::{
     BoxAnswer, UiFrame,
     input::{CursorPosition, NamedKey},
@@ -35,6 +38,8 @@ use super::{
 pub(super) const NAME: &str = "char_seal";
 pub(super) const ITEMS: &str = "char_seal_items";
 pub(super) const INFO: &str = "char_seal_info";
+/// The merchant icon index of the `ixc.seal.info.single_cell` control (Q-2010), past every `places` index.
+const SINGLE_CELL: u16 = u16::MAX;
 pub(super) const CONFIRM: &str = "ixc.seal.confirm";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,10 +213,10 @@ impl Seal {
                 let at = (area.id, index);
                 Some(Cell {
                     window,
-                    node: ui.control(ITEMS, path)?,
+                    node: ui.control_as(ITEMS, path, BindingKind::Area)?,
                     count: counts
                         .get(usize::from(index))
-                        .and_then(|path| ui.control(ITEMS, path)),
+                        .and_then(|path| ui.control_as(ITEMS, path, BindingKind::Text)),
                     role: CellRole::Copy,
                     source: if self.staged.is_some_and(|item| item.at == at) {
                         Source::Merchant(window, index)
@@ -222,7 +227,7 @@ impl Seal {
             })
             .collect();
         let mut icons = BTreeMap::new();
-        if let Some(node) = ui.control(ITEMS, "area_input") {
+        if let Some(node) = ui.control_as(ITEMS, "area_input", BindingKind::Area) {
             if let Some(item) = self.staged.and_then(|item| carried(ui, item)) {
                 icons.insert(u16::MAX, item);
             }
@@ -557,7 +562,8 @@ impl Seal {
                 item,
             ) => self.place(ui, at, &item),
             Gesture::Drop(hand)
-                if destination == ui.control(ITEMS, "area_input") && destination.is_some() =>
+                if destination == ui.control_as(ITEMS, "area_input", BindingKind::Area)
+                    && destination.is_some() =>
             {
                 if let Source::Place(at) = hand.cell.source {
                     self.place(ui, at, &hand.item);
@@ -733,8 +739,14 @@ impl Seal {
                     Value::Int(row.value.into())
                 }
                 _ if name.starts_with("page.") => {
+                    // Q-2012: a page with no row prints 0, as a present zero does.
                     let page: u8 = name.strip_prefix("page.")?.parse().ok()?;
-                    Value::UInt(pages.iter().find(|row| row.page == page)?.points.into())
+                    Value::UInt(
+                        pages
+                            .iter()
+                            .find(|row| row.page == page)
+                            .map_or(0, |row| row.points.into()),
+                    )
                 }
                 _ => return None,
             })
@@ -769,39 +781,76 @@ impl Seal {
             ui.set_shown(INFO, id, shown);
         }
         let config = profile.get("ixc.cells.char_seal_info");
-        let counts: BTreeMap<_, _> = bindings(config, "place_counts").collect();
+        let counts: BTreeMap<_, _> = bindings(config, "place_counts")
+            .filter_map(|(pos, path)| Some((pos, ui.control_as(INFO, path, BindingKind::Text)?)))
+            .collect();
         let mut icons = BTreeMap::new();
+        // Q-2010: with `ixc.seal.info.single_cell`, no place cell or count shows anything and that one control
+        // shows the record's last item.
+        let single = profile
+            .str("ixc.seal.info.single_cell")
+            .and_then(|id| ui.control_as(INFO, id, BindingKind::Area));
+        let item_at = |pos| {
+            places
+                .iter()
+                .find(|item| core::place(item.pos) == pos)
+                .map(|item| {
+                    let mut inst = listing(item.item, item.count, item.state);
+                    inst.durability = item.durability;
+                    inst
+                })
+        };
         self.info_cells = bindings(config, "places")
             .enumerate()
             .filter_map(|(index, (pos, path))| {
                 let index = index as u16;
-                let node = ui.control(INFO, path)?;
-                if let Some(item) = places.iter().find(|item| core::place(item.pos) == pos) {
-                    let mut inst = listing(item.item, item.count, item.state);
-                    inst.durability = item.durability;
+                let node = ui.control_as(INFO, path, BindingKind::Area)?;
+                if Some(node) == single {
+                    return None;
+                }
+                if single.is_none()
+                    && let Some(inst) = item_at(pos)
+                {
                     icons.insert(index, inst);
                 }
                 Some(Cell {
                     window,
                     node,
-                    count: counts.get(&pos).and_then(|path| ui.control(INFO, path)),
+                    count: counts.get(&pos).copied().filter(|_| single.is_none()),
                     role: CellRole::Copy,
                     source: Source::Merchant(window, index),
                 })
             })
             .collect();
+        if let Some(node) = single {
+            // Q-2010: the last item of the record in the order of the `places` bindings, which list the worn
+            // places and then the bag places in the profile's slot order.
+            if let Some(inst) = bindings(config, "places")
+                .filter_map(|(pos, _)| item_at(pos))
+                .last()
+            {
+                icons.insert(SINGLE_CELL, inst);
+            }
+            self.info_cells.push(Cell {
+                window,
+                node,
+                count: None,
+                role: CellRole::Copy,
+                source: Source::Merchant(window, SINGLE_CELL),
+            });
+        }
         ui.core.set_merchant_icons(window, icons);
         for cell in &self.info_cells {
             ui.core.refresh_cell(ui.windows, &ui.data, cell);
         }
-        for (pos, path) in counts {
-            if !self
-                .info_cells
-                .iter()
-                .any(|cell| cell.count == ui.control(INFO, path))
-                || !places.iter().any(|item| core::place(item.pos) == pos)
+        for (pos, node) in counts {
+            let shown = self.info_cells.iter().any(|cell| cell.count == Some(node))
+                && places.iter().any(|item| core::place(item.pos) == pos);
+            if !shown
+                && let Some(layout) = ui.windows.window_mut(window)
+                && let Some(node) = layout.tree.node_mut(node)
             {
-                ui.set_text(INFO, path, String::new());
+                node.text = Some(String::new());
             }
         }
     }
@@ -990,7 +1039,25 @@ page_labels=[{classes=[1],controls=['text_page']}]
     }
 
     fn fixture_from(ui_profile: &str) -> Fixture {
+        fixture_info(ui_profile, &[])
+    }
+
+    /// The fixture with `ui_profile` and `extra` controls appended to the information window's layout.
+    fn fixture_info(ui_profile: &str, extra: &[&str]) -> Fixture {
         let ui_profile = ui_profile.to_owned();
+        let info: Vec<_> = [
+            "text_info",
+            "text_page",
+            "btn_close",
+            "text_label",
+            "area_place0",
+            "area_place1",
+            "text_count0",
+            "text_count1",
+        ]
+        .into_iter()
+        .chain(extra.iter().copied())
+        .collect();
         let mut fixture = Fixture::new(
             &[
                 (
@@ -1031,19 +1098,7 @@ page_labels=[{classes=[1],controls=['text_page']}]
                         "btn_cancel",
                     ],
                 ),
-                (
-                    INFO,
-                    &[
-                        "text_info",
-                        "text_page",
-                        "btn_close",
-                        "text_label",
-                        "area_place0",
-                        "area_place1",
-                        "text_count0",
-                        "text_count1",
-                    ],
-                ),
+                (INFO, &info),
             ],
             |source| {
                 source.insert(
@@ -1364,7 +1419,8 @@ page_labels=[{classes=[1],controls=['text_page']}]
             );
             seal.observe(ui, &response(0, ItemCode::Ok));
             assert_eq!(label(ui, INFO, "text_info"), "Candidate 6 0 0");
-            assert_eq!(label(ui, INFO, "text_page"), "");
+            // Q-2012: `{page:6}` has no row and prints 0.
+            assert_eq!(label(ui, INFO, "text_page"), "0");
             assert!(!ui.core.locked(owner));
             seal.input(ui, &click(ui, INFO, "btn_close"), INFO);
             assert!(!ui.visible(INFO));
@@ -1874,8 +1930,9 @@ place_counts=[{control='text_count0',pos={area=1,index=0}},{control='text_count1
             assert!(ui.visible(INFO));
             assert_eq!(
                 label(ui, INFO, "text_info"),
-                "Candidate|6|Sample Race|Sample Class|1,234,567|1,234,567|3|0|0|11||"
+                "Candidate|6|Sample Race|Sample Class|1,234,567|1,234,567|3|0|0|11||0"
             );
+            // Q-2012: `{page:5}` has no row and prints 0; the unresolved `{stat:missing}` stays empty.
             assert_eq!(label(ui, INFO, "text_page"), "0");
             // A page label shows when any row for the class names it.
             assert!(shown(ui, INFO, "text_page") && !shown(ui, INFO, "text_label"));
@@ -1900,6 +1957,305 @@ place_counts=[{control='text_count0',pos={area=1,index=0}},{control='text_count1
                 .map(|hovered| hovered.kind),
                 Some(Kind::View)
             );
+        });
+    }
+
+    /// Rebinds the windows after a test changed their trees, then runs `run` with those bindings.
+    fn rebound<R>(ui: &mut Ui<'_, '_>, run: impl FnOnce(&mut Ui<'_, '_>) -> R) -> R {
+        let mut bindings = crate::m13::Windows::default();
+        bindings.register(ui.windows, ui.data.profile, 1);
+        bindings.diagnose(ui.windows, ui.data.profile, ui.data.tables, |_, _, _| {});
+        let data = &ui.data;
+        run(&mut Ui {
+            windows: &mut *ui.windows,
+            bindings: &bindings,
+            item_windows: ui.item_windows,
+            core: &mut *ui.core,
+            data: core::Data {
+                profile: data.profile,
+                item_profile: data.item_profile,
+                tables: data.tables,
+                catalog: data.catalog,
+                language: data.language,
+                player: data.player,
+                rows: data.rows,
+                options: data.options,
+            },
+            own: ui.own,
+            own_form: ui.own_form,
+            character: ui.character,
+            gm: ui.gm,
+            retired: &mut *ui.retired,
+            name: ui.name,
+            now: ui.now,
+            preview_catalog: ui.preview_catalog,
+            item_reply_name: ui.item_reply_name,
+            effects: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn ixc_050_information_resolves_cells_and_counts_sharing_an_id_by_kind() {
+        // Worn cells are areas "5" to "9" bound to worn indices 13, 5, 6, 7 and 8; bag cells 5 to 9 are areas
+        // "19" to "23" and their counts are texts "5" to "9", which share IDs with the worn areas (HUD-002).
+        let worn = [("5", 13), ("6", 5), ("7", 6), ("8", 7), ("9", 8)];
+        let mut places: Vec<_> = worn
+            .iter()
+            .map(|(control, index)| format!("{{control='{control}',pos={{area=0,index={index}}}}}"))
+            .collect();
+        places.extend((5..10).map(|bag| format!("{{control='{}',pos={{area=1,index={bag}}}}}", bag + 14)));
+        let counts: Vec<_> = (5..10)
+            .map(|bag| format!("{{control='{bag}',pos={{area=1,index={bag}}}}}"))
+            .collect();
+        let profile = UI_PROFILE.replace(
+            "[ixc.seal.info]",
+            &format!(
+                "[ixc.cells.char_seal_info]\nplaces=[{}]\nplace_counts=[{}]\n[ixc.seal.info]",
+                places.join(","),
+                counts.join(",")
+            ),
+        );
+        let mut fixture = fixture_info(
+            &profile,
+            &[
+                "5", "6", "7", "8", "9", "19", "20", "21", "22", "23", "5", "6", "7", "8", "9",
+            ],
+        );
+        let place = |index, item| crate::session::m13::SealPlace {
+            pos: core::pos((0, index)),
+            item,
+            count: 1,
+            durability: 0,
+            state: 0,
+        };
+        let info = ServerMessage::SealInfo {
+            serial: 40,
+            character: character(),
+            stats: vec![],
+            free_stat_points: 0,
+            free_skill_points: 0,
+            pages: vec![],
+            money: 0,
+            places: vec![place(5, 31), place(6, 32), place(8, 33)],
+        };
+        fixture.ui(0.0, |ui| {
+            // The fixture layout makes every digit ID a text: the first node with each ID becomes an area cell.
+            let window = ui.id(INFO).unwrap();
+            let tree = &mut ui.windows.window_mut(window).unwrap().tree;
+            let root = tree.root().unwrap();
+            let mut areas = BTreeMap::new();
+            let mut texts = BTreeMap::new();
+            for child in tree.node(root).unwrap().children().to_vec() {
+                let node = tree.node_mut(child).unwrap();
+                let Ok(id) = node.control_id.parse::<u16>() else {
+                    continue;
+                };
+                if let std::collections::btree_map::Entry::Vacant(entry) = areas.entry(id) {
+                    node.kind = NodeKind::Area {
+                        area_kind: cs_formats::layout::AreaKind::Name("fixture".into()),
+                    };
+                    entry.insert(child);
+                } else {
+                    texts.insert(id, child);
+                }
+            }
+            assert_eq!(texts.len(), 5);
+            rebound(ui, |ui| {
+                let mut seal = Seal::default();
+                seal.observe(
+                    ui,
+                    &ServerMessage::SealRecords {
+                        full: true,
+                        records: vec![SealRecord {
+                            serial: 40,
+                            name: "Candidate".into(),
+                            nation: 1,
+                            race: 1,
+                            class: 1,
+                            level: 6,
+                            progress: 0,
+                        }],
+                        removed: vec![],
+                    },
+                );
+                let owner = ui.id(ITEMS).unwrap();
+                seal.inspect(ui, owner, 40);
+                seal.observe(ui, &info);
+                seal.observe(ui, &response(0, ItemCode::Ok));
+                assert!(ui.visible(INFO));
+                let tree = &ui.windows.window(window).unwrap().tree;
+                let drawn: Vec<_> = seal
+                    .info_cells
+                    .iter()
+                    .filter_map(|cell| {
+                        let item = ui.core.item(cell.source)?;
+                        let node = tree.node(cell.node).unwrap();
+                        let area = matches!(node.kind, NodeKind::Area { .. });
+                        Some((node.control_id.clone(), area, item.item))
+                    })
+                    .collect();
+                // Each worn item shows in its worn area, and no bag cell (or count text inside one) shows an item.
+                assert_eq!(
+                    drawn,
+                    [
+                        ("6".into(), true, 31),
+                        ("7".into(), true, 32),
+                        ("9".into(), true, 33)
+                    ]
+                );
+                // Bag cell N's count is the text N, not the worn area sharing that ID.
+                for bag in 5..10 {
+                    let cell = seal
+                        .info_cells
+                        .iter()
+                        .find(|cell| cell.node == areas[&(bag + 14)])
+                        .unwrap();
+                    assert!(ui.core.item(cell.source).is_none(), "bag cell {bag}");
+                    assert_eq!(cell.count, Some(texts[&bag]), "bag cell {bag}");
+                }
+                for (control, _) in worn {
+                    let cell = seal
+                        .info_cells
+                        .iter()
+                        .find(|cell| cell.node == areas[&control.parse().unwrap()]);
+                    assert_eq!(cell.unwrap().count, None, "worn cell {control}");
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn ixc_050_q2010_single_cell_shows_only_the_record_s_last_item_in_binding_order() {
+        // The places bindings list the shoulder (worn 13) before the hands (worn 5 and 7), as the profile's slot
+        // order does; areas "19" to "23" are bag cells 5 to 9 and texts "5" to "9" their counts.
+        let worn = [("5", 13), ("6", 5), ("7", 6), ("8", 7), ("9", 8)];
+        let mut places: Vec<_> = worn
+            .iter()
+            .map(|(control, index)| format!("{{control='{control}',pos={{area=0,index={index}}}}}"))
+            .collect();
+        places.extend((5..10).map(|bag| format!("{{control='{}',pos={{area=1,index={bag}}}}}", bag + 14)));
+        let counts: Vec<_> = (5..10)
+            .map(|bag| format!("{{control='{bag}',pos={{area=1,index={bag}}}}}"))
+            .collect();
+        let profile = UI_PROFILE.replace(
+            "[ixc.seal.info]",
+            &format!(
+                "[ixc.cells.char_seal_info]\nplaces=[{}]\nplace_counts=[{}]\n[ixc.seal.info]\nsingle_cell='9'",
+                places.join(","),
+                counts.join(",")
+            ),
+        );
+        let mut fixture = fixture_info(
+            &profile,
+            &[
+                "5", "6", "7", "8", "9", "19", "20", "21", "22", "23", "5", "6", "7", "8", "9",
+            ],
+        );
+        let place = |area, index, item, count| crate::session::m13::SealPlace {
+            pos: core::pos((area, index)),
+            item,
+            count,
+            durability: 0,
+            state: 0,
+        };
+        let info = |serial, places| ServerMessage::SealInfo {
+            serial,
+            character: character(),
+            stats: vec![],
+            free_stat_points: 0,
+            free_skill_points: 0,
+            pages: vec![],
+            money: 0,
+            places,
+        };
+        fixture.ui(0.0, |ui| {
+            let window = ui.id(INFO).unwrap();
+            let tree = &mut ui.windows.window_mut(window).unwrap().tree;
+            let root = tree.root().unwrap();
+            let mut areas = BTreeMap::new();
+            let mut texts = BTreeMap::new();
+            for child in tree.node(root).unwrap().children().to_vec() {
+                let node = tree.node_mut(child).unwrap();
+                let Ok(id) = node.control_id.parse::<u16>() else {
+                    continue;
+                };
+                if let std::collections::btree_map::Entry::Vacant(entry) = areas.entry(id) {
+                    node.kind = NodeKind::Area {
+                        area_kind: cs_formats::layout::AreaKind::Name("fixture".into()),
+                    };
+                    entry.insert(child);
+                } else {
+                    texts.insert(id, child);
+                }
+            }
+            rebound(ui, |ui| {
+                let mut seal = Seal::default();
+                seal.observe(
+                    ui,
+                    &ServerMessage::SealRecords {
+                        full: true,
+                        records: [40, 41]
+                            .map(|serial| SealRecord {
+                                serial,
+                                name: "Candidate".into(),
+                                nation: 1,
+                                race: 1,
+                                class: 1,
+                                level: 6,
+                                progress: 0,
+                            })
+                            .to_vec(),
+                        removed: vec![],
+                    },
+                );
+                let owner = ui.id(ITEMS).unwrap();
+                let drawn = |seal: &Seal, ui: &Ui<'_, '_>| -> Vec<(String, u32)> {
+                    let tree = &ui.windows.window(window).unwrap().tree;
+                    seal.info_cells
+                        .iter()
+                        .filter_map(|cell| {
+                            let item = ui.core.item(cell.source)?;
+                            Some((tree.node(cell.node).unwrap().control_id.clone(), item.item))
+                        })
+                        .collect()
+                };
+                // The mace (worn 5), the shield (worn 7) and the shoulder (worn 13): by the bindings' order the
+                // shield is last, though the shoulder has the highest index; it shows in area "9" alone.
+                seal.inspect(ui, owner, 40);
+                seal.observe(
+                    ui,
+                    &info(
+                        40,
+                        vec![place(0, 5, 31, 1), place(0, 7, 33, 1), place(0, 13, 35, 1)],
+                    ),
+                );
+                seal.observe(ui, &response(0, ItemCode::Ok));
+                assert!(ui.visible(INFO));
+                assert_eq!(drawn(&seal, ui), [("9".to_owned(), 33)]);
+                let single = seal
+                    .info_cells
+                    .iter()
+                    .filter(|cell| cell.node == areas[&9])
+                    .collect::<Vec<_>>();
+                assert_eq!(single.len(), 1, "area 9 is one cell");
+                assert_eq!(single[0].count, None);
+                // A bag item comes after every worn item; no count string shows, even for a stack. A fresh window
+                // state, since the request interval holds a second request back.
+                let records = seal.records.clone();
+                let mut seal = Seal {
+                    records,
+                    ..Seal::default()
+                };
+                seal.inspect(ui, owner, 41);
+                seal.observe(ui, &info(41, vec![place(1, 6, 36, 4), place(0, 13, 35, 1)]));
+                seal.observe(ui, &response(1, ItemCode::Ok));
+                assert_eq!(drawn(&seal, ui), [("9".to_owned(), 36)]);
+                let tree = &ui.windows.window(window).unwrap().tree;
+                for bag in 5..10 {
+                    let text = tree.node(texts[&bag]).unwrap().text.clone().unwrap_or_default();
+                    assert_eq!(text, "", "count text {bag}");
+                }
+            });
         });
     }
 }

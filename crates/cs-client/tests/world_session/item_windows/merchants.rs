@@ -192,7 +192,7 @@ fn source(fallbacks: bool) -> MemorySource {
         item_lines.join("\n")
     ));
     source.insert(cs_profile::MANIFEST_ID,
-        "name='merchant-tests'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['hud','effects','items','stalls','stalls_ui']\n");
+        "name='merchant-tests'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','items','stalls','stalls_ui']\n");
     source.insert("profile/ui/stalls.toml", PROFILE);
     source.insert("profile/ui/items.toml", ITEMS);
     source.insert("profile/items.toml", "");

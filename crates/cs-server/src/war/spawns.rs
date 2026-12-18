@@ -16,14 +16,17 @@ impl Zone {
         let spawns = self.map.server.data.clone();
         let simulation = self.simulation.clone();
         let world = self.world;
-        self.spawn_file_npcs(spawns.spawns.iter().enumerate().filter_map(|(index, row)| {
-            let war = row.war?;
-            simulation
-                .wars
-                .spawn_enabled(world, war, zone)
-                .then(|| data.spawn(zone, index))
-                .flatten()
-        }))?;
+        self.spawn_file_npcs(
+            spawns.spawns.iter().enumerate().filter_map(|(index, row)| {
+                let war = row.war?;
+                simulation
+                    .wars
+                    .spawn_enabled(world, war, zone)
+                    .then(|| data.spawn(zone, index))
+                    .flatten()
+            }),
+            false,
+        )?;
         self.refresh_war_flags();
         Ok(())
     }
@@ -54,6 +57,7 @@ impl Zone {
                 indexes
                     .filter(|index| !existing.contains(index))
                     .filter_map(|index| data.spawn(zone, index)),
+                false,
             )?;
             self.refresh_war_flags();
             return Ok(());
@@ -80,7 +84,7 @@ impl Zone {
     ) -> Result<Range<EntityId>, ZoneError> {
         self.simulation.data.npc(template).ok_or(ZoneError::NpcTemplate)?;
         self.population
-            .allocate_entities(u32::from(count))
+            .allocate_npcs(u32::from(count))
             .ok_or(ZoneError::EntityIds)
     }
 

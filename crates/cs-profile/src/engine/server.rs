@@ -594,6 +594,18 @@ fn register_world_profile(schema: &mut ProfileSchema) -> Result<(), RegisterErro
             "Seconds between NPC thinks.",
         ),
         Entry::constant(
+            "regen.alive_interval",
+            ValueType::float(1.0, 60.0),
+            10.0,
+            "With regen.check = client, seconds between the modelled client messages counted from entering the game.",
+        ),
+        Entry::switch(
+            "regen.check",
+            ValueType::enumeration(&["timer", "client"]),
+            "timer",
+            "When a player's regeneration tick comes: every regen.interval (timer), or on a client message more than regen.interval after the previous tick (client).",
+        ),
+        Entry::constant(
             "regen.combat_window",
             ValueType::float(0.0, 60.0),
             5.0,

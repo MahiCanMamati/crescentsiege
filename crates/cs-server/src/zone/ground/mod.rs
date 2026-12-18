@@ -611,11 +611,7 @@ impl Zone {
         if entries.is_empty() && money == 0 {
             return None;
         }
-        let Some(id) = self
-            .population
-            .allocate_entities(1)
-            .and_then(|mut ids| ids.next())
-        else {
+        let Some(id) = self.population.allocate_other(1).and_then(|mut ids| ids.next()) else {
             warn!(victim, "could not allocate a loot bundle entity");
             return None;
         };
@@ -735,7 +731,7 @@ impl Zone {
         }
         let id = self
             .population
-            .allocate_entities(1)
+            .allocate_other(1)
             .and_then(|mut ids| ids.next())
             .ok_or(ItemError::Other)?;
         let bundle = Bundle {

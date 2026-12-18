@@ -57,6 +57,7 @@ room = 2
 marks = { x = -3 }
 objective = 9
 war = 2
+id_index = 152
 
 [[spawn]]
 template = 2

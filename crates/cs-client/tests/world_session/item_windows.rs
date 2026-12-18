@@ -295,7 +295,7 @@ kind = "extra"
     source.insert(layout::registry::ASSET_ID, registry);
     source.insert(
         cs_profile::MANIFEST_ID,
-        "name='item-tests'\nversion='1.0.0'\nprofile_api='1.4'",
+        "name='item-tests'\nversion='1.0.0'\nprofile_api='2.0'",
     );
     source.insert(
         "strings/en/items.toml",
@@ -412,7 +412,7 @@ bag_buttons = [{control='btn_bag_a',area='extra_a'},{control='btn_bag_b',area='e
             let mut source = source.clone();
             source.insert(
                 cs_profile::MANIFEST_ID,
-                "name='item-tests'\nversion='1.0.0'\nprofile_api='1.5'\n[parts]\nvalues=['items']",
+                "name='item-tests'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['items']",
             );
             // ISV-150 groups `ground.*` in `profile/items.toml`.
             source.insert("profile/items.toml", "[ground]\nplayer_drop=true");

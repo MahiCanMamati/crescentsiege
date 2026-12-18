@@ -587,7 +587,7 @@ mod tests {
 
         let mut assets = MemorySource::new().with(
             cs_profile::MANIFEST_ID,
-            "name = 'readiness-test'\nversion = '1.0.0'\nprofile_api = '1.0'\n",
+            "name = 'readiness-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
         );
         let profile =
             ItemProfile::load(&assets, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();

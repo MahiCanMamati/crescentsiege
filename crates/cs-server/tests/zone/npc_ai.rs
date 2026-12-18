@@ -17,7 +17,7 @@ use super::*;
 const PROFILE: &str = "
 name = 'synthetic'
 version = '1.0.0'
-profile_api = '1.0'
+profile_api = '2.0'
 [parts]
 values = ['looks', 'interest', 'npc', 'wander', 'leash', 'regen', 'combat']
 ";

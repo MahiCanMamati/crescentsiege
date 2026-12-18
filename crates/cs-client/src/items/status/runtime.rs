@@ -47,6 +47,8 @@ impl FrontRuntime {
         if self.screen != Screen::World {
             return;
         }
+        // IWN-050 (Q-2013): a right click that only asked for seal information leaves the tooltip as it is.
+        let info_click = frame.is_some() && std::mem::take(&mut self.seal_info_click);
         if let Some(frame) = frame
             && let Some(hud) = &self.hud
             && let Some(close) = hud.item_windows.control(&self.ui.windows, "status", "btn_close")
@@ -195,7 +197,7 @@ impl FrontRuntime {
                         copy: &hud.items.core.copy,
                     }),
                     drawn_cells,
-                    right_click: frame.input.right.press || frame.input.right.release,
+                    right_click: (frame.input.right.press || frame.input.right.release) && !info_click,
                 },
             );
         } else {

@@ -975,10 +975,15 @@ fn t_wkc_01_m12_hud_registers_synthetic_windows_and_lists_missing_controls() {
         )
     }
 
-    let mut source = cs_testdata::hud::source(cs_testdata::hud::HUD, false).unwrap()
-        .with(cs_profile::MANIFEST_ID,
-              "name='war-fixture'\nversion='1.0.0'\nprofile_api='1.12'\n[parts]\nvalues=['hud','effects','wkc']")
-        .with("profile/wkc.toml", r#"
+    let mut source = cs_testdata::hud::source(cs_testdata::hud::HUD, false)
+        .unwrap()
+        .with(
+            cs_profile::MANIFEST_ID,
+            "name='war-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','wkc']",
+        )
+        .with(
+            "profile/wkc.toml",
+            r#"
 [wkc.windows.arena_list]
 search = ["panel", "root"]
 number = "02"
@@ -995,7 +1000,8 @@ nation_image_2 = "other_nation"
 
 [wkc.cloak]
 mode = "grid"
-"#);
+"#,
+        );
     let registry_bytes = source
         .read(registry::ASSET_ID, cs_profile::MAX_FILE_BYTES)
         .unwrap();

@@ -58,6 +58,7 @@ replace = false
 [ixc.seal.info]
 strings = []
 page_labels = []
+single_cell = "fixture_single_cell"
 
 [ixc.fortune]
 greeting = "ixc.fortune.greeting_text"

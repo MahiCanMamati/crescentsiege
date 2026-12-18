@@ -430,7 +430,7 @@ fn matrix_content() -> Content {
     talk_content(&events(), RULES, "[dialogue]\nmax_runs=100", "")
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['effects','looks','quests_party','items']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['effects','looks','quests_party','items']",
         )
         .file("profile/items.toml", "[inventory]\nmoney_max=1000\ncapacity=10")
         .file("profile/effects.toml", "[events.procession]\nids=[7001]")
@@ -537,7 +537,7 @@ async fn nqs_022_the_effect_action_sends_event_effect_to_the_view() {
     let content = talk_content(events, "return {}", "", "")
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['effects','looks','quests_party']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['effects','looks','quests_party']",
         )
         .file("profile/effects.toml", "[events.procession]\nids=[7001, 3]\nchoice='nation'");
     let world = Talk::world(content).await;

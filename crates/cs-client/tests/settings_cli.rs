@@ -89,7 +89,7 @@ fn t_set_16_dump_reads_defaults_from_a_developer_profile() {
     fs::create_dir_all(root.path().join("profile/ui")).unwrap();
     fs::write(
         root.path().join("profile/profile.toml"),
-        "name = 'test'\nversion = '1.0.0'\nprofile_api = '1.0'",
+        "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'",
     )
     .unwrap();
     fs::write(

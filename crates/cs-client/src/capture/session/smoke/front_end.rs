@@ -529,7 +529,7 @@ mod tests {
     fn source(settings: Option<&str>) -> MemorySource {
         let source = MemorySource::new().with(
             MANIFEST_ID,
-            "name = 'first-window'\nversion = '1.0.0'\nprofile_api = '1.0'",
+            "name = 'first-window'\nversion = '1.0.0'\nprofile_api = '2.0'",
         );
         match settings {
             Some(settings) => source.with(SETTINGS_FILE, settings),

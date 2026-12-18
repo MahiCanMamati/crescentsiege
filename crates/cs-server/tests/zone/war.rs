@@ -573,7 +573,7 @@ return {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','war','items']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','war','items']",
             ),
             ("profile/items.toml", "[inventory]\nmoney_max = 100"),
             ("profile/rules/war_kills.luau", rules),
@@ -859,7 +859,7 @@ fn objective_release() -> BuiltRelease {
             ("zones/synthetic.cszsrv", OBJECTIVE_ZONE),
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','war','npc']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','war','npc']",
             ),
             ("profile/npc.toml", "corpse_time = 0.0"),
             ("tables/stats.toml", STANDING_STATS),
@@ -1543,7 +1543,7 @@ fn home_release(war: &str, respawn: &str) -> BuiltRelease {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='1.0'\n[parts]\nvalues=['looks','war','respawn']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','war','respawn']",
             ),
             ("profile/war.toml", war),
             ("profile/respawn.toml", respawn),

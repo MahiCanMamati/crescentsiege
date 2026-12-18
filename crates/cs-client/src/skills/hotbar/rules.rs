@@ -264,7 +264,7 @@ mod tests {
         ]);
         let source = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotbar-stats'\nversion='1.0.0'\nprofile_api='1.26'",
+            "name='hotbar-stats'\nversion='1.0.0'\nprofile_api='2.0'",
         );
         let profile = Profile::load(&source, &profile_schema()?, &definitions)?;
         let (catalog, rows, options) = (
@@ -374,7 +374,7 @@ mod tests {
             let source = MemorySource::new()
                 .with(
                     MANIFEST_ID,
-                    "name='hotbar-views'\nversion='1.0.0'\nprofile_api='1.26'",
+                    "name='hotbar-views'\nversion='1.0.0'\nprofile_api='2.0'",
                 )
                 .with("tables/items.cstbl", items.bytes())
                 .with("tables/equipment_slots.cstbl", slots.bytes());

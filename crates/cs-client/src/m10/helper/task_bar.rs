@@ -210,7 +210,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='subbar-fixture'\nversion='1.0.0'\nprofile_api='1.11'\n[parts]\nvalues=['helper_ui']",
+                "name='subbar-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['helper_ui']",
             )
             .with("profile/ui/helper.toml", helper);
         Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()

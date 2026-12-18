@@ -35,7 +35,7 @@ Two invocations always produce byte-identical directory trees (ARCH-031).
 | `part` | Three skinned body parts (`upper`, `lower`, `head`) plus a `collision` part covering multi-set skin influences (`JOINTS_0`/`WEIGHTS_0` + `JOINTS_1`/`WEIGHTS_1`), non-renormalised weights (sum 0.9), a zero-weight vertex, missing LODs, `CS_part_skin.static_normals`, and `_CS_NORMAL_SCALE`. |
 | `plug` | Weapon plug with an 8-step weapon trail and `effect_mesh` (`sword.csplug`), a `simple`-model cloak (`cloak_simple.csplug`), and a `cloth`-model cloak with custom `[cloak.render]` lights (`cloak_cloth.csplug`). |
 | `character` | Character descriptor (`characters/hero/hero.cschr`) referencing the skeleton, timeline, clip table, collision part, all three part slots, all three plug slots (including a joint override), a 2-row `[lod]` threshold table, and `[layers]` lower/upper ranges. |
-| `profile` | Minimal profile manifest (`profile/profile.toml`, `profile_api = "1.0"`) declaring the `slots` and `items` table schemas under `profile/tables/`. |
+| `profile` | Minimal profile manifest (`profile/profile.toml`, `profile_api = "2.0"`) declaring the `slots` and `items` table schemas under `profile/tables/`. |
 | `table` | `tables/slots.toml` declaring all part slots (`lower`, `upper`, `head`) and plug slots (`right_hand`, `back`, `mantle`) used by the character, and `tables/items.toml` cross-referencing `slots` and naming plug assets. |
 
 ## Packaging note

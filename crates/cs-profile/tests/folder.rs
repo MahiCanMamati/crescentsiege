@@ -22,7 +22,7 @@ fn t_pkg_07_loads_a_profile_folder_with_provenance_sidecars() {
     fs::create_dir_all(root.join("profile/rules")).unwrap();
     fs::write(
         root.join("profile/profile.toml"),
-        manifest("1.0", &["movement"], &["mounts"]),
+        manifest("2.0", &["movement"], &["mounts"]),
     )
     .unwrap();
     fs::write(
@@ -35,7 +35,7 @@ fn t_pkg_07_loads_a_profile_folder_with_provenance_sidecars() {
         "[[column]]\nname = \"id\"\ntype = \"u32\"\nkey = true\n",
     )
     .unwrap();
-    fs::write(root.join("profile/rules/damage.luau"), "-- reserved, not read").unwrap();
+    fs::write(root.join("profile/rules/damage.luau"), "-- exports nothing").unwrap();
     for id in [
         "package.toml",
         "provenance.toml",
@@ -47,7 +47,9 @@ fn t_pkg_07_loads_a_profile_folder_with_provenance_sidecars() {
     }
 
     let src = FolderSource::new(root);
-    let p = Profile::load(&src, &test_schema(), &EngineTables::new()).unwrap();
+    // Rule scripts reach the export reader (ARCH-055); this one exports nothing.
+    let no_exports = |_: &Profile, _: &str, _: &[u8]| Ok(Vec::new());
+    let p = Profile::load_with_rule_exports(&src, &test_schema(), &EngineTables::new(), no_exports).unwrap();
     assert_eq!(p.float("movement.walk_speed"), Some(6.5));
     assert_eq!(
         p.origin("movement.walk_speed"),
@@ -71,7 +73,7 @@ fn t_pkg_07_loads_a_profile_folder_with_provenance_sidecars() {
 
     // Errors name the asset ID, not a local path.
     fs::write(root.join("profile/movement.toml"), "walk_speed = 600\n").unwrap();
-    let msg = Profile::load(&src, &test_schema(), &EngineTables::new())
+    let msg = Profile::load_with_rule_exports(&src, &test_schema(), &EngineTables::new(), no_exports)
         .unwrap_err()
         .to_string();
     assert!(msg.contains("profile/movement.toml: key `walk_speed`"), "{msg}");

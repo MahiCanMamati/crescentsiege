@@ -86,7 +86,7 @@ name = "name"
 type = "string"
 "#;
 
-const MANIFEST: &str = "name = \"compound-profile\"\nversion = \"0.1.0\"\nprofile_api = \"1.0\"\n\n\
+const MANIFEST: &str = "name = \"compound-profile\"\nversion = \"0.1.0\"\nprofile_api = \"2.0\"\n\n\
                         [parts]\nvalues = []\ntables = [\"timings\", \"stances\", \"looks\"]\n";
 
 /// `timings` rows, in source order (not key order): `(look, clip, cast_time, fire_at)`.

@@ -443,6 +443,9 @@ fn item_extras_authored<T: Tree>(name: &str, profile: &Profile, bindings: &mut B
         }
     }
     if name == "char_seal_info" {
+        if let Some(id) = profile.str("ixc.seal.info.single_cell") {
+            bindings.add(id, Kind::Area);
+        }
         for id in paths(profile.get("ixc.seal.info.strings"), Some("control")) {
             bindings.add(id, Kind::Text);
         }

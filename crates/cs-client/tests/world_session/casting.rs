@@ -41,7 +41,7 @@ fn source(settings: &str) -> cs_profile::MemorySource {
         .unwrap()
         .with(
             cs_profile::MANIFEST_ID,
-            "name='cast-test'\nversion='1.0.0'\nprofile_api='1.7'\n[parts]\nvalues=['skills']",
+            "name='cast-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']",
         )
         .with("profile/skills.toml", settings)
         .with(
@@ -660,7 +660,7 @@ fn t_fxr_11_homing_and_landing_use_the_profile_joints() {
     for (configured, expected) in [("", 3), ("homing_joint=0", 0)] {
         let fixture = source("predict=false")
             .with(cs_profile::MANIFEST_ID,
-                "name='effect-test'\nversion='1.0.0'\nprofile_api='1.7'\n[parts]\nvalues=['skills','effects']")
+                "name='effect-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills','effects']")
             .with("profile/effects.toml", format!("target_source_joint=2\n{configured}"));
         let script = world().on_send(
             request(1, 1, Some(OTHER)),
@@ -1424,7 +1424,7 @@ fn t_skc_06_render_requests_fan_and_report_the_first_hit_only() {
 fn t_skc_05_scripted_stages_use_the_target_and_independent_buddy() {
     let source = source("check_order=['rule.buddy','target','rule','sight']");
     let rule_source = source.clone().with(cs_profile::MANIFEST_ID,
-        "name='cast-test'\nversion='1.0.0'\nprofile_api='1.7'\n[parts]\nvalues=['skills']\nrules=['skill_client_check']")
+        "name='cast-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']\nrules=['skill_client_check']")
         .with("profile/rules/cast.luau", r#"
 return {
     skill_client_check = function(character, skill, target, point, stage)
@@ -1598,7 +1598,7 @@ fn t_skc_051_weapon_rows_select_skill_clips_independently_of_stance() {
 #[test]
 fn t_skc_052_predicts_fire_on_the_rounded_tick_and_keeps_cast_stretch() {
     let rules = source("").with(cs_profile::MANIFEST_ID,
-        "name='cast-test'\nversion='1.0.0'\nprofile_api='1.7'\n[parts]\nvalues=['skills']\nrules=['skill_timing']")
+        "name='cast-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']\nrules=['skill_timing']")
         .with("profile/rules/cast.luau",
             "return { skill_timing = function() return {cast_time=0.4,cooldown=0,fire_at=0.26} end }");
     let (mut front, mut clock, _) = movement_session_from(world(), &source(""), |content| {
@@ -1739,7 +1739,7 @@ fn t_aud_052_battle_music_uses_caster_and_cast_stage() {
         let fixture = source("")
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='cast-test'\nversion='1.0.0'\nprofile_api='1.7'\n[parts]\nvalues=['skills','audio']",
+                "name='cast-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills','audio']",
             )
             .with("profile/audio.toml", format!("battle_on_others_casts={others}"));
         let (mut front, mut clock, _) = movement_session_from(script, &fixture, |content| {

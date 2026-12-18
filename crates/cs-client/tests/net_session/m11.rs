@@ -119,7 +119,7 @@ async fn clan_chiefs_declare_answer_and_see_war_begin() {
     )
     .with(
         MANIFEST_ID,
-        "name='live-clans'\nversion='1.0.0'\nprofile_api='1.18'\n[parts]\nvalues=['hud','effects','social']",
+        "name='live-clans'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','social']",
     )
     .with(
         "profile/social.toml",
