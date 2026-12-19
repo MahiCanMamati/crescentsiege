@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use cs_formats::character::{ClipTable, clips::EventKind};
+use cs_formats::character::{Clip, ClipTable, clips::EventKind};
 use cs_profile::{
     Profile,
     engine::entities::{
@@ -141,6 +141,43 @@ impl Bindings {
         .is_some()
     }
 
+    /// Q-2029 (REF-033): the clips of the binding row that a request for one of `action`'s variants reads for
+    /// `model` drawn as `kind` (ENT-056): the first row, in the lookup's order, that applies and lists clips. Each is
+    /// its index in the model's clip table, `None` where the table lacks it. `None` when no row applies.
+    pub(super) fn action_row_clips(
+        &self,
+        model: &Model,
+        kind: AnimationKind,
+        action: &str,
+    ) -> Option<Vec<Option<usize>>> {
+        let weapon = model.weapon.as_ref();
+        let rows = self.by_action.get(action)?;
+        [
+            Some((true, weapon)),
+            (weapon != "none").then_some((true, "none")),
+            Some((false, weapon)),
+            (weapon != "none").then_some((false, "none")),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|(specific, weapon)| {
+            rows.iter()
+                .filter_map(|&index| self.rows.get(index))
+                .find(|row| !row.clips.is_empty() && row_matches(row, kind, model, weapon, specific))
+        })
+        .map(|row| {
+            row.clips
+                .iter()
+                .map(|reference| match reference {
+                    ClipReference::Index(index) => {
+                        model.clips.get(usize::from(*index)).map(|_| usize::from(*index))
+                    }
+                    ClipReference::Name(name) => model.clips.index_of(name),
+                })
+                .collect()
+        })
+    }
+
     fn lookup_model(
         &mut self,
         model: &Model,
@@ -169,15 +206,7 @@ impl Bindings {
                 if let Some(rows) = self.by_action.get(action) {
                     for &index in rows {
                         let Some(row) = self.rows.get(index) else { continue };
-                        if row.weapon != weapon
-                            || !row.kind.contains(&kind)
-                            || match &row.looks {
-                                Some(looks) => {
-                                    !specific || !model.look.is_some_and(|look| looks.contains(&look))
-                                }
-                                None => specific,
-                            }
-                        {
+                        if !row_matches(row, kind, model, weapon, specific) {
                             continue;
                         }
                         let count = row.clips.len();
@@ -296,6 +325,23 @@ impl Bindings {
     }
 }
 
+/// ENT-056: whether binding `row` applies to `model` drawn as `kind` holding `weapon`: its weapon and kind match, and
+/// in the `specific` pass it names the model's look, otherwise it names no looks.
+fn row_matches(
+    row: &AnimationBinding,
+    kind: AnimationKind,
+    model: &Model,
+    weapon: &str,
+    specific: bool,
+) -> bool {
+    row.weapon == weapon
+        && row.kind.contains(&kind)
+        && match &row.looks {
+            Some(looks) => specific && model.look.is_some_and(|look| looks.contains(&look)),
+            None => !specific,
+        }
+}
+
 /// ENT-056 (Q-1561): a random row's draw among its clips that are in the table (`present`), by
 /// their weights (absent: equal). None when no such clip can be drawn. With every clip present,
 /// this is the plain draw over the whole row.
@@ -332,6 +378,37 @@ pub struct Model {
     pub turns: bool,
     pub scale: f32,
     pub remove_on_death: bool,
+}
+
+/// Q-2029 (REF-033): a capture replay's pin of an entity's `idle`: the entity plays the clip at `variant` of its
+/// `idle` binding row (ENT-056) alone, looped, with no draw among the row's clips, and from `at` on its frame follows
+/// the time: it shows `frame` at `at`. Nothing pins an entity outside a capture replay.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdlePin {
+    /// The index into the clip list of the entity's `idle` binding row.
+    pub variant: u16,
+    /// The frame shown at `at`, counted from the clip's first frame.
+    pub frame: f32,
+    /// The time, on the clock of the entity's animation frames (`now`), at which the clip shows `frame`; `None` plays
+    /// the clip from its start as it comes, unphased.
+    pub at: Option<f64>,
+}
+
+impl IdlePin {
+    /// The timeline frame `clip` shows at `now`: its first frame plus `frame` at `at`, moving on at the clip's rate
+    /// and wrapping over its length (a clip whose end does not follow its start shows its first frame). `None` when
+    /// the pin is unphased.
+    pub fn timeline_frame(&self, clip: &Clip, now: f64) -> Option<f32> {
+        let at = self.at?;
+        let length = f64::from(clip.end - clip.start).max(0.0);
+        let mut offset = f64::from(self.frame) + f64::from(clip.rate) * (now - at);
+        if length == 0.0 {
+            offset = 0.0;
+        } else if !(0.0..=length).contains(&offset) {
+            offset = offset.rem_euclid(length);
+        }
+        Some((f64::from(clip.start) + offset) as f32)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -418,6 +495,8 @@ pub(super) struct State {
     pub hostile_target: bool,
     pub reset: bool,
     pub sitting: bool,
+    /// Q-2029 (REF-033): a capture replay's pin of the `idle` clip and its phase.
+    idle_pin: Option<IdlePin>,
     pub death_started: bool,
     pub last_attack: Option<f64>,
     pub last_strike: Option<f64>,
@@ -626,6 +705,32 @@ impl super::EntityStore {
             entity.state &= !super::state::SITTING;
             entity.anim.sitting = false;
         }
+    }
+
+    /// Q-2029 (REF-033): pins entity `id`'s `idle` to `pin` from its next animation update ([`IdlePin`]); `None`
+    /// lifts the pin, and the idle draws again. A pin of another clip than before has the idle looked up again.
+    /// Returns whether the store holds the entity.
+    pub fn pin_idle(&mut self, id: super::EntityId, pin: Option<IdlePin>) -> bool {
+        let Some(entity) = self.records.get_mut(&id) else {
+            return false;
+        };
+        if entity.anim.idle_pin.map(|pin| pin.variant) != pin.map(|pin| pin.variant) {
+            entity.anim.base = None;
+        }
+        entity.anim.idle_pin = pin;
+        true
+    }
+
+    /// Q-2029 (REF-033): the clip table of entity `id`'s loaded look and the clips of the `idle` binding row a pin
+    /// plays from ([`Bindings::action_row_clips`]). `None` while the entity has no look loaded (or only a
+    /// placeholder), and when no row binds its idle.
+    pub fn idle_clips(&self, id: super::EntityId) -> Option<(Arc<ClipTable>, Vec<Option<usize>>)> {
+        let entity = self.records.get(&id)?;
+        let model = entity.anim.model.as_ref().filter(|model| !model.placeholder)?;
+        let clips = self
+            .bindings
+            .action_row_clips(model, entity.binding_kind(), "idle")?;
+        Some((Arc::clone(&model.clips), clips))
     }
 
     pub fn face_skill(&mut self, id: super::EntityId, point: glam::Vec3) -> Option<f32> {
@@ -890,8 +995,11 @@ impl Entity {
             let main_overlay = self.anim.overlay.as_ref().is_some_and(|overlay| !overlay.upper);
             let resume_base = self.anim.main_overlay_played && !main_overlay;
             self.anim.main_overlay_played = main_overlay;
+            // Q-2029 (REF-033): a pinned idle is looked up as its pinned clip, with no draw and no redraw at its loops.
+            let mut pinned = None;
             if !main_overlay {
                 let name = self.base_action(frame, moving);
+                let pin = self.anim.idle_pin.filter(|_| name == "idle");
                 let loop_count = runtime.main().loop_count;
                 self.anim.base_ended |= runtime.main().has_ended();
                 let ended_idle = !moving && !sitting && frame.idle_judge == IdleJudge::Ended;
@@ -907,13 +1015,19 @@ impl Entity {
                         }
                 });
                 if resume_base || redraw {
+                    let mut request = Request::named(name);
+                    request.variant = pin.map(|pin| pin.variant);
                     self.anim.base = bindings
-                        .lookup(&mut self.anim, kind, &Request::named(name), Fallback::Base)
-                        .map(|choice| (name, choice));
+                        .lookup(&mut self.anim, kind, &request, Fallback::Base)
+                        .map(|choice| {
+                            let redraw = choice.redraw && pin.is_none();
+                            (name, Choice { redraw, ..choice })
+                        });
                 }
                 self.anim.base_last_judged_loop = loop_count;
                 if let Some((name, choice)) = self.anim.base {
                     base = Some(choice);
+                    pinned = pin.map(|pin| (pin, choice.clip));
                     action = match name {
                         "idle" | "stance_idle" => super::sound::Action::Idle,
                         "walk" | "run" | "walk_back" => super::sound::Action::Moving,
@@ -997,6 +1111,22 @@ impl Entity {
                     seconds: frame.dt,
                     speed,
                 })?;
+            }
+            // Q-2029 (REF-033): the pinned idle's frame follows the time, whatever the clock it ran from.
+            if let Some((pin, clip)) = pinned
+                && runtime.main().clip == clip
+                && let Some(shown) = self
+                    .anim
+                    .model
+                    .as_ref()
+                    .and_then(|model| model.clips.get(clip))
+                    .and_then(|table| pin.timeline_frame(table, frame.now))
+            {
+                let mut main = *runtime.main();
+                main.frame = shown;
+                main.blend = None;
+                main.pausing = false;
+                runtime.set_main(main)?;
             }
         }
         if dying {
@@ -1241,6 +1371,33 @@ mod tests {
         assert_eq!(drawn(11), expected);
         assert_eq!(drawn(11), drawn(11));
         assert_ne!(drawn(12), expected, "the clips follow the seed");
+    }
+
+    /// Q-2029 (REF-033): a pin's timeline frame is the clip's first frame plus `frame` at `at`, moves at the clip's
+    /// rate and wraps over its length; a clip with no length shows its first frame, and an unphased pin gives none.
+    #[test]
+    fn q2029_a_pins_frame_follows_the_clip_rate_and_wraps() {
+        let pin = |frame: f32, at: Option<f64>| IdlePin {
+            variant: 0,
+            frame,
+            at,
+        };
+        let clip = Clip::new("idle", 30.0, 60.0);
+        assert_eq!(pin(14.0, Some(2.0)).timeline_frame(&clip, 2.0), Some(44.0));
+        assert_eq!(pin(14.0, Some(2.0)).timeline_frame(&clip, 2.5), Some(59.0));
+        assert_eq!(pin(14.0, Some(2.0)).timeline_frame(&clip, 2.6), Some(32.0));
+        assert_eq!(pin(14.0, Some(2.0)).timeline_frame(&clip, 1.5), Some(59.0));
+        // The last frame is shown at its time, and wraps on.
+        assert_eq!(pin(30.0, Some(0.0)).timeline_frame(&clip, 0.0), Some(60.0));
+        assert_eq!(pin(30.0, Some(0.0)).timeline_frame(&clip, 0.1), Some(33.0));
+        assert_eq!(pin(14.0, None).timeline_frame(&clip, 2.0), None);
+        let still = Clip::new("rest", 5.0, 5.0);
+        assert_eq!(pin(0.0, Some(0.0)).timeline_frame(&still, 9.0), Some(5.0));
+        let reversed = Clip::new("back", 8.0, 2.0);
+        assert_eq!(pin(3.0, Some(0.0)).timeline_frame(&reversed, 0.0), Some(8.0));
+        let mut slow = clip.clone();
+        slow.rate = 0.0;
+        assert_eq!(pin(7.0, Some(0.0)).timeline_frame(&slow, 100.0), Some(37.0));
     }
 
     #[test]

@@ -219,16 +219,14 @@ impl Renderer {
         let preview = self.scene.inventory_preview(front)?;
         let mut ui = self.ui.prepare_with_textures(self.size, &draw, |id| {
             if id == crate::items::preview::TEXTURE {
-                return preview.clone().into();
+                return crate::items::preview::area_model_ui_view(preview.clone())
+                    .unwrap_or(UiTextureView::Pending);
             }
-            self.scene.dynamic_ui_view(id).map_or_else(
-                || {
-                    self.textures.get(id).map_or(UiTextureView::Pending, |asset| {
-                        UiTextureView::from_asset(asset, animation_time)
-                    })
-                },
-                UiTextureView::View,
-            )
+            self.scene.dynamic_ui_view(id).unwrap_or_else(|| {
+                self.textures.get(id).map_or(UiTextureView::Pending, |asset| {
+                    UiTextureView::from_asset(asset, animation_time)
+                })
+            })
         })?;
         ui.set_character_ranges(character_ranges);
         let scene = self

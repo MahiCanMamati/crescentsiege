@@ -20,6 +20,7 @@ pub(super) struct DrawState {
     world: bool,
     effect: Option<EffectLayout>,
     categories: bool,
+    premultiplied: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -164,19 +165,33 @@ fn blend_factor(factor: BlendFactor, alpha: bool) -> wgpu::BlendFactor {
     }
 }
 
-fn blend_state(blend: Blend) -> Option<wgpu::BlendState> {
-    let Blend::Factors { src, dst } = blend else {
-        return None;
-    };
-    let factors = |alpha| wgpu::BlendComponent {
-        src_factor: blend_factor(src, alpha),
-        dst_factor: blend_factor(dst, alpha),
+/// The draw's blend. Into a `premultiplied` target, one composited over a window ONE/INVSRCALPHA (IWN-023,
+/// Q-2033), colour blends as it would straight over the window, and alpha keeps the coverage the window shows
+/// through: an opaque draw writes its colour times its alpha and that alpha, and a blend that keeps
+/// INVSRCALPHA of what is behind adds its alpha to the coverage (ONE/INVSRCALPHA), one that keeps all of it
+/// adds none.
+fn blend_state(blend: Blend, premultiplied: bool) -> Option<wgpu::BlendState> {
+    use wgpu::BlendFactor as W;
+    let component = |src_factor, dst_factor| wgpu::BlendComponent {
+        src_factor,
+        dst_factor,
         operation: wgpu::BlendOperation::Add,
     };
-    Some(wgpu::BlendState {
-        color: factors(false),
-        alpha: factors(true),
-    })
+    let Blend::Factors { src, dst } = blend else {
+        return premultiplied.then(|| wgpu::BlendState {
+            color: component(W::SrcAlpha, W::Zero),
+            alpha: component(W::One, W::Zero),
+        });
+    };
+    let color = component(blend_factor(src, false), blend_factor(dst, false));
+    let alpha = match (premultiplied, blend_factor(dst, true)) {
+        (true, W::OneMinusSrcAlpha) => component(W::One, W::OneMinusSrcAlpha),
+        (true, W::One) => component(W::Zero, W::One),
+        // Other destination factors scale what is behind by something a single coverage cannot carry; they
+        // keep the blend's own alpha.
+        _ => component(blend_factor(src, true), blend_factor(dst, true)),
+    };
+    Some(wgpu::BlendState { color, alpha })
 }
 
 #[derive(Debug, Default)]
@@ -224,6 +239,7 @@ impl ClassicRenderer {
         sampling: Sampling,
         options: &DrawOptions,
         categories: bool,
+        premultiplied: bool,
     ) -> Arc<MaterialBindings> {
         let world = matches!(options.mode, DrawMode::World(_));
         let state = DrawState {
@@ -233,6 +249,7 @@ impl ClassicRenderer {
             two_sided: draw.material.two_sided,
             world,
             categories: false,
+            premultiplied,
             effect: match options.mode {
                 DrawMode::Effect(geometry) => Some(geometry.layout),
                 _ => None,
@@ -348,7 +365,7 @@ impl ClassicRenderer {
                         fragment,
                         wgpu::ColorTargetState {
                             format: self.options.color_pipeline.scene_format(),
-                            blend: blend_state(state.blend),
+                            blend: blend_state(state.blend, state.premultiplied),
                             write_mask: wgpu::ColorWrites::ALL,
                         },
                     )

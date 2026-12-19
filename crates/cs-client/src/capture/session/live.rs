@@ -111,8 +111,11 @@ pub(super) struct Live<'a> {
     first_session: bool,
     /// Q-1728: the status warning boxes (IWN-033, such as the National Point box) a first session showed.
     first_session_boxes: BTreeSet<String>,
-    /// REF-035 (Q-1993): the developer facing fit the replay runs at its checkpoint's frame, then ends.
+    /// REF-035 (Q-1993, Q-2029): the developer facing or pose fit the replay runs at its checkpoint's frame, then
+    /// ends.
     pub fit: Option<super::fit::Fit>,
+    /// Q-2029 (REF-033): the start's `[[npc_pose]]` pins, which the client's NPCs hold from world entry.
+    poses: Option<super::pose::Poses>,
     /// The client steps played so far; the next one's time on the replay's clock is this many fixed steps.
     frames: u64,
     /// The steps played while the client loaded a zone's assets, which run in real time: the embedded server's clock
@@ -253,6 +256,15 @@ impl<'a> Live<'a> {
         let frame_step = f64::from(step_text.parse::<f32>()?);
         let step = step_text.parse()?;
         let clock = FrameLoop::new(FrameClock::new(Duration::from_millis(100), Some(step)), true);
+        // Q-2029: the pins find their NPCs at the spawn rows the embedded server's setup matched, else at their `at`.
+        let points = match target {
+            Target::Embedded(server) => Some(server.npc_pose_points.as_slice()),
+            Target::External(_) => None,
+        };
+        let poses = recording
+            .map(|recording| super::pose::Poses::of(recording, points))
+            .transpose()?
+            .flatten();
         let start = recording.map(|recording| &recording.manifest.session.start);
         let hour = start_hour(start, &mut notes);
         let start_clouds = start_clouds(start, &mut notes);
@@ -275,6 +287,7 @@ impl<'a> Live<'a> {
             first_session: start.is_some_and(|start| start.character.first_session == Some(true)),
             first_session_boxes: BTreeSet::new(),
             fit: None,
+            poses,
             frames: 0,
             held_frames: 0,
             frame_step,
@@ -316,8 +329,54 @@ impl<'a> Live<'a> {
         });
         self.frames += 1;
         self.link.borrow().check_connection()?;
+        self.pin_poses()?;
         self.renderer.scene.tick(&mut self.front)?;
         self.observe_first_session();
+        Ok(())
+    }
+
+    /// Q-2029 (REF-033): before the client's world update, the start's `[[npc_pose]]` NPCs take their pins.
+    fn pin_poses(&mut self) -> Result<()> {
+        match &mut self.poses {
+            Some(poses) => poses.apply(&mut self.front),
+            None => Ok(()),
+        }
+    }
+
+    /// Q-2029 (REF-035): the start's pins, for the developer pose fit.
+    pub(super) fn poses(&self) -> Option<&super::pose::Poses> {
+        self.poses.as_ref()
+    }
+
+    /// Q-2029: the replay's timeline stands at `tick` on `clock`; the pins' checkpoints are compared at the ticks
+    /// `report` has scheduled them at, else, until it has, at their times on `clock`.
+    fn schedule_poses(&mut self, tick: u64, clock: &arrive::Clock, report: Option<&Report<'_>>) {
+        if let Some(poses) = &mut self.poses {
+            poses.schedule(
+                tick,
+                |checkpoint| report.and_then(|report| report.compared_tick(checkpoint)),
+                |t| clock.tick(t),
+            );
+        }
+    }
+
+    /// Q-2029: after the client's world update at `tick` and the report's scheduling of the frames it compares then,
+    /// before that frame is drawn: each pinned NPC whose checkpoint is compared at `tick` is drawn at its entry's
+    /// frame ([`super::pose::Poses::show`]), and the pose it shows is noted.
+    fn show_poses(&mut self, tick: u64) -> Result<()> {
+        let Some(poses) = &mut self.poses else {
+            return Ok(());
+        };
+        let scene = &self.renderer.scene;
+        let shown = poses.show(tick, self.front.world_entities(), |id| scene.session_main(id));
+        for (id, main) in shown {
+            if let Some(drawn) = self.renderer.scene.session_draw_main(id, main) {
+                drawn?;
+            }
+        }
+        let scene = &self.renderer.scene;
+        let notes = poses.observe(tick, self.front.world_entities(), |id| scene.session_main(id));
+        self.notes.extend(notes);
         Ok(())
     }
 
@@ -1541,6 +1600,7 @@ impl<'a> Live<'a> {
             let next_frame = Instant::now() + frame_duration;
             let t = tick as f64 / self.rate;
             self.link.borrow_mut().time(t);
+            self.schedule_poses(tick, &clock, report.as_deref());
             if entry_scene_deadline
                 .is_some_and(|deadline| clock.run_time(deadline).is_none_or(|deadline| t < deadline))
             {
@@ -1685,6 +1745,9 @@ impl<'a> Live<'a> {
                 }
                 world_zone = now.or(world_zone);
             }
+            // Q-2029: the arrival may have placed the pins' checkpoints at this tick.
+            self.schedule_poses(tick, &clock, report.as_deref());
+            self.pin_poses()?;
             self.renderer.scene.tick(&mut self.front)?;
             self.observe_first_session();
             if arrived {
@@ -1723,21 +1786,29 @@ impl<'a> Live<'a> {
                 .map(|report| report.observe(self.front.screen().name(), &windows, tick))
                 .transpose()?
                 .unwrap_or(false);
-            if compare && let Some(report) = report.as_mut() {
-                if still_holds(!setup_on_arrival, report.compares_timed_still(), || {
+            // Q-2029: the report has now scheduled the frames it compares at this tick, which the pins' checkpoints
+            // may fall on only now (an event this tick's update raised).
+            self.schedule_poses(tick, &clock, report.as_deref());
+            if compare
+                && let Some(report) = report.as_mut()
+                && still_holds(!setup_on_arrival, report.compares_timed_still(), || {
                     self.arrival(false)
-                }) {
-                    // A still is the UI and world at rest (REF-030): a zone change the replay is still loading
-                    // holds the timeline at this tick, as for a timed server event. A world that does not arrive
-                    // within the bound is compared as it stands, so the report shows it.
-                    hold_while_entering(&SystemClock::new(), WORLD_HOLD, Arrival::Entering, || {
-                        self.step()?;
-                        Ok(self.arrival(false))
-                    })?;
-                    while self.front.poll_world().is_some() {}
-                    windows = layout_windows(&self.front);
-                }
-                // REF-035 (Q-1993): the recorded frame the developer facing fit is run on, when its checkpoint is
+                })
+            {
+                // A still is the UI and world at rest (REF-030): a zone change the replay is still loading holds the
+                // timeline at this tick, as for a timed server event. A world that does not arrive within the bound
+                // is compared as it stands, so the report shows it.
+                hold_while_entering(&SystemClock::new(), WORLD_HOLD, Arrival::Entering, || {
+                    self.step()?;
+                    Ok(self.arrival(false))
+                })?;
+                while self.front.poll_world().is_some() {}
+                windows = layout_windows(&self.front);
+            }
+            // Q-2029: a pin whose checkpoint is compared at this tick shows its frame in the frame drawn for it.
+            self.show_poses(tick)?;
+            if compare && let Some(report) = report.as_mut() {
+                // REF-035 (Q-1993, Q-2029): the recorded frame the developer fit is run on, when its checkpoint is
                 // compared at this tick.
                 let fit_frame = self
                     .fit
@@ -1761,7 +1832,8 @@ impl<'a> Live<'a> {
                 )?;
                 // The fit runs after the comparison, on the same frame, and ends the replay.
                 if let Some(frame) = fit_frame {
-                    let mut fit = self.fit.take().ok_or("missing facing fit")?;
+                    let mut fit = self.fit.take().ok_or("missing developer fit")?;
+                    // Q-2029: the frame a pin of the checkpoint shows its frame in, as drawn.
                     let fitted = super::fit::run(self, &fit, tick as f64 / self.rate, &frame);
                     fit.done = true;
                     self.fit = Some(fit);

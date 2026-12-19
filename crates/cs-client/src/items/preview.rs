@@ -16,11 +16,7 @@ use cs_profile::{
     Profile, ProfileSource,
     engine::{items_ui::InventoryPreview, merchant_profile::PreviewLight},
 };
-use cs_render::{
-    RenderOptions,
-    shading::{Light, LightKind},
-    wgpu,
-};
+use cs_render::{RenderOptions, ui::UiTextureView, wgpu};
 use cs_world::{
     items::{
         ItemAudience, ItemCatalog,
@@ -37,6 +33,12 @@ pub const TEXTURE: &str = "@inventory-preview";
 pub const CLOAK_TEXTURE: &str = "@cloak-preview";
 
 pub const ITEM_TEXTURE: &str = "@item-preview";
+
+/// How the UI shows an area model's own target: its colour is premultiplied, so it composites ONE/INVSRCALPHA and
+/// shows as the model drawn straight over the window, its blended parts included (IWN-023, Q-2033).
+pub fn area_model_ui_view(target: Option<wgpu::TextureView>) -> Option<UiTextureView> {
+    target.map(UiTextureView::Premultiplied)
+}
 
 /// A character model an area control shows: its quad over the area `area` of the window whose root is `root`.
 #[derive(Debug, Clone)]
@@ -292,16 +294,15 @@ impl Renderer {
         actor.object.placement.heading = angle;
         let camera = preview_camera(actor.dimensions, settings, non_siege_form);
         let elapsed = Duration::from_secs_f32(front.front_time().dt);
-        let view = View {
-            clear: wgpu::Color::TRANSPARENT,
-            full_detail: true,
+        // IXC-025 lights its model with its own light; every area model samples by `iwn.preview.filter` (Q-2030).
+        let view = View::area_model(
+            &camera,
+            size,
+            elapsed,
             ambient,
-            lights: vec![preview_light(
-                &camera,
-                portrait.map_or(settings.light, |portrait| portrait.light),
-            )],
-            ..View::preview(&camera, size, elapsed, Default::default())
-        };
+            portrait.map_or(settings.light, |portrait| portrait.light),
+            settings.filter,
+        );
         if self.scene.is_none() {
             self.scene = Some(SceneRenderer::new(&assets.gpu, options)?);
         }
@@ -421,29 +422,10 @@ fn preview_camera(dimensions: LookDimensions, settings: InventoryPreview, non_si
     }
 }
 
-/// The preview's point light, placed from the model's origin in the camera's horizontal frame: x right, y the
-/// world's up, z towards the camera along the ground. Only the view is pitched; the light is not (Q-2017).
-fn preview_light(camera: &Camera, settings: PreviewLight) -> Light {
-    let [x, y, z] = settings.position;
-    let [_, r, g, b] = settings.colour.to_be_bytes();
-    let colour = [r, g, b].map(|channel| f32::from(channel) / 255.0);
-    let forward = camera.forward();
-    let ground = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
-    let right = Vec3::new(-ground.z, 0.0, ground.x);
-    Light {
-        kind: LightKind::Point {
-            position: right * x + Vec3::Y * y - ground * z,
-            attenuation: [settings.attenuation, 0.0, 0.0],
-            range: settings.range,
-        },
-        diffuse: colour,
-        ambient: [0.0; 3],
-        specular: colour,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use cs_render::shading::LightKind;
+
     use super::*;
 
     fn preview_settings() -> InventoryPreview {
@@ -554,11 +536,16 @@ mod tests {
             position: [3.0, 2.0, 10.0],
             ..settings.light
         };
+        let size = PixelSize::new(155, 270);
+        let view = View::area_model(&camera, size, Duration::ZERO, [0.0; 3], lamp, settings.filter);
+        let [light] = view.lights.as_slice() else {
+            panic!("expected one light");
+        };
         let LightKind::Point {
             position,
             attenuation,
             range,
-        } = preview_light(&camera, lamp).kind
+        } = light.kind
         else {
             panic!("expected point light");
         };
@@ -569,6 +556,10 @@ mod tests {
         assert!((position - expected).length() < 1e-5, "{position:?}");
         assert_eq!(attenuation, [0.5, 0.0, 0.0]);
         assert_eq!(range, 100.0);
+        // Q-2030: the colour is the light's diffuse only, with no specular or ambient term of its own.
+        assert_eq!(light.diffuse, [220.0 / 255.0, 1.0, 220.0 / 255.0]);
+        assert_eq!(light.specular, [0.0; 3]);
+        assert_eq!(light.ambient, [0.0; 3]);
     }
 
     #[test]
@@ -608,5 +599,219 @@ mod tests {
             slots: vec![],
         }));
         assert_eq!(wear(&fixture.front), WornWear::Chosen(Vec::new()));
+    }
+
+    /// IWN-023, Q-2033: headless area model draws composited over a window as the UI shows them.
+    #[cfg(all(feature = "gpu", feature = "dev"))]
+    mod gpu {
+        use cs_engine::assets::RuntimeProfile;
+        use cs_formats::gltf::{
+            AccessorData, AccessorSpec, CS_MATERIAL, ElementType, GlbBuilder, Mesh, Node, Primitive, Scene,
+        };
+        use cs_formats::mesh::{Blend, BlendFactor, Material};
+        use cs_platform::config::{Player, Registry};
+        use cs_profile::engine::items_ui::PreviewFilter;
+        use cs_render::settings::{RenderSettings, config_keys};
+        use cs_render::{ColourPipeline, GpuDevice, OffscreenTarget, ui::UiRenderer};
+        use cs_ui::draw::{UiDrawList, UiFilter, UiQuad, UiTexture};
+
+        use super::*;
+        use crate::capture::Content;
+
+        /// Three 1 m columns, 10 pixels each.
+        const SIZE: PixelSize = PixelSize::new(30, 10);
+        /// The window under the area: packed ARGB, and its channels.
+        const WINDOW: u32 = 0xFF20_40C0;
+        const WINDOW_RGB: [f32; 3] = [32.0, 64.0, 192.0];
+
+        /// A two-sided 1 m quad on the origin facing +z, drawn with `material`.
+        fn quad(material: &Material) -> Vec<u8> {
+            let mut builder = GlbBuilder::new();
+            let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+            let positions = corners.iter().flat_map(|&[x, y]| [x, y, 0.0]).collect();
+            let position = builder
+                .add_accessor(
+                    AccessorSpec::new(AccessorData::F32(positions), ElementType::Vec3)
+                        .vertex()
+                        .bounds(),
+                )
+                .unwrap();
+            let normal = builder
+                .add_accessor(
+                    AccessorSpec::new(AccessorData::F32([0.0, 0.0, 1.0].repeat(4)), ElementType::Vec3)
+                        .vertex(),
+                )
+                .unwrap();
+            let indices = builder
+                .add_accessor(
+                    AccessorSpec::new(AccessorData::U16(vec![0, 1, 2, 0, 2, 3]), ElementType::Scalar).index(),
+                )
+                .unwrap();
+            let mut primitive = Primitive::default();
+            primitive.attributes.insert("POSITION".into(), position);
+            primitive.attributes.insert("NORMAL".into(), normal);
+            primitive.indices = Some(indices);
+            let mut gltf_material = cs_formats::gltf::Material::default();
+            gltf_material
+                .extensions
+                .insert(CS_MATERIAL.into(), material.to_json());
+            builder.document_mut().materials.push(gltf_material);
+            builder.require_extension(CS_MATERIAL);
+            primitive.material = Some(0);
+            let document = builder.document_mut();
+            let mut mesh = Mesh::default();
+            mesh.primitives.push(primitive);
+            document.meshes.push(mesh);
+            let mut node = Node::default();
+            node.mesh = Some(0);
+            document.nodes.push(node);
+            let mut scene = Scene::default();
+            scene.nodes.push(0);
+            document.scenes.push(scene);
+            builder.finish().unwrap()
+        }
+
+        /// A material whose colour is `rgb` whatever the light, with diffuse alpha `alpha`, blended by `blend`.
+        fn flat(rgb: [f32; 3], alpha: f32, blend: Blend) -> Material {
+            let [r, g, b] = rgb;
+            let mut material = Material::default();
+            material.diffuse = [0.0, 0.0, 0.0, alpha];
+            material.ambient = [0.0, 0.0, 0.0, 1.0];
+            material.emissive = [r, g, b, 1.0];
+            material.blend = blend;
+            material.two_sided = true;
+            material
+        }
+
+        /// The direct draw of colour `rgb` (0–1) at alpha `alpha` over `under` (0–255): SRCALPHA/INVSRCALPHA.
+        fn over(rgb: [f32; 3], alpha: f32, under: [f32; 3]) -> [f32; 3] {
+            std::array::from_fn(|channel| alpha * rgb[channel] * 255.0 + (1.0 - alpha) * under[channel])
+        }
+
+        /// IWN-023, Q-2033: an area model drawn into its own target and composited over the window shows as the model
+        /// drawn straight over the window: an opaque-blend part of alpha a as a·c + (1 − a)·window, and a blended part
+        /// of alpha a over the empty area or over an opaque part of the model as SRCALPHA/INVSRCALPHA over what is
+        /// behind it.
+        #[test]
+        fn iwn_023_the_area_model_composites_as_its_direct_draw_over_the_window() {
+            let blended = Blend::Factors {
+                src: BlendFactor::SrcAlpha,
+                dst: BlendFactor::InvSrcAlpha,
+            };
+            let red = [0.8, 0.2, 0.2];
+            let green = [0.1, 0.9, 0.1];
+            let yellow = [0.9, 0.8, 0.1];
+            let meshes = [
+                ("meshes/area_opaque_half.glb", flat(red, 0.5, Blend::Opaque)),
+                ("meshes/area_blended_half.glb", flat(yellow, 0.5, blended)),
+                ("meshes/area_backing.glb", flat(green, 1.0, Blend::Opaque)),
+            ];
+            let folder = tempfile::tempdir().unwrap();
+            cs_testdata::generate(folder.path()).unwrap();
+            for (id, material) in &meshes {
+                std::fs::write(folder.path().join(id), quad(material)).unwrap();
+            }
+            let resolver = Content::open(folder.path()).unwrap().resolver().unwrap();
+            let profile = RuntimeProfile::load(&resolver, &[]).unwrap();
+            let config = Registry::<Player>::new(config_keys())
+                .unwrap()
+                .load_with_env(Default::default(), &Default::default(), &[])
+                .unwrap();
+            let render = RenderSettings::from_config(&config).unwrap();
+            let options = render.render_options(profile.render);
+            assert_eq!(
+                options.color_pipeline,
+                ColourPipeline::Gamma,
+                "the formulas blend stored values"
+            );
+            let mut assets = Assets::new(GpuDevice::headless().unwrap(), resolver, profile, &render).unwrap();
+
+            // Left: the opaque-blend half; middle: the blended half alone; right: the blended half in front of the
+            // opaque backing.
+            let mut objects = [
+                ("meshes/area_opaque_half.glb", [-1.0, 0.0, 0.0]),
+                ("meshes/area_blended_half.glb", [0.0, 0.0, 0.0]),
+                ("meshes/area_backing.glb", [1.0, 0.0, 0.0]),
+                ("meshes/area_blended_half.glb", [1.0, 0.0, 0.25]),
+            ]
+            .map(|(id, [x, y, z])| {
+                let preview = Preview::load(&mut assets, &id.parse().unwrap(), AssetKind::Mesh).unwrap();
+                let mut object = Object::from(preview);
+                object.placement.position = Vec3::new(x, y, z);
+                object
+            });
+            let camera = Camera {
+                target: Vec3::ZERO,
+                distance: 3.0,
+                far: 6.0,
+                yaw: PI,
+                pitch: 0.0,
+                orthographic_height: Some(1.0),
+                ..Camera::default()
+            };
+            let lamp = PreviewLight {
+                position: [0.0, 2.0, 10.0],
+                colour: 0xFFDC_FFDC,
+                attenuation: 0.5,
+                range: 100.0,
+            };
+            let view = View::area_model(
+                &camera,
+                SIZE,
+                Duration::ZERO,
+                [0.0; 3],
+                lamp,
+                PreviewFilter::Point,
+            );
+            let mut scene = SceneRenderer::new(&assets.gpu, options).unwrap();
+            let target = scene
+                .prepare_lit(SIZE, &assets, &mut objects, &view)
+                .unwrap()
+                .into_texture();
+
+            let rect = [0.0, 0.0, SIZE.width as f32, SIZE.height as f32];
+            let quad = |texture, colour| UiQuad {
+                texture,
+                rect,
+                uv: rect,
+                colour,
+                filter: UiFilter::Point,
+            };
+            let list = UiDrawList {
+                quads: vec![
+                    quad(UiTexture::Solid, WINDOW),
+                    quad(UiTexture::Asset(TEXTURE.into()), 0xFFFF_FFFF),
+                ],
+                ..UiDrawList::default()
+            };
+            let mut ui = UiRenderer::new(&assets.gpu, options).unwrap();
+            let prepared = ui
+                .prepare_with_textures(SIZE, &list, |id| {
+                    assert_eq!(id, TEXTURE);
+                    area_model_ui_view(Some(target.clone())).unwrap()
+                })
+                .unwrap();
+            let mut output = OffscreenTarget::with_device(&assets.gpu, SIZE, options).unwrap();
+            output
+                .render_with_ui(wgpu::Color::BLACK, |_| {}, &prepared)
+                .unwrap();
+            let image = output.read_back().unwrap();
+
+            for (column, expected) in [
+                (0, over(red, 0.5, WINDOW_RGB)),
+                (1, over(yellow, 0.5, WINDOW_RGB)),
+                (2, over(yellow, 0.5, over(green, 1.0, WINDOW_RGB))),
+            ] {
+                let (x, y) = (column * 10 + 5, 5);
+                let at = ((y * SIZE.width + x) * 4) as usize;
+                let pixel = &image.rgba[at..at + 4];
+                for channel in 0..3 {
+                    assert!(
+                        (f32::from(pixel[channel]) - expected[channel]).abs() <= 2.0,
+                        "column {column}: {pixel:?}, expected {expected:?}"
+                    );
+                }
+            }
+        }
     }
 }

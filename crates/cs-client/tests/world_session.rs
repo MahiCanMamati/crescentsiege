@@ -2297,6 +2297,7 @@ fn t_inp_05_cursor_pick_order_and_exclusions() {
         &Camera::default(),
         CursorPosition { x: 0.0, y: 0.0 },
         cs_platform::window::PixelSize { width: 1, height: 1 },
+        0.0,
     )
     .unwrap();
     assert!(ray.direction.distance(Camera::default().forward()) < 1e-6);

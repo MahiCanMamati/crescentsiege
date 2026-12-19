@@ -6468,8 +6468,20 @@ reason = "Perspective-correct interpolation is GPU rasteriser behaviour."
 
 [id."REN-028"]
 file = "21-renderer.md"
-implemented = ["crates/cs-render/src/settings.rs::pixel_center_offset", "crates/cs-render/shaders/classic.wgsl", "crates/cs-render/src/ui/mod.rs"]
-tested = ["cs-render::shading::camera::tests::ref_020_pixel_offset_uses_clip_w_and_moves_right_and_down"]
+implemented = [
+    "crates/cs-render/src/settings.rs::pixel_center_offset",
+    "crates/cs-render/shaders/classic.wgsl",
+    "crates/cs-render/src/ui/mod.rs",
+    "crates/cs-engine/src/scene/world.rs::world_text_view", # Q-2034: world-space text is not shifted
+    "crates/cs-client/src/world/pick.rs::cursor_pixel", # Q-2034: picking uses the projection as drawn
+    "crates/cs-client/src/world/press_point.rs::project", # Q-2034
+]
+tested = [
+    "cs-render::shading::camera::tests::ref_020_pixel_offset_uses_clip_w_and_moves_right_and_down",
+    "cs-client::capture::scene::tests::hud_014_world_text_anchors_are_projected_without_the_pixel_centre_shift", # Q-2034
+    "cs-client::world::pick::cursor_ray_tests::ren_028_cursor_ray_passes_through_the_drawn_pixel_centre", # Q-2034
+    "cs-client::front::pick::press_point::tests::ren_028_press_point_projects_as_drawn", # Q-2034
+]
 
 [id."REN-030"]
 file = "21-renderer.md"
@@ -8622,8 +8634,15 @@ tested = [
 
 [id."INP-050"]
 file = "27-input-camera.md"
-implemented = ["crates/cs-client/src/world/pick.rs::cursor_ray", "crates/cs-client/src/world/pick.rs::cursor_pixel"]
-tested = ["cs-client/tests/world_session.rs::t_inp_05_cursor_pick_order_and_exclusions"]
+implemented = [
+    "crates/cs-client/src/world/pick.rs::cursor_ray",
+    "crates/cs-client/src/world/pick.rs::cursor_pixel", # Q-2034: the pixel centre as drawn (REN-028)
+]
+tested = [
+    "cs-client/tests/world_session.rs::t_inp_05_cursor_pick_order_and_exclusions",
+    "cs-client::world::pick::cursor_ray_tests::ren_028_cursor_ray_passes_through_the_drawn_pixel_centre", # Q-2034
+    "cs-client::world::pick::cursor_ray_tests::inp_050_cursor_ray_without_an_offset_passes_through_the_lens_pixel_centre",
+]
 
 [id."INP-051"]
 file = "27-input-camera.md"
@@ -10526,12 +10545,13 @@ implemented = [
     "crates/cs-client/src/hud/runtime.rs::world_labels_with_poses",
     "crates/cs-client/src/front/screens/world.rs::draw_hud_text",
     "crates/cs-engine/src/scene/draw.rs::submit_with_character_ui",
+    "crates/cs-engine/src/scene/world.rs::world_text_view", # Q-2034: anchors projected without REN-028's pixel-centre shift
+    "crates/cs-client/src/front/screens/world.rs::run_steps", # Q-2034: the HUD step's text view is the unshifted one
 ]
 tested = [
     "cs-render/tests/effects_render.rs::hud_014_character_text_is_depth_free_and_later_geometry_can_cover_it",
+    "cs-client::capture::scene::tests::hud_014_world_text_anchors_are_projected_without_the_pixel_centre_shift", # Q-2034
 ]
-unit = "none"
-reason = "The covered regression checks pixel occlusion between depth-free character text and later depth-tested geometry, which requires the render passes."
 
 [id."HUD-015"]
 file = "29-hud.md"
@@ -12877,6 +12897,14 @@ implemented = [
     "crates/cs-client/src/items/inventory.rs::preview_control",
     "crates/cs-client/src/items/mod.rs::draw_window",
     "crates/cs-client/src/items/preview.rs::draw_with_model",
+    "crates/cs-engine/src/scene/draw.rs::area_model", # Q-2030: filter `point` samples the top level, no mips
+    "crates/cs-engine/src/scene/draw.rs::area_model_light", # Q-2030: diffuse only, no specular or ambient
+    "crates/cs-render/src/passes/mod.rs::use_fixed_sampling", # Q-2030
+    "crates/cs-profile/src/engine/items_ui/mod.rs::register_profile", # Q-2030: iwn.preview.filter
+    "crates/cs-render/src/passes/mod.rs::use_premultiplied_alpha", # Q-2033: the target holds premultiplied colour
+    "crates/cs-render/src/passes/gpu.rs::blend_state", # Q-2033: opaque and blended draws into a premultiplied target
+    "crates/cs-render/src/ui/mod.rs::quad_pipeline", # Q-2033: premultiplied images composite ONE/INVSRCALPHA
+    "crates/cs-client/src/items/preview.rs::area_model_ui_view", # Q-2033: every area model's target is premultiplied
 ]
 tested = [
     "cs-client/tests/hud_core/fidelity.rs::t_iwn_04_f06_inventory_preview_draws_without_a_backing",
@@ -12886,6 +12914,11 @@ tested = [
     "cs-client::items::preview::tests::non_siege_form_fit_uses_the_larger_of_padded_height_and_diameter",
     "cs-client::items::preview::tests::inventory_preview_light_uses_the_camera_s_horizontal_frame_from_the_model_origin",
     "cs-client/tests/world_session/m12_wave_c.rs::t_wkc_110_cloak_turn_controls_wrap_and_leave_inventory_turn_alone",
+    "cs-profile/tests/items_ui.rs::iwn_023_preview_filter_defaults_to_point_and_accepts_linear_only", # Q-2030
+    "cs-engine::scene::draw::tests::iwn_023_area_model_samples_by_its_filter_and_lights_with_diffuse_only", # Q-2030; Q-2033: premultiplied target
+    "cs-engine::scene::draw::tests::gpu::iwn_023_point_preview_samples_the_top_level_unblended_and_linear_as_the_world", # Q-2030
+    "cs-engine::scene::draw::tests::gpu::iwn_023_a_shiny_preview_model_shows_no_highlight", # Q-2030
+    "cs-client::items::preview::tests::gpu::iwn_023_the_area_model_composites_as_its_direct_draw_over_the_window", # Q-2033
 ]
 
 [id."IWN-024"]
@@ -22079,8 +22112,15 @@ reason = "A process rule: benchmarks run on the reference hardware before each m
 
 [id."TST-010"]
 file = "60-testing.md"
-implemented = ["crates/cs-engine/src/capture/images.rs::compare"]
-tested = ["cs-engine::capture::images::tests::tst_010_threshold_edges_and_overrides"]
+implemented = [
+    "crates/cs-engine/src/capture/images.rs::compare",
+    "crates/cs-client/src/capture/session/report.rs::score", # Q-2035: per-category tolerances; the frame passes on the rest
+]
+tested = [
+    "cs-engine::capture::images::tests::tst_010_threshold_edges_and_overrides",
+    "cs-client::capture::session::report::tests::q2035_region_tolerance_scores_its_category_alone", # Q-2035
+    "cs-client::capture::session::report::tests::q2035_region_tolerance_categories_are_the_world_categories", # Q-2035
+]
 
 [id."TST-011"]
 file = "60-testing.md"
@@ -22536,9 +22576,16 @@ implemented = [
     "crates/cs-client/src/capture/runner.rs::validate_manifest",
     "crates/cs-engine/src/capture/model.rs::Setup", # Q-1996: `setup = "shared"` or absent; any other value refused
     "crates/cs-client/src/capture/session/model.rs::Manifest", # Q-1996: a session's capture.toml `setup`
+    "crates/cs-engine/src/capture/model.rs::RegionTolerance", # Q-2035: `tolerance.regions`, validated per category
+    "crates/cs-client/src/capture/session/report.rs::score", # Q-2035: each override scored on its category alone
 ]
 tested = [
     "cs-engine::capture::model::tests::q1996_setup_is_shared_or_absent", # Q-1996
+    "cs-engine::capture::model::tests::ref_010_tolerance_regions_parse_and_resolve_per_category", # Q-2035
+    "cs-engine::capture::model::tests::ref_010_tolerance_regions_refuse_unknown_categories_missing_reasons_and_bad_values", # Q-2035
+    "cs-engine::capture::model::tests::ref_010_whole_frame_comparisons_refuse_tolerance_regions", # Q-2035
+    "cs-client::capture::session::model::tests::q2035_session_and_setup_manifests_carry_region_tolerances", # Q-2035
+    "cs-client::capture::session::report::tests::q2035_region_tolerance_scores_its_category_alone", # Q-2035
     "cs-client/tests/fidelity_ui.rs::t_ref_01_synthetic_screenshot_and_uneven_sequence",
     "cs-engine::capture::model::tests::ref_010_013_014_016_parse_all_fields_and_warn_for_extensions",
     "cs-engine::capture::model::tests::ref_010_world_fields_and_defaults",
@@ -23097,7 +23144,11 @@ implemented = [
     "crates/cs-client/src/capture/session/start.rs::start_clock", # Q-1986: `date` read as capture.toml's, set with the GM clock line at the start's time
     "crates/cs-client/src/capture/session/live.rs::set_start_date", # Q-1986: the server's date, then the client scene's before its clock is fixed
     "crates/cs-client/src/capture/session/start.rs::NpcFacing", # Q-1993: `[[npc_facing]]` template, at [x, z] and heading (radians), finite, normalised to [0, 2π)
-    "crates/cs-client/src/capture/session/facing.rs::npc_facings", # Q-1993: each entry names one start-zone spawn row of its template within 0.5 m of `at`, else a setup error
+    "crates/cs-client/src/capture/session/facing.rs::npc_facings", # Q-1993, Q-2032: each entry names one npc placement, else one start-zone spawn row, of its template within 0.5 m of `at`; none, both or two is a setup error
+    "crates/cs-client/src/capture/session/facing.rs::named_npc", # Q-2032: the resolver both pins share: a placement first, else a spawn row
+    "crates/cs-client/src/capture/session/facing.rs::placed_npcs", # Q-2032: each npc placement's place, as the replay places it from the start's character
+    "crates/cs-client/src/capture/session/facing.rs::names_placements", # Q-2032: the setup loads the start zone's terrain only where an entry may name a placement
+    "crates/cs-client/src/capture/session/server.rs::spawn_new", # Q-2032: a faced placement's NPC spawned at the entry's heading, where it stands either way
     "crates/cs-client/src/capture/session/facing.rs::face_spawns", # Q-1993: the zone server file with those rows' heading set, read back as the release's otherwise
     "crates/cs-client/src/capture/session/server.rs::server_profile", # Q-1993: the replay's copy of the release (Q-1905) holds the rewritten zone server file
     "crates/cs-client/src/capture/session/facing.rs::check", # Q-1993: the server loaded from the copy has each faced row at its heading
@@ -23170,6 +23221,7 @@ tested = [
     "cs-client::capture::session::facing::tests::q1993_face_spawns_sets_only_the_named_rows_heading", # Q-1993
     "cs-client::capture::session::server::setup_tests::q1993_npc_facing_gives_the_matching_spawn_its_heading", # Q-1993
     "cs-client::capture::session::server::setup_tests::q1993_npc_facing_matching_no_spawn_or_two_is_a_setup_error", # Q-1993
+    "cs-client::capture::session::server::setup_tests::q2032_npc_facing_faces_a_placed_npc_else_a_setup_error", # Q-2032: a placed NPC faced in place of its heading; both, two, again and neither refused
     "cs-client::capture::session::server::clock_tests::ref_q2023_npc_moves_by_each_step_repeat_run_to_run", # Q-2023
     "cs-client::capture::session::server::clock_tests::ref_q2023_server_timers_end_at_the_same_replay_step_however_slow_the_harness", # Q-2023
     "cs-client/tests/net_session/reference.rs::ref_q2023_two_replays_of_a_capture_draw_the_same_frames", # Q-2023
@@ -23249,6 +23301,31 @@ implemented = [
     "crates/cs-client/src/capture/session/arrive.rs::warning", # Q-1996: an older capture's run entry without an awaited arrive is a warning, unaligned, once
     "crates/cs-client/src/capture/session/arrive.rs::Entered", # Q-1996
     "crates/cs-client/src/capture/session/mod.rs::execute_recording", # Q-1996: NO_ARRIVE warnings to the capture's report entry
+    # Q-2029: a start's `[[npc_pose]]` entries: the setup finds each one's placement or spawn row, and the replay's
+    # client plays that NPC's idle as the entry's clip alone, with no draws, phased to show its frame in the frame the
+    # report compares at the checkpoint.
+    "crates/cs-client/src/capture/session/start.rs::NpcPose", # Q-2029: `[[npc_pose]]` template, at [x, z], clip, frame, checkpoint; finite at, nonnegative frame
+    "crates/cs-client/src/capture/session/pose.rs", # Q-2029
+    "crates/cs-client/src/capture/session/pose.rs::npc_poses", # Q-2029, Q-2032: each entry names one npc placement, else one start-zone spawn row, of its template within 0.5 m of `at`; none, both or two is a setup error
+    "crates/cs-client/src/capture/session/server.rs::placed_at", # Q-2032: where the replay places an npc placement, shared with its spawn
+    "crates/cs-client/src/capture/session/facing.rs::spawn_row", # Q-1993, Q-2029: the shared spawn-row match
+    "crates/cs-client/src/capture/session/facing.rs::spawn_rows", # Q-2032: the spawn rows within 0.5 m, for a placement's ambiguity
+    "crates/cs-client/src/capture/session/pose.rs::Poses", # Q-2029: the pins, bound to the NPC of their template at the row's point
+    "crates/cs-client/src/capture/session/pose.rs::apply", # Q-2029: before each world update, the pin phased from the current tick to the checkpoint's compared tick
+    "crates/cs-client/src/capture/session/pose.rs::schedule", # Q-2029: the report's compared tick for the checkpoint, else its time on the replay's clock
+    "crates/cs-client/src/capture/session/pose.rs::show", # Q-2029: the pinned frame drawn in the compared frame, where the report learns of it only after the update
+    "crates/cs-client/src/capture/session/pose.rs::check", # Q-2029: a clip beyond the idle binding, or a frame beyond the clip, is a setup error
+    "crates/cs-client/src/capture/session/pose.rs::observe", # Q-2029: the pose each pinned NPC shows at its checkpoint, noted
+    "crates/cs-client/src/capture/session/live.rs::pin_poses", # Q-2029
+    "crates/cs-client/src/capture/session/live.rs::schedule_poses", # Q-2029: the report's compared tick, else the checkpoint's tick on the replay's clock
+    "crates/cs-client/src/capture/session/live.rs::show_poses", # Q-2029: after the report schedules a tick's compared frames, before that frame is drawn
+    "crates/cs-client/src/capture/session/report.rs::compared_tick", # Q-2029: the first tick a frame of the checkpoint is compared at
+    "crates/cs-world/src/entities/anim.rs::IdlePin", # Q-2029: the pinned idle clip, its frame and the time it shows it
+    "crates/cs-world/src/entities/anim.rs::timeline_frame", # Q-2029: the frame follows the time at the clip's rate, wrapping over its length
+    "crates/cs-world/src/entities/anim.rs::pin_idle", # Q-2029: the store's pin, no draw and no redraw at the loops
+    "crates/cs-world/src/entities/anim.rs::idle_clips", # Q-2029: the idle binding row's clips for the loaded look
+    "crates/cs-world/src/entities/anim.rs::action_row_clips", # Q-2029: the row a variant request reads (ENT-056)
+    "crates/cs-world/src/animation/mod.rs::set_main", # Q-2029: the main controller set to the pinned frame
 ]
 tested = [
     "cs-client::front::screens::world::entity_point_tests::ref_033_a_tall_entity_is_pressed_on_its_visible_part",
@@ -23287,6 +23364,17 @@ tested = [
     "cs-client::capture::session::live::tests::ref_033_a_tick_draws_once_before_a_due_pointer_press_and_never_without_one", # once per tick, before the input
     "cs-client/tests/world_session/item_windows/npc_windows.rs::ref_033_replayed_drag_from_a_bag_cell_onto_a_merchant_cell_sells", # a one-tick `drag` step through the replay's gesture scheduling picks the icon up on the press and drops it on the release
     "cs-client/tests/world_session/input_playtest.rs::ref_033_replayed_right_drag_turns_the_view_evenly_under_the_cursor_hold", # INP-111: g × each tick's step in `cursor` and `raw` motion
+    "cs-client::capture::session::start::tests::q2029_npc_pose_entries_parse_with_a_clip_frame_and_optional_checkpoint", # Q-2029
+    "cs-client::capture::session::server::setup_tests::q2029_npc_pose_names_one_spawn_row_else_a_setup_error", # Q-2029
+    "cs-client::capture::session::server::setup_tests::q2032_npc_pose_names_a_placed_npc_else_a_setup_error", # Q-2032: a start placement's NPC posed; both, two, again and neither refused
+    "cs-client::capture::session::report::tests::q2029_a_checkpoints_compared_tick_is_where_the_report_schedules_it", # Q-2029: an aligned checkpoint's compared tick, known on the tick its event shows
+    "cs-client::capture::scene::tests::q2029_a_pin_shows_its_frame_in_the_frame_its_checkpoint_compares", # Q-2029: the compared frame off the checkpoint's time, learned after the update
+    "cs-client::capture::session::pose::tests::q2029_a_pins_clip_beyond_the_idle_binding_is_a_setup_error", # Q-2029
+    "cs-client::capture::session::pose::tests::q2029_a_pin_is_phased_once_the_clock_places_its_checkpoint", # Q-2029
+    "cs-client::capture::scene::tests::q2029_a_pinned_npc_keeps_its_idle_clip_and_shows_its_frame_at_the_checkpoint", # Q-2029
+    "cs-world::entities::tests::q2029_a_pinned_idle_plays_its_clip_alone_and_shows_its_frame_at_the_pinned_time", # Q-2029
+    "cs-world::entities::tests::q2029_idle_clips_name_the_rows_clips_once_the_look_is_loaded", # Q-2029
+    "cs-world::entities::anim::tests::q2029_a_pins_frame_follows_the_clip_rate_and_wraps", # Q-2029
 ]
 
 [id."REF-034"]
@@ -23333,7 +23421,7 @@ tested = [
 [id."REF-035"]
 file = "61-reference-captures.md"
 status = "n/a" # Q-1978, Q-1979
-reason = "How a reference is recorded: from the shared synthetic setup and input script. The engine's side, replaying the same start state and steps and scoring every pixel, is REF-020A, REF-033 and REF-032. Q-1993's measuring of a start's `[[npc_facing]]` from a recording is the developer facing fit below."
+reason = "How a reference is recorded: from the shared synthetic setup and input script. The engine's side, replaying the same start state and steps and scoring every pixel, is REF-020A, REF-033 and REF-032. Q-1993's measuring of a start's `[[npc_facing]]` from a recording is the developer facing fit below, and Q-2029's of an `[[npc_pose]]` the developer pose fit."
 implemented = [
     # Q-1993: `--run-captures --filter <capture> --fit-npc-facing <template>[@x,z] [--fit-checkpoint <name>]` draws the
     # NPC at each heading in 5° steps on the checkpoint's frame, turning only its drawn placement, and prints each
@@ -23359,6 +23447,18 @@ implemented = [
     "crates/cs-client/src/capture/session/held.rs::HeldWatch", # Q-2002
     "crates/cs-client/src/capture/session/traffic.rs::check_connection", # Q-2002
     "crates/cs-client/src/capture/session/traffic.rs::take", # Q-2002
+    # Q-2029: `--run-captures --filter <capture> --fit-npc-pose <template>[@x,z] [--fit-checkpoint <name>]` draws the
+    # NPC at every whole frame of each clip of its idle binding on the checkpoint's frame, and prints each pose's score,
+    # the best, the second best and their margin, and the best of another clip.
+    "crates/cs-client/src/capture/session/pose.rs::run_fit", # Q-2029: drawn in the compared frame, where a pin shows its frame; notes the NPC a pin of the template holds
+    "crates/cs-client/src/capture/session/pose.rs::bound", # Q-2029: the NPC each pin holds, for the fit's note
+    "crates/cs-client/src/capture/session/pose.rs::sweep", # Q-2029
+    "crates/cs-client/src/capture/session/pose.rs::candidates", # Q-2029
+    "crates/cs-client/src/capture/session/pose.rs::line", # Q-2029
+    "crates/cs-client/src/capture/session/pose.rs::other_clip", # Q-2029
+    "crates/cs-client/src/capture/session/fit.rs::FitKind", # Q-2029
+    "crates/cs-client/src/front/screens/world.rs::session_draw_main", # Q-2029
+    "crates/cs-engine/src/scene/entities.rs::replace_main", # Q-2029
 ]
 tested = [
     "cs-client::capture::session::fit::tests::q1993_headings_are_72_five_degree_steps_in_radians", # Q-1993
@@ -23383,6 +23483,10 @@ tested = [
     "cs-client::capture::session::held::tests::q2002_held_watch_fails_on_a_held_quests_update", # Q-2002
     "cs-client::capture::session::held::tests::q2002_held_watch_fails_on_a_quest_list_holding_a_held_quest", # Q-2002
     "cs-client::capture::session::traffic::tests::q2002_link_fails_the_run_on_a_held_quests_record", # Q-2002
+    "cs-client::capture::session::pose::tests::q2029_the_fit_tries_every_whole_frame_of_each_idle_clip", # Q-2029
+    "cs-client::capture::session::pose::tests::q2029_the_fit_ranks_poses_and_names_the_best_of_another_clip", # Q-2029
+    "cs-client::capture::session::fit::tests::q2029_parses_the_pose_fits_template_and_place", # Q-2029
+    "cs-client::capture::runner::tests::q2029_pose_fit_options_need_run_captures_with_a_filter", # Q-2029
 ]
 
 [file."70-hosting.md"]

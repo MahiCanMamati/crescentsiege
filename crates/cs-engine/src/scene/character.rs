@@ -1244,6 +1244,23 @@ impl Character {
         }
     }
 
+    /// Q-2029 (REF-035): the entity animation's main controller.
+    pub(super) fn entity_main(&self) -> cs_world::animation::Controller {
+        *self.animation.borrow_dependent().main()
+    }
+
+    /// Q-2029 (REF-035): replaces the entity animation's main controller until its next update, as a capture
+    /// replay's pose fit draws it; returns the controller replaced.
+    pub(super) fn replace_entity_main(
+        &mut self,
+        main: cs_world::animation::Controller,
+    ) -> Result<cs_world::animation::Controller> {
+        Ok(self.animation.with_dependent_mut(|_, runtime| {
+            let replaced = *runtime.main();
+            runtime.set_main(main).map(|()| replaced)
+        })?)
+    }
+
     pub(super) fn active_entity_clips(&self) -> (usize, Option<usize>) {
         let animation = self.animation.borrow_dependent();
         (animation.main().clip, animation.upper().map(|upper| upper.clip))

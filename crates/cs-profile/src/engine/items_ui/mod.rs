@@ -142,14 +142,31 @@ fn seconds() -> V {
     V::float(f64::from(f32::MIN_POSITIVE), f64::from(f32::MAX))
 }
 
-/// Framing and light for the inventory character preview (IWN-023).
+/// Framing, texture sampling and light for the inventory character preview (IWN-023).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct InventoryPreview {
     pub fit: f32,
     pub fit_form: f32,
     pub pitch: f32,
     pub turn: f32,
+    #[serde(default)]
+    pub filter: PreviewFilter,
     pub light: PreviewLight,
+}
+
+/// How an area model preview samples its textures (IWN-023, Q-2030).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewFilter {
+    /// The nearest texel of each texture's top level as loaded, with no mipmaps, as the windows around it sample.
+    #[default]
+    Point,
+    /// As the world filters: the profile's `render.filter`, `render.mip_filter` and `render.lod_bias`.
+    Linear,
+}
+
+impl PreviewFilter {
+    pub const NAMES: [&str; 2] = ["point", "linear"];
 }
 
 impl InventoryPreview {
@@ -172,13 +189,15 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
                 ("turn", degrees),
                 ("light", preview_light_type()),
             ],
-            &[],
+            // Q-2030: profiles written before the key keep the default.
+            &[("filter", V::enumeration(&PreviewFilter::NAMES))],
         ),
         ProfileValue::Record(BTreeMap::from([
             ("fit".into(), 1.15.into()),
             ("fit_form".into(), 1.5.into()),
             ("pitch".into(), 11.31.into()),
             ("turn".into(), (-20.0).into()),
+            ("filter".into(), "point".into()),
             (
                 "light".into(),
                 ProfileValue::Record(BTreeMap::from([

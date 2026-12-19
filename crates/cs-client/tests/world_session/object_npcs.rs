@@ -108,7 +108,7 @@ fn shape_position(shape: &ShapeAsset) -> Vec3 {
     let objects = PlacedObjects::new(&at_origin, |_| Some(shape)).unwrap();
     let (min, max) = world_bounds(objects.objects().first().unwrap());
     let centre = (min + max) * 0.5;
-    let ray = cursor_ray(&camera(), CURSOR, VIEWPORT).unwrap();
+    let ray = cursor_ray(&camera(), CURSOR, VIEWPORT, 0.0).unwrap();
     let along = (centre.y - ray.origin.y) / ray.direction.y;
     let through = ray.origin + ray.direction * along;
     Vec3::new(through.x - centre.x, 0.0, through.z - centre.z)
@@ -265,7 +265,7 @@ fn zon_031_object_npc_with_a_null_look_is_drawn_named_and_used_through_its_linke
     assert!(
         picks
             .object(
-                cursor_ray(&camera(), CURSOR, VIEWPORT).unwrap(),
+                cursor_ray(&camera(), CURSOR, VIEWPORT, 0.0).unwrap(),
                 Some(EVENT),
                 true
             )

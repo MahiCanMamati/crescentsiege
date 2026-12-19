@@ -12,7 +12,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
-use cs_formats::mesh::{Filter, Pass, SortGroup, Texture2Mode};
+use cs_formats::mesh::{Filter, MipFilter, Pass, SortGroup, Texture2Mode};
 use cs_profile::engine::effects::TRANSPARENT_MAX;
 use cs_profile::engine::render::{MIDDLE_NAMES, PASS_ORDER, SHARED_TRANSPARENT};
 use cs_profile::{Profile, ProfileValue};
@@ -370,6 +370,8 @@ impl ClassicRenderer {
             scene,
             defaults,
             scene_filter: None,
+            fixed_sampling: None,
+            premultiplied: false,
             settings,
             draws: std::array::from_fn(|_| Vec::new()),
             object_flags: Vec::new(),
@@ -432,6 +434,8 @@ pub struct ClassicFrame<'a> {
     scene: Scene,
     defaults: MaterialDefaults,
     scene_filter: Option<bool>,
+    fixed_sampling: Option<(Filter, MipFilter)>,
+    premultiplied: bool,
     settings: PassSettings,
     draws: [Vec<PreparedDraw<'a>>; ScenePass::COUNT],
     object_flags: Vec<PreparedDraw<'a>>,
@@ -472,6 +476,20 @@ impl<'a> ClassicFrame<'a> {
         if let Some(filter) = forced {
             self.defaults.filter = filter;
         }
+    }
+
+    /// Sample every draw of this frame with `filter` and `mip_filter`, whatever its material or the profile
+    /// defaults say. An area model preview drawn as the windows around it uses point and none (IWN-023, Q-2030):
+    /// the nearest texel of each texture's top level.
+    pub fn use_fixed_sampling(&mut self, filter: Filter, mip_filter: MipFilter) {
+        self.fixed_sampling = Some((filter, mip_filter));
+    }
+
+    /// Leave premultiplied colour and coverage alpha in the target, for a target composited over a window
+    /// ONE/INVSRCALPHA so that it shows as the same draws made straight over the window (IWN-023, Q-2033).
+    /// Starts from a clear of transparent black.
+    pub fn use_premultiplied_alpha(&mut self) {
+        self.premultiplied = true;
     }
 
     pub fn submit(&mut self, draw: Draw<'a, '_>) -> Result<(), RenderError> {
@@ -658,6 +676,10 @@ impl<'a> ClassicFrame<'a> {
         {
             sampling.filter = self.defaults.filter;
         }
+        if let Some((filter, mip_filter)) = self.fixed_sampling {
+            sampling.filter = filter;
+            sampling.mip_filter = mip_filter;
+        }
         let lines = matches!(
             options.mode,
             DrawMode::Effect(effect_queue::EffectGeometry {
@@ -665,9 +687,9 @@ impl<'a> ClassicFrame<'a> {
                 ..
             })
         );
-        let bindings = self
-            .renderer
-            .material_bindings(draw, sampling, &options, categories);
+        let bindings =
+            self.renderer
+                .material_bindings(draw, sampling, &options, categories, self.premultiplied);
         let bytes = &mut self.renderer.uniform_bytes;
         let uniform = bytes.len();
         gpu::uniforms(

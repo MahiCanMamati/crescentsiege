@@ -2396,6 +2396,302 @@ fn q1993_facing_fit_recovers_the_heading_an_npc_is_drawn_at() {
     assert!(ranking.margin().unwrap() > 0.0, "{}", ranking.line());
 }
 
+/// Q-2029 (REF-033): one session tick of a replay with `[[npc_pose]]` pins, in the replay's order: the front step,
+/// the pins scheduled and applied, the world update, the pins scheduled again on the frames the report now compares
+/// (`compared`, by checkpoint and whether the tick's update has run, else the checkpoint's time `nominal` on the
+/// replay's clock), the pinned NPCs whose checkpoint is compared at `tick` drawn at their frames, and the notes of the
+/// poses they show.
+fn pose_tick(
+    session: &mut Session,
+    poses: &mut crate::capture::session::pose::Poses,
+    tick: u64,
+    compared: impl Fn(&str, bool) -> Option<u64>,
+    nominal: impl Fn(f64) -> Option<u64>,
+) -> Vec<String> {
+    session.clock.run(&mut session.front);
+    poses.schedule(tick, |name| compared(name, false), &nominal);
+    poses.apply(&mut session.front).unwrap();
+    session.scene.tick(&mut session.front).unwrap();
+    poses.schedule(tick, |name| compared(name, true), &nominal);
+    let scene = &session.scene;
+    let shown = poses.show(tick, session.front.world_entities(), |id| scene.session_main(id));
+    for (id, main) in shown {
+        session.scene.session_draw_main(id, main).unwrap().unwrap();
+    }
+    let scene = &session.scene;
+    poses.observe(tick, session.front.world_entities(), |id| scene.session_main(id))
+}
+
+/// Q-2029 (REF-033): a replay's `[[npc_pose]]` pin holds its NPC's idle on the pinned clip through every loop, with
+/// no variant draws, and phases it so that the NPC shows the pinned frame at the checkpoint's tick. Two NPCs of
+/// [`MERCHANT_TEMPLATE`] stand near the player; their `idle` binding draws at random among the clips `idle`, `walk`
+/// and `upper_wave`. The pins are applied as a replay applies them, before each world update, on the session's clock
+/// at 20 ticks a second: the pinned NPC shows `walk` (table clip 1, frames 30 to 60) throughout, and frame 12 of it at
+/// the checkpoint's tick, 6 s; the other NPC still draws among the clips.
+#[test]
+fn q2029_a_pinned_npc_keeps_its_idle_clip_and_shows_its_frame_at_the_checkpoint() {
+    use crate::capture::session::pose::{Pin, Poses};
+    const OTHER_MERCHANT: u32 = 13;
+    const RATE: f64 = 20.0;
+    let mut session = Session::in_world_from(with_counter_effect, |source| {
+        with_merchants(source);
+        source.insert(
+            "profile/entities/bindings.toml",
+            "[[binding]]\nkind = ['npc']\naction = 'idle'\nclips = ['idle', 'walk', 'upper_wave']\nchoice = 'random'\n",
+        );
+    });
+    let mut other = merchant();
+    if let ServerMessage::EntitySpawn { id, position, .. } = &mut other {
+        (*id, *position) = (OTHER_MERCHANT, [-2.0, 0.0, 3.0]);
+    }
+    session.inject.borrow_mut().extend([merchant(), other]);
+    let mut poses = Poses::new(
+        vec![Pin {
+            name: "session.start.npc_pose entry 1 (template 7 at [1, 3])".into(),
+            template: MERCHANT_TEMPLATE,
+            point: [1.2, 3.1],
+            variant: 1,
+            frame: 12.0,
+            checkpoint: "bought".into(),
+            t: 6.0,
+        }],
+        RATE,
+    );
+    let mut pinned = Vec::new();
+    let mut drawn = std::collections::BTreeSet::new();
+    let mut notes = Vec::new();
+    for tick in 0..=200_u64 {
+        // The report schedules the checkpoint, a still on the session clock, at its time from the start.
+        notes.extend(pose_tick(
+            &mut session,
+            &mut poses,
+            tick,
+            |_, _| Some(120),
+            |t| Some((t * RATE).round() as u64),
+        ));
+        if let Some(main) = session.scene.session_main(MERCHANT) {
+            pinned.push((tick, main.clip, main.frame));
+        }
+        if let Some(main) = session.scene.session_main(OTHER_MERCHANT) {
+            drawn.insert(main.clip);
+        }
+    }
+    assert!(
+        pinned.first().is_some_and(|&(tick, _, _)| tick < 20),
+        "the pinned NPC's look loads at once: {:?}",
+        pinned.first()
+    );
+    assert!(
+        pinned.iter().all(|&(_, clip, _)| clip == 1),
+        "the pinned NPC plays `walk` alone: {pinned:?}"
+    );
+    let at = pinned.iter().find(|&&(tick, _, _)| tick == 120).unwrap();
+    assert_eq!(at.2, 42.0, "frame 12 of `walk` at the checkpoint's tick");
+    // Half a second on, the clip has played on by 15 frames.
+    let later = pinned.iter().find(|&&(tick, _, _)| tick == 130).unwrap();
+    assert!((later.2 - 57.0).abs() < 1e-3, "{later:?}");
+    assert!(
+        drawn.len() > 1,
+        "the other NPC draws among its idle clips: {drawn:?}"
+    );
+    // The replay notes the pose shown at the checkpoint's tick, once.
+    assert_eq!(
+        notes,
+        [format!(
+            "session.start.npc_pose entry 1 (template 7 at [1, 3]): NPC {MERCHANT} shows clip 1 of its idle binding \
+             (table clip 1, \"walk\") at frame 12 (timeline frame 42) at checkpoint \"bought\" (6 s) (Q-2029)"
+        )]
+    );
+}
+
+/// Q-2029 (REF-033): a pin shows its frame in the frame the report compares at its checkpoint, not at the
+/// checkpoint's time on the replay's clock. The checkpoint's time, 6 s, falls on tick 120; the report compares it at
+/// tick 121, where an event it is aligned to falls, and learns so only after that tick's world update, as for an event
+/// the update itself raises. The NPC shows exactly frame 12 of `walk` (table clip 1, frames 30 to 60, 30 frames a
+/// second) in that compared frame, and plays on from it at the clip's rate.
+#[test]
+fn q2029_a_pin_shows_its_frame_in_the_frame_its_checkpoint_compares() {
+    use crate::capture::session::pose::{Pin, Poses};
+    const RATE: f64 = 20.0;
+    const COMPARED: u64 = 121;
+    let mut session = Session::in_world_from(with_counter_effect, |source| {
+        with_merchants(source);
+        source.insert(
+            "profile/entities/bindings.toml",
+            "[[binding]]\nkind = ['npc']\naction = 'idle'\nclips = ['idle', 'walk', 'upper_wave']\nchoice = 'random'\n",
+        );
+    });
+    session.inject.borrow_mut().push_back(merchant());
+    let mut poses = Poses::new(
+        vec![Pin {
+            name: "session.start.npc_pose entry 1 (template 7 at [1, 3])".into(),
+            template: MERCHANT_TEMPLATE,
+            point: [1.2, 3.1],
+            variant: 1,
+            frame: 12.0,
+            checkpoint: "bought".into(),
+            t: 6.0,
+        }],
+        RATE,
+    );
+    let mut pinned = Vec::new();
+    let mut notes = Vec::new();
+    for tick in 0..=140_u64 {
+        // The report schedules the checkpoint's frame on the tick its event shows, after that tick's update.
+        let compared = |name: &str, updated: bool| {
+            (name == "bought" && (tick > COMPARED || tick == COMPARED && updated)).then_some(COMPARED)
+        };
+        notes.extend(pose_tick(&mut session, &mut poses, tick, compared, |t| {
+            Some((t * RATE).round() as u64)
+        }));
+        if let Some(main) = session.scene.session_main(MERCHANT) {
+            pinned.push((tick, main.clip, main.frame));
+        }
+    }
+    let at = |wanted: u64| *pinned.iter().find(|&&(tick, _, _)| tick == wanted).unwrap();
+    assert!(
+        pinned.iter().all(|&(_, clip, _)| clip == 1),
+        "the pinned NPC plays `walk` alone: {pinned:?}"
+    );
+    assert_eq!(
+        at(COMPARED),
+        (COMPARED, 1, 42.0),
+        "frame 12 of `walk` in the compared frame"
+    );
+    assert_eq!(
+        at(COMPARED - 1).2,
+        42.0,
+        "until the report scheduled the frame, the pin was phased to the checkpoint's time"
+    );
+    // Half a second on, the clip has played on by 15 frames from the compared frame.
+    assert!(
+        (at(COMPARED + 10).2 - 57.0).abs() < 1e-3,
+        "{:?}",
+        at(COMPARED + 10)
+    );
+    assert_eq!(
+        notes,
+        [format!(
+            "session.start.npc_pose entry 1 (template 7 at [1, 3]): NPC {MERCHANT} shows clip 1 of its idle binding \
+             (table clip 1, \"walk\") at frame 12 (timeline frame 42) at checkpoint \"bought\" (6.05 s) (Q-2029)"
+        )]
+    );
+}
+
+/// Q-2029 (REF-035): the developer pose fit finds the idle clip and the whole frame an NPC is drawn at. An NPC of
+/// [`MERCHANT_TEMPLATE`] stands in view 4 m ahead of the player; its `idle` binding draws among `idle`, `walk` and
+/// `upper_wave`. The recording is the frame drawn with the NPC at frame 12 of `walk` (the binding's clip 1); the fit
+/// draws every whole frame of each of the three clips and scores each against it, posing only the NPC, which is drawn
+/// as before afterwards. The pose drawn for the recording scores best, clearly ahead of any pose of another clip.
+#[test]
+fn q2029_pose_fit_recovers_the_idle_clip_and_frame_an_npc_is_drawn_at() {
+    use crate::capture::session::{fit, pose};
+    let mut session = Session::in_world_from(with_counter_effect, |source| {
+        with_merchants(source);
+        source.insert(
+            "profile/entities/bindings.toml",
+            "[[binding]]\nkind = ['npc']\naction = 'idle'\nclips = ['idle', 'walk', 'upper_wave']\nchoice = 'random'\n",
+        );
+    });
+    let own = session.front.world_entities().unwrap().own_entity().unwrap();
+    let ahead = own.motion.displayed.heading;
+    let place = own.motion.displayed.position + 4.0 * Vec3::new(ahead.sin(), 0.0, ahead.cos());
+    let mut spawn = merchant();
+    let ServerMessage::EntitySpawn {
+        heading, position, ..
+    } = &mut spawn
+    else {
+        unreachable!()
+    };
+    (*heading, *position) = (ahead + std::f32::consts::FRAC_PI_2, place.to_array());
+    session.inject.borrow_mut().push_back(spawn);
+    session.until("the NPC drawn in view with its look", |front, scene| {
+        scene.entity_clips(MERCHANT).is_some()
+            && front
+                .world_entities()
+                .and_then(|store| store.get(MERCHANT))
+                .is_some_and(|entity| scene.session_entity_point(entity).is_some())
+    });
+    let (table, clips) = session
+        .front
+        .world_entities()
+        .unwrap()
+        .idle_clips(MERCHANT)
+        .unwrap();
+    assert_eq!(clips, [Some(0), Some(1), Some(3)]);
+    let all = pose::candidates(&table, &clips);
+    assert_eq!(all.len(), 31 + 31 + 26);
+    let content = Content::open(session._folder.path()).unwrap();
+    let gpu = session.scene.gpu.clone();
+    let size = PixelSize::new(512, 384);
+    let mut renderer =
+        crate::capture::render::Renderer::new(content, &gpu, &session.front, size, |_| None).unwrap();
+    std::mem::swap(&mut *renderer.scene, &mut session.scene);
+    renderer.scene.resize(size);
+    let time = session.front.front_time().now;
+    let mut draw = |renderer: &mut crate::capture::render::Renderer| {
+        renderer
+            .frame_with_categories(
+                &mut session.front,
+                None,
+                time,
+                time,
+                false,
+                crate::capture::render::ReportPasses::default(),
+            )
+            .unwrap()
+            .image
+    };
+    let own_pose = renderer.scene.session_main(MERCHANT).unwrap();
+    let posed = cs_world::animation::Controller {
+        clip: 1,
+        frame: 42.0,
+        previous_frame: 42.0,
+        blend: None,
+        ..own_pose
+    };
+    renderer
+        .scene
+        .session_draw_main(MERCHANT, posed)
+        .unwrap()
+        .unwrap();
+    let recording = draw(&mut renderer);
+    renderer
+        .scene
+        .session_draw_main(MERCHANT, own_pose)
+        .unwrap()
+        .unwrap();
+    let swept = pose::sweep(
+        &mut session.front,
+        &mut renderer,
+        (MERCHANT, &table),
+        time,
+        &recording,
+        &all,
+    )
+    .unwrap()
+    .expect("the NPC's draw changes with its pose");
+    assert_eq!(swept.drawn, own_pose);
+    assert!(swept.repeatable);
+    assert_eq!(renderer.scene.session_main(MERCHANT), Some(own_pose));
+    assert!(
+        swept.region.width < 512 && swept.region.height < 384,
+        "{:?}",
+        swept.region
+    );
+    let ranking = fit::Ranking::of(&swept.scores).unwrap();
+    let best = all[ranking.best.0 as usize];
+    assert_eq!(
+        (best.variant, best.clip, best.frame),
+        (1, 1, 12),
+        "{}",
+        pose::line(ranking, &all)
+    );
+    assert_eq!(ranking.best.1, 0.0, "{}", pose::line(ranking, &all));
+    let (_, _, margin) = pose::other_clip(ranking, &all, &swept.scores).unwrap();
+    assert!(margin > 0.0, "{}", pose::line(ranking, &all));
+}
+
 /// Q-2023 (REF-030): in a replay on its virtual clock, a texture and a mesh the world asked for without waiting are
 /// resident once the replay finishes the world's loads, though nothing else has uploaded them: their workers' results
 /// reach the caches there, not at whichever later upload they happened to be ready for.
@@ -2542,4 +2838,90 @@ fn ref_q2023_a_settled_scene_draws_a_look_the_update_after_it_is_asked_for() {
     }
     let seen = seen.expect("the NPC never came into view");
     assert_eq!(drawn, Some(seen + 1), "the NPC came into view at frame {seen}");
+}
+
+/// The front's profile with `render.pixel_center_offset = 0.5` (REN-028).
+fn with_half_pixel_shift(source: &mut cs_profile::MemorySource) {
+    source.insert(
+        cs_profile::MANIFEST_ID,
+        "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['render']\n",
+    );
+    source.insert("profile/render.toml", "pixel_center_offset = 0.5\n");
+}
+
+/// HUD-014's whole-pixel screen point of `point` through `camera`: x = ⌊(ndc x + 1) × W ÷ 2⌋,
+/// y = ⌊(1 − ndc y) × H ÷ 2⌋.
+fn floored_pixel(camera: cs_render::shading::Camera, size: PixelSize, point: Vec3) -> [f32; 2] {
+    let clip = camera.projection * camera.view * point.extend(1.0);
+    let (x, y) = (clip.x / clip.w, clip.y / clip.w);
+    [
+        ((x + 1.0) * size.width as f32 / 2.0).floor(),
+        ((1.0 - y) * size.height as f32 / 2.0).floor(),
+    ]
+}
+
+// HUD-014, REN-028 (Q-2034): with `render.pixel_center_offset = 0.5`, the world screen's HUD step leaves a view for
+// world-space text (plates, balloons, floating numbers) that projects an anchor through the world's view and
+// projection without the shift and floors it; the 3D view, and the points a replay presses through the pick (REF-033),
+// keep the shift. Anchors are chosen where the half-pixel shift crosses a pixel boundary on both axes.
+#[test]
+fn hud_014_world_text_anchors_are_projected_without_the_pixel_centre_shift() {
+    let mut session = Session::in_world_from(|_| {}, with_half_pixel_shift);
+    assert_eq!(
+        cs_render::settings::pixel_center_offset(&session.front.content.profile),
+        0.5
+    );
+    let size = session.scene.size;
+    let unshifted_profile = Profile::defaults(&profile_schema().unwrap(), &engine_tables().unwrap());
+    assert_eq!(cs_render::settings::pixel_center_offset(&unshifted_profile), 0.0);
+    let marks = session.record_world_steps(move |world, front| {
+        let (text, drawn, shifted) = world.frame_views(size, &front.content.profile);
+        let (_, _, unshifted) = world.frame_views(size, &unshifted_profile);
+        let camera = world.camera();
+        let (eye, forward, right, up) = (camera.eye(), camera.forward(), camera.right(), camera.up());
+        let anchors = (1..=8)
+            .flat_map(|depth| {
+                (-6..=6).flat_map(move |across| (-4..=4).map(move |high| (depth, across, high)))
+            })
+            .map(|(depth, across, high)| {
+                eye + forward * (2.0 + depth as f32 * 0.73)
+                    + right * (across as f32 * 0.137)
+                    + up * (high as f32 * 0.111)
+            })
+            .collect::<Vec<_>>();
+        (text, drawn, shifted, unshifted, anchors)
+    });
+    session.frame();
+    let (_, (text, drawn, shifted, unshifted, anchors)) = marks
+        .borrow_mut()
+        .drain(..)
+        .find(|(step, _)| step == "F6.6")
+        .expect("the HUD step ran");
+    let text = text.expect("the HUD step left a world-text view");
+    let drawn = drawn.expect("the HUD step left a drawn view");
+    let (shifted, unshifted) = (shifted.unwrap(), unshifted.unwrap());
+    let drawn_3d = cs_render::hud::world_text::View::new(shifted, size);
+    let mut crossing = 0;
+    for anchor in anchors {
+        let expected = floored_pixel(unshifted, size, anchor);
+        let as_drawn = floored_pixel(shifted, size, anchor);
+        assert_eq!(
+            text.project(anchor),
+            Some(expected),
+            "{anchor}: world text is placed at the floored unshifted projection"
+        );
+        assert_eq!(
+            drawn.project(anchor),
+            drawn_3d.project(anchor),
+            "{anchor}: a replay's press point keeps the projection as drawn"
+        );
+        assert_eq!(drawn.project(anchor), Some(as_drawn));
+        if expected[0] != as_drawn[0] && expected[1] != as_drawn[1] {
+            crossing += 1;
+        }
+    }
+    assert!(
+        crossing > 0,
+        "no anchor where the half-pixel shift crosses a pixel boundary on both axes"
+    );
 }

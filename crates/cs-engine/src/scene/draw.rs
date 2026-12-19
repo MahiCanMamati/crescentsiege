@@ -2,8 +2,10 @@
 
 use std::time::Duration;
 
+use cs_formats::mesh::{Filter, MipFilter};
 use cs_pack_core::{AssetId, AssetKind};
 use cs_platform::window::PixelSize;
+use cs_profile::engine::{items_ui::PreviewFilter, merchant_profile::PreviewLight};
 use cs_render::character::CharacterDrawer;
 use cs_render::character::shadow::{ShadowGround, ShadowSettings};
 use cs_render::passes::{ClassicFrame, ClassicRenderer, ClassicTarget, DrawKind, PreparedScene, ScenePass};
@@ -69,6 +71,10 @@ pub struct View {
     pub ambient: [f32; 3],
     pub lights: Vec<Light>,
     pub fog: Option<Fog>,
+    /// The filter and mip filter every draw samples with in place of its material's and the profile's.
+    pub fixed_sampling: Option<(Filter, MipFilter)>,
+    /// The target keeps premultiplied colour and coverage alpha, for compositing ONE/INVSRCALPHA.
+    pub premultiplied_alpha: bool,
 }
 
 impl View {
@@ -102,11 +108,62 @@ impl View {
                 ambient: [0.0; 3],
                 specular: [0.45; 3],
             }],
+            fixed_sampling: None,
+            premultiplied_alpha: false,
+        }
+    }
+
+    /// IWN-023: a model drawn in a window's area, over a transparent clear at full detail with the world's global
+    /// `ambient` and the one point light `light`, sampling its textures by `filter` (Q-2030). Its target holds
+    /// premultiplied colour, so that composited ONE/INVSRCALPHA it shows as the model drawn straight over the
+    /// window, its blended parts included (Q-2033).
+    pub fn area_model(
+        camera: &Camera,
+        size: PixelSize,
+        elapsed: Duration,
+        ambient: [f32; 3],
+        light: PreviewLight,
+        filter: PreviewFilter,
+    ) -> Self {
+        Self {
+            clear: wgpu::Color::TRANSPARENT,
+            full_detail: true,
+            ambient,
+            lights: vec![area_model_light(camera, light)],
+            fixed_sampling: match filter {
+                // As the windows around it: the nearest texel of each texture's top level as loaded.
+                PreviewFilter::Point => Some((Filter::Point, MipFilter::None)),
+                // As the world: the profile's `render.filter`, `render.mip_filter` and `render.lod_bias`.
+                PreviewFilter::Linear => None,
+            },
+            premultiplied_alpha: true,
+            ..Self::preview(camera, size, elapsed, DebugViews::default())
         }
     }
 
     pub fn clip(&self) -> Mat4 {
         self.camera.projection * self.camera.view
+    }
+}
+
+/// An area model's point light (IWN-023), placed from the model's origin in the camera's horizontal frame: x right,
+/// y the world's up, z towards the camera along the ground. Only the view is pitched; the light is not (Q-2017). Its
+/// colour is its diffuse only, with no specular or ambient term of its own (Q-2030).
+fn area_model_light(camera: &Camera, settings: PreviewLight) -> Light {
+    let [x, y, z] = settings.position;
+    let [_, r, g, b] = settings.colour.to_be_bytes();
+    let forward = camera.forward();
+    let ground = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
+    let right = Vec3::new(-ground.z, 0.0, ground.x);
+    Light {
+        kind: LightKind::Point {
+            position: right * x + Vec3::Y * y - ground * z,
+            attenuation: [settings.attenuation, 0.0, 0.0],
+            range: settings.range,
+        },
+        diffuse: [r, g, b].map(|channel| f32::from(channel) / 255.0),
+        ambient: [0.0; 3],
+        specular: [0.0; 3],
     }
 }
 
@@ -261,6 +318,12 @@ impl SceneRenderer {
                 .classic
                 .begin_frame(scene, assets.profile.material, assets.profile.passes),
         };
+        if let Some((filter, mip_filter)) = view.fixed_sampling {
+            frame.use_fixed_sampling(filter, mip_filter);
+        }
+        if view.premultiplied_alpha {
+            frame.use_premultiplied_alpha();
+        }
         draws.submit(&mut frame, &view)?;
         let grid = grid_lines.upload(&assets.gpu);
         let lines = lines.upload(&assets.gpu);
@@ -454,5 +517,301 @@ impl ObjectDraws {
         }
         frame.character_pass(false);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lamp() -> PreviewLight {
+        PreviewLight {
+            position: [0.0, 2.0, 10.0],
+            colour: 0xFFDC_FFDC,
+            attenuation: 0.5,
+            range: 100.0,
+        }
+    }
+
+    /// A camera in front of the origin looking back along z, with an orthographic view `height` metres high.
+    fn front_camera(height: f32) -> Camera {
+        Camera {
+            target: Vec3::ZERO,
+            distance: 3.0,
+            far: 6.0,
+            yaw: std::f32::consts::PI,
+            pitch: 0.0,
+            orthographic_height: Some(height),
+            ..Camera::default()
+        }
+    }
+
+    /// IWN-023, Q-2030: `point` samples the nearest texel of the top level with no mipmaps; `linear` leaves the
+    /// world's sampling. The one light's colour is its diffuse only.
+    #[test]
+    fn iwn_023_area_model_samples_by_its_filter_and_lights_with_diffuse_only() {
+        let camera = front_camera(2.0);
+        let size = PixelSize::new(16, 16);
+        let view = |filter| View::area_model(&camera, size, Duration::ZERO, [0.1; 3], lamp(), filter);
+        assert_eq!(
+            view(PreviewFilter::Point).fixed_sampling,
+            Some((Filter::Point, MipFilter::None))
+        );
+        assert_eq!(view(PreviewFilter::Linear).fixed_sampling, None);
+        let view = view(PreviewFilter::Point);
+        // Q-2033: the target holds premultiplied colour over a transparent black clear.
+        assert!(view.premultiplied_alpha);
+        assert!(!View::preview(&camera, size, Duration::ZERO, DebugViews::default()).premultiplied_alpha);
+        assert_eq!(view.clear, wgpu::Color::TRANSPARENT);
+        assert!(view.full_detail);
+        assert_eq!(view.ambient, [0.1; 3]);
+        assert!(view.fog.is_none());
+        let [light] = view.lights.as_slice() else {
+            panic!("one light");
+        };
+        assert_eq!(light.diffuse, [220.0 / 255.0, 1.0, 220.0 / 255.0]);
+        assert_eq!(light.specular, [0.0; 3]);
+        assert_eq!(light.ambient, [0.0; 3]);
+    }
+
+    #[cfg(feature = "gpu")]
+    mod gpu {
+        use std::sync::Arc;
+
+        use cs_formats::gltf::{
+            AccessorData, AccessorSpec, CS_MATERIAL, ElementType, GlbBuilder, Mesh, Node, Primitive, Scene,
+        };
+        use cs_formats::mesh::{Material, TextureSource};
+        use cs_formats::texture::{
+            ColorSpace, Metadata, Payload, PixelFormat, Supercompression, TextureInfo, TextureShape,
+            WriteTexture, write,
+        };
+        use cs_pack_core::Limits;
+        use cs_platform::config::{Player, Registry};
+        use cs_platform::window::RgbaImage;
+        use cs_render::settings::{RenderSettings, config_keys};
+        use cs_render::{GpuDevice, OffscreenTarget};
+
+        use super::*;
+        use crate::assets::{RuntimeProfile, supported_formats};
+
+        const TEXTURE: &str = "textures/preview_mips.ktx2";
+        const SIZE: PixelSize = PixelSize::new(16, 16);
+
+        /// A 64 × 64 texture whose top level is a black and white checker of 4-texel squares and whose every
+        /// lower level is flat grey, so that any mip below the top shows as grey.
+        fn mipped_checker() -> Vec<u8> {
+            let levels: Vec<Vec<u8>> = (0..7)
+                .map(|level| {
+                    let side = 64_usize >> level;
+                    (0..side * side)
+                        .flat_map(|at| {
+                            let (x, y) = (at % side / 4, at / side / 4);
+                            let value = match level {
+                                0 if (x + y) % 2 == 0 => 255,
+                                0 => 0,
+                                _ => 128,
+                            };
+                            [value, value, value, 255]
+                        })
+                        .collect()
+                })
+                .collect();
+            let levels: Vec<&[u8]> = levels.iter().map(Vec::as_slice).collect();
+            write(&WriteTexture {
+                info: TextureInfo {
+                    width: 64,
+                    height: 64,
+                    shape: TextureShape::D2,
+                    payload: Payload::Native(PixelFormat::Rgba8),
+                    color_space: ColorSpace::Srgb,
+                    color_primaries: 1,
+                    premultiplied_alpha: false,
+                    metadata: Metadata::default(),
+                },
+                supercompression: Supercompression::None,
+                levels: &levels,
+                global_data: &[],
+            })
+            .unwrap()
+        }
+
+        /// A two-sided 1 m quad on the origin facing +z, with normals and UVs across the whole texture, drawn with
+        /// `material`.
+        fn quad(material: &Material) -> Vec<u8> {
+            let mut builder = GlbBuilder::new();
+            let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+            let positions = corners.iter().flat_map(|&[x, y]| [x, y, 0.0]).collect();
+            let position = builder
+                .add_accessor(
+                    AccessorSpec::new(AccessorData::F32(positions), ElementType::Vec3)
+                        .vertex()
+                        .bounds(),
+                )
+                .unwrap();
+            let normal = builder
+                .add_accessor(
+                    AccessorSpec::new(AccessorData::F32([0.0, 0.0, 1.0].repeat(4)), ElementType::Vec3)
+                        .vertex(),
+                )
+                .unwrap();
+            let uvs = corners.iter().flat_map(|&[x, y]| [x + 0.5, 0.5 - y]).collect();
+            let uv = builder
+                .add_accessor(AccessorSpec::new(AccessorData::F32(uvs), ElementType::Vec2).vertex())
+                .unwrap();
+            let indices = builder
+                .add_accessor(
+                    AccessorSpec::new(AccessorData::U16(vec![0, 1, 2, 0, 2, 3]), ElementType::Scalar).index(),
+                )
+                .unwrap();
+            let mut primitive = Primitive::default();
+            primitive.attributes.insert("POSITION".into(), position);
+            primitive.attributes.insert("NORMAL".into(), normal);
+            primitive.attributes.insert("TEXCOORD_0".into(), uv);
+            primitive.indices = Some(indices);
+            let mut gltf_material = cs_formats::gltf::Material::default();
+            gltf_material
+                .extensions
+                .insert(CS_MATERIAL.into(), material.to_json());
+            builder.document_mut().materials.push(gltf_material);
+            builder.require_extension(CS_MATERIAL);
+            primitive.material = Some(0);
+            let document = builder.document_mut();
+            let mut mesh = Mesh::default();
+            mesh.primitives.push(primitive);
+            document.meshes.push(mesh);
+            let mut node = Node::default();
+            node.mesh = Some(0);
+            document.nodes.push(node);
+            let mut scene = Scene::default();
+            scene.nodes.push(0);
+            document.scenes.push(scene);
+            builder.finish().unwrap()
+        }
+
+        /// The synthetic package with `meshes` added, opened on a headless device.
+        fn assets_with(meshes: &[(&str, &Material)]) -> (tempfile::TempDir, Assets, RenderOptions) {
+            let folder = tempfile::tempdir().unwrap();
+            cs_testdata::generate(folder.path()).unwrap();
+            std::fs::write(folder.path().join(TEXTURE), mipped_checker()).unwrap();
+            for (id, material) in meshes {
+                std::fs::write(folder.path().join(id), quad(material)).unwrap();
+            }
+            let resolver = Arc::new(
+                cs_pack::load_folder(folder.path(), None, &Limits::default(), &supported_formats()).unwrap(),
+            );
+            let profile = RuntimeProfile::load(&resolver, &[]).unwrap();
+            let config = Registry::<Player>::new(config_keys())
+                .unwrap()
+                .load_with_env(Default::default(), &Default::default(), &[])
+                .unwrap();
+            let render = RenderSettings::from_config(&config).unwrap();
+            let options = render.render_options(profile.render);
+            let assets = Assets::new(GpuDevice::headless().unwrap(), resolver, profile, &render).unwrap();
+            (folder, assets, options)
+        }
+
+        /// Draws the mesh `id` as an area model of `filter` into a [SIZE] target and reads it back.
+        fn draw(assets: &mut Assets, options: RenderOptions, id: &str, filter: PreviewFilter) -> RgbaImage {
+            let preview = Preview::load(assets, &id.parse().unwrap(), AssetKind::Mesh).unwrap();
+            let mut objects = [Object::from(preview)];
+            let view = View::area_model(&front_camera(1.0), SIZE, Duration::ZERO, [0.0; 3], lamp(), filter);
+            let mut renderer = SceneRenderer::new(&assets.gpu, options).unwrap();
+            let mut output = OffscreenTarget::with_device(&assets.gpu, SIZE, options).unwrap();
+            let prepared = renderer.prepare_lit(SIZE, assets, &mut objects, &view).unwrap();
+            output.render(view.clear, |pass| prepared.present(pass)).unwrap();
+            output.read_back().unwrap()
+        }
+
+        fn pixels(image: &RgbaImage) -> Vec<[u8; 4]> {
+            image.rgba.as_chunks::<4>().0.to_vec()
+        }
+
+        /// IWN-023, Q-2030: drawn four texels to a pixel, where the world's filter takes a lower mip, `point` shows
+        /// the top level's black and white texels unblended, one square to a pixel; `linear` shows the filtered
+        /// grey of the lower mips.
+        #[test]
+        fn iwn_023_point_preview_samples_the_top_level_unblended_and_linear_as_the_world() {
+            let mut material = Material::default();
+            material.lit = false;
+            material.two_sided = true;
+            material.texture = TextureSource::Single(TEXTURE.into());
+            let (_folder, mut assets, options) = assets_with(&[("meshes/preview_checker.glb", &material)]);
+            assert_eq!(
+                assets.profile.material.mip_filter,
+                MipFilter::Linear,
+                "the world takes mips"
+            );
+
+            let point = pixels(&draw(
+                &mut assets,
+                options,
+                "meshes/preview_checker.glb",
+                PreviewFilter::Point,
+            ));
+            for (at, pixel) in point.iter().enumerate() {
+                let (x, y) = (at % SIZE.width as usize, at / SIZE.width as usize);
+                let expected = if (x + y) % 2 == 0 { 255 } else { 0 };
+                assert_eq!(
+                    *pixel,
+                    [expected, expected, expected, 255],
+                    "point ({x}, {y}): {point:?}"
+                );
+            }
+
+            let linear = pixels(&draw(
+                &mut assets,
+                options,
+                "meshes/preview_checker.glb",
+                PreviewFilter::Linear,
+            ));
+            let grey = linear[0];
+            assert!((40..=215).contains(&grey[0]) && grey[3] == 255, "{grey:?}");
+            assert!(
+                linear
+                    .iter()
+                    .all(|pixel| pixel.iter().zip(grey).all(|(a, b)| a.abs_diff(b) <= 2)),
+                "linear: {linear:?}"
+            );
+        }
+
+        /// IWN-023, Q-2030: the preview's light has no specular term, so a shiny material shows no highlight and
+        /// draws as the same material without its shine.
+        #[test]
+        fn iwn_023_a_shiny_preview_model_shows_no_highlight() {
+            let mut matte = Material::default();
+            matte.diffuse = [0.2, 0.2, 0.2, 1.0];
+            matte.ambient = [0.0, 0.0, 0.0, 1.0];
+            matte.two_sided = true;
+            let mut shiny = matte.clone();
+            shiny.specular = [1.0; 4];
+            shiny.specular_power = 8.0;
+            let (_folder, mut assets, options) = assets_with(&[
+                ("meshes/preview_matte.glb", &matte),
+                ("meshes/preview_shiny.glb", &shiny),
+            ]);
+            let matte = pixels(&draw(
+                &mut assets,
+                options,
+                "meshes/preview_matte.glb",
+                PreviewFilter::Point,
+            ));
+            let shiny = pixels(&draw(
+                &mut assets,
+                options,
+                "meshes/preview_shiny.glb",
+                PreviewFilter::Point,
+            ));
+            let centre = (SIZE.height / 2 * SIZE.width + SIZE.width / 2) as usize;
+            // The diffuse light reaches the model...
+            assert!(matte[centre][1] > 40, "{:?}", matte[centre]);
+            // ...and the shine adds nothing to it.
+            for (at, (shiny, matte)) in shiny.iter().zip(&matte).enumerate() {
+                assert!(
+                    shiny.iter().zip(matte).all(|(a, b)| a.abs_diff(*b) <= 1),
+                    "pixel {at}: shiny {shiny:?}, matte {matte:?}"
+                );
+            }
+        }
     }
 }

@@ -540,7 +540,8 @@ impl WorldScene {
         }
     }
 
-    /// Project world HUD anchors with the same lens as the live world scene.
+    /// The live world's 3D camera as drawn: its lens with REN-028's pixel-centre shift (`render.pixel_center_offset`).
+    /// What must agree with the drawn geometry, such as a point a press lands on through the pick, uses it.
     pub fn render_camera(
         &self,
         camera: &Camera,
@@ -553,6 +554,17 @@ impl WorldScene {
             size,
             cs_render::settings::pixel_center_offset(profile),
         )
+    }
+
+    /// HUD-014 (Q-2034): the view world-space text (plates, balloons, floating numbers) projects its anchors through,
+    /// the live world's view and projection without REN-028's pixel-centre shift: the UI is not shifted.
+    pub fn world_text_view(
+        &self,
+        camera: &Camera,
+        size: PixelSize,
+    ) -> Result<cs_render::hud::world_text::View> {
+        let camera = render_camera(camera, self.lens, size, 0.0)?;
+        Ok(cs_render::hud::world_text::View::new(camera, size))
     }
 
     /// The live world's character view (camera and field of view) for culling outside a draw,

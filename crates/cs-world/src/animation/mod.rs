@@ -198,6 +198,19 @@ impl<'a> Animation<'a> {
         self.upper = None;
     }
 
+    /// Q-2029 (REF-033): replaces the main controller's playback state, as a capture replay's idle pose pin and its
+    /// pose fit set it; the upper controller is kept. Its clip must be in the table (or [`Controller::NO_CLIP`]) and
+    /// its frame finite and nonnegative.
+    pub fn set_main(&mut self, main: Controller) -> Result<(), AnimationError> {
+        if main.clip != Controller::NO_CLIP {
+            self.clip(main.clip)?;
+        }
+        nonnegative(main.frame, "main frame")?;
+        self.main = main;
+        self.explicit_frame = None;
+        Ok(())
+    }
+
     pub fn advance_layers(
         &mut self,
         seconds: f32,

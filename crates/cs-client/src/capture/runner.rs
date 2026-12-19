@@ -84,7 +84,8 @@ pub(super) struct Command {
     /// `--filter <capture>`: `--run-captures` runs only the capture whose folder is named so, or has that path under
     /// the reference root.
     filter: Option<String>,
-    /// REF-035 (Q-1993): `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`.
+    /// REF-035 (Q-1993): `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`;
+    /// Q-2029: or `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`.
     fit: Option<session::fit::Request>,
 }
 
@@ -94,6 +95,7 @@ impl Command {
             (None, None, None, None, None, None);
         let mut walk_routes = None;
         let (mut filter, mut fit, mut fit_checkpoint, mut fit_step) = (None, None, None, None);
+        let mut fit_pose = None;
         let (mut dev, mut record) = (false, false);
         let mut args = args.iter().peekable();
         while let Some(arg) = args.next() {
@@ -140,6 +142,7 @@ impl Command {
                 "--walk-routes" => &mut walk_routes,
                 "--filter" => &mut filter,
                 "--fit-npc-facing" => &mut fit,
+                "--fit-npc-pose" => &mut fit_pose,
                 "--fit-checkpoint" => &mut fit_checkpoint,
                 "--fit-step" => &mut fit_step,
                 _ => return Err(format!("unknown or repeated capture option {name}")),
@@ -183,21 +186,37 @@ impl Command {
         let filter = text(filter, "--filter")?;
         let fit_checkpoint = text(fit_checkpoint, "--fit-checkpoint")?;
         let fit_step = text(fit_step, "--fit-step")?;
-        let mut fit = text(fit, "--fit-npc-facing")?
-            .map(|target| session::fit::Request::parse(&target, fit_checkpoint.clone()))
-            .transpose()?;
+        let facing = text(fit, "--fit-npc-facing")?;
+        let pose = text(fit_pose, "--fit-npc-pose")?;
+        let mut fit = match (facing, pose) {
+            (Some(_), Some(_)) => return Err("choose --fit-npc-facing or --fit-npc-pose".into()),
+            (Some(target), None) => Some(session::fit::Request::parse(&target, fit_checkpoint.clone())?),
+            (None, Some(target)) => Some(session::fit::Request::parse_kind(
+                session::fit::FitKind::Pose,
+                &target,
+                fit_checkpoint.clone(),
+            )?),
+            (None, None) => None,
+        };
         if filter.is_some() && mode != Mode::Captures {
             return Err("--filter needs --run-captures".into());
         }
         if fit_checkpoint.is_some() && fit.is_none() {
-            return Err("--fit-checkpoint needs --fit-npc-facing".into());
+            return Err("--fit-checkpoint needs --fit-npc-facing or --fit-npc-pose".into());
         }
         if let Some(step) = &fit_step {
-            fit.as_mut().ok_or("--fit-step needs --fit-npc-facing")?.step =
-                session::fit::Request::step(step)?;
+            fit.as_mut()
+                .filter(|fit| fit.kind == session::fit::FitKind::Facing)
+                .ok_or("--fit-step needs --fit-npc-facing")?
+                .step = session::fit::Request::step(step)?;
         }
-        if fit.is_some() && (mode != Mode::Captures || filter.is_none() || server.is_some()) {
-            return Err("--fit-npc-facing needs --run-captures with --filter <capture>".into());
+        if let Some(fit) = &fit
+            && (mode != Mode::Captures || filter.is_none() || server.is_some())
+        {
+            return Err(format!(
+                "{} needs --run-captures with --filter <capture>",
+                fit.flag()
+            ));
         }
         let realm = realm
             .map(|realm| {
@@ -443,8 +462,8 @@ fn run_captures(
     }
     let (Some(root), Some(source)) = (root, source) else {
         write_report(report_dir, &report)?;
-        if selection.fit.is_some() {
-            return Err("--fit-npc-facing needs the reference root and the content package".into());
+        if let Some(fit) = selection.fit {
+            return Err(format!("{} needs the reference root and the content package", fit.flag()).into());
         }
         return Ok(true);
     };
@@ -546,8 +565,8 @@ fn run_captures(
                     selection.fit,
                 );
             }
-            if selection.fit.is_some() {
-                return Err("--fit-npc-facing needs a session capture or a setup capture".into());
+            if let Some(fit) = selection.fit {
+                return Err(format!("{} needs a session capture or a setup capture", fit.flag()).into());
             }
             run_one(file, &out, Arc::clone(&mount), &mut gpu, &mut entry, Some(root))
         })();
@@ -580,8 +599,10 @@ fn run_captures(
     {
         return Err(format!("--filter {filter:?} names no capture under the reference root").into());
     }
-    if selection.fit.is_some() && report.passed == 0 {
-        println!("FAILED the facing fit ran on no capture");
+    if let Some(fit) = selection.fit
+        && report.passed == 0
+    {
+        println!("FAILED the {} ran on no capture", fit.kind.name());
         return Ok(false);
     }
     Ok(report.failed == 0)
@@ -884,6 +905,10 @@ fn run_one(
     entry.id = capture.id.clone().unwrap_or_else(|| entry.file.clone());
     entry.tolerance = capture.tolerance.clone().unwrap_or_default();
     let render_only = reference_root.is_none();
+    if !render_only {
+        // Q-2035: this comparison has no per-category scores to hold `tolerance.regions` to.
+        entry.tolerance.whole_frame()?;
+    }
     if let Some(root) = reference_root {
         let milestone = capture.milestone.unwrap_or_else(|| folder_milestone(root, file));
         if milestone > CURRENT_MILESTONE {
@@ -1466,6 +1491,7 @@ mod tests {
         assert_eq!(
             fit.fit,
             Some(session::fit::Request {
+                kind: session::fit::FitKind::Facing,
                 template: 7,
                 near: Some([-3.0, 4.5]),
                 checkpoint: Some("arrival".into()),
@@ -1491,7 +1517,7 @@ mod tests {
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-checkpoint arrival",
-                "--fit-checkpoint needs --fit-npc-facing",
+                "--fit-checkpoint needs --fit-npc-facing or --fit-npc-pose",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-npc-facing seven",
@@ -1520,6 +1546,55 @@ mod tests {
             runs(None) && runs(Some("walk")) && runs(Some("session/walk")) && runs(Some("v2/session/walk"))
         );
         assert!(!runs(Some("session")) && !runs(Some("wal")) && !runs(Some("session/other")));
+    }
+
+    /// Q-2029 (REF-035): the developer pose fit, `--fit-npc-pose <template>[@x,z]` with an optional
+    /// `--fit-checkpoint`, runs on the capture `--filter` picks, as the facing fit does; it takes no `--fit-step`, and
+    /// one run fits a facing or a pose.
+    #[test]
+    fn q2029_pose_fit_options_need_run_captures_with_a_filter() {
+        let parse = |args: &str| Command::parse(&args.split(' ').map(OsString::from).collect::<Vec<_>>());
+        let fit = parse(
+            "--dev --run-captures root --content pkg --report out --filter session/shop --fit-npc-pose 7@-3,4.5 \
+             --fit-checkpoint bought",
+        )
+        .unwrap();
+        assert_eq!(
+            fit.fit,
+            Some(session::fit::Request {
+                kind: session::fit::FitKind::Pose,
+                template: 7,
+                near: Some([-3.0, 4.5]),
+                checkpoint: Some("bought".into()),
+                step: session::fit::STEP_DEGREES,
+            })
+        );
+        for (args, error) in [
+            (
+                "--dev --run-captures root --content pkg --report out --fit-npc-pose 7",
+                "--fit-npc-pose needs --run-captures with --filter <capture>",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter shop --fit-npc-pose seven",
+                "--fit-npc-pose needs <template>[@x,z], not \"seven\"",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter shop --fit-npc-pose 7 --fit-step 5",
+                "--fit-step needs --fit-npc-facing",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter shop --fit-npc-pose 7 \
+                 --fit-npc-facing 7",
+                "choose --fit-npc-facing or --fit-npc-pose",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter shop --fit-npc-pose 7 \
+                 --fit-npc-pose 8",
+                "repeated capture option --fit-npc-pose",
+            ),
+        ] {
+            assert_eq!(parse(args).err().as_deref(), Some(error), "{args}");
+        }
     }
 
     #[test]

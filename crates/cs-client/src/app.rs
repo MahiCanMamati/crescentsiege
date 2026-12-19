@@ -1616,16 +1616,14 @@ impl WindowFrame<'_, '_> {
         let size = self.ctx.size();
         let mut ui = graphics.ui.prepare_with_textures(size, &draw, |id| {
             if id == cs_client::items::preview::TEXTURE {
-                return preview.clone().into();
+                return cs_client::items::preview::area_model_ui_view(preview.clone())
+                    .unwrap_or(UiTextureView::Pending);
             }
-            graphics.scene.dynamic_ui_view(id).map_or_else(
-                || {
-                    graphics.textures.get(id).map_or(UiTextureView::Pending, |asset| {
-                        UiTextureView::from_asset(asset, time.now)
-                    })
-                },
-                UiTextureView::View,
-            )
+            graphics.scene.dynamic_ui_view(id).unwrap_or_else(|| {
+                graphics.textures.get(id).map_or(UiTextureView::Pending, |asset| {
+                    UiTextureView::from_asset(asset, time.now)
+                })
+            })
         })?;
         ui.set_character_ranges(character_ranges);
         let scene = if self.front.end_screen.is_some() {

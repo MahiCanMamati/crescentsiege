@@ -47,13 +47,15 @@ pub(crate) struct PressPointSearch {
 }
 
 /// A left press in the world as the world's input step handles it: its entities and rules, the own skill action's
-/// cast lock, and the displayed camera and window size the cursor ray is cast with.
+/// cast lock, and the displayed camera, window size and pixel-centre offset (REN-028) the cursor ray is cast with.
 pub(crate) struct WorldPress<'a> {
     pub entities: &'a WorldEntities,
     pub rules: Rules<'a>,
     pub casting: bool,
     pub camera: &'a Camera,
     pub size: PixelSize,
+    /// The drawn view's projection shift, the profile's `render.pixel_center_offset`.
+    pub pixel_offset: f32,
 }
 
 impl WorldPress<'_> {
@@ -63,7 +65,7 @@ impl WorldPress<'_> {
         scene: &mut impl PickScene,
         cursor: CursorPosition,
     ) -> (Option<EntityId>, bool) {
-        cursor_ray(self.camera, cursor, self.size).map_or((None, false), |ray| {
+        cursor_ray(self.camera, cursor, self.size, self.pixel_offset).map_or((None, false), |ray| {
             let (hit, selects) = self
                 .entities
                 .press_character(scene, &self.rules, ray, self.casting);
@@ -81,7 +83,7 @@ impl WorldPress<'_> {
         mut window_at: impl FnMut(CursorPosition) -> Option<String>,
     ) -> PressPointSearch {
         let mut search = PressPointSearch::default();
-        for point in candidates(self.camera, self.size, bounds) {
+        for point in candidates(self.camera, self.size, self.pixel_offset, bounds) {
             let cursor = cursor(point);
             let window = window_at(cursor);
             let (lands_on, selects) = if window.is_some() {
@@ -166,7 +168,7 @@ fn world_rules<'a>(
 
 impl FrontRuntime {
     /// A left press in the world as the world's input step builds it (`step_world_with_picks`), against `camera`,
-    /// the displayed one, and the window `size`; None outside the world.
+    /// the displayed one, the window `size` and the profile's pixel-centre offset; None outside the world.
     pub(crate) fn world_press<'a>(&'a self, camera: &'a Camera, size: PixelSize) -> Option<WorldPress<'a>> {
         let entities = self.world_entities.as_ref()?;
         let controls = self.world_controls.as_ref()?;
@@ -176,6 +178,7 @@ impl FrontRuntime {
             casting: controls.mover.locks.casting,
             camera,
             size,
+            pixel_offset: cs_render::settings::pixel_center_offset(&self.content.profile),
         })
     }
 
@@ -242,9 +245,10 @@ fn cursor([x, y]: [f32; 2]) -> CursorPosition {
     }
 }
 
-/// Where `point` falls in the window as [`cursor_ray`] casts it (the inverse of its projection), in window pixels,
-/// inside the window or not; None at or behind the near plane.
-fn project(camera: &Camera, size: PixelSize, point: Vec3) -> Option<Vec2> {
+/// Where `point` falls in the window as [`cursor_ray`] casts it (the inverse of its projection, shifted `pixel_offset`
+/// pixels right and down as the view is drawn), in window pixels, inside the window or not; None at or behind the
+/// near plane.
+fn project(camera: &Camera, size: PixelSize, pixel_offset: f32, point: Vec3) -> Option<Vec2> {
     let window = Vec2::new(size.width as f32, size.height as f32);
     let along = point - camera.eye();
     let depth = along.dot(camera.forward());
@@ -256,7 +260,7 @@ fn project(camera: &Camera, size: PixelSize, point: Vec3) -> Option<Vec2> {
         along.dot(camera.right()) / (depth * tangent * window.x / window.y),
         -along.dot(camera.up()) / (depth * tangent),
     );
-    let pixel = (ndc + Vec2::ONE) * window * 0.5;
+    let pixel = (ndc + Vec2::ONE) * window * 0.5 + Vec2::splat(pixel_offset);
     pixel.is_finite().then_some(pixel)
 }
 
@@ -271,7 +275,7 @@ fn pixel_in_window(size: PixelSize, pixel: Vec2) -> Option<[f32; 2]> {
 /// The points a search tries over `bounds`, in order, each once and inside the window: the vertical line through
 /// the box's centre at [`LINE`]'s heights, then a [`GRID`] by [`GRID`] grid over the window rectangle the box's
 /// corners span, nearest its centre first.
-pub(crate) fn candidates(camera: &Camera, size: PixelSize, bounds: Aabb) -> Vec<[f32; 2]> {
+pub(crate) fn candidates(camera: &Camera, size: PixelSize, pixel_offset: f32, bounds: Aabb) -> Vec<[f32; 2]> {
     let mut points: Vec<[f32; 2]> = Vec::new();
     let mut push = |pixel: Option<Vec2>| {
         if let Some(point) = pixel.and_then(|pixel| pixel_in_window(size, pixel))
@@ -283,11 +287,16 @@ pub(crate) fn candidates(camera: &Camera, size: PixelSize, bounds: Aabb) -> Vec<
     let centre = bounds.center();
     for share in LINE {
         let height = bounds.min.y + (bounds.max.y - bounds.min.y) * share;
-        push(project(camera, size, Vec3::new(centre.x, height, centre.z)));
+        push(project(
+            camera,
+            size,
+            pixel_offset,
+            Vec3::new(centre.x, height, centre.z),
+        ));
     }
     let projected: Vec<_> = corners(bounds)
         .into_iter()
-        .filter_map(|corner| project(camera, size, corner))
+        .filter_map(|corner| project(camera, size, pixel_offset, corner))
         .collect();
     if let Some((low, high)) = projected
         .iter()
@@ -503,6 +512,7 @@ mod tests {
             casting: false,
             camera,
             size: SIZE,
+            pixel_offset: 0.0,
         }
     }
 
@@ -536,7 +546,7 @@ mod tests {
         routed.mouse.cursor = Some(cursor(point));
         routed.mouse.left.press = true;
         routed.mouse.left.held = true;
-        let ray = cursor_ray(camera, cursor(point), SIZE);
+        let ray = cursor_ray(camera, cursor(point), SIZE, 0.0);
         let mut controls = WorldControls::new(
             &content.profile,
             Entry {
@@ -587,7 +597,7 @@ mod tests {
         let camera = camera();
 
         let press_at = press(&content, &world, &camera);
-        let middle = project(&camera, SIZE, feet + Vec3::Y * (height * 0.5))
+        let middle = project(&camera, SIZE, 0.0, feet + Vec3::Y * (height * 0.5))
             .and_then(|pixel| pixel_in_window(SIZE, pixel))
             .unwrap();
         assert_eq!(
@@ -650,7 +660,7 @@ mod tests {
         let mut scene = Boxes(vec![(TARGET, model)]);
         let camera = camera();
         let press_at = press(&content, &world, &camera);
-        let first = candidates(&camera, SIZE, model)[0];
+        let first = candidates(&camera, SIZE, 0.0, model)[0];
 
         // A chat-like window over the target's lower part, the first candidate included.
         let window = |cursor: CursorPosition| (cursor.y >= f64::from(first[1])).then(|| "chat".to_owned());
@@ -747,7 +757,7 @@ mod tests {
         assert_eq!(key_targets(&content, &world).nearest(fights), Some((TARGET, 8.0)));
         let camera = camera();
         assert!(
-            project(&camera, SIZE, behind + Vec3::Y)
+            project(&camera, SIZE, 0.0, behind + Vec3::Y)
                 .is_none_or(|pixel| pixel_in_window(SIZE, pixel).is_none()),
             "the step's choice is out of view"
         );
@@ -776,5 +786,41 @@ mod tests {
             None
         );
         assert_eq!(keys.nearest(|entity, _| entity.id != NEARER), Some((TARGET, 8.0)));
+    }
+
+    /// REN-028, INP-050 (Q-2034): a point the drawn view, shifted half a pixel right and down, shows at a pixel's
+    /// centre is found at that centre, and a press there lands on a character drawn over a sliver around it only.
+    #[test]
+    fn ren_028_press_point_projects_as_drawn() {
+        let (content, mut world) = fixture();
+        let camera = camera();
+        let pixel = Vec2::new(512.0, 300.0);
+        // The unshifted lens's point the drawn pixel centre shows: half a pixel up and left of it.
+        let offset = 0.5;
+        let lens = pixel + Vec2::splat(0.5 - offset);
+        let ndc = lens * 2.0 / Vec2::new(SIZE.width as f32, SIZE.height as f32) - Vec2::ONE;
+        let tangent = (camera.fov_y_deg.to_radians() * 0.5).tan();
+        let depth = 8.0;
+        let point = camera.eye()
+            + (camera.forward() + camera.right() * ndc.x * tangent * SIZE.width as f32 / SIZE.height as f32
+                - camera.up() * ndc.y * tangent)
+                * depth;
+        let projected = project(&camera, SIZE, offset, point).unwrap();
+        assert!(
+            projected.abs_diff_eq(pixel + Vec2::splat(0.5), 1e-3),
+            "{projected} is not the centre of {pixel}"
+        );
+
+        // A box a few millimetres across around the point: only the ray through the drawn pixel centre hits it.
+        spawn(&mut world, &content, TARGET, point - Vec3::Y);
+        let mut scene = Boxes(vec![(TARGET, Aabb::new(point - 0.002, point + 0.002))]);
+        let press_at = WorldPress {
+            pixel_offset: offset,
+            ..press(&content, &world, &camera)
+        };
+        assert_eq!(
+            press_at.press(&mut scene, cursor(pixel.to_array())),
+            (Some(TARGET), true)
+        );
     }
 }

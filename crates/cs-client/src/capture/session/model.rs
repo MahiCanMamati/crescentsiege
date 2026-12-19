@@ -812,12 +812,10 @@ impl Manifest {
             }
         }
         session.start.validate(session.rate)?;
-        if let Some(tolerance) = &self.tolerance
-            && (!(0.0..=1.0).contains(&tolerance.within)
-                || !(0.0..=255.0).contains(&tolerance.mean)
-                || tolerance.reason.trim().is_empty())
-        {
-            return Err("invalid session tolerance".into());
+        if let Some(tolerance) = &self.tolerance {
+            tolerance
+                .validate()
+                .map_err(|error| format!("invalid session tolerance: {error}"))?;
         }
         if self
             .windows
@@ -2175,6 +2173,59 @@ national_points = 1234
         assert_eq!(setup("windows = ['panel']").unwrap(), Some(vec!["panel".into()]));
         let error = setup("windows = ['panel', ' ']").unwrap_err().to_string();
         assert!(error.contains("windows"), "{error}");
+    }
+
+    /// Q-2035: a session's or a setup's `capture.toml` may give per-category tolerances (`tolerance.regions`); an
+    /// unknown category or an override without a reason is refused, naming it.
+    #[test]
+    fn q2035_session_and_setup_manifests_carry_region_tolerances() {
+        let regions =
+            "tolerance = { regions = { object = { within = 0.968, reason = 'sway, two recordings' } } }";
+        let manifest: Manifest = parse_toml(format!("{regions}\n{SHAPE}").as_bytes()).unwrap();
+        let object = manifest.tolerance.unwrap().region("object").unwrap();
+        assert_eq!((object.channel, object.within, object.mean), (8, 0.968, 2.0));
+
+        let setup = |tolerance: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let start = format!("[session.start]\n[session.start.character]\n{Q1726_CHARACTER}");
+            std::fs::write(folder.path().join("start.toml"), start).unwrap();
+            std::fs::write(
+                folder.path().join("steps.toml"),
+                "[[step]]\nt = 2.0\naction = 'mark'\nname = 'image'\n",
+            )
+            .unwrap();
+            let capture: Capture = toml::from_str(&format!(
+                "{tolerance}\nkind = 'screenshot'\nviewport = {{ width = 1024, height = 768 }}"
+            ))
+            .unwrap();
+            Recording::read_sidecars(
+                folder.path(),
+                capture,
+                "setup".into(),
+                Some("image.png".into()),
+                vec![],
+            )
+            .map(|recording| recording.manifest.tolerance)
+        };
+        let tolerance = setup(regions).unwrap().unwrap();
+        assert_eq!(tolerance.region("object").unwrap().within, 0.968);
+        for (tolerance, expected) in [
+            (
+                "tolerance = { regions = { chat = { within = 0.9, reason = 'x' } } }",
+                "unknown category `chat`",
+            ),
+            (
+                "tolerance = { regions = { object = { within = 0.9, reason = '' } } }",
+                "tolerance.regions.object.reason",
+            ),
+            (
+                "tolerance = { regions = { object = { mean = 300, reason = 'x' } } }",
+                "tolerance.regions.object.mean",
+            ),
+        ] {
+            let error = setup(tolerance).unwrap_err().to_string();
+            assert!(error.contains(expected), "{tolerance}: {error}");
+        }
     }
 
     #[test]

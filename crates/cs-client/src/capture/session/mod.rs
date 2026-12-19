@@ -9,6 +9,7 @@ mod held;
 pub(super) mod input;
 mod live;
 mod model;
+pub(super) mod pose;
 mod rankings;
 mod report;
 mod server;

@@ -80,6 +80,12 @@ pub(super) struct Embedded {
     /// Q-1967: the copy of the release the replay's client mounts, when a replaced constants table is the client's
     /// too (role `both`).
     pub client_release: Option<PathBuf>,
+    /// Q-2029 (REF-033): the place [x, z] of the NPC each of the start's `[[npc_pose]]` entries names (a placement's,
+    /// or a spawn row's fixed point, Q-2032), in entry order, where the replay's client finds the NPC it pins.
+    pub npc_pose_points: Vec<[f32; 2]>,
+    /// Q-2032 (Q-1993): the heading, in CS radians, each placement an `[[npc_facing]]` entry faces is spawned at, by
+    /// placement ID.
+    pub faced_placements: BTreeMap<String, f32>,
 }
 
 impl Embedded {
@@ -213,10 +219,31 @@ impl Embedded {
         let server = start
             .and_then(|start| start.server.as_ref())
             .filter(|server| !server.values.is_empty());
+        // Q-2032: an entry of either may name an NPC the start places, which stands on the start zone's terrain.
+        let pin_terrain = start
+            .filter(|start| super::facing::names_placements(start))
+            .map(|start| terrain(&content, source, zone_id(&content, &start.character.zone)?))
+            .transpose()?;
         let facings = start
-            .map(|start| super::facing::npc_facings(&content, start))
+            .map(|start| super::facing::npc_facings(&content, start, pin_terrain.as_ref()))
             .transpose()?
             .flatten();
+        // Q-2029 (REF-033): each of the start's `[[npc_pose]]` entries names one NPC of the start zone, as a facing
+        // does; the pose itself is the client's.
+        let poses = start
+            .map(|start| super::pose::npc_poses(&content, start, pin_terrain.as_ref()))
+            .transpose()?
+            .flatten();
+        drop(pin_terrain);
+        // Q-2032: a faced placement's NPC is spawned at its heading; only faced spawn rows need the copy.
+        let faced_placements = facings
+            .as_ref()
+            .map(|facings| facings.placements.clone())
+            .unwrap_or_default();
+        let (facings, facing_notes) = match facings {
+            Some(facings) if facings.rows.is_empty() => (None, facings.notes),
+            facings => (facings, Vec::new()),
+        };
         // Q-2002 (REF-035): the start's `quests_held` offer nothing by themselves and run no scripts of their own in
         // the same copy.
         let held = start
@@ -284,9 +311,13 @@ impl Embedded {
             random,
         )?;
         let hash = password::hash(&secret, &config.login.password_hash)?;
+        let (npc_pose_points, pose_notes) =
+            poses.map_or_else(Default::default, |rows| (rows.points, rows.notes));
         let mut notes: Vec<String> = seed_note
             .into_iter()
             .chain(profile_notes)
+            .chain(facing_notes)
+            .chain(pose_notes)
             .chain(start.and_then(premium_note))
             .collect();
         for account in accounts {
@@ -518,6 +549,8 @@ impl Embedded {
             notes,
             release_hash,
             client_release,
+            npc_pose_points,
+            faced_placements,
             endpoint: Endpoint {
                 host: addr.ip().to_string(),
                 port: addr.port(),
@@ -608,12 +641,18 @@ impl Embedded {
     }
 
     fn spawn_new(&self, placement: &Placement, origin: [f32; 3], heading: f32) -> Result<Placed> {
-        let heading = placement.heading.map_or(heading, radians);
-        let position = self
+        let (position, heading) = self
             .terrain
             .as_ref()
-            .and_then(|terrain| placement.position(terrain, origin, heading))
+            .and_then(|terrain| placed_at(placement, terrain, origin, heading))
             .ok_or("placement is outside the replay zone terrain")?;
+        // Q-2032 (Q-1993): a placement an `[[npc_facing]]` entry faces stands where it is placed, at the entry's
+        // heading.
+        let heading = self
+            .faced_placements
+            .get(&placement.id)
+            .copied()
+            .unwrap_or(heading);
         let template = placement.template.ok_or("NPC placement needs template")?;
         let zone = self.replay.ok_or("missing replay zone")?.1;
         // A corpse is held, so its corpse stays. Q-1761: a placed monster is held, so it never attacks on its own (a
@@ -1734,6 +1773,19 @@ fn placed_entity(name: &str, own: EntityId, placed: &BTreeMap<String, Placed>) -
 
 fn radians(degrees: f32) -> f32 {
     degrees.rem_euclid(360.0).to_radians()
+}
+
+/// REF-020A: where a new npc or monster placement stands on `terrain`, and its heading: its `ground`, `ahead` or
+/// `within` position from the character at `origin` facing `heading` (radians), or along the placement's own
+/// `heading` where it gives one, which it then faces. None off the terrain.
+pub(super) fn placed_at(
+    placement: &Placement,
+    terrain: &cs_world::terrain::Terrain,
+    origin: [f32; 3],
+    heading: f32,
+) -> Option<([f32; 3], f32)> {
+    let heading = placement.heading.map_or(heading, radians);
+    Some((placement.position(terrain, origin, heading)?, heading))
 }
 
 /// Q-1733: the war of an event in `zone` that names `id`, else the start's war (`started`) where it holds the zone,

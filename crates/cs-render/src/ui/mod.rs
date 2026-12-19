@@ -38,6 +38,9 @@ pub enum UiError {
 pub enum UiTextureView {
     /// A ready view or the texture cache's pending placeholder.
     View(wgpu::TextureView),
+    /// A ready view whose colour is premultiplied by its alpha, such as an area model's own target: it composites
+    /// ONE/INVSRCALPHA, so that it shows as its draws made straight over the window (IWN-023, Q-2033).
+    Premultiplied(wgpu::TextureView),
     /// Pending, with no texture-specific placeholder available yet.
     Pending,
     /// Failed, with the cache's placeholder if available.
@@ -63,7 +66,7 @@ impl UiTextureView {
 impl UiTextureView {
     fn state(&self) -> UiTextureState<&wgpu::TextureView> {
         match self {
-            Self::View(view) => UiTextureState::Ready(view),
+            Self::View(view) | Self::Premultiplied(view) => UiTextureState::Ready(view),
             Self::Pending => UiTextureState::Pending,
             Self::Failed(view) => UiTextureState::Failed(view.as_ref()),
         }
@@ -114,8 +117,7 @@ impl From<Option<wgpu::TextureView>> for UiTextureView {
 pub struct UiRenderer {
     colour_pipeline: ColourPipeline,
     gpu: GpuDevice,
-    pipeline: wgpu::RenderPipeline,
-    scene_pipeline: wgpu::RenderPipeline,
+    pipelines: QuadPipelines,
     layout: wgpu::BindGroupLayout,
     point: wgpu::Sampler,
     linear: wgpu::Sampler,
@@ -168,14 +170,13 @@ impl UiRenderer {
             label: Some("UI quads"),
             source: wgpu::ShaderSource::Wgsl(include_str!("quad.wgsl").into()),
         });
-        let pipeline = quad_pipeline(device, &pipeline_layout, &shader, options, QuadPipeline::Screen);
-        let scene_pipeline = quad_pipeline(
-            device,
-            &pipeline_layout,
-            &shader,
-            options,
-            QuadPipeline::Character,
-        );
+        let pipeline = |kind, premultiplied| {
+            quad_pipeline(device, &pipeline_layout, &shader, options, kind, premultiplied)
+        };
+        let pipelines = QuadPipelines {
+            screen: [false, true].map(|premultiplied| pipeline(QuadPipeline::Screen, premultiplied)),
+            character: [false, true].map(|premultiplied| pipeline(QuadPipeline::Character, premultiplied)),
+        };
 
         let sampler = |filter| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -245,8 +246,7 @@ impl UiRenderer {
         Ok(Self {
             colour_pipeline: options.color_pipeline,
             gpu: gpu.clone(),
-            pipeline,
-            scene_pipeline,
+            pipelines,
             layout,
             point: sampler(wgpu::FilterMode::Nearest),
             linear: sampler(wgpu::FilterMode::Linear),
@@ -354,12 +354,13 @@ impl UiRenderer {
                 bytes.extend_from_slice(&value.to_ne_bytes());
             }
             let [alpha, red, green, blue] = quad.colour.to_be_bytes();
-            bytes.extend(
-                self.colour_pipeline
-                    .decode_rgba8([red, green, blue, alpha])
-                    .into_iter()
-                    .flat_map(f32::to_ne_bytes),
-            );
+            let mut colour = self.colour_pipeline.decode_rgba8([red, green, blue, alpha]);
+            if premultiplied(&views, &quad.texture) {
+                // The image's colour is already multiplied by its alpha; the tint's must be too.
+                let [red, green, blue, alpha] = colour;
+                colour = [red * alpha, green * alpha, blue * alpha, alpha];
+            }
+            bytes.extend(colour.into_iter().flat_map(f32::to_ne_bytes));
             bytes.extend_from_slice(&mode.to_ne_bytes());
             if !angle.is_finite() {
                 return Err(UiError::QuadCoordinates);
@@ -395,6 +396,7 @@ impl UiRenderer {
                 continue;
             };
             let point = quad.filter == UiFilter::Point;
+            let premultiplied = premultiplied(&views, &quad.texture);
             let group = groups
                 .entry((TextureKey::from(&quad.texture), point))
                 .or_insert_with(|| {
@@ -419,12 +421,14 @@ impl UiRenderer {
                 });
             if let Some(last) = batches.last_mut()
                 && last.group == *group
+                && last.premultiplied == premultiplied
                 && last.instances.end == index
             {
                 last.instances.end = index + 1;
             } else {
                 batches.push(Batch {
                     group: group.clone(),
+                    premultiplied,
                     instances: index..index + 1,
                 });
             }
@@ -442,8 +446,7 @@ impl UiRenderer {
             return Err(error.into());
         }
         Ok(PreparedUi {
-            pipeline: self.pipeline.clone(),
-            scene_pipeline: self.scene_pipeline.clone(),
+            pipelines: self.pipelines.clone(),
             overlay_end: count,
             characters: BTreeMap::new(),
             buffer,
@@ -451,6 +454,23 @@ impl UiRenderer {
             size,
         })
     }
+}
+
+/// Whether `texture` is an asset the frame resolved to a premultiplied view (Q-2033).
+fn premultiplied(views: &HashMap<&str, UiTextureView>, texture: &UiTexture) -> bool {
+    match texture {
+        UiTexture::Asset(id) | UiTexture::MappedAsset { id, .. } => {
+            matches!(views.get(id.as_str()), Some(UiTextureView::Premultiplied(_)))
+        }
+        UiTexture::GlyphAtlas(_) | UiTexture::Solid | UiTexture::SolidTriangle => false,
+    }
+}
+
+/// The quad pipelines of each use, for straight and for premultiplied images.
+#[derive(Debug, Clone)]
+struct QuadPipelines {
+    screen: [wgpu::RenderPipeline; 2],
+    character: [wgpu::RenderPipeline; 2],
 }
 
 /// The two uses of the UI quad shader.
@@ -468,9 +488,14 @@ fn quad_pipeline(
     shader: &wgpu::ShaderModule,
     options: RenderOptions,
     kind: QuadPipeline,
+    premultiplied: bool,
 ) -> wgpu::RenderPipeline {
     let blend = wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::SrcAlpha,
+        src_factor: if premultiplied {
+            wgpu::BlendFactor::One
+        } else {
+            wgpu::BlendFactor::SrcAlpha
+        },
         dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
         operation: wgpu::BlendOperation::Add,
     };
@@ -544,14 +569,14 @@ impl<'a> From<&'a UiTexture> for TextureKey<'a> {
 #[derive(Debug)]
 struct Batch {
     group: wgpu::BindGroup,
+    premultiplied: bool,
     instances: Range<u32>,
 }
 
 /// A frame's screen quads ready for the colour-only pass after the world (REN-030).
 #[derive(Debug)]
 pub struct PreparedUi {
-    pipeline: wgpu::RenderPipeline,
-    scene_pipeline: wgpu::RenderPipeline,
+    pipelines: QuadPipelines,
     buffer: Option<wgpu::Buffer>,
     batches: Vec<Batch>,
     overlay_end: u32,
@@ -574,19 +599,19 @@ impl PreparedUi {
 
     pub(crate) fn draw_character(&self, pass: &mut wgpu::RenderPass<'_>, entity: u32) {
         if let Some(range) = self.characters.get(&entity) {
-            self.draw_range(pass, &self.scene_pipeline, range.clone());
+            self.draw_range(pass, &self.pipelines.character, range.clone());
         }
     }
 
     /// Draw after the world and any world-space UI, before the display pass.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_range(pass, &self.pipeline, 0..self.overlay_end);
+        self.draw_range(pass, &self.pipelines.screen, 0..self.overlay_end);
     }
 
     fn draw_range(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        pipeline: &wgpu::RenderPipeline,
+        pipelines: &[wgpu::RenderPipeline; 2],
         range: Range<u32>,
     ) {
         let Some(buffer) = &self.buffer else {
@@ -601,8 +626,8 @@ impl PreparedUi {
             1.0,
         );
         pass.set_scissor_rect(0, 0, self.size.width, self.size.height);
-        pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(0, buffer.slice(..));
+        let mut bound = None;
         let start = self
             .batches
             .partition_point(|batch| batch.instances.end <= range.start);
@@ -614,6 +639,15 @@ impl PreparedUi {
         {
             let instances = batch.instances.start.max(range.start)..batch.instances.end.min(range.end);
             if !instances.is_empty() {
+                if bound != Some(batch.premultiplied) {
+                    let [straight, premultiplied] = pipelines;
+                    pass.set_pipeline(if batch.premultiplied {
+                        premultiplied
+                    } else {
+                        straight
+                    });
+                    bound = Some(batch.premultiplied);
+                }
                 pass.set_bind_group(0, &batch.group, &[]);
                 pass.draw(0..4, instances);
             }

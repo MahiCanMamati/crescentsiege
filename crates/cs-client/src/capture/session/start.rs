@@ -105,6 +105,10 @@ pub(super) struct Start {
     /// random; the replay's server gives each matching spawn that heading in place of its own draw.
     #[serde(default)]
     pub npc_facing: Vec<NpcFacing>,
+    /// Q-2029 (REF-033): the measured idle poses of the start zone's NPCs whose idle the recording's client drew at
+    /// random; the replay plays each one's pinned clip alone, phased to show its frame at its checkpoint.
+    #[serde(default)]
+    pub npc_pose: Vec<NpcPose>,
     /// Q-2002 (REF-035): quests the replay's server neither starts nor completes during the session, whatever event
     /// would; their records stay absent.
     #[serde(default)]
@@ -134,6 +138,20 @@ impl NpcFacing {
             heading
         }
     }
+}
+
+/// Q-2029 (REF-033): one `[[npc_pose]]` entry: the NPC's template and its spawn position `at` = [x, z], as an
+/// `[[npc_facing]]` entry names its NPC; `clip`, an index into the clip list of the NPC's `idle` binding row (ENT-056);
+/// `frame`, the frame of that clip counted from its first frame; and `checkpoint`, the checkpoint at whose time the
+/// NPC shows that frame, the capture's first when absent.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NpcPose {
+    pub template: u32,
+    pub at: [f32; 2],
+    pub clip: u16,
+    pub frame: f32,
+    pub checkpoint: Option<String>,
 }
 
 /// Q-1965, Q-1966 (REF-020A), Q-2002 (REF-035): the `*_notes` keys of a start's root the reader keeps, as the notes
@@ -1352,6 +1370,26 @@ impl Start {
                 .into());
             }
         }
+        for (index, pose) in self.npc_pose.iter().enumerate() {
+            let entry = format!(
+                "session.start.npc_pose entry {} (template {})",
+                index + 1,
+                pose.template
+            );
+            if !pose.at.iter().all(|x| x.is_finite()) || !pose.frame.is_finite() || pose.frame < 0.0 {
+                return Err(format!(
+                    "{entry} needs a finite `at` and a finite, nonnegative `frame` (Q-2029)"
+                )
+                .into());
+            }
+            if pose
+                .checkpoint
+                .as_deref()
+                .is_some_and(|name| name.trim().is_empty())
+            {
+                return Err(format!("{entry} needs a checkpoint name, not an empty one (Q-2029)").into());
+            }
+        }
         Ok(())
     }
 
@@ -1490,6 +1528,80 @@ equipment = [{ slot = "right_hand", item = 1002 }]
         assert_eq!(turned(-1e-9), 0.0);
         assert!((turned(-0.5) - (std::f32::consts::TAU - 0.5)).abs() < 1e-6);
         assert_eq!(turned(0.0), 0.0);
+    }
+
+    /// Q-2029 (REF-033): `[[npc_pose]]` entries give a template, its spawn position `at` = [x, z], a clip index of its
+    /// idle binding and a frame, and optionally the checkpoint, the capture's first when absent; any other key, a
+    /// missing one, a non-finite `at` or `frame`, a negative frame or clip and an empty checkpoint are refused.
+    #[test]
+    fn q2029_npc_pose_entries_parse_with_a_clip_frame_and_optional_checkpoint() {
+        let entry = |fields: &str| format!("{MACHINE}\n[[npc_pose]]\n{fields}\n");
+        assert!(parse(MACHINE).unwrap().npc_pose.is_empty());
+        let start = parse(&format!(
+            "{}[[npc_pose]]\ntemplate = 9\nat = [-3, 4.5]\nclip = 0\nframe = 0\ncheckpoint = 'shop'\n",
+            entry(
+                "template = 1\nat = [20.25, 12]\nclip = 3\nframe = 14\nframe_notes = 'the keeper at the gate'"
+            )
+        ))
+        .unwrap();
+        let poses: Vec<_> = start
+            .npc_pose
+            .iter()
+            .map(|pose| {
+                (
+                    pose.template,
+                    pose.at,
+                    pose.clip,
+                    pose.frame,
+                    pose.checkpoint.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            poses,
+            [
+                (1, [20.25, 12.0], 3, 14.0, None),
+                (9, [-3.0, 4.5], 0, 0.0, Some("shop"))
+            ]
+        );
+        for (fields, expected) in [
+            (
+                "template = 1\nat = [1, 2]\nclip = 0\nframe = 0\nzone = 1",
+                "unknown field `zone`",
+            ),
+            ("template = 1\nat = [1, 2, 3]\nclip = 0\nframe = 0", "array"),
+            ("template = 1\nclip = 0\nframe = 0", "missing field `at`"),
+            ("at = [1, 2]\nclip = 0\nframe = 0", "missing field `template`"),
+            ("template = 1\nat = [1, 2]\nframe = 0", "missing field `clip`"),
+            ("template = 1\nat = [1, 2]\nclip = 0", "missing field `frame`"),
+            ("template = 1\nat = [1, 2]\nclip = -1\nframe = 0", "clip"),
+            (
+                "template = 1\nat = [1, nan]\nclip = 0\nframe = 0",
+                "npc_pose entry 1 (template 1) needs a finite `at`",
+            ),
+            (
+                "template = 1\nat = [inf, 2]\nclip = 0\nframe = 0",
+                "npc_pose entry 1 (template 1) needs a finite `at`",
+            ),
+            (
+                "template = 1\nat = [1, 2]\nclip = 0\nframe = nan",
+                "npc_pose entry 1 (template 1) needs a finite `at` and a finite, nonnegative `frame`",
+            ),
+            (
+                "template = 1\nat = [1, 2]\nclip = 0\nframe = -1",
+                "npc_pose entry 1 (template 1) needs a finite `at` and a finite, nonnegative `frame`",
+            ),
+            (
+                "template = 1\nat = [1, 2]\nclip = 0\nframe = 0\ncheckpoint = ' '",
+                "npc_pose entry 1 (template 1) needs a checkpoint name",
+            ),
+        ] {
+            let error = parse(&entry(fields))
+                .err()
+                .unwrap_or_else(|| panic!("{fields} must be refused"))
+                .to_string();
+            assert!(error.contains(expected), "{fields}: {error}");
+        }
     }
 
     /// REF-030 (Q-1980): `character.name` is optional; a blank or non-string one is refused naming the key.

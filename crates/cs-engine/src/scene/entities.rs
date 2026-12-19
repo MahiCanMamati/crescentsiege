@@ -535,6 +535,31 @@ impl EntityScene {
         Some(character.active_entity_clips())
     }
 
+    /// Q-2029 (REF-035): the main controller of entity `id`'s loaded character; `None` while only a placeholder
+    /// stands in.
+    pub fn main_controller(&self, id: EntityId) -> Option<cs_world::animation::Controller> {
+        let visual = self.visuals.get(&id).filter(|visual| !visual.placeholder)?;
+        let Preview::Character(character) = &visual.object.as_ref()?.preview else {
+            return None;
+        };
+        Some(character.entity_main())
+    }
+
+    /// Q-2029 (REF-035): draws entity `id`'s loaded character with `main` as its main controller until its next
+    /// update, as a capture replay's pose fit does; returns the controller replaced. `None` while only a placeholder
+    /// stands in.
+    pub fn replace_main(
+        &mut self,
+        id: EntityId,
+        main: cs_world::animation::Controller,
+    ) -> Option<Result<cs_world::animation::Controller>> {
+        let visual = self.visuals.get_mut(&id).filter(|visual| !visual.placeholder)?;
+        let Preview::Character(character) = &mut visual.object.as_mut()?.preview else {
+            return None;
+        };
+        Some(character.replace_entity_main(main))
+    }
+
     pub fn unloaded_pick_bounds(&self, entity: &Entity) -> Option<Aabb> {
         if !entity.kind.is_character() || entity.traits.model.is_none() || self.radius(entity).is_some() {
             return None;

@@ -28,9 +28,20 @@ const PAD: u32 = 4;
 pub(in crate::capture) const CONVENTION: &str = "headings are CS radians about +Y (ARCH-111, MAP-203): 0 faces +Z, \
      positive turns counter-clockwise seen from above; as a spawn's `heading` and `[[npc_facing]]` use";
 
-/// `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`.
+/// What a developer fit finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::capture) enum FitKind {
+    /// The heading an NPC is drawn at (Q-1993, `--fit-npc-facing`).
+    Facing,
+    /// The idle clip and frame an NPC is drawn at (Q-2029, `--fit-npc-pose`).
+    Pose,
+}
+
+/// `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`, or
+/// `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::capture) struct Request {
+    pub kind: FitKind,
     pub template: u32,
     /// The place [x, z] the NPC nearest to is fitted, when several of the template are held.
     pub near: Option<[f32; 2]>,
@@ -41,8 +52,23 @@ pub(in crate::capture) struct Request {
 }
 
 impl Request {
+    /// `--fit-npc-facing <template>[@x,z]`.
     pub fn parse(target: &str, checkpoint: Option<String>) -> std::result::Result<Self, String> {
-        let usage = || format!("--fit-npc-facing needs <template>[@x,z], not {target:?}");
+        Self::parse_kind(FitKind::Facing, target, checkpoint)
+    }
+
+    /// The fit's option: `--fit-npc-facing` or `--fit-npc-pose`.
+    pub fn flag(&self) -> &'static str {
+        self.kind.flag()
+    }
+
+    /// `--fit-npc-facing` or `--fit-npc-pose` (`kind`) `<template>[@x,z]`.
+    pub fn parse_kind(
+        kind: FitKind,
+        target: &str,
+        checkpoint: Option<String>,
+    ) -> std::result::Result<Self, String> {
+        let usage = || format!("{} needs <template>[@x,z], not {target:?}", kind.flag());
         let (template, near) = match target.split_once('@') {
             Some((template, near)) => (template, Some(near)),
             None => (target, None),
@@ -60,6 +86,7 @@ impl Request {
             return Err("--fit-checkpoint needs a checkpoint name".into());
         }
         Ok(Self {
+            kind,
             template,
             near,
             checkpoint,
@@ -79,6 +106,24 @@ impl Request {
                     "--fit-step needs a whole number of degrees from 1 to 90 that divides 360, not {text:?}"
                 )
             })
+    }
+}
+
+impl FitKind {
+    /// The fit's option.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Facing => "--fit-npc-facing",
+            Self::Pose => "--fit-npc-pose",
+        }
+    }
+
+    /// The fit's name in messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Facing => "facing fit",
+            Self::Pose => "pose fit",
+        }
     }
 }
 
@@ -251,6 +296,16 @@ pub(in crate::capture) fn pick(
     held: &[(u32, [f32; 2])],
     near: Option<[f32; 2]>,
 ) -> std::result::Result<u32, String> {
+    pick_for(FitKind::Facing.flag(), template, held, near)
+}
+
+/// [`pick`] for the fit whose option is `flag`.
+pub(in crate::capture) fn pick_for(
+    flag: &str,
+    template: u32,
+    held: &[(u32, [f32; 2])],
+    near: Option<[f32; 2]>,
+) -> std::result::Result<u32, String> {
     let places = || {
         held.iter()
             .map(|(id, [x, z])| format!("{id} at {x},{z}"))
@@ -261,7 +316,7 @@ pub(in crate::capture) fn pick(
         ([], _) => Err(format!("no NPC of template {template} is held")),
         ([(id, _)], None) => Ok(*id),
         (_, None) => Err(format!(
-            "{} NPCs of template {template} are held ({}): give --fit-npc-facing {template}@x,z",
+            "{} NPCs of template {template} are held ({}): give {flag} {template}@x,z",
             held.len(),
             places()
         )),
@@ -311,6 +366,9 @@ pub(super) struct Fit {
     /// The folder the best render and the crop are written to.
     out: PathBuf,
     pub done: bool,
+    /// Q-2029: the start's `[[npc_facing]]` entries (template and `at`), which the pose fit notes its NPC's facing
+    /// from.
+    pub faced: Vec<(u32, [f32; 2])>,
 }
 
 impl Fit {
@@ -337,14 +395,32 @@ impl Fit {
             None => recording
                 .checkpoints
                 .first()
-                .ok_or("the capture has no checkpoint for the facing fit")?,
+                .ok_or_else(|| format!("the capture has no checkpoint for the {}", request.kind.name()))?,
         };
         Ok(Self {
             request: request.clone(),
             checkpoint: checkpoint.name.clone(),
             out: out.to_owned(),
             done: false,
+            faced: recording
+                .manifest
+                .session
+                .start
+                .npc_facing
+                .iter()
+                .map(|facing| (facing.template, facing.at))
+                .collect(),
         })
+    }
+
+    /// The fit's request.
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
+
+    /// The folder the best render and the crop are written to.
+    pub fn out(&self) -> &Path {
+        &self.out
     }
 
     /// The replay's outcome with the fit: it has run, or the checkpoint was never compared.
@@ -353,7 +429,8 @@ impl Fit {
             Ok(true)
         } else {
             Err(format!(
-                "the facing fit's checkpoint {:?} was never compared, so nothing was fitted",
+                "the {}'s checkpoint {:?} was never compared, so nothing was fitted",
+                self.request.kind.name(),
                 self.checkpoint
             )
             .into())
@@ -438,9 +515,19 @@ pub(in crate::capture) fn sweep(
     }))
 }
 
-/// Runs `fit` on the frame `live` stands at, drawn at `time` and compared with the recorded `frame`: finds the NPC,
-/// [`sweep`]s its heading, prints each heading's score and the best, and writes the best draw and the crop.
+/// Runs `fit` on the frame `live` stands at, drawn at `time` and compared with the recorded `frame`. The facing fit
+/// ([`run_facing`]) or the pose fit ([`super::pose::run_fit`]).
 pub(super) fn run(live: &mut Live<'_>, fit: &Fit, time: f64, frame: &Path) -> Result<()> {
+    match fit.request.kind {
+        FitKind::Facing => run_facing(live, fit, time, frame),
+        FitKind::Pose => super::pose::run_fit(live, fit, time, frame),
+    }
+}
+
+/// Runs the facing fit `fit` on the frame `live` stands at, drawn at `time` and compared with the recorded `frame`:
+/// finds the NPC, [`sweep`]s its heading, prints each heading's score and the best, and writes the best draw and the
+/// crop.
+fn run_facing(live: &mut Live<'_>, fit: &Fit, time: f64, frame: &Path) -> Result<()> {
     let Request {
         template, near, step, ..
     } = fit.request;
@@ -582,6 +669,7 @@ mod tests {
         assert_eq!(
             Request::parse("7", None).unwrap(),
             Request {
+                kind: FitKind::Facing,
                 template: 7,
                 near: None,
                 checkpoint: None,
@@ -591,6 +679,7 @@ mod tests {
         assert_eq!(
             Request::parse("12@-10.5,30", Some("arrival".into())).unwrap(),
             Request {
+                kind: FitKind::Facing,
                 template: 12,
                 near: Some([-10.5, 30.0]),
                 checkpoint: Some("arrival".into()),
@@ -601,6 +690,30 @@ mod tests {
             assert!(Request::parse(bad, None).is_err(), "{bad:?}");
         }
         assert!(Request::parse("7", Some(String::new())).is_err());
+    }
+
+    /// Q-2029: `--fit-npc-pose <template>[@x,z]` and `--fit-checkpoint`, read as the facing fit's; its errors name its
+    /// own option.
+    #[test]
+    fn q2029_parses_the_pose_fits_template_and_place() {
+        assert_eq!(
+            Request::parse_kind(FitKind::Pose, "12@-10.5,30", Some("shop".into())).unwrap(),
+            Request {
+                kind: FitKind::Pose,
+                template: 12,
+                near: Some([-10.5, 30.0]),
+                checkpoint: Some("shop".into()),
+                step: STEP_DEGREES,
+            }
+        );
+        assert_eq!(
+            Request::parse_kind(FitKind::Pose, "seven", None),
+            Err("--fit-npc-pose needs <template>[@x,z], not \"seven\"".into())
+        );
+        assert_eq!(
+            pick_for("--fit-npc-pose", 7, &[(1, [0.0, 0.0]), (2, [1.0, 1.0])], None),
+            Err("2 NPCs of template 7 are held (1 at 0,0; 2 at 1,1): give --fit-npc-pose 7@x,z".into())
+        );
     }
 
     /// Q-1993: the region is every pixel at which a draw differs from the first, in any colour channel.

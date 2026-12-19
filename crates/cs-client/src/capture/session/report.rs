@@ -46,6 +46,15 @@ struct Score {
     /// frame shows that the run does not have open.
     #[serde(skip_serializing_if = "Option::is_none")]
     failure: Option<&'static str>,
+    /// Q-2035: for a category with its own `tolerance.regions` override, the thresholds its `passed` was decided
+    /// under, with the override's reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tolerance: Option<Tolerance>,
+    /// Q-2035 (TST-010, as TST-012's "the rest of the frame"): for a frame of a capture with `tolerance.regions`,
+    /// the pixels outside the categories that have their own override, scored under the capture's tolerance; the
+    /// frame's `passed` is theirs, each overridden category passing or failing on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rest: Option<Box<Score>>,
 }
 
 /// REF-034 (Q-1980): the failure of a window the recorded frame lists that the run does not have open, with or
@@ -60,10 +69,7 @@ struct Differences {
 }
 
 impl Differences {
-    fn add_pixel(&mut self, a: [u8; 4], b: [u8; 4], channel: u8) {
-        let [ar, ag, ab, aa] = a;
-        let [br, bg, bb, ba] = b;
-        let difference = [ar.abs_diff(br), ag.abs_diff(bg), ab.abs_diff(bb), aa.abs_diff(ba)];
+    fn add_pixel(&mut self, difference: [u8; 4], channel: u8) {
         self.pixels += 1;
         self.within += u64::from(difference.iter().all(|&d| d <= channel));
         for (sum, delta) in self.sums.iter_mut().zip(difference) {
@@ -88,6 +94,8 @@ impl Differences {
             passed: within >= tolerance.within && max_mean <= tolerance.mean,
             open: None,
             failure: None,
+            tolerance: None,
+            rest: None,
         }
     }
 }
@@ -134,7 +142,8 @@ fn window_region(window: &Window) -> String {
 /// Scores every pixel of the frame (Q-1978), per world category and window. `windows` are the run's open windows,
 /// front to back, followed by the windows the recorded frame shows that the run does not have open, whose regions are
 /// reported as not open and fail as [`WINDOW_NOT_OPEN`] (REF-034, Q-1771, Q-1980); `open` is how many of them the
-/// run has open.
+/// run has open. A world category with its own `tolerance.regions` override is scored under it on its pixels alone,
+/// and the frame passes on the rest of its pixels (Q-2035).
 fn score(
     reference: &RgbaImage,
     actual: &RgbaImage,
@@ -158,7 +167,15 @@ fn score(
         return Err("session category image has a different size from the comparison images".into());
     }
     let mut areas = vec![Differences::default(); WORLD_REGIONS + windows.len()];
+    // Q-2035: each world category's own override; windows and categories without one keep the capture's tolerance.
+    let overrides = WorldCategory::ALL.map(|category| tolerance.region(category.name()));
+    let channels: Vec<_> = overrides
+        .iter()
+        .map(|region| region.as_ref().unwrap_or(tolerance).channel)
+        .chain(std::iter::repeat_n(tolerance.channel, windows.len()))
+        .collect();
     let mut total = Differences::default();
+    let mut rest = Differences::default();
     let mut labels = vec![0; width];
     for (y, (reference, actual)) in reference
         .rgba
@@ -174,13 +191,24 @@ fn score(
             .zip(actual.as_chunks::<4>().0)
             .zip(&labels)
         {
-            if let Some(area) = areas.get_mut(region) {
-                area.add_pixel(a, b, tolerance.channel);
+            let ([ar, ag, ab, aa], [br, bg, bb, ba]) = (a, b);
+            let difference = [ar.abs_diff(br), ag.abs_diff(bg), ab.abs_diff(bb), aa.abs_diff(ba)];
+            if let (Some(area), Some(&channel)) = (areas.get_mut(region), channels.get(region)) {
+                area.add_pixel(difference, channel);
             }
-            total.add_pixel(a, b, tolerance.channel);
+            total.add_pixel(difference, tolerance.channel);
+            if overrides.get(region).is_none_or(Option::is_none) {
+                rest.add_pixel(difference, tolerance.channel);
+            }
         }
     }
-    let mut regions = BTreeMap::<String, (Differences, Option<bool>)>::new();
+    let mut total = total.score(tolerance);
+    if !tolerance.regions.is_empty() {
+        let rest = rest.score(tolerance);
+        total.passed = rest.passed;
+        total.rest = Some(Box::new(rest));
+    }
+    let mut regions = BTreeMap::<String, (Differences, Option<bool>, Option<Tolerance>)>::new();
     let names = WorldCategory::ALL
         .map(|category| (category.name().to_owned(), None))
         .into_iter()
@@ -190,14 +218,17 @@ fn score(
                 .enumerate()
                 .map(|(index, window)| (window_region(window), Some(index < open))),
         );
-    for ((name, open), area) in names.zip(areas) {
+    let region_tolerances = overrides
+        .into_iter()
+        .chain(std::iter::repeat_n(None, windows.len()));
+    for (((name, open), area), own) in names.zip(areas).zip(region_tolerances) {
         // A window the run does not have open keeps its region, even with no pixel in the frame.
         if area.pixels == 0 && open != Some(false) {
             continue;
         }
-        let (region, _) = regions
+        let (region, _, _) = regions
             .entry(name)
-            .or_insert_with(|| (Differences::default(), open));
+            .or_insert_with(|| (Differences::default(), open, own));
         region.pixels += area.pixels;
         region.within += area.within;
         for (sum, delta) in region.sums.iter_mut().zip(area.sums) {
@@ -205,12 +236,13 @@ fn score(
         }
     }
     Ok((
-        total.score(tolerance),
+        total,
         regions
             .into_iter()
-            .map(|(name, (diff, open))| {
-                let mut score = diff.score(tolerance);
+            .map(|(name, (diff, open, own))| {
+                let mut score = diff.score(own.as_ref().unwrap_or(tolerance));
                 score.open = open;
+                score.tolerance = own;
                 // Q-1980: a listed window the run does not have open fails, whatever its pixels.
                 if open == Some(false) {
                     score.passed = false;
@@ -773,6 +805,23 @@ impl<'a> Report<'a> {
         })
     }
 
+    /// Q-2029 (REF-033): the first tick at which a run frame is compared with a recorded frame of the checkpoint
+    /// `name`, once [`Self::observe`] (or an arrival or a held loading state) has scheduled one: an aligned
+    /// checkpoint's falls where its event or step falls, not always at its time on the replay's clock. None until
+    /// then.
+    pub fn compared_tick(&self, name: &str) -> Option<u64> {
+        self.samples
+            .iter()
+            .filter(|sample| {
+                self.recording
+                    .checkpoints
+                    .get(sample.checkpoint)
+                    .is_some_and(|checkpoint| checkpoint.name == name)
+            })
+            .filter_map(|sample| Some(*sample.range.as_ref()?.start()))
+            .min()
+    }
+
     pub fn wants_categories(&self) -> bool {
         !self.active.is_empty() || self.holding()
     }
@@ -1136,6 +1185,91 @@ mod tests {
         );
     }
 
+    /// Q-2035: the categories `tolerance.regions` may name are the category image's, without its unclassified rest.
+    #[test]
+    fn q2035_region_tolerance_categories_are_the_world_categories() {
+        let named: Vec<_> = WorldCategory::ALL
+            .into_iter()
+            .filter(|&category| category != WorldCategory::Unclassified)
+            .map(WorldCategory::name)
+            .collect();
+        assert_eq!(named, cs_engine::capture::model::TOLERANCE_CATEGORIES);
+    }
+
+    /// Q-2035: a category with its own `tolerance.regions` override is scored under it on its pixels alone and
+    /// reports the thresholds it used; the frame passes on the rest of its pixels. Here 10 of 400 `object` pixels
+    /// sway (0.975 within): under TST-010 the region and the frame (0.98) fail; with `object = { within = 0.968 }`
+    /// both pass, while a sway past the override still fails the region.
+    #[test]
+    fn q2035_region_tolerance_scores_its_category_alone() {
+        let (width, objects) = (500, 400);
+        let reference = RgbaImage {
+            width,
+            height: 1,
+            rgba: [40, 80, 120, 255].repeat(width as usize),
+        };
+        let categories = CategoryImage {
+            size: cs_platform::window::PixelSize::new(width, 1),
+            pixels: (0..width)
+                .map(|x| {
+                    if x < objects {
+                        WorldCategory::Object
+                    } else {
+                        WorldCategory::Terrain
+                    }
+                })
+                .collect(),
+        };
+        let sway = |count: usize| {
+            let mut run = reference.clone();
+            for pixel in run.rgba.as_chunks_mut::<4>().0.iter_mut().take(count) {
+                pixel[0] = 90;
+            }
+            run
+        };
+        let scored = |run: &RgbaImage, tolerance: &Tolerance| {
+            score(&reference, run, Some(&categories), &[], 0, tolerance).unwrap()
+        };
+
+        let (total, regions) = scored(&sway(10), &Tolerance::default());
+        assert_eq!(regions["object"].within, 0.975);
+        assert!(!regions["object"].passed && !total.passed);
+        assert!(regions["object"].tolerance.is_none() && total.rest.is_none());
+
+        let overridden: Tolerance = toml::from_str(
+            "regions = { object = { within = 0.968, reason = 'sway: two synthetic recordings, 2.7% off' } }",
+        )
+        .unwrap();
+        overridden.validate().unwrap();
+        let (total, regions) = scored(&sway(10), &overridden);
+        assert!(
+            regions["object"].passed,
+            "object within {}",
+            regions["object"].within
+        );
+        assert!(regions["terrain"].passed && regions["terrain"].tolerance.is_none());
+        assert_eq!(total.within, 0.98);
+        let rest = total.rest.as_ref().unwrap();
+        assert_eq!((rest.pixels, rest.within), (100, 1.0));
+        assert!(total.passed);
+        let json = serde_json::to_value(&regions["object"]).unwrap();
+        assert_eq!(json["tolerance"]["within"], 0.968);
+        assert_eq!(json["tolerance"]["channel"], 8);
+        assert_eq!(
+            json["tolerance"]["reason"],
+            "sway: two synthetic recordings, 2.7% off"
+        );
+
+        // 14 of 400 off (0.965) is past the override: the region fails, the rest still passes.
+        let (total, regions) = scored(&sway(14), &overridden);
+        assert!(!regions["object"].passed && total.passed);
+        // The override's channel decides which of its pixels match: 50/255 is within a channel of 60.
+        let channel: Tolerance =
+            toml::from_str("regions = { object = { channel = 60, reason = 'sway' } }").unwrap();
+        let (_, regions) = scored(&sway(14), &channel);
+        assert_eq!(regions["object"].within, 1.0);
+    }
+
     #[test]
     fn t_ref_02_slow_motion_uses_a_forward_alignment_window() {
         let mut checkpoint = Checkpoint {
@@ -1303,6 +1437,70 @@ mod tests {
         let states = run(&aligned);
         assert_eq!(ticks(&states, (true, false)), (30..40).collect::<Vec<_>>());
         assert!(ticks(&states, (true, true)).is_empty());
+    }
+
+    /// Q-2029 (REF-033): the tick a checkpoint's frame is compared at, as a pin of the checkpoint is phased to: a
+    /// still on the session clock is scheduled at its time from the start; one aligned to an event is known only once
+    /// the run shows the event, on the tick it does, and falls there, off its time on the replay's clock.
+    #[test]
+    fn q2029_a_checkpoints_compared_tick_is_where_the_report_schedules_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        fs::write(
+            dir.join("capture.toml"),
+            "id = \"synthetic\"\nkind = \"session\"\n\
+             [[checkpoint]]\nname = \"door\"\nalign = { event = \"screen:loading\", dt = 0.0 }\n\
+             [session]\nrate = 20\nsteps = \"steps.toml\"\nvideo = \"frames/frame-%05d.png\"\n[session.start]\n\
+             character = { race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("checkpoints.csv"),
+            "name,t,frame,kind,settle,draw_rate\nrest,0.5,10,still,0,20\ndoor,1.5,30,still,0,20\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("steps.toml"),
+            "[[step]]\nt = 0.5\naction = 'mark'\nname = 'rest'\n[[step]]\nt = 1.5\naction = 'mark'\nname = 'door'\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("frames.csv"),
+            "file,t\nframes/frame-00010.png,0.5\nframes/frame-00030.png,1.5\n",
+        )
+        .unwrap();
+        fs::write(dir.join("traffic.csv"), "t,direction,message,fields,bundled\n").unwrap();
+        let recording = Recording::read(dir, false).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let mut report = Report::new(&recording, out.path()).unwrap();
+        // The loading screen first shows at tick 33, 0.15 s after the door's time.
+        let ticks: Vec<_> = (0..40)
+            .map(|tick| {
+                let before = report.compared_tick("door");
+                let screen = if tick < 33 { "world" } else { "loading" };
+                report.observe(screen, &[], tick).unwrap();
+                (tick, before, report.compared_tick("door"))
+            })
+            .collect();
+        assert_eq!(report.compared_tick("rest"), Some(10));
+        assert_eq!(report.compared_tick("none"), None);
+        assert!(
+            ticks[..33]
+                .iter()
+                .all(|&(_, before, after)| (before, after) == (None, None)),
+            "{ticks:?}"
+        );
+        assert_eq!(
+            ticks[33],
+            (33, None, Some(33)),
+            "known on the tick it is compared"
+        );
+        assert!(
+            ticks[34..]
+                .iter()
+                .all(|&(_, before, after)| (before, after) == (Some(33), Some(33))),
+            "{ticks:?}"
+        );
     }
 
     /// REF-033 and REF-034 (Q-1746): in a motion checkpoint spanning an `arrive` step, the recorded frames before

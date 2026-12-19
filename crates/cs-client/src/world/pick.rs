@@ -61,8 +61,16 @@ use crate::{
     },
 };
 
-pub fn cursor_ray(camera: &Camera, cursor: CursorPosition, size: PixelSize) -> Option<Ray> {
-    let [pixels, window] = cursor_pixel(cursor, size)?;
+/// The cursor ray (INP-050): from the camera through the centre of the cursor's pixel in the 3D view as drawn.
+/// The view is drawn with its projection shifted `pixel_offset` pixels right and down (REN-028, the profile's
+/// `render.pixel_center_offset`), so the ray uses that shifted projection (Q-2034); pass 0 for an unshifted view.
+pub fn cursor_ray(
+    camera: &Camera,
+    cursor: CursorPosition,
+    size: PixelSize,
+    pixel_offset: f32,
+) -> Option<Ray> {
+    let [pixels, window] = cursor_pixel(cursor, size, pixel_offset)?;
     let ndc = pixels * 2.0 / window - Vec2::ONE;
     let tangent = (camera.fov_y_deg.to_radians() * 0.5).tan();
     let direction = (camera.forward() + camera.right() * ndc.x * tangent * window.x / window.y
@@ -82,7 +90,10 @@ pub(crate) fn near_ray(camera: &Camera, ray: Ray) -> Ray {
     }
 }
 
-pub(crate) fn cursor_pixel(cursor: CursorPosition, size: PixelSize) -> Option<[Vec2; 2]> {
+/// The centre of the cursor's pixel as the unshifted lens sees it, and the window size, both in window pixels; None
+/// outside the window. The drawn view shifts the lens's image `pixel_offset` pixels right and down (REN-028), so
+/// the pixel centre `p + 0.5` shows the lens's point `p + 0.5 - pixel_offset`.
+pub(crate) fn cursor_pixel(cursor: CursorPosition, size: PixelSize, pixel_offset: f32) -> Option<[Vec2; 2]> {
     let window = Vec2::new(size.width as f32, size.height as f32);
     if size.is_empty()
         || !(0.0..f64::from(size.width)).contains(&cursor.x)
@@ -90,7 +101,8 @@ pub(crate) fn cursor_pixel(cursor: CursorPosition, size: PixelSize) -> Option<[V
     {
         return None;
     }
-    let pixels = Vec2::new(cursor.x.floor() as f32, cursor.y.floor() as f32) + Vec2::splat(0.5);
+    let pixels =
+        Vec2::new(cursor.x.floor() as f32, cursor.y.floor() as f32) + Vec2::splat(0.5 - pixel_offset);
     Some([pixels, window])
 }
 
@@ -2090,10 +2102,11 @@ impl FrontRuntime {
             controls.build_camera(&world, &self.content.profile, None, &mut camera);
             &camera
         });
+        let pixel_offset = cs_render::settings::pixel_center_offset(&self.content.profile);
         let ray = input
             .mouse
             .cursor
-            .and_then(|cursor| cursor_ray(camera, cursor, size));
+            .and_then(|cursor| cursor_ray(camera, cursor, size, pixel_offset));
         let entities = self.world_entities.as_mut()?;
         let areas = entities.hostility_areas.clone();
         let clan_relations = entities.clan_relations.clone();
@@ -4596,5 +4609,112 @@ mod audit_tests {
         let (starts, moved) = run_stall(&content, &mut world, &mut controls, 5.0, &[]);
         assert_eq!(starts, Vec::<f64>::new());
         assert!(!moved);
+    }
+}
+
+/// INP-050, REN-028 (Q-2034): the cursor ray passes through what the drawn view shows at the centre of the cursor's
+/// pixel, the view drawn with cs-render's pixel-centre shift of the camera's projection.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod cursor_ray_tests {
+    use super::*;
+    use cs_engine::scene::camera::CameraMode;
+
+    const SIZE: PixelSize = PixelSize {
+        width: 1024,
+        height: 768,
+    };
+    /// Pixels across the window, corners included.
+    const PIXELS: [[u32; 2]; 5] = [[0, 0], [1023, 767], [512, 384], [100, 600], [900, 37]];
+    /// Clip depths of the drawn points, about 5 m and 25 m from the camera.
+    const DEPTHS: [f32; 2] = [0.99, 0.998];
+
+    fn camera() -> Camera {
+        Camera {
+            mode: CameraMode::FreeFly,
+            position: Vec3::new(3.0, 2.0, -3.0),
+            yaw: 0.4,
+            pitch: -0.2,
+            ..Camera::default()
+        }
+    }
+
+    /// The world point the view drawn with `offset` shows at the centre of `pixel`, at clip depth `depth`: the
+    /// inverse of the renderer's own shifted projection.
+    fn drawn_point(camera: &Camera, offset: f32, [x, y]: [u32; 2], depth: f32) -> Vec3 {
+        let aspect = SIZE.width as f32 / SIZE.height as f32;
+        let drawn = cs_render::shading::Camera {
+            eye: camera.eye(),
+            view: camera.view_matrix(),
+            projection: camera.projection_matrix(aspect),
+            far: camera.far,
+        }
+        .with_pixel_center_offset(SIZE, offset);
+        let centre = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+        let ndc = Vec2::new(
+            centre.x * 2.0 / SIZE.width as f32 - 1.0,
+            1.0 - centre.y * 2.0 / SIZE.height as f32,
+        );
+        (drawn.projection * drawn.view)
+            .inverse()
+            .project_point3(Vec3::new(ndc.x, ndc.y, depth))
+    }
+
+    /// How far the cursor ray at a point inside `pixel` passes from `point`, in pixels at the point's depth (the
+    /// drawn point comes through an f32 matrix inverse, good to a few hundredths of a pixel).
+    fn miss(camera: &Camera, offset: f32, [x, y]: [u32; 2], point: Vec3) -> f32 {
+        let cursor = CursorPosition {
+            x: f64::from(x) + 0.3,
+            y: f64::from(y) + 0.8,
+        };
+        let ray = cursor_ray(camera, cursor, SIZE, offset).unwrap();
+        let to = point - ray.origin;
+        let along = to.dot(ray.direction);
+        let depth = to.dot(camera.forward());
+        assert!(
+            along > 0.0 && depth > camera.near,
+            "{point} is not in front of the camera"
+        );
+        let pixel = depth * 2.0 * (camera.fov_y_deg.to_radians() * 0.5).tan() / SIZE.height as f32;
+        (to - ray.direction * along).length() / pixel
+    }
+
+    /// With the real profile's half-pixel shift (and the range's other values), the point the drawn view shows at a
+    /// pixel's centre is on the cursor ray in that pixel; the unshifted lens's ray misses it.
+    #[test]
+    fn ren_028_cursor_ray_passes_through_the_drawn_pixel_centre() {
+        let camera = camera();
+        for offset in [0.5, -0.25, 1.0, -1.0] {
+            for pixel in PIXELS {
+                for depth in DEPTHS {
+                    let point = drawn_point(&camera, offset, pixel, depth);
+                    let miss = miss(&camera, offset, pixel, point);
+                    assert!(miss < 0.05, "offset {offset}, {pixel:?}: missed by {miss} px");
+                    let unshifted = self::miss(&camera, 0.0, pixel, point);
+                    assert!(
+                        unshifted > 0.2,
+                        "offset {offset}, {pixel:?}: the unshifted ray passes {unshifted} px off"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Without a shift the ray is the lens's own through the pixel centre, as before REN-028's offset.
+    #[test]
+    fn inp_050_cursor_ray_without_an_offset_passes_through_the_lens_pixel_centre() {
+        let camera = camera();
+        for pixel in PIXELS {
+            for depth in DEPTHS {
+                let point = drawn_point(&camera, 0.0, pixel, depth);
+                let miss = miss(&camera, 0.0, pixel, point);
+                assert!(miss < 0.05, "{pixel:?}: missed by {miss} px");
+            }
+        }
+        assert!(cursor_ray(&camera, CursorPosition { x: 1024.0, y: 0.0 }, SIZE, 0.5).is_none());
+        assert_eq!(
+            cursor_pixel(CursorPosition { x: 10.9, y: 20.2 }, SIZE, 0.5),
+            Some([Vec2::new(10.0, 20.0), Vec2::new(1024.0, 768.0)])
+        );
     }
 }

@@ -25,7 +25,10 @@ use cs_platform::{
     config::{LoadOptions, Program, Registry},
     window::PixelSize,
 };
-use cs_render::{GpuDevice, RenderOptions, RenderSettings, passes::PreparedScene, resources::UploadBudget};
+use cs_render::{
+    GpuDevice, RenderOptions, RenderSettings, passes::PreparedScene, resources::UploadBudget,
+    ui::UiTextureView,
+};
 use toml::Value;
 
 use crate::front::{
@@ -267,6 +270,24 @@ impl Scene {
     #[cfg(feature = "dev")]
     pub(super) fn session_draw_heading(&mut self, id: u32, heading: f32) -> Option<f32> {
         self.zones.entered_mut()?.session_draw_heading(id, heading)
+    }
+
+    /// Q-2029 (REF-035): the main controller of the entered zone's character `id`; see
+    /// [`PlaceholderWorld::session_main`].
+    #[cfg(feature = "dev")]
+    pub(super) fn session_main(&self, id: u32) -> Option<cs_world::animation::Controller> {
+        self.zones.entered()?.session_main(id)
+    }
+
+    /// Q-2029 (REF-035): draws the entered zone's character `id` with `main` as its main controller from the next
+    /// draw on; see [`PlaceholderWorld::session_draw_main`].
+    #[cfg(feature = "dev")]
+    pub(super) fn session_draw_main(
+        &mut self,
+        id: u32,
+        main: cs_world::animation::Controller,
+    ) -> Option<Result<cs_world::animation::Controller>> {
+        self.zones.entered_mut()?.session_draw_main(id, main)
     }
 
     /// TST-042: a window point where a left press selects the character `id` in the entered zone's pick, as last
@@ -862,16 +883,19 @@ impl Scene {
         Ok(())
     }
 
-    pub fn dynamic_ui_view(&self, id: &str) -> Option<cs_render::wgpu::TextureView> {
-        if id == ITEM_TEXTURE {
-            self.item_character.clone()
+    /// The view a dynamic UI texture shows. The area models' own targets hold premultiplied colour and composite
+    /// as such (IWN-023, Q-2033); the symbol images are straight.
+    pub fn dynamic_ui_view(&self, id: &str) -> Option<UiTextureView> {
+        let model = if id == ITEM_TEXTURE {
+            &self.item_character
         } else if id == CLOAK_TEXTURE {
-            self.cloak_character.clone()
+            &self.cloak_character
         } else if id == symbols::CHARACTER_TEXTURE {
-            self.symbol_character.clone()
+            &self.symbol_character
         } else {
-            self.symbol_textures.view(id)
-        }
+            return self.symbol_textures.view(id).map(UiTextureView::View);
+        };
+        crate::items::preview::area_model_ui_view(model.clone())
     }
 
     pub fn prepare_with_categories(

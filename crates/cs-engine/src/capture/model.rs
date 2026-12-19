@@ -456,6 +456,9 @@ pub enum Omit {
     EffectParticles,
 }
 
+/// REF-010's `tolerance`: overrides of TST-010's thresholds for the whole frame, and per world category (`regions`,
+/// Q-2035). Only a comparison that scores the frame per category (the session report, REF-034) applies `regions`;
+/// a runner that compares whole frames refuses a capture that carries them.
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tolerance {
@@ -465,7 +468,95 @@ pub struct Tolerance {
     pub within: f64,
     #[serde(default = "default_mean")]
     pub mean: f64,
+    /// Required, unless the tolerance only carries `regions` and leaves the frame's thresholds at TST-010's.
+    #[serde(default)]
     pub reason: String,
+    /// Q-2035: per-category overrides, each scored on that category's pixels alone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub regions: BTreeMap<String, RegionTolerance>,
+}
+
+/// The world categories `tolerance.regions` may name (Q-2035): the categories of the session report's category
+/// image (REF-034), without its unclassified remainder.
+pub const TOLERANCE_CATEGORIES: [&str; 5] = ["sky", "terrain", "object", "character", "effect"];
+
+/// One category's override in `tolerance.regions` (Q-2035). A field it leaves out takes the capture's own
+/// `tolerance` value, which defaults to TST-010's.
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionTolerance {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub within: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mean: Option<f64>,
+    pub reason: String,
+}
+
+impl Tolerance {
+    /// REF-010 and Q-2035: thresholds in range, a reason for every override and only known categories in `regions`.
+    pub fn validate(&self) -> Result<(), String> {
+        let thresholds = |field: &str, within: f64, mean: f64| {
+            if !(0.0..=1.0).contains(&within) {
+                return Err(format!("{field}.within must be in 0..=1"));
+            }
+            if !(0.0..=255.0).contains(&mean) {
+                return Err(format!("{field}.mean must be in 0..=255"));
+            }
+            Ok(())
+        };
+        thresholds("tolerance", self.within, self.mean)?;
+        let defaults = Self::default();
+        let frame_overridden =
+            self.channel != defaults.channel || self.within != defaults.within || self.mean != defaults.mean;
+        if frame_overridden || self.regions.is_empty() {
+            nonempty(&self.reason, "tolerance.reason")?;
+        }
+        for (name, region) in &self.regions {
+            if !TOLERANCE_CATEGORIES.contains(&name.as_str()) {
+                return Err(format!(
+                    "tolerance.regions names unknown category `{name}`; expected one of {}",
+                    TOLERANCE_CATEGORIES.join(", ")
+                ));
+            }
+            let field = format!("tolerance.regions.{name}");
+            if region.channel.is_none() && region.within.is_none() && region.mean.is_none() {
+                return Err(format!("{field} must set channel, within or mean"));
+            }
+            let resolved = self.resolve(region);
+            thresholds(&field, resolved.within, resolved.mean)?;
+            nonempty(&region.reason, &format!("{field}.reason"))?;
+        }
+        Ok(())
+    }
+
+    /// Q-2035: for a runner that compares whole frames, without per-category scores: the tolerance, or an error for
+    /// one with `regions`, which only a per-category comparison (the session report, REF-034) can apply.
+    pub fn whole_frame(&self) -> Result<&Self, String> {
+        match self.regions.keys().next() {
+            Some(name) => Err(format!(
+                "tolerance.regions ({name}) needs per-category scores, which only a session or setup capture's \
+                 report gives; this capture is compared as a whole frame"
+            )),
+            None => Ok(self),
+        }
+    }
+
+    /// Q-2035: the thresholds a category is scored under, `None` for a category without its own override.
+    pub fn region(&self, category: &str) -> Option<Self> {
+        self.regions.get(category).map(|region| self.resolve(region))
+    }
+
+    fn resolve(&self, region: &RegionTolerance) -> Self {
+        Self {
+            channel: region.channel.unwrap_or(self.channel),
+            within: region.within.unwrap_or(self.within),
+            mean: region.mean.unwrap_or(self.mean),
+            reason: region.reason.clone(),
+            regions: BTreeMap::new(),
+        }
+    }
 }
 
 fn default_channel() -> u8 {
@@ -487,6 +578,7 @@ impl Default for Tolerance {
             within: default_within(),
             mean: default_mean(),
             reason: String::new(),
+            regions: BTreeMap::new(),
         }
     }
 }
@@ -717,13 +809,7 @@ impl Capture {
             if self.kind() == Kind::Timing {
                 return Err("timing captures use timing.tolerance in seconds".into());
             }
-            if !(0.0..=1.0).contains(&tolerance.within) {
-                return Err("tolerance.within must be in 0..=1".into());
-            }
-            if !(0.0..=255.0).contains(&tolerance.mean) {
-                return Err("tolerance.mean must be in 0..=255".into());
-            }
-            nonempty(&tolerance.reason, "tolerance.reason")?;
+            tolerance.validate()?;
         }
         self.validate_recording(warnings)?;
         if let Some(align) = &self.align {
@@ -1657,6 +1743,86 @@ columns = ["t", "event", "frame_before", "frame_after"]
         assert_eq!(tolerance.channel, 8);
         assert_eq!(tolerance.mean, 2.0);
         assert_eq!(tolerance.within, 0.995);
+    }
+
+    /// Q-2035: `tolerance.regions` holds per-category overrides with their own reason; a field an override leaves out
+    /// takes the capture's own tolerance, and a tolerance that only carries `regions` needs no reason of its own.
+    #[test]
+    fn ref_010_tolerance_regions_parse_and_resolve_per_category() {
+        let shot = format!(
+            "tolerance = {{ channel = 10, reason = 'fixture', regions = {{ object = {{ within = 0.968, reason = 'sway' }}, \
+             sky = {{ channel = 12, mean = 3, reason = 'clouds' }} }} }}\n{VIEW}"
+        );
+        let (capture, _) = parse(shot.as_bytes()).unwrap();
+        let tolerance = capture.tolerance.unwrap();
+        assert_eq!(tolerance.regions.len(), 2);
+        let object = tolerance.region("object").unwrap();
+        assert_eq!((object.channel, object.within, object.mean), (10, 0.968, 2.0));
+        assert_eq!(object.reason, "sway");
+        let sky = tolerance.region("sky").unwrap();
+        assert_eq!((sky.channel, sky.within, sky.mean), (12, 0.99, 3.0));
+        assert!(tolerance.region("terrain").is_none());
+
+        let only = format!(
+            "tolerance = {{ regions = {{ object = {{ within = 0.975, reason = 'sway' }} }} }}\n{VIEW}"
+        );
+        let (capture, _) = parse(only.as_bytes()).unwrap();
+        let tolerance = capture.tolerance.unwrap();
+        assert_eq!(
+            (tolerance.channel, tolerance.within, tolerance.mean),
+            (8, 0.99, 2.0)
+        );
+        assert_eq!(tolerance.region("object").unwrap().within, 0.975);
+    }
+
+    /// Q-2035: a whole-frame comparison refuses `regions` rather than ignore them.
+    #[test]
+    fn ref_010_whole_frame_comparisons_refuse_tolerance_regions() {
+        let plain: Tolerance = toml::from_str("within = 0.98\nreason = 'fixture'").unwrap();
+        assert_eq!(plain.whole_frame().unwrap().within, 0.98);
+        let regions: Tolerance =
+            toml::from_str("regions = { effect = { within = 0.9, reason = 'fixture' } }").unwrap();
+        let error = regions.whole_frame().unwrap_err();
+        assert!(error.contains("tolerance.regions (effect)"), "{error}");
+    }
+
+    /// Q-2035: an override names a known category, gives a nonempty reason and sets thresholds in range.
+    #[test]
+    fn ref_010_tolerance_regions_refuse_unknown_categories_missing_reasons_and_bad_values() {
+        let error = |fragment: &str| {
+            parse(format!("{fragment}\n{VIEW}").as_bytes())
+                .unwrap_err()
+                .to_string()
+        };
+        let unknown = error("tolerance = { regions = { foliage = { within = 0.97, reason = 'sway' } } }");
+        assert!(unknown.contains("unknown category `foliage`"), "{unknown}");
+        let window = error("tolerance = { regions = { inventory = { within = 0.97, reason = 'sway' } } }");
+        assert!(window.contains("unknown category `inventory`"), "{window}");
+        let missing = error("tolerance = { regions = { object = { within = 0.97 } } }");
+        assert!(missing.contains("reason"), "{missing}");
+        let empty = error("tolerance = { regions = { object = { within = 0.97, reason = ' ' } } }");
+        assert!(empty.contains("tolerance.regions.object.reason"), "{empty}");
+        for (fragment, expected) in [
+            (
+                "{ within = 1.5, reason = 'x' }",
+                "tolerance.regions.object.within",
+            ),
+            (
+                "{ within = nan, reason = 'x' }",
+                "tolerance.regions.object.within",
+            ),
+            ("{ mean = -1, reason = 'x' }", "tolerance.regions.object.mean"),
+            ("{ channel = 256, reason = 'x' }", "channel"),
+            ("{ reason = 'x' }", "must set channel, within or mean"),
+            ("{ within = 0.97, reason = 'x', mask = true }", "mask"),
+        ] {
+            let message = error(&format!("tolerance = {{ regions = {{ object = {fragment} }} }}"));
+            assert!(message.contains(expected), "{fragment}: {message}");
+        }
+        // The frame's own thresholds still need a reason when they are loosened beside `regions`.
+        let frame =
+            error("tolerance = { within = 0.98, regions = { object = { within = 0.97, reason = 'x' } } }");
+        assert!(frame.contains("tolerance.reason"), "{frame}");
     }
 
     #[test]

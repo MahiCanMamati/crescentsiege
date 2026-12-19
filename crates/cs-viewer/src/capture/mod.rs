@@ -280,7 +280,8 @@ fn run_capture(
     let mut images = ImageRun {
         folder,
         scene: Scene::new(capture, Arc::clone(resolver), profile.clone(), &settings)?,
-        tolerance: capture.tolerance.as_ref().unwrap_or(&default),
+        // Q-2035: whole frames only; `tolerance.regions` needs the session report's per-category scores.
+        tolerance: capture.tolerance.as_ref().unwrap_or(&default).whole_frame()?,
         stats: images::Stats::default(),
         artifacts,
         frames: &mut entry.frames,

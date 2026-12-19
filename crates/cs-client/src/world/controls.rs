@@ -920,7 +920,9 @@ impl WorldControls {
         }
         let mut camera = Camera::default();
         self.build_camera(world, profile, None, &mut camera);
-        let Some((point, screen_direction)) = ground_click(world, &camera, self.mover.position, input, size)
+        let pixel_offset = cs_render::settings::pixel_center_offset(profile);
+        let Some((point, screen_direction)) =
+            ground_click(world, &camera, self.mover.position, input, size, pixel_offset)
         else {
             return Outcome::default();
         };
@@ -995,11 +997,13 @@ fn ground_click(
     position: Vec3,
     input: &RoutedInput,
     size: PixelSize,
+    pixel_offset: f32,
 ) -> Option<(Vec3, Vec2)> {
     let cursor = input.mouse.cursor?;
-    let [pixels, window] = super::pick::cursor_pixel(cursor, size)?;
+    // The cursor and the player's projection below are both in the unshifted lens's pixels (REN-028).
+    let [pixels, window] = super::pick::cursor_pixel(cursor, size, pixel_offset)?;
     let aspect = window.x / window.y;
-    let ray = super::pick::cursor_ray(camera, cursor, size)?;
+    let ray = super::pick::cursor_ray(camera, cursor, size, pixel_offset)?;
     let point = world.ground_pick(super::pick::near_ray(camera, ray))?;
     let projected = (camera.projection_matrix(aspect) * camera.view_matrix()).project_point3(position);
     let q = window * (Vec2::new(projected.x, -projected.y) + Vec2::ONE) * 0.5;

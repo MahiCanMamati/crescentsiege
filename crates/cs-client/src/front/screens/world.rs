@@ -655,7 +655,12 @@ pub struct PlaceholderWorld {
     war_markers: crate::m12::event_marks::MarkerEffects,
     stall_models: crate::m13::stall_display::StallModels,
     hide_other_characters: bool,
+    /// HUD-014 (Q-2034): this frame's view for world-space text, without REN-028's pixel-centre shift.
     hud_text_view: Option<cs_render::hud::world_text::View>,
+    /// REF-033: this frame's view as drawn, with REN-028's pixel-centre shift, for the points a replay presses: a
+    /// press must land on what is drawn there (REN-028: picking uses the projection as drawn).
+    #[cfg(feature = "dev")]
+    drawn_view: Option<cs_render::hud::world_text::View>,
     /// The serial of the last server time the environment applied (ENV-003).
     clock_serial: Option<u64>,
     /// A developer session set the hour itself and keeps its own clock and weather.
@@ -761,12 +766,28 @@ impl PlaceholderWorld {
         self.entities.active_clips(id)
     }
 
+    /// Test builds only: the views this frame's HUD step left, the world-text view (HUD-014) then the drawn view
+    /// (REF-033's presses), and the world's 3D camera as drawn with `profile`'s pixel-centre shift (REN-028).
+    #[cfg(all(test, feature = "dev", feature = "gpu"))]
+    pub(crate) fn frame_views(
+        &self,
+        size: PixelSize,
+        profile: &cs_profile::Profile,
+    ) -> (
+        Option<cs_render::hud::world_text::View>,
+        Option<cs_render::hud::world_text::View>,
+        Option<cs_render::shading::Camera>,
+    ) {
+        let camera = self.scene.render_camera(&self.camera, size, profile).ok();
+        (self.hud_text_view, self.drawn_view, camera)
+    }
+
     #[cfg(feature = "dev")]
     pub(crate) fn session_entity_point(&self, entity: &cs_world::entities::Entity) -> Option<[f32; 2]> {
         if self.hide_other_characters && Some(entity.id) != self.own_entity {
             return None;
         }
-        let view = self.hud_text_view?;
+        let view = self.drawn_view?;
         // REF-033 (ENT-120, INP-051): a linked character is pressed through its zone object.
         if let Some(event) = entity.zone_object {
             return crate::world::pick::linked_object_point(view, self.scene.zone_objects(), event);
@@ -812,6 +833,23 @@ impl PlaceholderWorld {
                 let placement = &mut objects.get_mut(index)?.placement;
                 Some(std::mem::replace(&mut placement.heading, heading))
             })
+    }
+
+    /// Q-2029 (REF-035): the main controller of entity `id`'s loaded character, as last updated or drawn.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_main(&self, id: u32) -> Option<cs_world::animation::Controller> {
+        self.entities.main_controller(id)
+    }
+
+    /// Q-2029 (REF-035): draws entity `id`'s loaded character with `main` as its main controller from the next draw
+    /// until its next update; returns the controller replaced, `None` while only a placeholder stands in.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_draw_main(
+        &mut self,
+        id: u32,
+        main: cs_world::animation::Controller,
+    ) -> Option<cs_engine::assets::Result<cs_world::animation::Controller>> {
+        self.entities.replace_main(id, main)
     }
 
     /// REF-020A (Q-1802): the entered zone's weather presets and whether a zone weather lock holds them, for the
@@ -1013,6 +1051,8 @@ impl PlaceholderWorld {
             stall_models: Default::default(),
             hide_other_characters: false,
             hud_text_view: None,
+            #[cfg(feature = "dev")]
+            drawn_view: None,
             clock_serial: None,
             session_clock: false,
             zone_textures: Vec::new(),
@@ -1234,11 +1274,17 @@ impl PlaceholderWorld {
         front.advance_world_labels();
         self.hud_effects
             .tick(front, assets, self.scene.effects_mut(), &self.camera)?;
-        let camera = self
-            .scene
-            .render_camera(&self.camera, size, &front.content.profile)?;
-        let view = cs_render::hud::world_text::View::new(camera, size);
+        // HUD-014 (Q-2034): plates, balloons, floating numbers and the boards placed like them project their
+        // anchors without REN-028's pixel-centre shift, which only the 3D view and what must match it keep.
+        let view = self.scene.world_text_view(&self.camera, size)?;
         self.hud_text_view = Some(view);
+        #[cfg(feature = "dev")]
+        {
+            let drawn = self
+                .scene
+                .render_camera(&self.camera, size, &front.content.profile)?;
+            self.drawn_view = Some(cs_render::hud::world_text::View::new(drawn, size));
+        }
         let drawn = |entity: &cs_world::entities::Entity| {
             let own = Some(entity.id) == self.own_entity;
             (own && self.draw_player) || (!own && !self.hide_other_characters)

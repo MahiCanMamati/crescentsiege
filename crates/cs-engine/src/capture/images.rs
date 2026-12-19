@@ -438,6 +438,7 @@ pub fn compare_ui(
         within: 0.85,
         mean: 10.0,
         reason: FONT_REASON.into(),
+        regions: Default::default(),
     };
     let mut regions = Vec::new();
     for &Rect([x, y, w, h]) in text {

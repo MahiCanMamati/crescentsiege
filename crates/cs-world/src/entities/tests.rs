@@ -2063,3 +2063,123 @@ fn eng_022_fade_out_load_hidden_and_corpse_fades_advance_by_the_clamp_only() {
     frame(&mut store, 2.95, 0.07, false);
     assert!(store.get(4).is_none(), "removed once its corpse fade ends");
 }
+
+/// Q-2029 (REF-033): the store a pin test runs: NPCs 2 and 4 in look 1, whose `idle` binding row draws at random
+/// among the table's clips 0, 1 and 3 (`idle`, `walk` and `upper_wave`); `pin` is NPC 2's pin, if any.
+fn pinned_store(fixture: &Fixture, pin: Option<anim::IdlePin>) -> EntityStore {
+    let mut store = store(EntitySettings::default());
+    store.spawn(spawn(4, Kind::Npc, 0), traits(false), 0.0).unwrap();
+    store.bindings = Bindings::for_test_seed(
+        vec![AnimationBinding {
+            choice: ClipChoice::Random,
+            ..binding(AnimationKind::Npc, "idle", "none", &[0, 1, 3])
+        }],
+        2_029,
+    );
+    for id in [2, 4] {
+        store.attach_model(id, fixture.model(1, "none"), None, false, 0.0);
+    }
+    assert!(store.pin_idle(2, pin));
+    store
+}
+
+/// Q-2029 (REF-033): a pinned NPC plays its `idle` binding row's clip at the pin's index alone, through its loops,
+/// with no draw from the presentation stream (ENG-100): the other NPC's draws are those it makes when it animates
+/// alone. From the pin's time on its frame follows the time, so it shows exactly the pin's frame at that time and the
+/// same frame a whole loop later. The other NPC still draws among the row's clips; lifting the pin lets NPC 2 draw
+/// again.
+#[test]
+fn q2029_a_pinned_idle_plays_its_clip_alone_and_shows_its_frame_at_the_pinned_time() {
+    let fixture = Fixture::new();
+    let pin = anim::IdlePin {
+        variant: 1,
+        frame: 12.0,
+        at: Some(5.0),
+    };
+    // Clip 1 (`walk`) runs from frame 30 to 60 at 30 frames a second: one loop a second.
+    let mut store = pinned_store(&fixture, Some(pin));
+    let (mut pinned, mut other) = (fixture.runtime(), fixture.runtime());
+    let mut other_clips = Vec::new();
+    for step in 0..=240_u32 {
+        let now = f64::from(step) / 20.0;
+        store.animate(2, &mut pinned, now, 0.05).unwrap();
+        store.animate(4, &mut other, now, 0.05).unwrap();
+        assert_eq!(pinned.main().clip, 1, "at {now} s");
+        other_clips.push(other.main().clip);
+        let frame = pinned.main().frame;
+        match step {
+            100 | 120 => assert_eq!(frame, 42.0, "at {now} s"),
+            // Half a loop on: 12 + 15 frames.
+            110 => assert_eq!(frame, 57.0, "at {now} s"),
+            // Before the pin's time, the frame runs back the same way: 12 − 7.5 frames at 4.75 s.
+            95 => assert!((frame - 34.5).abs() < 1e-4, "at {now} s: {frame}"),
+            _ => assert!((30.0..=60.0).contains(&frame), "at {now} s: {frame}"),
+        }
+    }
+    let drawn: std::collections::BTreeSet<_> = other_clips.iter().copied().collect();
+    assert!(
+        drawn.len() > 1,
+        "the unpinned NPC draws among the row's clips: {drawn:?}"
+    );
+
+    // The pinned NPC drew nothing: NPC 4 alone draws the same clips.
+    let mut alone = pinned_store(&fixture, Some(pin));
+    let mut runtime = fixture.runtime();
+    let alone_clips: Vec<_> = (0..=240_u32)
+        .map(|step| {
+            alone
+                .animate(4, &mut runtime, f64::from(step) / 20.0, 0.05)
+                .unwrap();
+            runtime.main().clip
+        })
+        .collect();
+    assert_eq!(alone_clips, other_clips);
+
+    // Lifted, the pin no longer holds NPC 2's idle: it draws again.
+    assert!(store.pin_idle(2, None));
+    let mut clips = std::collections::BTreeSet::new();
+    for step in 241..=600_u32 {
+        store
+            .animate(2, &mut pinned, f64::from(step) / 20.0, 0.05)
+            .unwrap();
+        clips.insert(pinned.main().clip);
+    }
+    assert!(clips.len() > 1, "{clips:?}");
+    assert!(!store.pin_idle(99, Some(pin)), "no entity 99");
+}
+
+/// Q-2029 (REF-033): an unphased pin plays its clip from the start with no draw; the store gives the look's clip table
+/// and the idle row's clips, each its table index (`None` for one the table lacks), once a look is loaded.
+#[test]
+fn q2029_idle_clips_name_the_rows_clips_once_the_look_is_loaded() {
+    let fixture = Fixture::new();
+    let mut store = store(EntitySettings::default());
+    store.bindings = Bindings::for_test(vec![AnimationBinding {
+        choice: ClipChoice::Random,
+        ..binding(AnimationKind::Npc, "idle", "none", &[0, 1, 99, 3])
+    }]);
+    assert!(store.idle_clips(2).is_none(), "no look loaded");
+    store.attach_model(2, fixture.model(1, "none"), None, false, 0.0);
+    let (table, clips) = store.idle_clips(2).unwrap();
+    assert_eq!(clips, [Some(0), Some(1), None, Some(3)]);
+    assert_eq!(table.get(3).unwrap().name, "upper_wave");
+    assert!(store.idle_clips(99).is_none());
+    store.pin_idle(
+        2,
+        Some(anim::IdlePin {
+            variant: 3,
+            frame: 0.0,
+            at: None,
+        }),
+    );
+    let mut runtime = fixture.runtime();
+    store.animate(2, &mut runtime, 0.0, 0.0).unwrap();
+    assert_eq!((runtime.main().clip, runtime.main().frame), (3, 90.0));
+    store.animate(2, &mut runtime, 0.1, 0.1).unwrap();
+    assert_eq!(runtime.main().clip, 3);
+    assert!(
+        (runtime.main().frame - 93.0).abs() < 1e-4,
+        "{}",
+        runtime.main().frame
+    );
+}

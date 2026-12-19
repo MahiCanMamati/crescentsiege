@@ -709,6 +709,291 @@ fn q1993_npc_facing_matching_no_spawn_or_two_is_a_setup_error() {
     }
 }
 
+/// An `[[npc_pose]]` entry for template 1 at `at`, showing frame 4 of idle clip 2 at the capture's first checkpoint.
+fn npc_pose(at: &str) -> String {
+    format!("[[session.start.npc_pose]]\ntemplate = 1\nat = {at}\nclip = 2\nframe = 4\n")
+}
+
+/// Q-2029 (REF-033): an `[[npc_pose]]` entry names the start zone's spawn of its template within 0.5 m of its `at`, as
+/// a facing does: the setup notes it and gives the replay's client the row's fixed point to find the NPC at, and the
+/// server runs the release as it is. None such, two such, or a row an earlier entry poses is a setup error naming the
+/// entry.
+#[test]
+fn q2029_npc_pose_names_one_spawn_row_else_a_setup_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = facing_replay(
+        &temp.path().join("posed"),
+        &npc_pose("[20.3, 11.65]"),
+        &keeper_spawn(""),
+    )
+    .unwrap();
+    assert_eq!(local.npc_pose_points, [[20.0, 12.0]]);
+    assert!(
+        local.release_hash.is_none(),
+        "the server runs the release as it is"
+    );
+    assert!(
+        local.notes.iter().any(|note| note
+            == "session.start.npc_pose entry 1 (template 1 at [20.3, 11.65]): zone 1's spawn row 1 plays clip 2 of \
+                its idle binding alone, with no draws, showing frame 4 in the frame compared at the capture's first \
+                checkpoint (Q-2029)"),
+        "{:?}",
+        local.notes
+    );
+    local.shutdown().unwrap();
+    let local = facing_replay(&temp.path().join("none"), "", &keeper_spawn("")).unwrap();
+    assert!(local.npc_pose_points.is_empty());
+    local.shutdown().unwrap();
+
+    for (case, poses, spawns, expected) in [
+        (
+            "far",
+            npc_pose("[20.4, 12.4]"),
+            keeper_spawn(""),
+            "session.start.npc_pose entry 1 (template 1 at [20.4, 12.4]): zone 1 has no spawn of template 1 with a \
+             fixed position within 0.5 m of it (Q-2029)",
+        ),
+        (
+            "template",
+            npc_pose("[20, 12]").replace("template = 1", "template = 2"),
+            keeper_spawn(""),
+            "session.start.npc_pose entry 1 (template 2 at [20, 12]): zone 1 has no spawn of template 2 with a fixed \
+             position within 0.5 m of it (Q-2029)",
+        ),
+        (
+            "two",
+            npc_pose("[20, 12]"),
+            format!(
+                "{}{}",
+                keeper_spawn(""),
+                keeper_spawn("").replace("[20.0, 0.0, 12.0]", "[20.4, 0.0, 12.0]")
+            ),
+            "session.start.npc_pose entry 1 (template 1 at [20, 12]): 2 spawns of zone 1 (rows 1, 2) have template 1 \
+             and a fixed position within 0.5 m of it; an entry must name one (Q-2029)",
+        ),
+        (
+            "again",
+            format!("{}{}", npc_pose("[20, 12]"), npc_pose("[20.1, 12]")),
+            keeper_spawn(""),
+            "session.start.npc_pose entry 2 (template 1 at [20.1, 12]): zone 1's spawn row 1 is posed by an earlier \
+             entry (Q-2029)",
+        ),
+    ] {
+        let error = facing_replay(&temp.path().join(case), &poses, &spawns)
+            .err()
+            .unwrap_or_else(|| panic!("{case}: the entry must be refused"));
+        assert!(!error.is::<PrerequisiteMissing>(), "{case}: {error}");
+        assert_eq!(error.to_string(), expected, "{case}");
+    }
+}
+
+/// A synthetic replay of zone 1 with `spawns`, whose start holds `placements` and the `[[npc_pose]]` entries `poses`.
+fn pose_replay(root: &Path, placements: &str, poses: &str, spawns: &str) -> Result<Embedded> {
+    let zone = format!("format = 1\nstart = {{ position = [7.0, 0.25, 7.0], heading = 0.0 }}\n{spawns}");
+    let [_, templates, combat] = ZONE_SPAWN;
+    replay_files(
+        root,
+        &placement_start(placements, poses),
+        (None, "per_level"),
+        &[("zones/synthetic.cszsrv", &zone), templates, combat],
+    )
+}
+
+/// A held npc placement `id` of template 1, at `place` (a `ground` or `ahead` line).
+fn placed_npc(id: &str, place: &str) -> String {
+    format!("[[session.start.placements]]\nid = '{id}'\nkind = 'npc'\ntemplate = 1\n{place}\nhold = true\n")
+}
+
+/// Q-2032 (Q-2029, REF-033): an `[[npc_pose]]` entry also names an NPC the start places: an npc placement of its
+/// template that the replay places within 0.5 m of its `at`, from the start's character (here at [5, 5] facing 0, so
+/// `ahead = 1` stands at [5, 6]). The setup gives the client the placement's place to find the NPC at and notes it. A
+/// placement and a spawn row there, two placements there, or a placement an earlier entry poses, is a setup error
+/// naming the entry.
+#[test]
+fn q2032_npc_pose_names_a_placed_npc_else_a_setup_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = pose_replay(
+        &temp.path().join("placed"),
+        &placed_npc("clerk", "ahead = 1"),
+        &npc_pose("[5, 6.3]"),
+        &keeper_spawn(""),
+    )
+    .unwrap();
+    assert_eq!(local.npc_pose_points, [[5.0, 6.0]]);
+    assert!(
+        local.notes.iter().any(|note| note
+            == "session.start.npc_pose entry 1 (template 1 at [5, 6.3]): the placement \"clerk\" plays clip 2 of its \
+                idle binding alone, with no draws, showing frame 4 in the frame compared at the capture's first \
+                checkpoint (Q-2029)"),
+        "{:?}",
+        local.notes
+    );
+    local.shutdown().unwrap();
+    // A placement elsewhere leaves the spawn row the entry's.
+    let local = pose_replay(
+        &temp.path().join("row"),
+        &placed_npc("clerk", "ahead = 1"),
+        &npc_pose("[20, 12]"),
+        &keeper_spawn(""),
+    )
+    .unwrap();
+    assert_eq!(local.npc_pose_points, [[20.0, 12.0]]);
+    local.shutdown().unwrap();
+
+    for (case, placements, poses, spawns, expected) in [
+        (
+            "both",
+            placed_npc("clerk", "ahead = 1"),
+            npc_pose("[5, 6]"),
+            keeper_spawn("").replace("[20.0, 0.0, 12.0]", "[5.0, 0.0, 6.2]"),
+            "session.start.npc_pose entry 1 (template 1 at [5, 6]): the placement \"clerk\" and zone 1's spawn row 1 \
+             have template 1 within 0.5 m of it; an entry must name one (Q-2029)",
+        ),
+        (
+            "two",
+            format!(
+                "{}{}",
+                placed_npc("clerk", "ahead = 1"),
+                placed_npc("porter", "ground = [5.3, 6]")
+            ),
+            npc_pose("[5, 6]"),
+            keeper_spawn(""),
+            "session.start.npc_pose entry 1 (template 1 at [5, 6]): 2 placements (\"clerk\", \"porter\") of template \
+             1 stand within 0.5 m of it; an entry must name one (Q-2029)",
+        ),
+        (
+            "again",
+            placed_npc("clerk", "ahead = 1"),
+            format!("{}{}", npc_pose("[5, 6]"), npc_pose("[5.1, 6]")),
+            keeper_spawn(""),
+            "session.start.npc_pose entry 2 (template 1 at [5.1, 6]): the placement \"clerk\" is posed by an earlier \
+             entry (Q-2029)",
+        ),
+        (
+            "neither",
+            placed_npc("clerk", "ahead = 1"),
+            npc_pose("[5, 7]"),
+            keeper_spawn(""),
+            "session.start.npc_pose entry 1 (template 1 at [5, 7]): zone 1 has no spawn of template 1 with a fixed \
+             position within 0.5 m of it (Q-2029)",
+        ),
+    ] {
+        let error = pose_replay(&temp.path().join(case), &placements, &poses, &spawns)
+            .err()
+            .unwrap_or_else(|| panic!("{case}: the entry must be refused"));
+        assert!(!error.is::<PrerequisiteMissing>(), "{case}: {error}");
+        assert_eq!(error.to_string(), expected, "{case}");
+    }
+}
+
+/// Q-2032 (Q-1993): an `[[npc_facing]]` entry also names an NPC the start places, as an `[[npc_pose]]` entry does:
+/// the npc placement of its template that the replay places within 0.5 m of its `at`. The placement here gives its own
+/// heading, 90°, along which it stands 1 m from the character (at [5, 5]), at [6, 5]; the entry's heading replaces it
+/// where the replay spawns the NPC, which still stands there, and the setup notes it. No copy of the release is needed.
+/// Without the entry the NPC keeps the placement's heading. A placement and a spawn row there, two placements there,
+/// or a placement an earlier entry faces, is a setup error naming the entry.
+#[test]
+fn q2032_npc_facing_faces_a_placed_npc_else_a_setup_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let clerk = Placement {
+        id: "clerk".into(),
+        kind: PlacementKind::Npc,
+        template: Some(1),
+        ahead: Some(1.0),
+        heading: Some(90.0),
+        hold: true,
+        ..Default::default()
+    };
+    let placed = placed_npc("clerk", "ahead = 1\nheading = 90");
+    let local = pose_replay(
+        &temp.path().join("faced"),
+        &placed,
+        &npc_facing("[6, 5.2]", 2.25),
+        &keeper_spawn(""),
+    )
+    .unwrap();
+    assert_eq!(
+        local.faced_placements,
+        BTreeMap::from([("clerk".to_owned(), 2.25)])
+    );
+    assert!(
+        local.release_hash.is_none(),
+        "the server runs the release as it is"
+    );
+    assert!(
+        local.notes.iter().any(|note| note
+            == "session.start.npc_facing entry 1 (template 1 at [6, 5.2]): the placement \"clerk\" faces 2.25 rad in \
+                place of its heading 90° (Q-1993, Q-2032)"),
+        "{:?}",
+        local.notes
+    );
+    let mut own = Own::enter(&local);
+    let spawned = local.spawn(&clerk, [5.0, 0.0, 5.0], 0.0).unwrap();
+    assert_eq!(spawned.heading, 2.25);
+    let [x, _, z] = spawned.position;
+    assert!(
+        (x - 6.0).abs() < 1e-5 && (z - 5.0).abs() < 1e-5,
+        "{:?}",
+        spawned.position
+    );
+    let seen = own.receives(&local, "the faced NPC's EntitySpawn", |message| match message {
+        ServerMessage::EntitySpawn(spawn) if spawn.id == spawned.id => Some(spawn.heading),
+        _ => None,
+    });
+    assert_eq!(seen, 2.25);
+    local.shutdown().unwrap();
+    let local = pose_replay(&temp.path().join("unfaced"), &placed, "", &keeper_spawn("")).unwrap();
+    assert!(local.faced_placements.is_empty());
+    let spawned = local.spawn(&clerk, [5.0, 0.0, 5.0], 0.0).unwrap();
+    assert_eq!(spawned.heading, std::f32::consts::FRAC_PI_2);
+    local.shutdown().unwrap();
+
+    for (case, placements, facings, spawns, expected) in [
+        (
+            "both",
+            placed_npc("clerk", "ahead = 1"),
+            npc_facing("[5, 6]", 1.0),
+            keeper_spawn("").replace("[20.0, 0.0, 12.0]", "[5.0, 0.0, 6.2]"),
+            "session.start.npc_facing entry 1 (template 1 at [5, 6]): the placement \"clerk\" and zone 1's spawn row 1 \
+             have template 1 within 0.5 m of it; an entry must name one (Q-1993)",
+        ),
+        (
+            "two",
+            format!(
+                "{}{}",
+                placed_npc("clerk", "ahead = 1"),
+                placed_npc("porter", "ground = [5.3, 6]")
+            ),
+            npc_facing("[5, 6]", 1.0),
+            keeper_spawn(""),
+            "session.start.npc_facing entry 1 (template 1 at [5, 6]): 2 placements (\"clerk\", \"porter\") of \
+             template 1 stand within 0.5 m of it; an entry must name one (Q-1993)",
+        ),
+        (
+            "again",
+            placed_npc("clerk", "ahead = 1"),
+            format!("{}{}", npc_facing("[5, 6]", 1.0), npc_facing("[5.1, 6]", 2.0)),
+            keeper_spawn(""),
+            "session.start.npc_facing entry 2 (template 1 at [5.1, 6]): the placement \"clerk\" is faced by an earlier \
+             entry (Q-1993)",
+        ),
+        (
+            "neither",
+            placed_npc("clerk", "ahead = 1"),
+            npc_facing("[5, 7]", 1.0),
+            keeper_spawn(""),
+            "session.start.npc_facing entry 1 (template 1 at [5, 7]): zone 1 has no spawn of template 1 with a fixed \
+             position within 0.5 m of it (Q-1993)",
+        ),
+    ] {
+        let error = pose_replay(&temp.path().join(case), &placements, &facings, &spawns)
+            .err()
+            .unwrap_or_else(|| panic!("{case}: the entry must be refused"));
+        assert!(!error.is::<PrerequisiteMissing>(), "{case}: {error}");
+        assert_eq!(error.to_string(), expected, "{case}");
+    }
+}
+
 fn keeper_placement() -> Placement {
     Placement {
         id: "keeper".into(),

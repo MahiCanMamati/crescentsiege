@@ -7,7 +7,10 @@ use cs_profile::{
     MANIFEST_ID, MemorySource, Profile,
     engine::{
         self,
-        items_ui::{self, CountDisplay, InventoryPreview, ItemMode, ItemString, Options, Rows, Settings},
+        items_ui::{
+            self, CountDisplay, InventoryPreview, ItemMode, ItemString, Options, PreviewFilter, Rows,
+            Settings,
+        },
         merchant_profile::PreviewLight,
     },
     items::condition::{Condition, Context, FieldKind, Value},
@@ -261,6 +264,7 @@ fn iwn_023_preview_defaults_overrides_and_limits() {
             fit_form: 1.5,
             pitch: 11.31,
             turn: -20.0,
+            filter: PreviewFilter::Point,
             light: PreviewLight {
                 position: [0.0, 2.0, 10.0],
                 colour: 0xffdc_ffdc,
@@ -302,6 +306,39 @@ fn iwn_023_preview_defaults_overrides_and_limits() {
                     && problem.kind.to_string().contains(&format!("field `{key}`:"))
             }),
             "{error}"
+        );
+    }
+}
+
+/// IWN-023, Q-2030: `iwn.preview.filter` is `point` by default, may be `linear`, and refuses anything else; a
+/// preview table written without it keeps the default.
+#[test]
+fn iwn_023_preview_filter_defaults_to_point_and_accepts_linear_only() {
+    let filter = |values: &str| {
+        load(&source(values)).map(|profile| InventoryPreview::from_profile(&profile).unwrap().filter)
+    };
+    assert_eq!(filter("").unwrap(), PreviewFilter::Point);
+    let table = |filter: &str| {
+        format!(
+            "[iwn.preview]\nfit = 1.25\nfit_form = 2\npitch = 8\nturn = 5\n{filter}\n\
+             [iwn.preview.light]\nposition = [1, 2, 3]\ncolour = 0xff112233\nattenuation = 0.25\nrange = 50"
+        )
+    };
+    assert_eq!(filter(&table("")).unwrap(), PreviewFilter::Point);
+    assert_eq!(filter(&table("filter = 'point'")).unwrap(), PreviewFilter::Point);
+    assert_eq!(
+        filter(&table("filter = 'linear'")).unwrap(),
+        PreviewFilter::Linear
+    );
+    for value in ["'anisotropic'", "'Point'", "1"] {
+        let error = filter(&table(&format!("filter = {value}"))).unwrap_err();
+        assert!(
+            error.problems.iter().any(|problem| {
+                problem.file == items_ui::FILE
+                    && problem.key.as_deref() == Some("iwn.preview")
+                    && problem.kind.to_string().contains("field `filter`:")
+            }),
+            "{value}: {error}"
         );
     }
 }
