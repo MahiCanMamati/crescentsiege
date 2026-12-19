@@ -146,6 +146,14 @@ order. With `copy_reverses_children = true` they reverse it at every depth
 (UIS-028). The source's last child draws first and its first child is
 hit-tested first. Controls loaded from a layout keep their authored order.
 
+Every control's tooltip uses one layout, the one registered as `tooltip` in
+`profile/ui/windows.toml` (UIS-040, Q-2027). Its `tooltip` root holds a
+background image, stretched over the box and drawn as authored, and a text
+whose font, size and weight the tooltip text uses. If nothing is registered
+under that name, the tooltip draws a translucent box with a grey border, and
+`check-content` warns. The client loads the `tooltip` layout with the
+session's windows, so it is there on front-end screens and in the world.
+
 ## Message box controls
 
 The `[message_box]` section of `profile/ui/screens.toml` maps the roles

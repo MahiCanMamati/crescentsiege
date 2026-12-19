@@ -243,7 +243,9 @@ impl FrontContent {
         {
             front_end.insert(name);
         }
-        let mut session: BTreeSet<_> = ["loading", "end_screen", "message_box", "cursor"]
+        // UIS-040 (Q-2027): the tooltip layout is the one registered as `tooltip`; every control's tooltip draws from
+        // it, on front-end screens and in the world alike.
+        let mut session: BTreeSet<_> = ["loading", "end_screen", "message_box", "cursor", "tooltip"]
             .into_iter()
             .collect();
         session.extend(LoadingWindow::variants(&self.profile).filter_map(|row| row.get("window")?.as_str()));
@@ -1312,6 +1314,39 @@ mod front_set_tests {
         assert_eq!(
             content.world_layouts,
             BTreeSet::from(["ui/helper.cslayout".to_owned()])
+        );
+    }
+
+    /// UIS-040 (Q-2027): the layout registered as `tooltip` is loaded with the session's windows, so the window
+    /// manager finds it for every control's tooltip, its background image and its string's font included.
+    #[test]
+    fn uis_040_q2027_the_layout_registered_as_tooltip_is_loaded_for_the_session() {
+        let tooltip = "format=1\ndesign_size=[100,100]\n[root]\nkind='tooltip'\nrect=[0,0,40,20]\n\
+             [[root.children]]\nkind='image'\ntexture='ui/tip.ktx2'\nuv=[0.0,0.0,4.0,2.0]\nrect=[0,0,40,20]\n\
+             [[root.children]]\nkind='text'\nfont={role='ui',size=10,bold=true}\nrect=[0,0,40,20]\n";
+        let source = MemorySource::new()
+            .with_deferred_references()
+            .with(MANIFEST_ID, "name='test'\nversion='1.0.0'\nprofile_api='3.0'")
+            .with(
+                "profile/ui/windows.toml",
+                "[login]\nlayout='ui/login.cslayout'\n[tooltip]\nlayout='ui/tip.cslayout'\n",
+            )
+            .with(
+                "ui/login.cslayout",
+                "format=1\ndesign_size=[100,100]\n[root]\nkind='window'\nrect=[0,0,100,100]\n",
+            )
+            .with("ui/tip.cslayout", tooltip);
+        let profile = Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();
+        let content = FrontContent::load(profile, &source).unwrap();
+        let loaded = content
+            .layouts
+            .get("ui/tip.cslayout")
+            .expect("the tooltip layout is loaded");
+        assert!(matches!(loaded.root.kind, cs_formats::layout::NodeKind::Tooltip));
+        assert!(
+            !content.front_end_layouts.contains("ui/tip.cslayout")
+                && !content.world_layouts.contains("ui/tip.cslayout"),
+            "the tooltip's layout is the session's, held on front-end screens and in the world alike"
         );
     }
 }

@@ -6,6 +6,8 @@ mod content;
 #[cfg(feature = "dev")]
 mod fonts;
 #[cfg(feature = "dev")]
+pub(crate) mod load_log;
+#[cfg(feature = "dev")]
 mod options;
 #[cfg(feature = "dev")]
 mod render;
@@ -16,6 +18,8 @@ mod runner;
 mod scene;
 #[cfg(feature = "dev")]
 mod session;
+#[cfg(feature = "dev")]
+mod settle;
 #[cfg(feature = "dev")]
 mod timeline;
 
@@ -31,6 +35,8 @@ pub use session::smoke::{
     SmokeReport, run_smoke, run_smoke_front_end, run_smoke_with_routes, run_smoke_without_item_spawns,
 };
 
+#[cfg(feature = "dev")]
+pub(crate) use settle::finish_loads as settle_finish_loads;
 pub use {content::Content, scene::Scene};
 
 /// Dispatch the developer modes before the ordinary client opens its user settings or window.

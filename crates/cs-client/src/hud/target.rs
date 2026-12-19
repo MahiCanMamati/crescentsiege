@@ -423,6 +423,17 @@ impl TargetMarker {
         });
     }
 
+    /// Q-2023: the selection the marker shows, when it started (front ms) and its placement, for the replay step
+    /// diagnostic; `None` while it shows nothing.
+    #[cfg(feature = "dev")]
+    pub fn diagnostic(&self) -> Option<String> {
+        let (selection, placement, started) = self.marker.as_ref().and(self.current)?;
+        Some(format!(
+            "{selection:?} started {:.0} ms {placement:?}",
+            started * 1000.0
+        ))
+    }
+
     pub fn prepare(
         &self,
         gpu: &GpuDevice,

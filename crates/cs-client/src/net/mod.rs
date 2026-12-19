@@ -1,6 +1,8 @@
 //! Nonblocking client session adapter over cs-net (GST-195, GST-197, SES-030), with the network thread's queues
 //! and round-trip pings (ENG-090, ENG-091, ENG-093, ENG-095).
 
+#[cfg(feature = "dev")]
+pub(crate) mod idle;
 mod mapping;
 mod queues;
 mod runtime;
@@ -58,6 +60,9 @@ pub struct NetSessionPort {
     backlog: BacklogWarning,
     /// Reused to measure the frame bytes of outbound messages.
     scratch: Vec<u8>,
+    /// The network thread's runtime and its parks, for [`Self::settle`].
+    #[cfg(feature = "dev")]
+    idle: (tokio::runtime::Handle, Arc<idle::Parks>),
 }
 
 #[derive(Debug)]
@@ -142,9 +147,18 @@ impl NetSessionPort {
     /// settings (ENG-140).
     pub fn with_config(tls: ClientTls, config: NetConfig) -> io::Result<Self> {
         // Construct the runtime first so startup errors reach the caller synchronously.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.enable_all();
+        #[cfg(feature = "dev")]
+        let parks = {
+            let parks = Arc::new(idle::Parks::default());
+            let parked = Arc::clone(&parks);
+            builder.on_thread_park(move || parked.parked());
+            parks
+        };
+        let runtime = builder.build()?;
+        #[cfg(feature = "dev")]
+        let idle = (runtime.handle().clone(), parks);
         let (start, connections) = mpsc::channel(4);
         let (notify_finished, finished) = thread_channel::channel();
         let wrong_state_requests = Arc::new(AtomicU64::new(0));
@@ -170,7 +184,45 @@ impl NetSessionPort {
             config,
             backlog: BacklogWarning::new(config.backlog_warn),
             scratch: Vec::new(),
+            #[cfg(feature = "dev")]
+            idle,
         })
+    }
+
+    /// REF-030 (Q-2023): waits until the network thread has run out of work, so that what reached its sockets is read
+    /// and queued for [`SessionPort::poll`], and what it took to send is written. A capture replay calls it at a step
+    /// boundary, once its embedded server has settled: the step then takes all the server sent, however promptly the
+    /// thread ran. It runs three rounds at least, and more while a round still changed its queues.
+    #[cfg(feature = "dev")]
+    pub fn settle(&self) -> io::Result<()> {
+        const SETTLE_ROUNDS: usize = 3;
+        const MAX_ROUNDS: usize = 64;
+        const ROUND_WAIT: Duration = Duration::from_secs(10);
+        let (handle, parks) = &self.idle;
+        let queued = || {
+            [SessionRole::Login, SessionRole::World].map(|role| {
+                self.stats(role)
+                    .map(|stats| (stats.recv_depth, stats.recv_bytes, stats.send_bytes))
+            })
+        };
+        let mut last = queued();
+        for round in 1..=MAX_ROUNDS {
+            if !parks.round(handle, ROUND_WAIT) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the client's network thread did not go idle",
+                ));
+            }
+            let now = queued();
+            if round >= SETTLE_ROUNDS && now == last {
+                return Ok(());
+            }
+            last = now;
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the client's network thread kept receiving",
+        ))
     }
 
     /// The network statistics of the role's connection, if it has one (ENG-121): receive-queue depth and oldest

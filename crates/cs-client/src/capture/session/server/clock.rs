@@ -15,7 +15,7 @@ use std::{
     future::Future,
     pin::pin,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -25,6 +25,8 @@ use std::{
 
 use cs_engine::assets::Result;
 use tokio::runtime::{Builder, Handle, Runtime};
+
+use crate::net::idle::Parks;
 
 /// The step the clock advances by: Tokio's timer resolution, so every timer fires at its own millisecond.
 const TICK: Duration = Duration::from_millis(1);
@@ -300,10 +302,7 @@ impl Virtual {
     /// what that woke.
     fn quiet(&self) -> Result<()> {
         for _ in 0..QUIET_ROUNDS {
-            let token = self.parks.next_token();
-            let parks = Arc::clone(&self.parks);
-            drop(self.handle.spawn(async move { parks.ran(token) }));
-            if !self.parks.wait_after(token) {
+            if !self.parks.round(&self.handle, IDLE_WAIT) {
                 return Err("the replay server's runtime stopped".into());
             }
         }
@@ -322,59 +321,6 @@ impl Virtual {
         {
             tracing::error!("the replay server's runtime thread failed");
         }
-    }
-}
-
-/// The runtime thread's parks, and the quiet rounds' marker tasks.
-#[derive(Default)]
-struct Parks {
-    state: Mutex<ParkState>,
-    changed: Condvar,
-}
-
-#[derive(Default)]
-struct ParkState {
-    parks: u64,
-    /// The last quiet round's token, and the park count when its task ran.
-    ran: Option<(u64, u64)>,
-    tokens: u64,
-}
-
-impl Parks {
-    fn lock(&self) -> MutexGuard<'_, ParkState> {
-        lock(&self.state)
-    }
-
-    fn parked(&self) {
-        self.lock().parks += 1;
-        self.changed.notify_all();
-    }
-
-    fn next_token(&self) -> u64 {
-        let mut state = self.lock();
-        state.tokens += 1;
-        state.tokens
-    }
-
-    fn ran(&self, token: u64) {
-        let mut state = self.lock();
-        state.ran = Some((token, state.parks));
-        self.changed.notify_all();
-    }
-
-    /// Whether the task of `token` ran and the runtime then parked, within [`IDLE_WAIT`].
-    fn wait_after(&self, token: u64) -> bool {
-        let state = self.lock();
-        let (state, timeout) = self
-            .changed
-            .wait_timeout_while(
-                state,
-                IDLE_WAIT,
-                |state| !matches!(state.ran, Some((ran, at)) if ran == token && state.parks > at),
-            )
-            .unwrap_or_else(PoisonError::into_inner);
-        drop(state);
-        !timeout.timed_out()
     }
 }
 

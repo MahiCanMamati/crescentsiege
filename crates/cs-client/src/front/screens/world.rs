@@ -666,6 +666,13 @@ pub struct PlaceholderWorld {
     steps: WorldStepTimer,
     /// The meshes zone entry requested, with their manifest sizes, for the loading screen to wait for (ENG-077).
     zone_meshes: Vec<(cs_render::mesh::MeshHandle, u64)>,
+    /// Q-2023 (REF-030): a capture replay on its virtual clock finishes every texture and mesh the update asked for
+    /// before the entities look at their outfits' and before the frame is drawn.
+    #[cfg(feature = "dev")]
+    settle_loads: bool,
+    /// Q-2023: what the replay step diagnostic last told of the world's loads.
+    #[cfg(feature = "dev")]
+    load_log: crate::capture::load_log::LoadLog,
     /// Test builds only: called after each sub-step, to record what it changed (T-ENG-01).
     #[cfg(test)]
     pub(crate) step_probe: Option<StepProbe>,
@@ -865,13 +872,17 @@ impl PlaceholderWorld {
         size: cs_platform::window::PixelSize,
         video: cs_engine::front_scene::SelectVideo,
     ) -> cs_engine::assets::Result<Option<Self>> {
-        Self::load_zone_with(player, assets, options, size, video, None)
+        Self::load_zone_with(player, assets, options, size, video, None, None)
     }
 
     /// [`Self::load_zone`] with the world set (ENG-063): the zone's effects take the effect table and its `preload`
     /// rows from the set's preloaded effects, loaded on the first loading screen after entering the world (FXR-100,
     /// ENG-067), and its entities take ENT-023's placeholder from the set, which reads and builds it at the first
     /// zone entry and holds it until the world is left. Without a world set the scene reads its placeholder itself.
+    ///
+    /// `settled` is a capture replay's load pool on its virtual clock (Q-2023, REF-030): the entities' outfit loads
+    /// run on it, which the replay waits for at each step boundary, and each update finishes the textures and meshes
+    /// it asked for. `None` in play.
     pub fn load_zone_with(
         player: &WorldPlayer,
         assets: &mut cs_engine::assets::Assets,
@@ -879,6 +890,7 @@ impl PlaceholderWorld {
         size: cs_platform::window::PixelSize,
         video: cs_engine::front_scene::SelectVideo,
         world: Option<&mut cs_engine::sets::WorldSet>,
+        settled: Option<cs_engine::tasks::TaskSender>,
     ) -> cs_engine::assets::Result<Option<Self>> {
         let Some(zones) = cs_engine::scene::zones_for_release(&assets.resolver, &assets.profile)? else {
             return Ok(None);
@@ -890,7 +902,7 @@ impl PlaceholderWorld {
         // ENG-067, ENG-075: the zone set, its textures and meshes, is requested `blocking`, which the loading screen
         // waits for.
         let world = assets.with_request_class(cs_engine::tasks::TaskClass::Blocking, |assets| {
-            Self::enter_zone(player, &zones, assets, options, size, video, world)
+            Self::enter_zone(player, &zones, assets, (options, size, video), world, settled)
         });
         let textures = assets.textures.finish_recording();
         let meshes = assets.finish_mesh_recording();
@@ -915,10 +927,13 @@ impl PlaceholderWorld {
         player: &WorldPlayer,
         zones: &cs_world::zone::Zones,
         assets: &mut cs_engine::assets::Assets,
-        options: cs_render::RenderOptions,
-        size: cs_platform::window::PixelSize,
-        video: cs_engine::front_scene::SelectVideo,
+        (options, size, video): (
+            cs_render::RenderOptions,
+            cs_platform::window::PixelSize,
+            cs_engine::front_scene::SelectVideo,
+        ),
         world: Option<&mut cs_engine::sets::WorldSet>,
+        settled: Option<cs_engine::tasks::TaskSender>,
     ) -> cs_engine::assets::Result<Self> {
         use cs_engine::scene::{WorldEntry, WorldScene, camera::Camera};
 
@@ -962,6 +977,14 @@ impl PlaceholderWorld {
         };
         let target_marker = TargetMarker::load(assets)?;
         // ENT-023, ENG-067: the entity placeholder is the world set's, `blocking` at zone entry.
+        // Q-2023: a replay on its virtual clock runs the outfit loads on its own pool, which it waits for; the rest of
+        // the zone keeps the host's.
+        #[cfg(feature = "dev")]
+        let settle_loads = settled.is_some();
+        let host_tasks = match settled {
+            Some(settled) => assets.tasks.replace(settled),
+            None => assets.tasks.clone(),
+        };
         let entities = match world {
             Some(world) => {
                 let placeholder = world.placeholder(assets);
@@ -969,6 +992,7 @@ impl PlaceholderWorld {
             }
             None => EntityScene::new(assets),
         };
+        assets.tasks = host_tasks;
         Ok(Self {
             scene,
             entities,
@@ -994,6 +1018,10 @@ impl PlaceholderWorld {
             zone_textures: Vec::new(),
             steps: WorldStepTimer::default(),
             zone_meshes: Vec::new(),
+            #[cfg(feature = "dev")]
+            settle_loads,
+            #[cfg(feature = "dev")]
+            load_log: crate::capture::load_log::LoadLog::default(),
             #[cfg(test)]
             step_probe: None,
         })
@@ -1012,6 +1040,11 @@ impl PlaceholderWorld {
         // ENG-070, ENG-071: the tick's loads stream; an effect, texture or mesh first used here is requested
         // without waiting and draws its placeholder, or nothing, until the host's per-frame uploads make it resident.
         let result = assets.with_streamed_loads(|assets| self.run_steps(front, assets, size));
+        // Q-2023: a replay on its virtual clock draws what the update asked for, however long it takes to load.
+        #[cfg(feature = "dev")]
+        let result = result.and_then(|()| self.finish_loads(assets));
+        #[cfg(feature = "dev")]
+        self.log_loads(front, assets);
         front.record_world_steps(&self.steps.finish());
         // ENG-121: counting the effects walks their instances, so it is sampled with the gauges.
         if front.stats_gauges_due() {
@@ -1044,6 +1077,10 @@ impl PlaceholderWorld {
         if let Some(entities) = &mut front.world_entities {
             self.entities.prepare_outfits(&mut entities.store, assets, now);
         }
+        // Q-2023: the outfits just taken are drawn from this frame in a replay on its virtual clock, as fast as their
+        // textures may load.
+        #[cfg(feature = "dev")]
+        self.finish_loads(assets)?;
         sync_links(&mut self.scene, front)?;
         let world = self
             .scene
@@ -1220,6 +1257,76 @@ impl PlaceholderWorld {
         });
         self.after_step(front, WorldStep::Hud);
         Ok(())
+    }
+
+    /// Q-2023 (REF-030): in a capture replay on its virtual clock, every texture and mesh asked for so far is resident,
+    /// or failed, when this returns; in play it does nothing.
+    #[cfg(feature = "dev")]
+    fn finish_loads(&self, assets: &mut cs_engine::assets::Assets) -> cs_engine::assets::Result<()> {
+        if self.settle_loads {
+            crate::capture::settle_finish_loads(assets)?;
+        }
+        Ok(())
+    }
+
+    /// Q-2023 (REF-030): in a capture replay on its virtual clock, with the replay step diagnostic on
+    /// (`CS_CAPTURE_LOG=replay_sync=debug`), logs what the update changed of the world's loads: looks drawn, their
+    /// clips and effects, cache counts, failures and the target. Anywhere else it does nothing, and does not even ask
+    /// the log whether the diagnostic is on: asking leaves a subscriber with per-layer filters, as the smoke run's is,
+    /// set to skip the thread's next event, which would lose a warning the smoke run counts.
+    #[cfg(feature = "dev")]
+    fn log_loads(&mut self, front: &FrontRuntime, assets: &cs_engine::assets::Assets) {
+        use crate::capture::load_log::{self, Drawn, EntityView, Snapshot};
+
+        if !self.settle_loads || !load_log::enabled() {
+            return;
+        }
+        let entities = front
+            .world_entities()
+            .map(|store| {
+                store
+                    .entities()
+                    .map(|entity| {
+                        let drawn = match self.entities.character(entity.id) {
+                            None => Drawn::Nothing,
+                            Some(_) if self.entities.active_clips(entity.id).is_none() => Drawn::Placeholder,
+                            Some(character) => Drawn::Look {
+                                clip: character.main(),
+                                upper: character.upper(),
+                                frame: character.main_frame(),
+                                effect_clocks: character.effect_plug_clocks(),
+                                effects: character.live_effect_instances(),
+                            },
+                        };
+                        EntityView {
+                            id: entity.id,
+                            kind: format!("{:?}", entity.kind),
+                            template: entity.template,
+                            look: entity.traits.look,
+                            model: entity.traits.model.clone(),
+                            size: (entity.traits.radius, entity.traits.height),
+                            drawn,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let failed = assets
+            .textures
+            .failed_ids()
+            .into_iter()
+            .chain(assets.meshes.failed_ids())
+            .map(|id| id.to_string())
+            .collect();
+        self.load_log.log(Snapshot {
+            now: front.front_time().now,
+            textures: (assets.textures.counts(), assets.textures.pending_count()),
+            meshes: assets.meshes.counts(),
+            failed,
+            entities,
+            effects: self.scene.effect_counts(),
+            target: self.target_marker.diagnostic(),
+        });
     }
 
     /// The end of a sub-step: a test build's probe records it (T-ENG-01); otherwise nothing.

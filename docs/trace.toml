@@ -8262,8 +8262,21 @@ tested = ["cs-ui/tests/controls.rs::t_uis_02_tree_controls", "cs-ui/tests/contro
 
 [id."UIS-040"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/controls/tooltip.rs::update", "crates/cs-ui/src/controls/tooltip.rs::ready", "crates/cs-ui/src/controls/tooltip.rs::draw", "crates/cs-ui/src/controls/tooltip.rs"]
-tested = ["cs-ui/tests/controls.rs::t_uis_040_hover_timer_runs_during_motion_and_line_feeds_use_the_control_colour", "cs-ui/tests/controls.rs::t_uis_02_tooltip_template_wraps", "cs-ui/tests/controls.rs::t_uis_02_tooltip_and_texture_holds"]
+implemented = [
+    "crates/cs-ui/src/controls/tooltip.rs::update",
+    "crates/cs-ui/src/controls/tooltip.rs::ready",
+    "crates/cs-ui/src/controls/tooltip.rs::draw",
+    "crates/cs-ui/src/controls/tooltip.rs",
+    "crates/cs-server/src/content/playability/hud.rs::check_windows", # Q-2027: check-content warns without a `tooltip` entry
+    "crates/cs-client/src/front/roles.rs::window_layout_ids", # Q-2027: the `tooltip` layout loads with the session's
+]
+tested = [
+    "cs-ui/tests/controls.rs::t_uis_040_hover_timer_runs_during_motion_and_line_feeds_use_the_control_colour",
+    "cs-ui/tests/controls.rs::t_uis_02_tooltip_template_wraps",
+    "cs-ui/tests/controls.rs::t_uis_02_tooltip_and_texture_holds",
+    "cs-server/tests/playability/hud.rs::t_tst_041_q2027_a_registry_without_a_tooltip_entry_warns", # Q-2027
+    "cs-client::front::roles::front_set_tests::uis_040_q2027_the_layout_registered_as_tooltip_is_loaded_for_the_session", # Q-2027
+]
 
 [id."UIS-050"]
 file = "26-ui-system.md"
@@ -23091,6 +23104,17 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::sync_server", # Q-2023: the step's time is its number times the fixed step, less the steps a zone's assets loaded in
     "crates/cs-client/src/capture/session/live.rs::flush_server", # Q-2023: the server takes the client's requests before the replay acts on it
     "crates/cs-client/src/capture/session/traffic.rs::Deadline", # Q-2023: a wait lasts its length on the server's clock
+    "crates/cs-client/src/capture/session/traffic.rs::deliver", # Q-2023: before the character is in the world, a step's traffic ends once the client's network thread has settled too
+    "crates/cs-client/src/net/mod.rs::settle", # Q-2023: the client's network thread has read and queued what reached it, and written what it took
+    "crates/cs-client/src/net/idle.rs::Parks", # Q-2023: a single-thread runtime ran a task and parked after it
+    "crates/cs-client/src/capture/session/traffic.rs::receive", # Q-2023: on the virtual clock the client takes only what a step boundary took
+    "crates/cs-client/src/capture/settle.rs::LoadSettle", # Q-2023: look loads on worker threads the replay waits for at each step boundary
+    "crates/cs-client/src/capture/settle.rs::finish_loads", # Q-2023: every texture and mesh the world asked for is resident before it is used
+    "crates/cs-client/src/capture/scene.rs::settle_loads_by_step", # Q-2023: a replay on its virtual clock settles its loads by step
+    "crates/cs-client/src/front/screens/world.rs::load_zone_with", # Q-2023: the zone's look loads run on the replay's worker threads
+    "crates/cs-client/src/capture/session/live.rs::open_runtime", # Q-2023: only a replay on its virtual clock settles its loads
+    "crates/cs-client/src/capture/load_log.rs::LoadLog", # Q-2023: the replay step diagnostic of looks drawn, clips, effects, caches and the target
+    "crates/cs-client/src/front/screens/world.rs::log_loads", # Q-2023: what each world update changed of the world's loads, at the replay's step
 ]
 tested = [
     "cs-client::capture::session::server::rank_mark_tests::q1987_seeded_midnight_ranking_mark_survives_the_start_date", # Q-1987, Q-1988: the seeded mark survives the start date
@@ -23140,6 +23164,15 @@ tested = [
     "cs-client::capture::session::server::clock_tests::ref_q2023_npc_moves_by_each_step_repeat_run_to_run", # Q-2023
     "cs-client::capture::session::server::clock_tests::ref_q2023_server_timers_end_at_the_same_replay_step_however_slow_the_harness", # Q-2023
     "cs-client/tests/net_session/reference.rs::ref_q2023_two_replays_of_a_capture_draw_the_same_frames", # Q-2023
+    "cs-client::capture::session::traffic::tests::ref_q2023_an_event_queued_during_a_step_reaches_the_client_at_the_next_boundary", # Q-2023
+    "cs-client/tests/net_session/reference.rs::ref_q2023_replays_from_zone_entry_receive_the_same_traffic_and_idle_phase_by_each_step", # Q-2023
+    "cs-client::capture::settle::tests::ref_q2023_the_step_boundary_waits_for_every_load_on_the_replay_pool", # Q-2023
+    "cs-client::capture::settle::tests::ref_q2023_the_step_boundary_waits_for_loads_behind_the_test_hold_but_not_for_the_hold_alone", # Q-2023
+    "cs-client::capture::scene::tests::ref_q2023_finishing_the_loads_makes_every_requested_texture_and_mesh_resident", # Q-2023
+    "cs-client::capture::scene::tests::ref_q2023_a_settled_scene_draws_a_look_the_update_after_it_is_asked_for", # Q-2023
+    "cs-client/tests/net_session/reference.rs::ref_q2023_replays_draw_idles_and_a_looping_effect_the_same_however_long_loads_take", # Q-2023
+    "cs-client::capture::load_log::tests::ref_q2023_the_load_log_tells_installs_and_clip_changes_but_not_the_clocks_moving_on", # Q-2023
+    "cs-client::capture::load_log::tests::ref_q2023_the_load_log_tells_cache_failure_size_and_target_changes_once", # Q-2023
 ]
 
 [id."REF-031"]

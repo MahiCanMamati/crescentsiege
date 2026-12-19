@@ -269,6 +269,8 @@ async fn session(
             received = incoming.recv_with_close_info(), if held.is_none() => {
                 match received {
                     Some(Event::Message(message)) => {
+                        #[cfg(feature = "dev")]
+                        test_hold();
                         let bytes = message_bytes(&message, handle.protocol_minor(), &mut scratch);
                         match state.receive(role, handle, message) {
                             Ok(Some(event)) => held = offer(shared, event, bytes),
@@ -311,6 +313,24 @@ async fn session(
             }
             () = sleep(SEND_POLL), if busy => {}
         }
+    }
+}
+
+/// A test hook of the developer build (Q-2023, REF-030): with `CS_NET_TEST_HOLD_MS=<n>` the network thread stops for
+/// n ms before it hands on each message it received, a blocking pause as a busy machine's scheduler gives it, so a test
+/// can show that a capture replay's handoffs do not depend on how promptly the thread runs.
+#[cfg(feature = "dev")]
+fn test_hold() {
+    static HOLD: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    let hold = HOLD.get_or_init(|| {
+        std::env::var("CS_NET_TEST_HOLD_MS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .filter(|hold| *hold > 0)
+            .map(Duration::from_millis)
+    });
+    if let Some(hold) = *hold {
+        std::thread::sleep(hold);
     }
 }
 

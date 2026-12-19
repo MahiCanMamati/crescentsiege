@@ -82,6 +82,17 @@ fn check_windows(
     let registry = &front.windows;
     let bindings = WindowTable::new(profile, tables);
 
+    // UIS-040 (Q-2027): the tooltip layout is the one registered as `tooltip`. A release with a window registry
+    // but no such entry still loads, and every tooltip draws the no-image box, so this is a warning.
+    if !registry.is_empty() && !registry.contains_key(TOOLTIP_WINDOW) {
+        diagnostics.warnings.push(ContentProblem::asset(
+            registry::ASSET_ID,
+            format!(
+                "UIS-040: no `{TOOLTIP_WINDOW}` window registry entry; every tooltip draws the no-image box (Q-2027)"
+            ),
+        ));
+    }
+
     // The windows the HUD opens must have a registry entry (HUD-001, the `window:` actions and task-bar and
     // command destinations). Every other window of the binding list is checked where the registry has it.
     let mut opened = destinations(profile);
@@ -321,6 +332,9 @@ fn destinations(profile: &Profile) -> BTreeSet<String> {
         .map(|name| if name == "clan" { "status".to_owned() } else { name })
         .collect()
 }
+
+/// The registry name of UIS-040's tooltip layout (Q-2027).
+const TOOLTIP_WINDOW: &str = "tooltip";
 
 fn window_problem(name: &str, detail: &str) -> ContentProblem {
     ContentProblem::asset(

@@ -234,7 +234,11 @@ impl<'a> Live<'a> {
                 .validate_client(max, |name| front.ui.windows.registered(name))?;
         }
         front.install_settings_store(store);
-        let renderer = Renderer::new(source, gpu, &front, size, |key| front.current_setting(key))?;
+        let mut renderer = Renderer::new(source, gpu, &front, size, |key| front.current_setting(key))?;
+        // Q-2023 (REF-030): on the virtual clock the world's loads finish by the next step, however long they take.
+        if link.borrow().virtual_clock() {
+            renderer.scene.settle_loads_by_step()?;
+        }
         let rate = recording.map_or(super::smoke::RATE, |recording| recording.manifest.session.rate);
         let step_text = (1.0 / rate).to_string();
         let frame_step = f64::from(step_text.parse::<f32>()?);
@@ -283,7 +287,8 @@ impl<'a> Live<'a> {
         }
         let steps = self.frames.saturating_sub(self.held_frames);
         let front = Duration::from_secs_f64(steps as f64 * self.frame_step);
-        self.link.borrow_mut().sync(front)
+        crate::capture::load_log::set_step(self.frames);
+        self.link.borrow_mut().sync(self.frames, front)
     }
 
     /// Q-2023: before the harness acts on the embedded server for the character, the server takes what the client

@@ -4068,3 +4068,418 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
     }
     files
 }
+
+/// Q-2023 (REF-030): before the character is in the world, a client step takes what the server sent at a fixed
+/// boundary too (both the server and the client's network thread have run out of work), not after a quiet period in
+/// real time. Replays of a capture whose NPCs are in the zone at entry, one standing in front of the character and
+/// one that wanders and idles between its moves, then enter the world at the same step and server time however
+/// promptly the client's network thread runs: the second replay's thread stops for a while before each message it
+/// hands on (`CS_NET_TEST_HOLD_MS`). From zone entry on, each step receives the same traffic (the server's time
+/// included), and the stills draw the NPCs, their idle phase included, the same.
+#[tokio::test]
+async fn ref_q2023_replays_from_zone_entry_receive_the_same_traffic_and_idle_phase_by_each_step() {
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(
+        &content,
+        |files| {
+            fixture_files(files, false);
+            for (path, text) in [
+                (
+                    "tables/npc_templates.toml",
+                    "[[row]]\nid = 1\nkind = 'npc'\nname = 'npc.gate_idler'\nlook = 1\nattackable = false\n\
+                     [[row]]\nid = 2\nkind = 'npc'\nname = 'npc.field_caster'\nlook = 1\nattackable = false\n",
+                ),
+                (
+                    "tables/npc_combat.toml",
+                    "[[row]]\nid = 1\nhp_max = 50\naggression = 'peaceful'\nidle_time = 0.3\n\
+                     [[row]]\nid = 2\nhp_max = 50\naggression = 'peaceful'\nidle_time = 0.3\n",
+                ),
+                (
+                    "zones/synthetic.cszsrv",
+                    "format = 1\nstart = { position = [12.0, 0.0, 12.0], heading = 0.0 }\n\
+                     [[spawn]]\ntemplate = 1\nposition = [12.0, 0.0, 15.0]\nrespawn_mode = 'never'\n\
+                     [[spawn]]\ntemplate = 2\narea = { circle = [12.0, 18.0, 3.0] }\nmove = 'wander'\n\
+                     respawn_mode = 'never'\n",
+                ),
+            ] {
+                files.insert(path.into(), text.as_bytes().to_vec());
+            }
+        },
+        &BTreeMap::new(),
+    );
+    let root = fixture.path().join("reference");
+    let folder = root.join("hud/idlers");
+    fs::create_dir_all(&folder).unwrap();
+    let stills = ["idle-1", "idle-2", "idle-3"];
+    fs::write(
+        folder.join("capture.toml"),
+        r#"
+id = "idlers"
+kind = "sequence"
+viewport = { width = 1024, height = 768 }
+[tolerance]
+channel = 255
+within = 1
+mean = 255
+reason = "The frames of the replays are compared with each other"
+[[frames]]
+file = "idle-1.png"
+t = 0.0
+[[frames]]
+file = "idle-2.png"
+t = 0.5
+[[frames]]
+file = "idle-3.png"
+t = 1.0
+"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("start.toml"),
+        "character = { name = \"ReplayIdler\", race = 1, class = 1, level = 1, zone = 1, position = [12, 0, 12], \
+         heading = 0 }\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("steps.toml"),
+        "[[step]]\nt = 0.35\naction = 'mark'\nname = 'idle-1'\n\
+         [[step]]\nt = 0.7\naction = 'mark'\nname = 'idle-2'\n\
+         [[step]]\nt = 1.05\naction = 'mark'\nname = 'idle-3'\n",
+    )
+    .unwrap();
+    for still in stills {
+        image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+            .save(folder.join(format!("{still}.png")))
+            .unwrap();
+    }
+    let release = content.join("channels/live.release");
+    // A prompt network thread, one held up 6 ms before each message (three times the client's step boundary used to
+    // wait in real time), and a prompt one again.
+    let holds = ["0", "6", "0"];
+    let mut logs = Vec::new();
+    let mut reports = Vec::new();
+    for (run, hold) in holds.iter().enumerate() {
+        let report = fixture.path().join(format!("run-{run}"));
+        let output = capture_cli_env(
+            "--run-captures",
+            &root,
+            &release,
+            &report,
+            &[
+                ("CS_CAPTURE_LOG", "replay_sync=debug"),
+                ("CS_NET_TEST_HOLD_MS", hold),
+            ],
+        )
+        .await;
+        assert!(output.status.success(), "{}", describe(&output));
+        logs.push(from_zone_entry(&String::from_utf8_lossy(&output.stderr)));
+        reports.push(report.join("idlers"));
+    }
+    assert!(
+        logs[0].len() > 20 && logs[0].iter().any(|line| line.contains("EntitySpawn")),
+        "the replay synced {} steps from entry: {:#?}",
+        logs[0].len(),
+        logs[0]
+    );
+    let head =
+        |line: Option<&String>| line.map(|line| line.split(": [").next().unwrap_or_default().to_owned());
+    for (run, log) in logs.iter().enumerate().skip(1) {
+        let step = (0..logs[0].len().max(log.len())).find(|&step| logs[0].get(step) != log.get(step));
+        assert!(
+            step.is_none(),
+            "run {run} (network thread held {} ms) differs from run 0 at step +{} from zone entry: {:?} / {:?}\n\
+             entries: {:?} / {:?}\n{:?}\n{:?}",
+            holds[run],
+            step.unwrap_or_default(),
+            head(step.and_then(|step| logs[0].get(step))),
+            head(step.and_then(|step| log.get(step))),
+            head(logs[0].first()),
+            head(log.first()),
+            step.and_then(|step| logs[0].get(step)),
+            step.and_then(|step| log.get(step)),
+        );
+    }
+    let mut drawn: Vec<_> = walk(&reports[0])
+        .into_iter()
+        .filter(|path| path.file_name().is_some_and(|name| name == "actual.png"))
+        .map(|path| path.strip_prefix(&reports[0]).unwrap().to_path_buf())
+        .collect();
+    drawn.sort();
+    assert_eq!(drawn.len(), stills.len(), "{drawn:?}");
+    let mut previous: Option<image::RgbaImage> = None;
+    let mut changed = false;
+    for still in &drawn {
+        let first = image::open(reports[0].join(still)).unwrap().to_rgba8();
+        for (run, report) in reports.iter().enumerate().skip(1) {
+            let other = image::open(report.join(still)).unwrap().to_rgba8();
+            let pixels = first.pixels().zip(other.pixels()).filter(|(a, b)| a != b).count();
+            assert!(
+                pixels == 0,
+                "{} differs between run 0 and run {run} (network thread held {} ms) in {pixels} pixels",
+                still.display(),
+                holds[run]
+            );
+        }
+        changed |= previous.is_some_and(|previous| previous != first);
+        previous = Some(first);
+    }
+    // The stills are not all alike: the NPCs' idle and the wanderer moved between them.
+    assert!(changed, "the stills {drawn:?} show no change");
+}
+
+/// Q-2023 (REF-030): what a replay on its virtual clock draws depends on its steps and the server's traffic only, not
+/// on how long the client takes to load what it draws. An NPC stands in view, idling, in a look whose effect plug
+/// turns a textured ring on the ground under it, a looping effect that starts with the look. The look loads on a
+/// worker thread; the second replay's load workers stop for a while before the loads of a step
+/// (`CS_LOAD_TEST_HOLD_MS`), as a busy machine holds them. Each replay still shows the look, starts its idle and its
+/// ring at the same step: the stills are the same pixel for pixel, while the idle and the ring move between them.
+#[tokio::test]
+async fn ref_q2023_replays_draw_idles_and_a_looping_effect_the_same_however_long_loads_take() {
+    use cs_formats::{
+        effect::{self, Effect, EffectPart, GroundPart, PartCommon, PartKind},
+        mesh::BlendFactor,
+    };
+
+    let ring = EffectPart {
+        common: PartCommon {
+            state: 0b0001_0010,
+            src_factor: BlendFactor::SrcAlpha,
+            dst_factor: BlendFactor::InvSrcAlpha,
+            start_time: 0.0,
+            life: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            hide_time: 0.0,
+            show_time: 0.0,
+            offset: [0.0; 3],
+            velocity: [0.0; 3],
+            acceleration: [0.0; 3],
+            // A quarter turn every half second or so.
+            spin: [0.0, 3.0, 0.0],
+            frame_rate: 3.0,
+            frame_flags: 1,
+            frames: vec![
+                Some("textures/seq_frame_0.ktx2".into()),
+                Some("textures/seq_frame_1.ktx2".into()),
+            ],
+        },
+        kind: PartKind::Ground(GroundPart {
+            size: [1.6, 1.6],
+            grow: [0.0; 2],
+            lift: 0.05,
+            flags: 0,
+        }),
+    };
+    let ring = effect::write(&Effect {
+        life: 0.0,
+        speed: 0.0,
+        shake_delay: 0.0,
+        forward: -1,
+        flags: 0,
+        parts: vec![ring],
+    })
+    .unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(
+        &content,
+        |files| {
+            fixture_files(files, false);
+            files.insert("fx/ring.cseffect".into(), ring.clone());
+            for (path, text) in [
+                (
+                    "fx/ring.csfxplug",
+                    "[[entry]]\neffect = 'fx/ring.cseffect'\njoint = 0\n",
+                ),
+                (
+                    "tables/looks.toml",
+                    "[[row]]\nid = 1\nlabel = \"ReplayRing\"\ncharacter = \"characters/hero/hero.cschr\"\nbody = 1\n\
+                     effect_plug = \"fx/ring.csfxplug\"\n",
+                ),
+                (
+                    "tables/npc_templates.toml",
+                    "[[row]]\nid = 1\nkind = 'npc'\nname = 'npc.gate_idler'\nlook = 1\nattackable = false\n",
+                ),
+                (
+                    "tables/npc_combat.toml",
+                    "[[row]]\nid = 1\nhp_max = 50\naggression = 'peaceful'\nidle_time = 0.3\n",
+                ),
+                (
+                    "zones/synthetic.cszsrv",
+                    "format = 1\nstart = { position = [12.0, 0.0, 12.0], heading = 0.0 }\n\
+                     [[spawn]]\ntemplate = 1\nposition = [10.0, 0.0, 15.0]\nrespawn_mode = 'never'\n",
+                ),
+            ] {
+                files.insert(path.into(), text.as_bytes().to_vec());
+            }
+        },
+        &BTreeMap::new(),
+    );
+    let root = fixture.path().join("reference");
+    let folder = root.join("hud/rings");
+    fs::create_dir_all(&folder).unwrap();
+    let stills = ["ring-1", "ring-2", "ring-3"];
+    fs::write(
+        folder.join("capture.toml"),
+        r#"
+id = "rings"
+kind = "sequence"
+viewport = { width = 1024, height = 768 }
+[tolerance]
+channel = 255
+within = 1
+mean = 255
+reason = "The frames of the replays are compared with each other"
+[[frames]]
+file = "ring-1.png"
+t = 0.0
+[[frames]]
+file = "ring-2.png"
+t = 0.5
+[[frames]]
+file = "ring-3.png"
+t = 1.0
+"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("start.toml"),
+        "character = { name = \"ReplayRinger\", race = 1, class = 1, level = 1, zone = 1, position = [12, 0, 12], \
+         heading = 0 }\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("steps.toml"),
+        "[[step]]\nt = 0.35\naction = 'mark'\nname = 'ring-1'\n\
+         [[step]]\nt = 0.7\naction = 'mark'\nname = 'ring-2'\n\
+         [[step]]\nt = 1.05\naction = 'mark'\nname = 'ring-3'\n",
+    )
+    .unwrap();
+    for still in stills {
+        image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+            .save(folder.join(format!("{still}.png")))
+            .unwrap();
+    }
+    let release = content.join("channels/live.release");
+    // Prompt loads, loads held up 300 ms (many steps of the replay's own pace), and prompt loads again.
+    let holds = ["0", "300", "0"];
+    let mut reports = Vec::new();
+    let mut logs = Vec::new();
+    for (run, hold) in holds.iter().enumerate() {
+        let report = fixture.path().join(format!("run-{run}"));
+        let output = capture_cli_env(
+            "--run-captures",
+            &root,
+            &release,
+            &report,
+            &[
+                ("CS_LOAD_TEST_HOLD_MS", hold),
+                ("CS_CAPTURE_LOG", "replay_sync=debug"),
+            ],
+        )
+        .await;
+        assert!(output.status.success(), "{}", describe(&output));
+        reports.push(report.join("rings"));
+        let log =
+            String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        logs.push(
+            from_zone_entry(&log)
+                .into_iter()
+                .filter(|line| line.contains(" load: "))
+                .collect::<Vec<_>>(),
+        );
+    }
+    // The step diagnostic tells the NPC's look drawn, with its ring effect, at the same step and frame each run.
+    assert!(
+        logs[0]
+            .iter()
+            .any(|line| line.contains("drawn look") && !line.contains("effects 0")),
+        "{:#?}",
+        logs[0]
+    );
+    for (run, log) in logs.iter().enumerate().skip(1) {
+        let first = logs[0].iter().zip(log).position(|(a, b)| a != b);
+        assert!(
+            first.is_none() && logs[0].len() == log.len(),
+            "the load diagnostic of run {run} (loads held {} ms) differs from run 0's at line {first:?}:\n{:#?}\n{:#?}",
+            holds[run],
+            logs[0],
+            log
+        );
+    }
+    let mut drawn: Vec<_> = walk(&reports[0])
+        .into_iter()
+        .filter(|path| path.file_name().is_some_and(|name| name == "actual.png"))
+        .map(|path| path.strip_prefix(&reports[0]).unwrap().to_path_buf())
+        .collect();
+    drawn.sort();
+    assert_eq!(drawn.len(), stills.len(), "{drawn:?}");
+    let mut previous: Option<image::RgbaImage> = None;
+    let mut changed = false;
+    for still in &drawn {
+        let first = image::open(reports[0].join(still)).unwrap().to_rgba8();
+        for (run, report) in reports.iter().enumerate().skip(1) {
+            let other = image::open(report.join(still)).unwrap().to_rgba8();
+            let pixels = first.pixels().zip(other.pixels()).filter(|(a, b)| a != b).count();
+            assert!(
+                pixels == 0,
+                "{} differs between run 0 and run {run} (loads held {} ms) in {pixels} pixels",
+                still.display(),
+                holds[run]
+            );
+        }
+        changed |= previous.is_some_and(|previous| previous != first);
+        previous = Some(first);
+    }
+    // The stills are not all alike: the idle and the ring moved between them.
+    assert!(changed, "the stills {drawn:?} show no change");
+}
+
+/// [`capture_cli`] with `env` set for the client.
+async fn capture_cli_env(
+    mode: &str,
+    input: &Path,
+    release: &Path,
+    report: &Path,
+    env: &[(&str, &str)],
+) -> Output {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cs-client"));
+    command
+        .arg("--dev")
+        .arg(mode)
+        .arg(input)
+        .arg("--content")
+        .arg(release)
+        .arg("--report")
+        .arg(report)
+        .envs(env.iter().copied());
+    tokio::task::spawn_blocking(move || command.output())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The replay's per-step sync lines (`replay_sync`) from the step that received `ZoneEntered` on, each with its step
+/// counted from that step.
+fn from_zone_entry(log: &str) -> Vec<String> {
+    let lines: Vec<(u64, String)> = log
+        .lines()
+        .filter_map(|line| {
+            let rest = &line[line.find("replay_sync")?..];
+            let rest = &rest[rest.find("step ")? + "step ".len()..];
+            let (step, rest) = rest.split_once(' ')?;
+            Some((step.parse().ok()?, rest.to_owned()))
+        })
+        .collect();
+    let Some(entry) = lines.iter().position(|(_, line)| line.contains("ZoneEntered")) else {
+        return Vec::new();
+    };
+    let mut entered = lines.into_iter().skip(entry).peekable();
+    let Some(&(first, _)) = entered.peek() else {
+        return Vec::new();
+    };
+    entered
+        .map(|(step, line)| format!("+{} {line}", step - first))
+        .collect()
+}

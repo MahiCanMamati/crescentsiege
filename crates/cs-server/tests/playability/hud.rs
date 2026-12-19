@@ -105,6 +105,8 @@ struct Case {
 struct Found {
     errors: Vec<String>,
     warnings: Vec<String>,
+    /// Every warning of the report, not only the HUD binding ones.
+    all_warnings: Vec<String>,
 }
 
 impl Found {
@@ -167,9 +169,11 @@ fn check(case: Case) -> Found {
         .filter(|problem| !problem.message.starts_with("TST-041"))
         .collect();
     assert!(other.is_empty(), "{other:?}");
+    let all_warnings = report.warnings.iter().map(ToString::to_string).collect();
     Found {
         errors: hud(report.problems),
         warnings: hud(report.warnings),
+        all_warnings,
     }
 }
 
@@ -569,4 +573,35 @@ fn t_tst_041_hud_class_dependence_comes_from_the_binding_list() {
         "{found:?}"
     );
     assert_eq!(found.errors.len(), 2, "{found:?}");
+}
+
+/// UIS-040 (Q-2027): the tooltip layout is the one registered as `tooltip`. A registry without it warns (every
+/// tooltip draws the no-image box); one with it does not.
+#[test]
+fn t_tst_041_q2027_a_registry_without_a_tooltip_entry_warns() {
+    let tooltip_warning = |found: &Found| {
+        found
+            .all_warnings
+            .iter()
+            .any(|line| line.contains("UIS-040: no `tooltip` window registry entry"))
+    };
+    let without = check(Case {
+        windows: HP_WINDOW,
+        layouts: vec![("ui/hp.cslayout", hp_bar(&[]))],
+        ..Case::default()
+    });
+    assert!(tooltip_warning(&without), "{without:?}");
+    let with = check(Case {
+        windows: "[hp_bar]\nlayout = 'ui/hp.cslayout'\n[tooltip]\nlayout = 'ui/tip.cslayout'\n",
+        layouts: vec![
+            ("ui/hp.cslayout", hp_bar(&[])),
+            (
+                "ui/tip.cslayout",
+                "format = 1\ndesign_size = [100, 100]\n[root]\nkind = 'tooltip'\nrect = [0, 0, 100, 20]\n"
+                    .to_owned(),
+            ),
+        ],
+        ..Case::default()
+    });
+    assert!(!tooltip_warning(&with), "{with:?}");
 }

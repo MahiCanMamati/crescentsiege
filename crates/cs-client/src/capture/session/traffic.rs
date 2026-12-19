@@ -75,12 +75,34 @@ impl Deadline {
 /// The start of a marker line [`Pump::mark`] sends; the link takes it out of the traffic.
 pub(super) const SYNC_MARK: &str = "[replay-sync] ";
 
+/// The `tracing` target of the line [`Link::sync`] logs at debug level for each client step on the virtual clock: the
+/// step, its time, the server's time, the boundary that ended the step's traffic and what the step received
+/// (`CS_CAPTURE_LOG=replay_sync=debug`).
+pub(super) const SYNC_LOG: &str = "replay_sync";
+
+/// An event as the sync log shows it: a login-role message by name only (it may carry a ticket), a world message
+/// whole, the server's wall-clock time aside (real time by design).
+fn described(event: &SessionEvent) -> Option<String> {
+    use crate::session::messages::ServerMessage;
+    match event {
+        SessionEvent::Message { message, .. } => {
+            let fields = format!("{message:?}");
+            Some(
+                fields
+                    .split([' ', '(', '{'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        }
+        SessionEvent::WorldMessage(ServerMessage::ServerClock { .. }) => None,
+        SessionEvent::WorldMessage(message) => Some(format!("{message:?}")),
+        event => Some(format!("{event:?}")),
+    }
+}
+
 /// How long the link waits for the client to send its requests, or for the server's marker.
 const SYNC_WAIT: Duration = Duration::from_secs(10);
-
-/// Without a marker (before the character is in the world), how long the client's network thread has after the
-/// server settled to queue what the server sent: the link takes events until none came for this long.
-const SYNC_GRACE: Duration = Duration::from_millis(2);
 
 pub(super) struct Link {
     port: NetSessionPort,
@@ -137,14 +159,25 @@ impl Link {
     /// Q-2023 (REF-030): before a client step at `front` on the replay's clock, the embedded server takes what the
     /// client sent, runs its simulation to `front`, and what it sent by then is queued for the client, so the step
     /// sees the same server traffic run to run. Nothing for a server on real time.
-    pub fn sync(&mut self, front: Duration) -> Result<()> {
+    pub fn sync(&mut self, step: u64, front: Duration) -> Result<()> {
         let Some(pump) = self.pump.clone() else {
             return Ok(());
         };
+        let before = self.synced.len();
         self.flush_outbound()?;
         pump.settle()?;
         pump.advance_to(front)?;
-        self.deliver(pump.as_ref())
+        let boundary = self.deliver(pump.as_ref())?;
+        if tracing::enabled!(target: SYNC_LOG, tracing::Level::DEBUG) {
+            let received: Vec<_> = self.synced.iter().skip(before).filter_map(described).collect();
+            tracing::debug!(
+                target: SYNC_LOG,
+                "step {step} at {} ms, server {} ms, {boundary}: {received:?}",
+                front.as_millis(),
+                pump.now().as_millis(),
+            );
+        }
+        Ok(())
     }
 
     /// Q-2023: the embedded server takes everything the client has sent and settles at its clock's time; what it sends
@@ -176,7 +209,7 @@ impl Link {
         }
         pump.settle()?;
         *stalled = true;
-        self.deliver(pump.as_ref())
+        self.deliver(pump.as_ref()).map(drop)
     }
 
     /// Whether the client asked for `role`'s connection and has not yet seen it open or fail.
@@ -188,7 +221,8 @@ impl Link {
     }
 
     /// Waits until the client's network thread has written every queued request to its socket and has opened (or
-    /// failed) each connection the client asked for; the events it takes meanwhile are kept in order.
+    /// failed) each connection the client asked for, and then until it has run out of work, so a request it took
+    /// from its queue is written too; the events it takes meanwhile are kept in order.
     fn flush_outbound(&mut self) -> Result<()> {
         let deadline = Instant::now() + SYNC_WAIT;
         loop {
@@ -196,6 +230,7 @@ impl Link {
                 .into_iter()
                 .any(|role| self.port.stats(role).is_some_and(|stats| stats.send_bytes > 0));
             if !sending && self.connecting == (false, false) {
+                self.port.settle()?;
                 return Ok(());
             }
             if let Some(event) = self.pull() {
@@ -210,25 +245,26 @@ impl Link {
     }
 
     /// Queues for the client what the settled server has sent: up to its marker, or, before the character is in the
-    /// world, until the client's network thread has queued nothing new for [`SYNC_GRACE`].
-    fn deliver(&mut self, pump: &dyn Pump) -> Result<()> {
-        let mark = pump.mark();
+    /// world (with no one to send the marker to), what the client's network thread has queued once it has run out of
+    /// work, which is all the settled server sent. Names the boundary that ended the traffic.
+    fn deliver(&mut self, pump: &dyn Pump) -> Result<&'static str> {
+        let Some(mark) = pump.mark() else {
+            self.port.settle()?;
+            while let Some(event) = self.pull() {
+                self.synced.push_back(event);
+            }
+            return Ok("settled");
+        };
         let deadline = Instant::now() + SYNC_WAIT;
-        let mut quiet = Instant::now() + SYNC_GRACE;
         loop {
-            if mark.is_some() && self.marked == mark {
-                return Ok(());
+            if self.marked.as_ref() == Some(&mark) {
+                return Ok("marker");
             }
             if let Some(event) = self.pull() {
                 self.synced.push_back(event);
-                quiet = Instant::now() + SYNC_GRACE;
                 continue;
             }
-            let now = Instant::now();
-            if mark.is_none() && now >= quiet {
-                return Ok(());
-            }
-            if now >= deadline {
+            if Instant::now() >= deadline {
                 return Err("the replay's client did not receive the embedded server's clock marker".into());
             }
             std::thread::sleep(Duration::from_micros(50));
@@ -354,7 +390,13 @@ impl Link {
         self.sent_heading
     }
 
+    /// The next event for the client. On the virtual clock (Q-2023) only what the link took at a boundary: an event
+    /// the network thread queues on its own time, such as a connection opening while a step runs, waits for the next
+    /// boundary rather than reaching whichever step polls first.
     fn receive(&mut self) -> Option<SessionEvent> {
+        if self.pump.is_some() {
+            return self.synced.pop_front();
+        }
         self.synced.pop_front().or_else(|| self.pull())
     }
 
@@ -609,6 +651,79 @@ mod tests {
             error.starts_with(start)
                 && error.ends_with("the client's last request was AttackStop (at 1.500 s) (Q-2002)"),
             "{error}"
+        );
+    }
+
+    /// A server clock that stands still and has no one to send a marker to, as before the character is in the world.
+    struct Held;
+
+    impl Pump for Held {
+        fn settle(&self) -> Result<()> {
+            Ok(())
+        }
+
+        fn advance_to(&self, _: Duration) -> Result<()> {
+            Ok(())
+        }
+
+        fn stall(&self) -> Result<()> {
+            Ok(())
+        }
+
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn mark(&self) -> Option<String> {
+            None
+        }
+    }
+
+    /// Q-2023 (REF-030): on the virtual clock, an event the client's network thread queues on its own time (here a
+    /// connection failing while a step runs) is not handed to the client by a poll in the middle of a step, which
+    /// would make the step it reaches depend on how fast the thread was; it reaches the client after the next step
+    /// boundary.
+    #[test]
+    fn ref_q2023_an_event_queued_during_a_step_reaches_the_client_at_the_next_boundary() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = closed.local_addr().unwrap();
+        drop(closed);
+        let link = Link::new(
+            NetSessionPort::new(realm_tls(&[[7; 32]], false, "127.0.0.1").unwrap()).unwrap(),
+            false,
+        );
+        link.borrow_mut().pump = Some(Rc::new(Held));
+        let mut port = Port(link.clone());
+        port.connect(SessionRole::Login, "127.0.0.1", address.port())
+            .unwrap();
+        // The network thread has queued the failure.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while link
+            .borrow()
+            .port
+            .stats(SessionRole::Login)
+            .is_none_or(|stats| stats.recv_depth == 0)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the connection neither failed nor opened"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            port.poll().is_none(),
+            "a poll inside the step took the network thread's event"
+        );
+        link.borrow_mut().sync(1, Duration::ZERO).unwrap();
+        assert!(
+            matches!(
+                port.poll(),
+                Some(SessionEvent::ConnectionFailed {
+                    role: SessionRole::Login,
+                    ..
+                })
+            ),
+            "the step boundary did not take the event"
         );
     }
 }

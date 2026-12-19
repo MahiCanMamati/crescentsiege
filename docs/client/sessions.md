@@ -108,7 +108,14 @@ moves, respawns and every other timed server rule run on a clock that moves only
 client step the server first takes everything the client has sent, then runs its simulation to the step's time on the
 replay clock (the step number times the fixed step), settling at each millisecond: its tasks, its storage and its
 password hashing finish before the clock moves on. The step then receives everything the server sent up to that time,
-since a marker the server sends after it shows that all of it has arrived. A wait outside the client's steps (a setup
+since a marker the server sends after it shows that all of it has arrived. Before the character is in the world there
+is no one to send the marker to: the step's traffic then ends once the client's network thread, too, has run out of
+work, having read and queued all that the settled server sent, not after a quiet period in real time. Likewise, the
+client's requests are written to the server before it takes them, and an event the client's network thread queues
+while a step runs (a connection opening, say) waits for the next step boundary rather than reaching the step that
+happens to poll for it. So the login, character selection and entry replies
+reach the same steps however promptly the client's network thread runs, and the character enters the world at the
+same step and server time on every run. A wait outside the client's steps (a setup
 waiting for a reply, say) moves the server's clock on by 10 ms at a time while it finds nothing, so it ends at the same
 server time on every run. A setup wait gives up after its length on the server's clock, not in real time. Before the
 replay acts on the server for the character (a GM command's privileges, a server event), the server first takes what
@@ -118,6 +125,22 @@ receive the same server traffic, NPC moves and timings included, at each frame, 
 server's clock runs ahead of the client's steps only by what such waits consumed, and behind them by the steps a zone's
 loading took; the server sees the same times on every run. Spawns are not frozen: the zone's own NPCs move and act
 as the server rules say. The smoke run and replays against an external server keep real time.
+
+On the same clock, what the client draws depends only on the step and the traffic, not on how long its own loads take
+(Q-2023, REF-030). In play, a character's look loads on worker threads and its textures and meshes decode on others;
+each is used from the first frame after it is ready, so a look that loads a few frames later starts its idle, its
+fade-in and its attached effects a few frames later, and a texture that arrives later shows its placeholder for longer.
+A replay on its virtual clock instead loads the looks on worker threads it waits for at each step boundary, before the
+world's update, and finishes every texture and mesh the world asked for before the update looks at it and before the
+frame is drawn. A look the client asks for in one step is therefore drawn from the next, with its idle, its fade and its
+effects started there, however long it took to load; the animation, effect and scene clocks advance only by the fixed
+step. A developer build can hold the replay's load threads with `CS_LOAD_TEST_HOLD_MS=<n>`: each stops for n ms before
+the loads of a step, as on a busy machine, and the replay draws the same frames. Play, the smoke run and replays against
+an external server use their loads as soon as they are ready. With `CS_CAPTURE_LOG=replay_sync=debug`, a replay on its
+virtual clock also logs, after each world update and with the replay's step, what the update changed of the world's
+loads: each look drawn (its look, model, clip, animation frame and effect clocks), each clip change, the entity's size,
+the world's effect instances, the target marker's selection and placement, the texture and mesh caches' counts and each
+failed texture or mesh. The lines hold no addresses or wall times, so the logs of two runs can be compared line by line.
 
 The runner's generated account names and passwords fit the release's `front.login` length limits. A preseeded login that exceeds them fails with the field and the limit, because the client would otherwise drop it without a message. Set `CS_CAPTURE_LOG` to a `tracing` filter such as `cs_server=debug,cs_client=info` to log a capture run to the console. A timeout names the screen, any message boxes and the visible windows. The start character may list `stats` (the stat values per profile stat key, as the reference character window shows them) and `free_stat_points`. The runner seeds them before entry, so derived HP and MP maximums match the recording (Q-1002). Without `stats`, the HP and MP gauges and numbers are scored like the rest of the frame. `quests = [{ id, state, count }]` (the profile's quest ids; `available`, `active`, `ready` or `done`; the current step's count) is seeded the same way (Q-1005). Before the first checkpoint, the replay answers or closes any quest pop-up, story scene or story text overlay the release opens on entry, and notes each one. A frame sampled at time T shows the steps with `t` < T. A step exactly at T takes effect from the next frame (Q-1003).
 

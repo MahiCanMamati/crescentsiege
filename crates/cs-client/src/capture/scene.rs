@@ -96,6 +96,10 @@ pub struct Scene {
     /// The time the selection scene's updates have advanced it by since its last draw, which drives only the draw's
     /// texture animation clocks (ENG-012).
     select_undrawn: Duration,
+    /// Q-2023 (REF-030): a replay on its virtual clock settles the world's loads at each step boundary
+    /// ([`Self::settle_loads_by_step`]); `None` everywhere else.
+    #[cfg(feature = "dev")]
+    settle: Option<super::settle::LoadSettle>,
 }
 
 impl Scene {
@@ -161,7 +165,29 @@ impl Scene {
             options_player: None,
             options_objects: vec![],
             select_undrawn: Duration::ZERO,
+            #[cfg(feature = "dev")]
+            settle: None,
         })
+    }
+
+    /// Q-2023 (REF-030): a capture replay on its virtual clock draws what its steps and the server's traffic give, not
+    /// what its loads finished in time for. From now on the world's entity outfit loads run on a pool the replay waits
+    /// for at each step boundary, before the world's update, and every texture and mesh the world asked for is
+    /// resident, or failed, before the world's update looks at it and before the frame is drawn: a load asked for in
+    /// one step is ready at the next, however long it took. Applies to the zones loaded from now on.
+    #[cfg(feature = "dev")]
+    pub(super) fn settle_loads_by_step(&mut self) -> Result<()> {
+        if self.settle.is_none() {
+            self.settle = Some(super::settle::LoadSettle::start()?);
+        }
+        Ok(())
+    }
+
+    /// [`Self::settle_loads_by_step`], its load threads held `hold` before the loads of each step (Q-2023).
+    #[cfg(all(test, feature = "dev", feature = "gpu"))]
+    fn settle_loads_held(&mut self, hold: Duration) -> Result<()> {
+        self.settle = Some(super::settle::LoadSettle::with_hold(Some(hold))?);
+        Ok(())
     }
 
     /// Runs the scenes' loads on the client's worker pool from now on (ENG-042). A host that never attaches one
@@ -462,8 +488,20 @@ impl Scene {
             if self.zones.entered().is_none() {
                 let (options, size, video) = (self.options, self.size, self.video);
                 let world_set = &mut self.world_set;
+                #[cfg(feature = "dev")]
+                let settled = self.settle.as_ref().map(super::settle::LoadSettle::sender);
+                #[cfg(not(feature = "dev"))]
+                let settled = None;
                 let mut load = |assets: &mut Assets| {
-                    PlaceholderWorld::load_zone_with(player, assets, options, size, video, Some(world_set))
+                    PlaceholderWorld::load_zone_with(
+                        player,
+                        assets,
+                        options,
+                        size,
+                        video,
+                        Some(world_set),
+                        settled.clone(),
+                    )
                 };
                 let loaded = if loading_zone {
                     // ENG-070: behind the loading screen the zone's loaders do not wait for their textures and
@@ -490,6 +528,13 @@ impl Scene {
                     front.wait_for_zone_assets(world.take_zone_meshes());
                 }
                 release_unreferenced(self.manager.as_ref());
+            }
+            // Q-2023: a replay on its virtual clock finishes the world's loads at the step boundary.
+            #[cfg(feature = "dev")]
+            if let Some(settle) = &self.settle {
+                settle.settle()?;
+                super::settle::finish_loads(assets)?;
+                settle.hold();
             }
             // The frame's budgeted uploads (REN-003): of the zone textures and meshes the loading screen waits for
             // (ENG-077), and in play of what effects first used there requested without waiting (ENG-071).

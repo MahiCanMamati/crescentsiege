@@ -2395,3 +2395,151 @@ fn q1993_facing_fit_recovers_the_heading_an_npc_is_drawn_at() {
     assert_eq!(ranking.best.0, 70, "{}", ranking.line());
     assert!(ranking.margin().unwrap() > 0.0, "{}", ranking.line());
 }
+
+/// Q-2023 (REF-030): in a replay on its virtual clock, a texture and a mesh the world asked for without waiting are
+/// resident once the replay finishes the world's loads, though nothing else has uploaded them: their workers' results
+/// reach the caches there, not at whichever later upload they happened to be ready for.
+#[test]
+fn ref_q2023_finishing_the_loads_makes_every_requested_texture_and_mesh_resident() {
+    use cs_render::{mesh::MeshLoadState, texture::LoadState};
+
+    let mut session = Session::in_world();
+    let assets = session.scene.assets.as_mut().unwrap();
+    let texture = assets
+        .textures
+        .load_asset("textures/bc7_nomips.ktx2".parse().unwrap());
+    let mesh = assets
+        .with_streamed_loads(|assets| assets.load_mesh("meshes/attrs_uv1_color.glb".parse()?))
+        .unwrap();
+    // The workers have long decoded both; nothing has taken their results yet.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        (texture.state(), mesh.state()),
+        (LoadState::Loading, MeshLoadState::Loading)
+    );
+    crate::capture::settle_finish_loads(assets).unwrap();
+    assert_eq!(
+        (texture.state(), mesh.state()),
+        (LoadState::Ready, MeshLoadState::Ready)
+    );
+    assert!(!assets.textures.has_pending_work() && !assets.meshes.has_pending_work());
+}
+
+/// [`MERCHANT_TEMPLATE`] in look 3, which no one else wears, whose effect plug turns a textured ring on the ground under it from the look's
+/// install, and an NPC template for it.
+fn with_ringed_merchant(root: &std::path::Path) {
+    use cs_formats::{
+        effect::{self, Effect, EffectPart, GroundPart, PartCommon, PartKind},
+        mesh::BlendFactor,
+    };
+
+    let ring = EffectPart {
+        common: PartCommon {
+            state: 0b0001_0010,
+            src_factor: BlendFactor::SrcAlpha,
+            dst_factor: BlendFactor::InvSrcAlpha,
+            start_time: 0.0,
+            life: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            hide_time: 0.0,
+            show_time: 0.0,
+            offset: [0.0; 3],
+            velocity: [0.0; 3],
+            acceleration: [0.0; 3],
+            spin: [0.0, 3.0, 0.0],
+            frame_rate: 3.0,
+            frame_flags: 1,
+            frames: vec![Some("textures/a4r4g4b4_mips.ktx2".into())],
+        },
+        kind: PartKind::Ground(GroundPart {
+            size: [1.6, 1.6],
+            grow: [0.0; 2],
+            lift: 0.05,
+            flags: 0,
+        }),
+    };
+    let bytes = effect::write(&Effect {
+        life: 0.0,
+        speed: 0.0,
+        shake_delay: 0.0,
+        forward: -1,
+        flags: 0,
+        parts: vec![ring],
+    })
+    .unwrap();
+    std::fs::create_dir_all(root.join("fx")).unwrap();
+    std::fs::write(root.join("fx/ring.cseffect"), bytes).unwrap();
+    std::fs::write(
+        root.join("fx/ring.csfxplug"),
+        "[[entry]]\neffect = 'fx/ring.cseffect'\njoint = 0\n",
+    )
+    .unwrap();
+    let looks = root.join("tables/looks.toml");
+    let rows = std::fs::read_to_string(&looks).unwrap().replacen(
+        "character = \"looks/3.cschr\"",
+        "character = \"looks/3.cschr\"\neffect_plug = \"fx/ring.csfxplug\"",
+        1,
+    );
+    std::fs::write(looks, rows).unwrap();
+    std::fs::write(
+        root.join("tables/npc_templates.toml"),
+        format!("[[row]]\nid = {MERCHANT_TEMPLATE}\nkind = 'npc'\nname = 'fixture.merchant'\nlook = 3\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tables/npc_combat.toml"),
+        format!("[[row]]\nid = {MERCHANT_TEMPLATE}\naggression = 'peaceful'\nhp_max = 10\n"),
+    )
+    .unwrap();
+}
+
+/// Q-2023 (REF-030): a scene settled by step ([`Scene::settle_loads_by_step`]), as a replay on its virtual clock is,
+/// leaves no texture or mesh load pending after any world update, and an NPC that comes into view is drawn in its
+/// look, its ring effect started, from the next update on, though its load threads stop 300 ms before the loads of a
+/// step (many updates of this session): the step boundary waits for its outfit load, and the update that takes the
+/// outfit finishes its textures and meshes before the entities look at them.
+#[test]
+fn ref_q2023_a_settled_scene_draws_a_look_the_update_after_it_is_asked_for() {
+    let mut session = Session::start_at_select(with_ringed_merchant, with_merchants, None, false, CHARACTERS);
+    session
+        .scene
+        .settle_loads_held(Duration::from_millis(300))
+        .unwrap();
+    session.front.queue_action(ScreenAction::SelectStart);
+    session.until("the other player in the world", |front, scene| {
+        front.screen() == Screen::World
+            && scene.zones.entered().is_some()
+            && front
+                .world_entities()
+                .is_some_and(|store| store.get(OTHER).is_some())
+    });
+    session.inject.borrow_mut().push_back(merchant());
+    let mut seen = None;
+    let mut drawn = None;
+    for frame in 0..40 {
+        session.frame();
+        let assets = session.scene.assets.as_ref().unwrap();
+        assert_eq!(
+            (
+                assets.textures.has_pending_work(),
+                assets.meshes.has_pending_work()
+            ),
+            (false, false),
+            "frame {frame}: texture and mesh work pending after the update"
+        );
+        if seen.is_none()
+            && session
+                .front
+                .world_entities()
+                .is_some_and(|store| store.get(MERCHANT).is_some())
+        {
+            seen = Some(frame);
+        }
+        if drawn.is_none() && session.scene.entity_clips(MERCHANT).is_some() {
+            drawn = Some(frame);
+        }
+    }
+    let seen = seen.expect("the NPC never came into view");
+    assert_eq!(drawn, Some(seen + 1), "the NPC came into view at frame {seen}");
+}
