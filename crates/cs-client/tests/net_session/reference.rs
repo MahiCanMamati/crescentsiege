@@ -3938,3 +3938,133 @@ async fn q1940_placement_service_opens_the_service_window_on_talk() {
         "{selected}"
     );
 }
+
+/// Q-2023 (REF-030): the embedded server keeps the replay's virtual clock, so two replays of the same capture draw the
+/// same frames. A zone spawn walks a loop in front of the character and another wanders at random; each still shows
+/// them where the server's clock has put them by its frame, run after run.
+#[tokio::test]
+async fn ref_q2023_two_replays_of_a_capture_draw_the_same_frames() {
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(
+        &content,
+        |files| {
+            fixture_files(files, false);
+            for (path, text) in [
+                (
+                    "tables/npc_templates.toml",
+                    "[[row]]\nid = 1\nkind = 'npc'\nname = 'npc.field_guard'\nlook = 1\nattackable = false\n\
+                     [[row]]\nid = 2\nkind = 'npc'\nname = 'npc.field_caster'\nlook = 1\nattackable = false\n",
+                ),
+                (
+                    "tables/npc_combat.toml",
+                    "[[row]]\nid = 1\nhp_max = 50\naggression = 'peaceful'\nidle_time = 0.3\n\
+                     [[row]]\nid = 2\nhp_max = 50\naggression = 'peaceful'\nidle_time = 0.3\n",
+                ),
+                (
+                    "zones/synthetic.cszsrv",
+                    "format = 1\nstart = { position = [12.0, 0.0, 12.0], heading = 0.0 }\n\
+                     [[spawn]]\ntemplate = 1\nposition = [10.0, 0.0, 16.0]\nmove = 'path_loop'\n\
+                     path = [[10.0, 16.0], [14.0, 16.0], [14.0, 19.0], [10.0, 19.0]]\nrespawn_mode = 'never'\n\
+                     [[spawn]]\ntemplate = 2\narea = { circle = [12.0, 17.0, 3.0] }\nmove = 'wander'\n\
+                     respawn_mode = 'never'\n",
+                ),
+            ] {
+                files.insert(path.into(), text.as_bytes().to_vec());
+            }
+        },
+        &BTreeMap::new(),
+    );
+    let root = fixture.path().join("reference");
+    let folder = root.join("hud/walkers");
+    fs::create_dir_all(&folder).unwrap();
+    let stills = ["walk-1", "walk-2", "walk-3"];
+    fs::write(
+        folder.join("capture.toml"),
+        r#"
+id = "walkers"
+kind = "sequence"
+viewport = { width = 1024, height = 768 }
+[tolerance]
+channel = 255
+within = 1
+mean = 255
+reason = "The frames of two replays are compared with each other"
+[[frames]]
+file = "walk-1.png"
+t = 0.0
+[[frames]]
+file = "walk-2.png"
+t = 0.5
+[[frames]]
+file = "walk-3.png"
+t = 1.0
+"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("start.toml"),
+        "character = { name = \"ReplayWalker\", race = 1, class = 1, level = 1, zone = 1, position = [12, 0, 12], \
+         heading = 0 }\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("steps.toml"),
+        "[[step]]\nt = 1.5\naction = 'mark'\nname = 'walk-1'\n\
+         [[step]]\nt = 2.75\naction = 'mark'\nname = 'walk-2'\n\
+         [[step]]\nt = 4.0\naction = 'mark'\nname = 'walk-3'\n",
+    )
+    .unwrap();
+    for still in stills {
+        image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+            .save(folder.join(format!("{still}.png")))
+            .unwrap();
+    }
+    let release = content.join("channels/live.release");
+    let mut runs = Vec::new();
+    for run in ["first", "second"] {
+        let report = fixture.path().join(run);
+        let output = capture_cli("--run-captures", &root, &release, &report, &[]).await;
+        assert!(output.status.success(), "{}", describe(&output));
+        runs.push(report.join("walkers"));
+    }
+    let mut files = Vec::new();
+    for entry in walk(&runs[0]) {
+        if entry.extension().is_some_and(|extension| extension == "png")
+            && entry.file_name().is_some_and(|name| name == "actual.png")
+        {
+            files.push(entry.strip_prefix(&runs[0]).unwrap().to_path_buf());
+        }
+    }
+    files.sort();
+    assert_eq!(files.len(), stills.len(), "{files:?}");
+    let mut moved = false;
+    let mut previous: Option<image::RgbaImage> = None;
+    for file in &files {
+        let first = image::open(runs[0].join(file)).unwrap().to_rgba8();
+        let second = image::open(runs[1].join(file)).unwrap().to_rgba8();
+        assert!(
+            first == second,
+            "{} differs between the two replays",
+            file.display()
+        );
+        moved |= previous.is_some_and(|previous| previous != first);
+        previous = Some(first);
+    }
+    // The stills are not all alike: the walkers moved between them.
+    assert!(moved, "the stills {files:?} show no movement");
+}
+
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}

@@ -1,11 +1,12 @@
 //! Disposable loopback server for a packaged reference run.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -35,17 +36,20 @@ use cs_world::items::{ItemAudience, ItemCatalog, ItemProfile, ItemView};
 use rcgen::PublicKeyData as _;
 use tracing::dispatcher::{self, DefaultGuard};
 
+use self::clock::ServerRuntime;
 use super::{
     Content, Endpoint,
     bots::{Goods, Login, PlayerBot, SeededBot},
     model::Recording,
     setup::{self, ClanRole, Cloak, Event, MoveKind, Placement, PlacementKind, TimedEvent},
     start::{Equipment, Id, Inventory, Nation, ServerProfile, Slot, Start, UNSPENT, Zone},
+    traffic::{Pump, SYNC_MARK},
 };
 
 pub(super) struct Embedded {
-    server: Server,
-    runtime: tokio::runtime::Runtime,
+    server: Arc<Server>,
+    /// A replay's server runs on the replay's virtual clock (Q-2023); the smoke run's on real time.
+    runtime: Arc<ServerRuntime>,
     _files: tempfile::TempDir,
     pub endpoint: Endpoint,
     pub account_name: String,
@@ -178,9 +182,12 @@ impl Embedded {
         config.storage.busy_timeout = Duration::from_secs(10);
         config.tls.cert_path = cert;
         config.tls.key_file = key;
-        let mut runtime = tokio::runtime::Builder::new_multi_thread();
-        runtime.worker_threads(2).enable_all();
-        if recording.is_none() {
+        // Q-2023 (REF-030): a replay's server keeps the replay's virtual clock; the smoke run's keeps real time.
+        let runtime = if recording.is_some() {
+            ServerRuntime::virtual_clock()?
+        } else {
+            let mut runtime = tokio::runtime::Builder::new_multi_thread();
+            runtime.worker_threads(2).enable_all();
             // The scoped smoke subscriber must follow embedded server work onto Tokio's threads.
             thread_local! {
                 static SMOKE_DISPATCH: RefCell<Option<DefaultGuard>> = const { RefCell::new(None) };
@@ -192,8 +199,9 @@ impl Embedded {
                     SMOKE_DISPATCH.with(|slot| *slot.borrow_mut() = Some(dispatcher::set_default(&dispatch)));
                 })
                 .on_thread_stop(|| SMOKE_DISPATCH.with(|slot| drop(slot.take())));
-        }
-        let runtime = runtime.build()?;
+            ServerRuntime::real(runtime.build()?)
+        };
+        let runtime = Arc::new(runtime);
         let mut content = content::load_content(&config.content)?;
         // Q-1905 (REF-020A): the start's `[server]` values replace the release's in the profile the server loads,
         // through a copy of the release that holds them; the seeding below reads that profile too.
@@ -392,13 +400,17 @@ impl Embedded {
             None => replay.map(|(character, _)| character),
         };
         replay_limits(&mut config.limits, accounts.len().saturating_add(seeded.len()));
-        let server = runtime.block_on(Server::start(config))?;
+        // The server starts at its clock's time 0, whatever its start-up takes in real time.
+        let server = Arc::new(runtime.block_on_held(Server::start(config))?);
+        if runtime.is_virtual() {
+            runtime.set_barrier(server_barrier(Arc::clone(&server)));
+        }
         // Q-1770 (REF-020A): the replay's server offers the premium store unless the start gives `mall = false`,
         // whatever the package's own `mall.enabled`; set before anyone enters. The smoke server keeps the package's.
         if let Some(start) = start
             && !server.set_mall_enabled_for_test(start.mall_enabled())
         {
-            let _ = runtime.block_on(server.shutdown());
+            let _ = stop(&runtime, server);
             return Err("embedded server has no running world to set mall.enabled on".into());
         }
         // Q-1824 (REF-020A): the start's `mail_capacity` is the character's mailbox capacity, before it logs in.
@@ -406,7 +418,7 @@ impl Embedded {
             && let Some(capacity) = start.mail_capacity
             && let Err(error) = server.set_mail_capacity_for_test(world, character, Some(capacity))
         {
-            let _ = runtime.block_on(server.shutdown());
+            let _ = stop(&runtime, server);
             return Err(format!("mail_capacity {capacity}: {error}").into());
         }
         // Q-1733: the start's war opens before anyone enters, so the server sends its state on entry and admits the
@@ -414,7 +426,7 @@ impl Embedded {
         if let Some(war) = war
             && let Err(error) = runtime.block_on(open_war(&server, world, war))
         {
-            let _ = runtime.block_on(server.shutdown());
+            let _ = stop(&runtime, server);
             return Err(error);
         }
         // Q-1801 (REF-020A): a quest the start gives as `none` counts as already offered for the replay's login, so
@@ -428,7 +440,7 @@ impl Embedded {
             if let Err(error) =
                 server.offer_on_next_login_for_test(world, character, none.map(|quest| quest.id))
             {
-                let _ = runtime.block_on(server.shutdown());
+                let _ = stop(&runtime, server);
                 return Err(format!("embedded server refused the start's none quests: {error}").into());
             }
         }
@@ -470,7 +482,7 @@ impl Embedded {
             match logged_in {
                 Ok(players) => players,
                 Err(error) => {
-                    let _ = runtime.block_on(server.shutdown());
+                    let _ = stop(&runtime, server);
                     return Err(error);
                 }
             }
@@ -478,7 +490,7 @@ impl Embedded {
         if let (Some(start), Some((_, zone))) = (start, replay)
             && let Err(error) = runtime.block_on(check_zone_spawns(&server, world, zone, &start.placements))
         {
-            let _ = runtime.block_on(server.shutdown());
+            let _ = stop(&runtime, server);
             return Err(error);
         }
         Ok(Self {
@@ -513,6 +525,19 @@ impl Embedded {
                 password: Some(secret),
                 pin: Some(pin),
             },
+        })
+    }
+
+    /// Q-2023 (REF-030): the replay server's virtual clock, for the replay's client to run before each of its steps;
+    /// `None` for the smoke run's server, on real time.
+    pub fn pump(&self) -> Option<Rc<dyn Pump>> {
+        self.runtime.is_virtual().then(|| {
+            Rc::new(ReplayClock {
+                runtime: Arc::clone(&self.runtime),
+                server: Arc::clone(&self.server),
+                character: self.replay.map(|(character, _)| character),
+                marks: Cell::new(0),
+            }) as Rc<dyn Pump>
         })
     }
 
@@ -1356,9 +1381,9 @@ impl Embedded {
         let leader = self.bot(leader)?;
         let mut invited = Vec::new();
         for bot in &invitees {
-            pacing.wait();
+            pacing.wait()?;
             self.leader_invite(&bot.name)?;
-            invited.push(std::time::Instant::now());
+            invited.push(self.runtime.now());
         }
         let refused = leader.refusals();
         if !refused.is_empty() {
@@ -1369,8 +1394,10 @@ impl Embedded {
             .into());
         }
         for (bot, at) in invitees.iter().zip(invited) {
-            std::thread::sleep((at + SAME_NAME).saturating_duration_since(std::time::Instant::now()));
-            pacing.wait();
+            // On the server's clock: virtual for a replay (Q-2023).
+            self.runtime
+                .advance_by((at + SAME_NAME).saturating_sub(self.runtime.now()))?;
+            pacing.wait()?;
             let request = cs_proto::ClientMessage::PartyInvite(cs_proto::PartyInvite {
                 name: bot.name.clone(),
             });
@@ -1407,6 +1434,7 @@ impl Embedded {
             // The server measures the interval from when it took the last invitation, a little after it was sent.
             interval: Duration::try_from_secs_f64(seconds).unwrap_or_default() + Duration::from_millis(100),
             last: None,
+            clock: Arc::clone(&self.runtime),
         }
     }
 
@@ -1501,24 +1529,104 @@ impl Embedded {
     }
 
     pub fn shutdown(self) -> Result<()> {
-        self.runtime.block_on(self.server.shutdown())?;
+        stop(&self.runtime, self.server)
+    }
+}
+
+/// Shuts the server down on its runtime. On the replay's virtual clock the clock then runs freely, as a paused Tokio
+/// clock does, so the shutdown's own waits end (Q-2023).
+fn stop(runtime: &ServerRuntime, server: Arc<Server>) -> Result<()> {
+    runtime.clear_barrier();
+    let server =
+        Arc::try_unwrap(server).map_err(|_| "the embedded server is still in use by the replay's client")?;
+    runtime.release();
+    runtime.block_on_held(server.shutdown())?;
+    Ok(())
+}
+
+/// Q-2023: the server's work outside its runtime that its virtual clock waits for before it moves on: the password
+/// hashing of a login, and the storage thread's queue (a read issued behind every request queued so far returns once
+/// they are done).
+fn server_barrier(server: Arc<Server>) -> clock::Barrier {
+    const WAIT: Duration = Duration::from_secs(30);
+    Box::new(move || {
+        let deadline = std::time::Instant::now() + WAIT;
+        while server.password_jobs_for_test() > 0 {
+            if std::time::Instant::now() >= deadline {
+                return Err("the embedded server's password hashing did not finish".into());
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        server
+            .storage()
+            .kv_get(SETTLE_KEY)
+            .map_err(|error| format!("the embedded server's storage refused a read: {error}"))?
+            .recv_blocking()
+            .map_err(|error| format!("the embedded server's storage did not answer: {error}"))?;
         Ok(())
+    })
+}
+
+/// The storage key [`server_barrier`] reads; nothing writes it.
+const SETTLE_KEY: &str = "capture.replay.settle";
+
+/// Q-2023 (REF-030): the replay server's virtual clock as the replay's client runs it ([`Pump`]).
+struct ReplayClock {
+    runtime: Arc<ServerRuntime>,
+    server: Arc<Server>,
+    character: Option<CharId>,
+    marks: Cell<u64>,
+}
+
+impl Pump for ReplayClock {
+    fn settle(&self) -> Result<()> {
+        self.runtime.settle()
+    }
+
+    fn advance_to(&self, front: Duration) -> Result<()> {
+        self.runtime.advance_to(front)
+    }
+
+    fn stall(&self) -> Result<()> {
+        self.runtime.advance_by(clock::QUANTUM)
+    }
+
+    fn now(&self) -> Duration {
+        self.runtime.now()
+    }
+
+    fn mark(&self) -> Option<String> {
+        let character = self.character?;
+        let mark = self.marks.get() + 1;
+        self.marks.set(mark);
+        let line = format!("{SYNC_MARK}{mark}");
+        let message = ServerMessage::NoticeLines(cs_proto::NoticeLines {
+            lines: vec![line.clone()],
+        });
+        self.runtime
+            .block_on_held(self.server.send_to_character_for_test(character, message))
+            .then_some(line)
     }
 }
 
 /// Spaces the replay's own party invitations by the server's `party.invite_interval` (NQS-061).
 pub(super) struct InvitePacing {
     interval: Duration,
-    last: Option<std::time::Instant>,
+    /// When the last invitation went out, on the server's clock.
+    last: Option<Duration>,
+    /// The server's clock: the replay's virtual clock (Q-2023), which the wait runs on instead of sleeping.
+    clock: Arc<ServerRuntime>,
 }
 
 impl InvitePacing {
     /// Waits until the next invitation is due, and counts it as sent.
-    pub fn wait(&mut self) {
+    pub fn wait(&mut self) -> Result<()> {
         if let Some(last) = self.last {
-            std::thread::sleep((last + self.interval).saturating_duration_since(std::time::Instant::now()));
+            self.clock
+                .advance_by((last + self.interval).saturating_sub(self.clock.now()))?;
         }
-        self.last = Some(std::time::Instant::now());
+        self.last = Some(self.clock.now());
+        Ok(())
     }
 }
 
@@ -3617,8 +3725,12 @@ fn item_instance(
     if count > max_count {
         return Err(format!("item {item} count {count} exceeds stack maximum {max_count}").into());
     }
-    let durability = durability.unwrap_or_else(|| limit("durability_max"));
-    if durability > limit("durability_max") {
+    // ISV-012 (Q-2024), as the server makes an instance: an unstated durability is the item's `server_durability`
+    // when set, else `durability_max`; a stated one may reach the larger of the two.
+    let server_durability = row.get("server_durability").and_then(|value| value.as_u32());
+    let durability =
+        durability.unwrap_or_else(|| server_durability.unwrap_or_else(|| limit("durability_max")));
+    if durability > limit("durability_max").max(server_durability.unwrap_or_default()) {
         return Err(format!("item {item} exceeds its maximum durability").into());
     }
     Ok(ItemInstance {
@@ -3934,6 +4046,13 @@ fn link_path(from: &Path, to: &Path, folder: bool) -> std::io::Result<()> {
         fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(drop))
     }
 }
+
+#[path = "server/clock.rs"]
+mod clock;
+
+#[cfg(test)]
+#[path = "server/clock_tests.rs"]
+mod clock_tests;
 
 #[cfg(test)]
 #[path = "server/rank_mark_tests.rs"]

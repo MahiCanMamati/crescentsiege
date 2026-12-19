@@ -25,6 +25,63 @@ use super::{
 
 pub(super) type Connection = Rc<RefCell<Link>>;
 
+/// Q-2023 (REF-030): the replay server's virtual clock, as the replay's client drives it.
+pub(super) trait Pump {
+    /// Lets the server take what reached it and finish its work, at its clock's time.
+    fn settle(&self) -> Result<()>;
+    /// Runs the server's simulation to `front`, the time of the client step about to play.
+    fn advance_to(&self, front: Duration) -> Result<()>;
+    /// Runs the server's clock on by one quantum, while a wait outside the client's steps finds nothing yet.
+    fn stall(&self) -> Result<()>;
+    /// The time on the server's clock.
+    fn now(&self) -> Duration;
+    /// Has the server send the client a marker behind everything it sent so far: the marker's line, `None` when the
+    /// character is not in the world to send it to.
+    fn mark(&self) -> Option<String>;
+}
+
+/// When a wait of the replay gives up. On the embedded server's virtual clock (Q-2023) a wait lasts its length on the
+/// server's clock, so one that gives up does so at the same server time run to run, and the server's own timeouts
+/// (a connection's idle timeout, say) see it as they would in real time; real time then bounds only the stretches
+/// that hold the server's clock (a zone's assets loading), at [`HELD_WAITS`] times the wait. On real time: the wait's
+/// length in real time.
+pub(super) struct Deadline {
+    real: Instant,
+    server: Option<(Rc<dyn Pump>, Duration)>,
+}
+
+/// How many times its length a wait on the virtual clock may last in real time.
+const HELD_WAITS: u32 = 6;
+
+impl Deadline {
+    pub fn new(link: &Link, wait: Duration) -> Self {
+        match &link.pump {
+            Some(pump) => Self {
+                real: Instant::now() + wait * HELD_WAITS,
+                server: Some((Rc::clone(pump), pump.now() + wait)),
+            },
+            None => Self {
+                real: Instant::now() + wait,
+                server: None,
+            },
+        }
+    }
+
+    pub fn passed(&self) -> bool {
+        Instant::now() >= self.real || self.server.as_ref().is_some_and(|(pump, end)| pump.now() >= *end)
+    }
+}
+
+/// The start of a marker line [`Pump::mark`] sends; the link takes it out of the traffic.
+pub(super) const SYNC_MARK: &str = "[replay-sync] ";
+
+/// How long the link waits for the client to send its requests, or for the server's marker.
+const SYNC_WAIT: Duration = Duration::from_secs(10);
+
+/// Without a marker (before the character is in the world), how long the client's network thread has after the
+/// server settled to queue what the server sent: the link takes events until none came for this long.
+const SYNC_GRACE: Duration = Duration::from_millis(2);
+
 pub(super) struct Link {
     port: NetSessionPort,
     queued: VecDeque<SessionEvent>,
@@ -43,6 +100,15 @@ pub(super) struct Link {
     pub server_list: Option<Vec<crate::front::messages::WorldSummary>>,
     /// Q-2002 (REF-035): the start's held quests, whose records must not reach the client.
     pub held: HeldWatch,
+    /// Q-2023: the embedded server's virtual clock; `None` for a server on real time.
+    pub pump: Option<Rc<dyn Pump>>,
+    /// The roles whose connection the client asked for and has not yet seen open or fail (login, world).
+    connecting: (bool, bool),
+    /// The last marker line the server's clock sent and the link took out of the traffic.
+    marked: Option<String>,
+    /// What the link took from the port while it synced the server's clock, observed and not yet received: the next
+    /// events [`Self::receive`] gives, so a wait sees them as it would have seen them arrive.
+    synced: VecDeque<SessionEvent>,
 }
 
 impl Link {
@@ -61,7 +127,112 @@ impl Link {
             suppress_item_spawns: false,
             server_list: None,
             held: HeldWatch::default(),
+            pump: None,
+            connecting: (false, false),
+            marked: None,
+            synced: VecDeque::new(),
         }))
+    }
+
+    /// Q-2023 (REF-030): before a client step at `front` on the replay's clock, the embedded server takes what the
+    /// client sent, runs its simulation to `front`, and what it sent by then is queued for the client, so the step
+    /// sees the same server traffic run to run. Nothing for a server on real time.
+    pub fn sync(&mut self, front: Duration) -> Result<()> {
+        let Some(pump) = self.pump.clone() else {
+            return Ok(());
+        };
+        self.flush_outbound()?;
+        pump.settle()?;
+        pump.advance_to(front)?;
+        self.deliver(pump.as_ref())
+    }
+
+    /// Q-2023: the embedded server takes everything the client has sent and settles at its clock's time; what it sends
+    /// meanwhile is kept for the client in order. Nothing for a server on real time.
+    pub fn flush(&mut self) -> Result<()> {
+        let Some(pump) = self.pump.clone() else {
+            return Ok(());
+        };
+        self.flush_outbound()?;
+        pump.settle()
+    }
+
+    /// Whether the client's steps run the embedded server's virtual clock (Q-2023), so waits need no real pacing.
+    pub fn virtual_clock(&self) -> bool {
+        self.pump.is_some()
+    }
+
+    /// A wait outside the client's steps found nothing yet: on the virtual clock the server takes what the client
+    /// sent and settles, and once it has (`stalled`), its clock runs on by a quantum each time, so the wait ends at the
+    /// same server time run to run (Q-2023). On real time: a short sleep.
+    pub fn idle(&mut self, stalled: &mut bool) -> Result<()> {
+        let Some(pump) = self.pump.clone() else {
+            std::thread::sleep(Duration::from_millis(2));
+            return Ok(());
+        };
+        self.flush_outbound()?;
+        if *stalled {
+            pump.stall()?;
+        }
+        pump.settle()?;
+        *stalled = true;
+        self.deliver(pump.as_ref())
+    }
+
+    /// Whether the client asked for `role`'s connection and has not yet seen it open or fail.
+    fn connecting(&mut self, role: SessionRole) -> &mut bool {
+        match role {
+            SessionRole::Login => &mut self.connecting.0,
+            SessionRole::World => &mut self.connecting.1,
+        }
+    }
+
+    /// Waits until the client's network thread has written every queued request to its socket and has opened (or
+    /// failed) each connection the client asked for; the events it takes meanwhile are kept in order.
+    fn flush_outbound(&mut self) -> Result<()> {
+        let deadline = Instant::now() + SYNC_WAIT;
+        loop {
+            let sending = [SessionRole::Login, SessionRole::World]
+                .into_iter()
+                .any(|role| self.port.stats(role).is_some_and(|stats| stats.send_bytes > 0));
+            if !sending && self.connecting == (false, false) {
+                return Ok(());
+            }
+            if let Some(event) = self.pull() {
+                self.synced.push_back(event);
+                continue;
+            }
+            if Instant::now() >= deadline {
+                return Err("the replay's client did not finish sending to the embedded server".into());
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    }
+
+    /// Queues for the client what the settled server has sent: up to its marker, or, before the character is in the
+    /// world, until the client's network thread has queued nothing new for [`SYNC_GRACE`].
+    fn deliver(&mut self, pump: &dyn Pump) -> Result<()> {
+        let mark = pump.mark();
+        let deadline = Instant::now() + SYNC_WAIT;
+        let mut quiet = Instant::now() + SYNC_GRACE;
+        loop {
+            if mark.is_some() && self.marked == mark {
+                return Ok(());
+            }
+            if let Some(event) = self.pull() {
+                self.synced.push_back(event);
+                quiet = Instant::now() + SYNC_GRACE;
+                continue;
+            }
+            let now = Instant::now();
+            if mark.is_none() && now >= quiet {
+                return Ok(());
+            }
+            if now >= deadline {
+                return Err("the replay's client did not receive the embedded server's clock marker".into());
+            }
+            std::thread::sleep(Duration::from_micros(50));
+        }
     }
 
     pub fn start(&mut self) {
@@ -96,7 +267,8 @@ impl Link {
     }
 
     pub fn wait_for(&mut self, required: &BTreeMap<String, usize>) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Deadline::new(self, Duration::from_secs(10));
+        let mut stalled = false;
         loop {
             let waiting = required
                 .iter()
@@ -104,12 +276,13 @@ impl Link {
             let Some((name, _)) = waiting else { return Ok(()) };
             if let Some(event) = self.receive() {
                 self.queued.push_back(event);
+                stalled = false;
             } else {
-                if Instant::now() >= deadline {
+                if deadline.passed() {
                     return Err(format!("server state for replay is missing: waiting for {name}").into());
                 }
                 self.check_connection()?;
-                std::thread::sleep(Duration::from_millis(2));
+                self.idle(&mut stalled)?;
             }
         }
     }
@@ -119,7 +292,8 @@ impl Link {
         label: &str,
         mut ready: impl FnMut(&crate::session::messages::ServerMessage) -> Result<bool>,
     ) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Deadline::new(self, Duration::from_secs(10));
+        let mut stalled = false;
         loop {
             if let Some(event) = self.receive() {
                 let matched = match &event {
@@ -130,11 +304,12 @@ impl Link {
                 if matched? {
                     return Ok(());
                 }
+                stalled = false;
             } else {
-                std::thread::sleep(Duration::from_millis(2));
+                self.idle(&mut stalled)?;
             }
             self.check_connection()?;
-            if Instant::now() >= deadline {
+            if deadline.passed() {
                 return Err(format!("session timed out waiting for {label}").into());
             }
         }
@@ -142,17 +317,21 @@ impl Link {
 
     pub fn gm_result(&mut self) -> Result<(bool, String)> {
         use crate::session::messages::ServerMessage;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Deadline::new(self, Duration::from_secs(10));
+        let mut stalled = false;
         loop {
             match self.receive() {
                 Some(SessionEvent::WorldMessage(ServerMessage::GmResult { ok, text })) => {
                     return Ok((ok, text));
                 }
-                Some(event) => self.queued.push_back(event),
-                None => std::thread::sleep(Duration::from_millis(2)),
+                Some(event) => {
+                    self.queued.push_back(event);
+                    stalled = false;
+                }
+                None => self.idle(&mut stalled)?,
             }
             self.check_connection()?;
-            if Instant::now() >= deadline {
+            if deadline.passed() {
                 return Err("session timed out waiting for GM command result".into());
             }
         }
@@ -176,9 +355,25 @@ impl Link {
     }
 
     fn receive(&mut self) -> Option<SessionEvent> {
-        let event = self.port.poll()?;
-        self.take(&event);
-        Some(event)
+        self.synced.pop_front().or_else(|| self.pull())
+    }
+
+    /// Takes the port's next event and observes it, the server clock's markers aside (Q-2023).
+    fn pull(&mut self) -> Option<SessionEvent> {
+        loop {
+            let event = self.port.poll()?;
+            // Q-2023: the server clock's marker is the replay's, not the session's traffic.
+            if let SessionEvent::WorldMessage(crate::session::messages::ServerMessage::NoticeLines { lines }) =
+                &event
+                && let [line] = lines.as_slice()
+                && line.starts_with(SYNC_MARK)
+            {
+                self.marked = Some(line.clone());
+                continue;
+            }
+            self.take(&event);
+            return Some(event);
+        }
     }
 
     /// Observes an event the port delivered.
@@ -211,8 +406,13 @@ impl Link {
                     }
                 }
             }
-            SessionEvent::ConnectionFailed { error, .. } => self.connection_error = Some(error.clone()),
-            _ => {}
+            SessionEvent::ConnectionFailed { role, error } => {
+                *self.connecting(*role) = false;
+                self.connection_error = Some(error.clone());
+            }
+            SessionEvent::Connected(role) | SessionEvent::Closed(role) => {
+                *self.connecting(*role) = false;
+            }
         }
     }
 
@@ -277,7 +477,10 @@ pub(super) struct Port(pub Connection);
 
 impl SessionPort for Port {
     fn connect(&mut self, role: SessionRole, host: &str, port: u16) -> std::result::Result<(), SessionError> {
-        self.0.borrow_mut().port.connect(role, host, port)
+        let mut link = self.0.borrow_mut();
+        link.port.connect(role, host, port)?;
+        *link.connecting(role) = true;
+        Ok(())
     }
 
     fn send(&mut self, role: SessionRole, message: ClientMessage) -> std::result::Result<(), SessionError> {
@@ -331,7 +534,9 @@ impl SessionPort for Port {
     fn close(&mut self, role: SessionRole) {
         let mut link = self.0.borrow_mut();
         link.queued.retain(|event| event.role() != role);
+        link.synced.retain(|event| event.role() != role);
         link.port.close(role);
+        *link.connecting(role) = false;
     }
 
     fn poll(&mut self) -> Option<SessionEvent> {

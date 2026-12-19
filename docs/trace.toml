@@ -19083,6 +19083,7 @@ implemented = [
     "crates/cs-storage/src/inventory.rs",
     "crates/cs-proto/protocol/messages.toml",
     "crates/cs-server/src/zone/inventory/wear.rs", # Q-2024: wear and GM durability within the range
+    "crates/cs-client/src/capture/session/server.rs::item_instance", # Q-2024: the replay's start seeding
 ]
 tested = [
     "cs-storage::sqlite::item_tests::isv_012_015_each_broken_place_rule_refuses_the_holdings",
@@ -19093,6 +19094,10 @@ tested = [
     "cs-server::inventory::tests::isv_012_q2024_new_instance_takes_server_durability_above_the_maximum", # Q-2024
     "cs-server::inventory::tests::isv_012_q2024_instance_range_reaches_the_larger_of_maximum_and_server_durability", # Q-2024
     "cs-server/tests/unit_items/gm.rs::isv_012_q2024_granted_items_take_server_durability_and_keep_its_range", # Q-2024
+    "cs-client::capture::session::server::setup_tests::ref_q2024_unstated_seed_takes_server_durability_above_the_maximum", # Q-2024
+    "cs-client::capture::session::server::setup_tests::ref_q2024_unstated_seed_with_null_server_durability_takes_the_maximum", # Q-2024
+    "cs-client::capture::session::server::setup_tests::ref_q2024_stated_seed_between_the_maximum_and_server_durability_is_accepted", # Q-2024
+    "cs-client::capture::session::server::setup_tests::ref_q2024_stated_seed_above_both_is_refused", # Q-2024
 ]
 
 [id."ISV-013"]
@@ -23078,6 +23083,14 @@ implemented = [
     "crates/cs-client/src/capture/session/facing.rs::face_spawns", # Q-1993: the zone server file with those rows' heading set, read back as the release's otherwise
     "crates/cs-client/src/capture/session/server.rs::server_profile", # Q-1993: the replay's copy of the release (Q-1905) holds the rewritten zone server file
     "crates/cs-client/src/capture/session/facing.rs::check", # Q-1993: the server loaded from the copy has each faced row at its heading
+    "crates/cs-client/src/capture/session/server/clock.rs::ServerRuntime", # Q-2023: the replay's server on a paused clock that only the replay moves
+    "crates/cs-client/src/capture/session/server.rs::server_barrier", # Q-2023: password hashing and storage finish before the clock moves on
+    "crates/cs-client/src/capture/session/server.rs::ReplayClock", # Q-2023: settle, advance to the step's time, then a marker behind the traffic
+    "crates/cs-client/src/capture/session/traffic.rs::sync", # Q-2023: before each client step: client requests sent, server run to the step's time, traffic delivered
+    "crates/cs-client/src/capture/session/traffic.rs::idle", # Q-2023: a wait outside the steps runs the server clock on by a quantum
+    "crates/cs-client/src/capture/session/live.rs::sync_server", # Q-2023: the step's time is its number times the fixed step, less the steps a zone's assets loaded in
+    "crates/cs-client/src/capture/session/live.rs::flush_server", # Q-2023: the server takes the client's requests before the replay acts on it
+    "crates/cs-client/src/capture/session/traffic.rs::Deadline", # Q-2023: a wait lasts its length on the server's clock
 ]
 tested = [
     "cs-client::capture::session::server::rank_mark_tests::q1987_seeded_midnight_ranking_mark_survives_the_start_date", # Q-1987, Q-1988: the seeded mark survives the start date
@@ -23124,6 +23137,9 @@ tested = [
     "cs-client::capture::session::facing::tests::q1993_face_spawns_sets_only_the_named_rows_heading", # Q-1993
     "cs-client::capture::session::server::setup_tests::q1993_npc_facing_gives_the_matching_spawn_its_heading", # Q-1993
     "cs-client::capture::session::server::setup_tests::q1993_npc_facing_matching_no_spawn_or_two_is_a_setup_error", # Q-1993
+    "cs-client::capture::session::server::clock_tests::ref_q2023_npc_moves_by_each_step_repeat_run_to_run", # Q-2023
+    "cs-client::capture::session::server::clock_tests::ref_q2023_server_timers_end_at_the_same_replay_step_however_slow_the_harness", # Q-2023
+    "cs-client/tests/net_session/reference.rs::ref_q2023_two_replays_of_a_capture_draw_the_same_frames", # Q-2023
 ]
 
 [id."REF-031"]

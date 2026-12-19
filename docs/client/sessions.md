@@ -1,6 +1,6 @@
 # Play session fidelity
 
-The developer client can record or replay a scripted play session against a running Crescent Siege server. It uses the live login, world session, input routing, layouts and renderer in a 1024 × 768 off-screen target. The client advances by exactly one simulation step per recorded tick. The server continues on its own clock.
+The developer client can record or replay a scripted play session against a running Crescent Siege server. It uses the live login, world session, input routing, layouts and renderer in a 1024 × 768 off-screen target. The client advances by exactly one simulation step per recorded tick. An external server continues on its own clock; the replay's own embedded server keeps the replay's clock (see below).
 
 Build with `cargo build -p cs-client --features dev`. Add `dev-plaintext` for an in-process or standalone developer server listening on a loopback IP. A standard developer build uses TLS with platform roots. Use a disposable server with the same release as the client and a precreated character. Supply its password in `CS_SESSION_PASSWORD`. An inline password in the manifest is supported for disposable synthetic fixtures. The release supplies the login realm. With loose content, pass `--realm <realm>` and use a server that admits the loose client's release number.
 
@@ -102,6 +102,22 @@ before login, and sets the hotkeys in the client. The character uses GM privileg
 while setting the time or weather, so NPC reactions and damage use normal player rules. It reports skills that the resulting class,
 level and points do not imply. The runner can also find the reference root through
 `CS_REFERENCE_DIR` and the release through `CS_CAPTURE_STORE`.
+
+The replay's embedded server keeps the replay's virtual clock, not real time (Q-2023, REF-030). Its timers, NPC
+moves, respawns and every other timed server rule run on a clock that moves only when the replay moves it. Before each
+client step the server first takes everything the client has sent, then runs its simulation to the step's time on the
+replay clock (the step number times the fixed step), settling at each millisecond: its tasks, its storage and its
+password hashing finish before the clock moves on. The step then receives everything the server sent up to that time,
+since a marker the server sends after it shows that all of it has arrived. A wait outside the client's steps (a setup
+waiting for a reply, say) moves the server's clock on by 10 ms at a time while it finds nothing, so it ends at the same
+server time on every run. A setup wait gives up after its length on the server's clock, not in real time. Before the
+replay acts on the server for the character (a GM command's privileges, a server event), the server first takes what
+the client has sent. While the client loads a zone's assets, which takes real time, its steps leave the server's clock
+where it is, so the server sees the client ready at the same time on every run. So two replays of the same capture
+receive the same server traffic, NPC moves and timings included, at each frame, however fast or slow the run draws. The
+server's clock runs ahead of the client's steps only by what such waits consumed, and behind them by the steps a zone's
+loading took; the server sees the same times on every run. Spawns are not frozen: the zone's own NPCs move and act
+as the server rules say. The smoke run and replays against an external server keep real time.
 
 The runner's generated account names and passwords fit the release's `front.login` length limits. A preseeded login that exceeds them fails with the field and the limit, because the client would otherwise drop it without a message. Set `CS_CAPTURE_LOG` to a `tracing` filter such as `cs_server=debug,cs_client=info` to log a capture run to the console. A timeout names the screen, any message boxes and the visible windows. The start character may list `stats` (the stat values per profile stat key, as the reference character window shows them) and `free_stat_points`. The runner seeds them before entry, so derived HP and MP maximums match the recording (Q-1002). Without `stats`, the HP and MP gauges and numbers are scored like the rest of the frame. `quests = [{ id, state, count }]` (the profile's quest ids; `available`, `active`, `ready` or `done`; the current step's count) is seeded the same way (Q-1005). Before the first checkpoint, the replay answers or closes any quest pop-up, story scene or story text overlay the release opens on entry, and notes each one. A frame sampled at time T shows the steps with `t` < T. A step exactly at T takes effect from the next frame (Q-1003).
 

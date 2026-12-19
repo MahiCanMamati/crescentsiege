@@ -13,7 +13,7 @@ const INTRO: u32 = 91;
 /// inventory areas with storage, and a quest a first login starts; `hud` adds a `profile/hud.toml`, and `mode` is
 /// WLD-094's `level.experience_mode`. `extra` adds or replaces files; a `profile/<part>.toml` among them turns on
 /// that part, and a `profile/world/<part>.toml` the `<part>_world` part. `assets` adds binary package assets; one under the fixture's zone or terrain ID replaces that asset.
-fn release(
+pub(super) fn release(
     root: &Path,
     hud: Option<&str>,
     mode: &str,
@@ -130,7 +130,7 @@ fn replay_files(
 }
 
 /// Writes a REF-020A setup folder under `root` holding `start` and starts its replay server on `release`.
-fn replay_release(root: &Path, start: &str, release: &Path) -> Result<Embedded> {
+pub(super) fn replay_release(root: &Path, start: &str, release: &Path) -> Result<Embedded> {
     replay_release_steps(
         root,
         start,
@@ -804,18 +804,19 @@ fn q1731_server_events_drive_a_bound_zone_spawn() {
         .unwrap();
     assert!((heading - std::f32::consts::FRAC_PI_2).abs() < 1e-5, "{heading}");
 
-    // Held: the zone runs no AI for it. Released: its AI acts again on the next ticks.
+    // Held: the zone runs no AI for it. Released: its AI acts again on the next ticks. The replay's server keeps the
+    // replay's clock (Q-2023): the test moves it on.
     let before = last_action(&local, zone, id);
-    std::thread::sleep(Duration::from_millis(500));
+    local.runtime.advance_by(Duration::from_millis(500)).unwrap();
     assert_eq!(last_action(&local, zone, id), before);
     local.spawn(&keeper_placement(), [5.0, 0.0, 5.0], 0.0).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let start = local.runtime.now();
     while last_action(&local, zone, id) == before {
         assert!(
-            std::time::Instant::now() < deadline,
+            local.runtime.now() < start + Duration::from_secs(5),
             "the unheld zone spawn stayed held"
         );
-        std::thread::sleep(Duration::from_millis(50));
+        local.runtime.advance_by(Duration::from_millis(50)).unwrap();
     }
     local.shutdown().unwrap();
 }
@@ -1469,9 +1470,101 @@ fn q1734_durability_max_other_than_the_release_is_noted() {
     local.shutdown().unwrap();
 }
 
+/// Synthetic items for ISV-012 (Q-2024): a blade whose `server_durability` (70) exceeds its `durability_max` (50) and
+/// a token whose `server_durability` is null.
+const SERVER_DURABILITY_ITEMS: &str = "[[row]]\nid = 1001\nname = 'item.synthetic_blade'\ncategory = 'weapon'\n\
+model = 1\nslots = [0]\ndurability_max = 50\nserver_durability = 70\n\
+[[row]]\nid = 1002\nname = 'item.token'\ndurability_max = 40\n";
+
+/// Starts a replay whose character holds `inventory` (a TOML array) and `equipment` on [`SERVER_DURABILITY_ITEMS`].
+fn server_durability_replay(root: &Path, inventory: &str, equipment: &str) -> Result<Embedded> {
+    let start = format!("[session.start]\ninventory = {inventory}\n{CHARACTER}equipment = {equipment}\n");
+    replay_files(
+        root,
+        &start,
+        (None, "per_level"),
+        &[("tables/items.toml", SERVER_DURABILITY_ITEMS)],
+    )
+}
+
+/// The durability of the item the replay character of `local` holds in `area` at `index`.
+fn seeded_durability(local: &Embedded, area: u8, index: u16) -> Option<u32> {
+    let (id, _) = local.replay.unwrap();
+    let character = local
+        .runtime
+        .block_on(local.server.storage().load_character(id).unwrap())
+        .unwrap()
+        .unwrap();
+    character
+        .state
+        .inventory
+        .iter()
+        .find(|held| held.place.area == area && held.place.index == index)
+        .map(|held| held.item.durability)
+}
+
+/// ISV-012 (Q-2024): a start bag item and an equipped item with no durability stated start at the item's
+/// `server_durability` (70), above its `durability_max` (50), as the server makes a new instance.
+#[test]
+fn ref_q2024_unstated_seed_takes_server_durability_above_the_maximum() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = server_durability_replay(
+        temp.path(),
+        "[{ slot = 2, item = 1001, count = 1 }]",
+        "[{ slot = 0, item = 1001 }]",
+    )
+    .unwrap();
+    assert_eq!(
+        (seeded_durability(&local, 1, 2), seeded_durability(&local, 0, 0)),
+        (Some(70), Some(70))
+    );
+    local.shutdown().unwrap();
+}
+
+/// ISV-012 (Q-2024): a start bag item with no durability stated whose `server_durability` is null starts at its
+/// `durability_max`.
+#[test]
+fn ref_q2024_unstated_seed_with_null_server_durability_takes_the_maximum() {
+    let temp = tempfile::tempdir().unwrap();
+    let local =
+        server_durability_replay(temp.path(), "[{ slot = 3, item = 1002, count = 1 }]", "[]").unwrap();
+    assert_eq!(seeded_durability(&local, 1, 3), Some(40));
+    local.shutdown().unwrap();
+}
+
+/// ISV-012 (Q-2024): a stated start durability between the item's `durability_max` (50) and its
+/// `server_durability` (70) is within the instance range and is seeded as stated.
+#[test]
+fn ref_q2024_stated_seed_between_the_maximum_and_server_durability_is_accepted() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = server_durability_replay(
+        temp.path(),
+        "[{ slot = 4, item = 1001, count = 1, durability = 60 }]",
+        "[]",
+    )
+    .unwrap();
+    assert_eq!(seeded_durability(&local, 1, 4), Some(60));
+    local.shutdown().unwrap();
+}
+
+/// ISV-012 (Q-2024): a stated start durability above both the item's `durability_max` and its `server_durability` is
+/// outside the instance range and refused.
+#[test]
+fn ref_q2024_stated_seed_above_both_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let error = server_durability_replay(
+        temp.path(),
+        "[{ slot = 4, item = 1001, count = 1, durability = 71 }]",
+        "[]",
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.to_string(), "item 1001 exceeds its maximum durability");
+}
+
 /// Logs the capture's own character in as the replay client does: the connection, its entry and what it received
 /// while entering.
-async fn login_own(local: &Embedded) -> (cs_bot::Bot, cs_proto::EnterWorld, cs_bot::ZoneEntry) {
+pub(super) async fn login_own(local: &Embedded) -> (cs_bot::Bot, cs_proto::EnterWorld, cs_bot::ZoneEntry) {
     let endpoint = &local.endpoint;
     let pin = STANDARD.encode(endpoint.pin.unwrap());
     let tls = cs_bot::BotTls::pinned(&[&pin]).unwrap();
@@ -2058,7 +2151,7 @@ fn ref_020a_party_of_eight_forms_at_the_server_invite_interval() {
         let mut pacing = local.party_invite_pacing();
         assert_eq!(local.players.len(), members);
         for bot in local.players.values() {
-            pacing.wait();
+            pacing.wait().unwrap();
             own.send(cs_proto::ClientMessage::PartyInvite(cs_proto::PartyInvite {
                 name: bot.name.clone(),
             }));
@@ -2131,7 +2224,7 @@ fn q1890_a_placed_leader_invites_the_character_and_then_the_other_members() {
         _ => {}
     };
     let mut pacing = local.party_invite_pacing();
-    pacing.wait();
+    pacing.wait().unwrap();
     assert_eq!(local.leader_invite(&local.character_name).unwrap().name, "Mate");
     let from = own.receives(&local, "the leader's PartyInvited", |message| {
         seen(message);
@@ -2151,7 +2244,7 @@ fn q1890_a_placed_leader_invites_the_character_and_then_the_other_members() {
         matches!(message, ServerMessage::PartyMember(joined) if joined.member.id == own_id.0).then_some(())
     });
     for bot in local.led_party_invitees() {
-        pacing.wait();
+        pacing.wait().unwrap();
         local.leader_invite(&bot.name).unwrap();
         own.receives(&local, "the joiner's PartyMember", |message| {
             seen(message);
@@ -2249,7 +2342,7 @@ fn q1975_a_start_party_without_the_character_is_the_placements_led_by_the_named_
         })
         .await;
     });
-    pacing.wait();
+    pacing.wait().unwrap();
     assert_eq!(local.leader_invite(&local.character_name).unwrap().name, "Mate");
     let from = own.receives(&local, "the leader's PartyInvited", |message| match message {
         ServerMessage::PartyInvited(invited) => Some(invited.from),
@@ -2364,7 +2457,7 @@ fn placed_party_vitals(root: &Path, placements: &str) -> (Embedded, MemberVitals
         }
     };
     let mut pacing = local.party_invite_pacing();
-    pacing.wait();
+    pacing.wait().unwrap();
     local.leader_invite(&local.character_name).unwrap();
     let from = own.receives(&local, "the leader's PartyInvited", |message| match message {
         ServerMessage::PartyInvited(invited) => Some(invited.from),
@@ -2380,7 +2473,7 @@ fn placed_party_vitals(root: &Path, placements: &str) -> (Embedded, MemberVitals
         matches!(message, ServerMessage::PartyMember(joined) if joined.member.id == own_id.0).then_some(())
     });
     for bot in local.led_party_invitees() {
-        pacing.wait();
+        pacing.wait().unwrap();
         local.leader_invite(&bot.name).unwrap();
         own.receives(&local, "the joiner's PartyMember", |message| {
             seen(message);
@@ -2421,7 +2514,7 @@ fn q1894_the_character_invites_the_members_in_placement_order() {
     let mut joined = Vec::new();
     let mut pacing = local.party_invite_pacing();
     for bot in invitees {
-        pacing.wait();
+        pacing.wait().unwrap();
         own.send(cs_proto::ClientMessage::PartyInvite(cs_proto::PartyInvite {
             name: bot.name.clone(),
         }));
@@ -4674,8 +4767,8 @@ fn q1926_warmap_events_set_the_war_info_answer_with_no_war_open() {
         },
     )
     .unwrap();
-    // The server answers one `WarInfoRequest` per connection every 2 s.
-    std::thread::sleep(Duration::from_millis(2100));
+    // The server answers one `WarInfoRequest` per connection every 2 s, on the replay's clock (Q-2023).
+    local.runtime.advance_by(Duration::from_millis(2100)).unwrap();
     assert_eq!(
         own.war_info(&local, 5),
         (vec![(0, 1), (1, 1), (2, 1)], vec![(1, 40), (2, 15)])

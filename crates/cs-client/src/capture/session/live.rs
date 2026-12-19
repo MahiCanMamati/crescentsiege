@@ -68,7 +68,7 @@ use super::{
     server::{Embedded, EventContext, InvitePacing, Placed},
     setup::{self, Event, PlacementKind, TimedEvent},
     start::{Camera, Equipment, Hotkey, Slot, Start, WeatherChange, Zone, clockwise_radians},
-    traffic::{self, Connection, Link, Port},
+    traffic::{self, Connection, Deadline, Link, Port},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -113,6 +113,13 @@ pub(super) struct Live<'a> {
     first_session_boxes: BTreeSet<String>,
     /// REF-035 (Q-1993): the developer facing fit the replay runs at its checkpoint's frame, then ends.
     pub fit: Option<super::fit::Fit>,
+    /// The client steps played so far; the next one's time on the replay's clock is this many fixed steps.
+    frames: u64,
+    /// The steps played while the client loaded a zone's assets, which run in real time: the embedded server's clock
+    /// stands still for them (Q-2023), so it is this many steps behind the client's.
+    held_frames: u64,
+    /// The fixed step of the front's clock, in seconds (the f32 step `FrameClock` uses).
+    frame_step: f64,
 }
 
 impl<'a> Live<'a> {
@@ -174,6 +181,10 @@ impl<'a> Live<'a> {
         };
         let pins = server.pin.as_slice();
         let link = Link::new(NetSessionPort::new(realm_tls(pins, true, &server.host)?)?, record);
+        // Q-2023 (REF-030): the embedded server keeps the replay's virtual clock, which the client's steps run.
+        if let Target::Embedded(server) = target {
+            link.borrow_mut().pump = server.pump();
+        }
         // Q-2002 (REF-035): a held quest's record reaching the client fails the run.
         if let Some(recording) = recording {
             link.borrow_mut()
@@ -225,7 +236,9 @@ impl<'a> Live<'a> {
         front.install_settings_store(store);
         let renderer = Renderer::new(source, gpu, &front, size, |key| front.current_setting(key))?;
         let rate = recording.map_or(super::smoke::RATE, |recording| recording.manifest.session.rate);
-        let step = (1.0 / rate).to_string().parse()?;
+        let step_text = (1.0 / rate).to_string();
+        let frame_step = f64::from(step_text.parse::<f32>()?);
+        let step = step_text.parse()?;
         let clock = FrameLoop::new(FrameClock::new(Duration::from_millis(100), Some(step)), true);
         let start = recording.map(|recording| &recording.manifest.session.start);
         let hour = start_hour(start, &mut notes);
@@ -249,16 +262,45 @@ impl<'a> Live<'a> {
             first_session: start.is_some_and(|start| start.character.first_session == Some(true)),
             first_session_boxes: BTreeSet::new(),
             fit: None,
+            frames: 0,
+            held_frames: 0,
+            frame_step,
         })
     }
 
+    /// Q-2023 (REF-030): before a client step, the embedded server runs its simulation to the step's time on the
+    /// replay's clock, and the step sees what it sent by then.
+    ///
+    /// While the client loads a zone's assets, which takes real time and so a different number of steps run to run,
+    /// the server's clock stands still: the server sees the client's `ZoneReady` at the same time on every run.
+    fn sync_server(&mut self) -> Result<()> {
+        let loading = self
+            .front
+            .loading_phase()
+            .is_some_and(|phase| phase != cs_engine::loading::LoadingPhase::WorldData);
+        if loading {
+            self.held_frames += 1;
+        }
+        let steps = self.frames.saturating_sub(self.held_frames);
+        let front = Duration::from_secs_f64(steps as f64 * self.frame_step);
+        self.link.borrow_mut().sync(front)
+    }
+
+    /// Q-2023: before the harness acts on the embedded server for the character, the server takes what the client
+    /// sent and settles, so the act finds the server where the client's steps left it.
+    fn flush_server(&self) -> Result<()> {
+        self.link.borrow_mut().flush()
+    }
+
     pub fn step(&mut self) -> Result<()> {
+        self.sync_server()?;
         self.clock.run(&mut InputFrame {
             front: &mut self.front,
             scene: &self.renderer.scene,
             input: None::<fn(&mut FrontRuntime) -> Result<()>>,
             result: Ok(()),
         });
+        self.frames += 1;
         self.link.borrow().check_connection()?;
         self.renderer.scene.tick(&mut self.front)?;
         self.observe_first_session();
@@ -300,9 +342,9 @@ impl<'a> Live<'a> {
     }
 
     pub fn until(&mut self, label: &str, mut ready: impl FnMut(&mut FrontRuntime) -> bool) -> Result<()> {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Deadline::new(&self.link.borrow(), TIMEOUT);
         while !ready(&mut self.front) {
-            if Instant::now() >= deadline {
+            if deadline.passed() {
                 // Name any message the client is showing, such as a login refusal.
                 let shown = self
                     .front
@@ -324,7 +366,9 @@ impl<'a> Live<'a> {
                 .into());
             }
             self.step()?;
-            std::thread::sleep(Duration::from_millis(3));
+            if !self.link.borrow().virtual_clock() {
+                std::thread::sleep(Duration::from_millis(3));
+            }
         }
         Ok(())
     }
@@ -511,6 +555,7 @@ impl<'a> Live<'a> {
             && !start.strip.is_empty()
         {
             // Q-1735: the start's event strip items, as WAR-112 sends them on entry.
+            self.flush_server()?;
             server.send_entry_strip(&start.strip)?;
             let count = start.strip.len();
             self.link
@@ -657,6 +702,7 @@ impl<'a> Live<'a> {
                     Some(leader) if !server.party_character => {
                         // Q-1975: the placements' party without the character, which joins it through an invitation
                         // in its steps or server events; until then its client lists no party.
+                        self.flush_server()?;
                         server.form_placed_party(&mut pacing)?;
                         self.front.hold_replay_recruit(false);
                         self.notes.push(format!(
@@ -668,7 +714,7 @@ impl<'a> Live<'a> {
                     None => {
                         // Q-1894: the character invites in the setup's placement order, as a placed leader does.
                         for bot in server.party_invitees() {
-                            pacing.wait();
+                            pacing.wait()?;
                             let request = crate::session::m10::ClientMessage::PartyInvite {
                                 name: bot.name.clone(),
                             };
@@ -714,7 +760,7 @@ impl<'a> Live<'a> {
                 if party > 0 && server.party_character {
                     // The client has the party once it lists every member and itself. It takes the queued party
                     // messages on network steps, which play no frame.
-                    let formed = self.receive_until(|front| front.hud_party().0 > party);
+                    let formed = self.receive_until(|front| front.hud_party().0 > party)?;
                     self.front.hold_replay_recruit(false);
                     if !formed {
                         return Err("session timed out waiting for the start's party in the client".into());
@@ -777,7 +823,7 @@ impl<'a> Live<'a> {
         // Q-1818 (REF-020A): unread letters raise CSC-131's entry alarm; the capture operators closed it with its
         // `btn_ok` before the steps, so the replay does too unless the start keeps it open.
         if matches!(self.target, Target::Embedded(_)) && start.closes_mail_alarm() {
-            if !self.receive_until(FrontRuntime::replay_mail_counted) {
+            if !self.receive_until(FrontRuntime::replay_mail_counted)? {
                 self.notes.push(
                     "mail_alarm: the client had no mail count before the first step, so no entry alarm was closed \
                      (Q-1818)"
@@ -843,10 +889,11 @@ impl<'a> Live<'a> {
                 format!(" ({})", refusals.join("; "))
             }
         };
-        pacing.wait();
+        pacing.wait()?;
+        self.flush_server()?;
         let leader = server.leader_invite(&server.character_name)?;
         // NQP-065: in a zone of `nqp.party.accept_zones` the client answers yes itself and the party forms at once.
-        if !self.receive_until(|front| front.replay_party_invited() || front.hud_party().0 > 0) {
+        if !self.receive_until(|front| front.replay_party_invited() || front.hud_party().0 > 0)? {
             return Err(format!(
                 "the character's client got no party invitation from the start party's leader{}",
                 refusals(leader)
@@ -856,7 +903,7 @@ impl<'a> Live<'a> {
         if self.front.hud_party().0 == 0 && !self.front.replay_accept_party_invite() {
             return Err("the character's client could not accept the start party leader's invitation".into());
         }
-        if !self.receive_until(|front| front.hud_party().0 >= 2) {
+        if !self.receive_until(|front| front.hud_party().0 >= 2)? {
             return Err(format!(
                 "session timed out waiting for the character to join the start party's leader{}",
                 refusals(leader)
@@ -864,7 +911,8 @@ impl<'a> Live<'a> {
             .into());
         }
         for bot in server.led_party_invitees() {
-            pacing.wait();
+            pacing.wait()?;
+            self.flush_server()?;
             server.leader_invite(&bot.name)?;
             // The character, a member now, gets each joiner's `PartyMember` (NQS-062).
             self.link
@@ -879,19 +927,21 @@ impl<'a> Live<'a> {
 
     /// Lets the client take the server messages it has, on network steps that play no frame, until `ready` holds;
     /// `false` when it does not within [`TIMEOUT`].
-    fn receive_until(&mut self, mut ready: impl FnMut(&FrontRuntime) -> bool) -> bool {
-        let deadline = Instant::now() + TIMEOUT;
+    fn receive_until(&mut self, mut ready: impl FnMut(&FrontRuntime) -> bool) -> Result<bool> {
+        let deadline = Deadline::new(&self.link.borrow(), TIMEOUT);
+        let mut stalled = false;
         while !ready(&self.front) {
-            if Instant::now() >= deadline {
-                return false;
+            if deadline.passed() {
+                return Ok(false);
             }
             let time = self.front.front_time();
             self.renderer
                 .scene
                 .step_front(&mut self.front, FrameStep::Network, time);
-            std::thread::sleep(Duration::from_millis(2));
+            // Q-2023: on the virtual clock the server's time runs on only while the wait finds nothing.
+            self.link.borrow_mut().idle(&mut stalled)?;
         }
-        true
+        Ok(true)
     }
 
     // Preserve standalone recording against a caller-supplied, precreated character.
@@ -1008,8 +1058,10 @@ impl<'a> Live<'a> {
             .zone;
         // GM accounts can be immune to damage and ignored by NPCs. Scope the elevated
         // privilege to the environment command so the script can play as a normal character.
+        self.flush_server()?;
         server.gm_level(zone, true)?;
         let sent = self.gm_reply(line);
+        self.flush_server()?;
         let restored = server.gm_level(zone, false);
         sent.and_then(|reply| restored.map(|()| reply))
     }
@@ -1048,6 +1100,7 @@ impl<'a> Live<'a> {
             Target::External(_) => None,
         };
         if let Some(server) = server {
+            self.flush_server()?;
             server.gm_level(from, true)?;
         }
         let reached = match self.gm_reply(&line) {
@@ -1058,6 +1111,7 @@ impl<'a> Live<'a> {
             Err(error) => Err(error),
         };
         let now = self.front.world_player().map_or(from, |player| player.zone);
+        self.flush_server()?;
         let restored = server.map_or(Ok(()), |server| server.gm_level(now, false));
         reached.map_err(|error| {
             format!(
@@ -1185,6 +1239,7 @@ impl<'a> Live<'a> {
             .then(|| self.front.world_player())
             .flatten()
             .map(|player| (player.zone, player.position));
+        self.flush_server()?;
         let Some(note) = server.kill_corpse(id, corpse, character)? else {
             let npc = corpse.id;
             return self
@@ -1231,6 +1286,7 @@ impl<'a> Live<'a> {
             let note = server.verify_durability(&player.character.summary.equipment, slot, *max)?;
             self.notes.extend(note);
             let zone = player.zone;
+            self.flush_server()?;
             server.gm_level(zone, true)?;
             let sent = self.front.send_world(ClientMessage::GmCommand {
                 line: format!("durability {} {value}", slot.argument()),
@@ -1238,6 +1294,7 @@ impl<'a> Live<'a> {
             let response = sent
                 .map_err(Into::into)
                 .and_then(|()| self.link.borrow_mut().gm_result());
+            self.flush_server()?;
             let restored = server.gm_level(zone, false);
             let (applied, message) = response?;
             restored?;
@@ -1310,6 +1367,7 @@ impl<'a> Live<'a> {
         {
             // CSS-070: joining the character's alliance takes the character's invitation, which the replay's own
             // client sends as the game client does; the clan's chief accepts it.
+            self.flush_server()?;
             let target = server.alliance_join_target(clan)?;
             Port(self.link.clone())
                 .send_m11(crate::session::m11::ClientMessage::AllianceInvite { target })?;
@@ -1329,6 +1387,7 @@ impl<'a> Live<'a> {
                     _ => Ok(false),
                 },
             )?;
+            self.flush_server()?;
             server.alliance_joined(clan)?;
             // Q-1747: the report notes the invitation the replay's own client sent.
             self.notes.push(format!(
@@ -1337,6 +1396,7 @@ impl<'a> Live<'a> {
             ));
             return Ok(());
         }
+        self.flush_server()?;
         let skipped = server.fire(
             &timed.event,
             EventContext {
@@ -1393,6 +1453,7 @@ impl<'a> Live<'a> {
     /// REF-030: sends the start's `notices` as `NoticeLines` through the replay send hook, available once the character
     /// is resident, and waits for them, so the notice is applied before any checkpoint on this frame.
     fn send_notices(&mut self, server: &Embedded, notices: &[String]) -> Result<()> {
+        self.flush_server()?;
         server.send_entry_notices(notices)?;
         self.link
             .borrow_mut()
@@ -1729,8 +1790,11 @@ impl<'a> Live<'a> {
                 self.note_first_session();
                 return Ok(());
             }
-            // The server has its own clock. Pace the connection while the simulation always uses 1/rate.
-            std::thread::sleep(next_frame.saturating_duration_since(Instant::now()));
+            // A server on its own clock (an external one) is paced in real time while the simulation always uses
+            // 1/rate; the embedded server keeps the replay's virtual clock and needs no pacing (Q-2023).
+            if !self.link.borrow().virtual_clock() {
+                std::thread::sleep(next_frame.saturating_duration_since(Instant::now()));
+            }
         }
         Err("session exceeded the fixed frame limit".into())
     }
@@ -1745,6 +1809,7 @@ impl<'a> Live<'a> {
         reported: &mut Vec<String>,
         tick: u64,
     ) -> Result<()> {
+        self.sync_server()?;
         let mut host = InputFrame {
             front: &mut self.front,
             scene: &self.renderer.scene,
@@ -1815,6 +1880,7 @@ impl<'a> Live<'a> {
             result: Ok(()),
         };
         self.clock.run(&mut host);
+        self.frames += 1;
         host.result
     }
 
