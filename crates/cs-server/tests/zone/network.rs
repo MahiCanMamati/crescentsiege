@@ -1615,7 +1615,7 @@ fn npc_release() -> BuiltRelease {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'spawn', 'npc']\n",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'interest', 'spawn', 'npc']\n",
             ),
             ("profile/interest.toml", "region_size = 8.0\nradius = 1\n"),
             ("profile/spawn.toml", "whole_metres = true\nmin_span = 0.75\n"),

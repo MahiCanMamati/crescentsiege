@@ -187,7 +187,7 @@ balloon.range = 12.0
         MANIFEST_ID,
         "name = 'test-hud'
 version = '1.0.0'
-profile_api = '2.0'
+profile_api = '3.0'
 [parts]
 values = ['hud', 'effects', 'entities', 'combat', 'level']",
     )

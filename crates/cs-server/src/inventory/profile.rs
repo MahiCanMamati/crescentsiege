@@ -9,7 +9,9 @@ use cs_storage::{InventorySlot, ItemInstance, ItemPlace, MAX_INVENTORY_PLACES};
 use cs_world::items::{ItemCatalog, SlotRole};
 
 use super::view::{InstanceView, ItemPlayer};
-use super::{InventorySummary, ItemError, ItemOutcome, Places, column, initial_item, same_item};
+use super::{
+    InventorySummary, ItemError, ItemOutcome, Places, column, durability_limit, initial_item, same_item,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AreaKind {
@@ -682,7 +684,7 @@ impl InventoryProfile {
         let max = self.stack_max(view);
         if count == 0
             || template.props.len() > cs_storage::MAX_ITEM_PROPERTIES
-            || template.durability > column(view, "durability_max")
+            || template.durability > durability_limit(view)
             || (template.state != 0 && !self.states.contains_key(&template.state))
             || template.props.iter().enumerate().any(|(index, prop)| {
                 !self.props.contains_key(&prop.id)

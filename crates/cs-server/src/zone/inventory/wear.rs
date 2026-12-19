@@ -3,9 +3,7 @@ use cs_script::Value;
 use cs_storage::{InventorySlot, ItemLogKind};
 use cs_world::items::{ItemValue, ItemView};
 
-use crate::inventory::{
-    InventoryProfile, ItemError, ItemOutcome, column, durability_percent, from_slots, log,
-};
+use crate::inventory::{InventoryProfile, ItemError, ItemOutcome, column, durability_limit, from_slots, log};
 use crate::login::now;
 use crate::zone::rules::item_rule;
 
@@ -232,7 +230,13 @@ impl Resident {
         rules: &Rules,
         write_audit: bool,
     ) -> ItemOutcome<()> {
-        if value > max {
+        // ISV-012 (Q-2024): the instance range reaches the larger of `max` and the item's `server_durability`.
+        let limit = simulation
+            .inventory
+            .catalog
+            .resolve(slot.item.item)
+            .map_or(max, |view| durability_limit(view).max(max));
+        if value > limit {
             return Err(ItemError::NotAllowed);
         }
         if value == slot.item.durability {
@@ -260,9 +264,14 @@ impl Resident {
                 )])
                 .map_err(|_| ItemError::Other)?;
         }
-        let step = profile.durability_notify_step;
-        let notify = zero
-            || durability_percent(slot.item.durability, max) / step != durability_percent(value, max) / step;
+        let step = u64::from(profile.durability_notify_step);
+        // ISV-041: p = durability × 100 ÷ M, which exceeds 100 above the maximum (Q-2024).
+        let percent = |durability: u32| {
+            (u64::from(durability) * 100)
+                .checked_div(u64::from(max))
+                .unwrap_or(100)
+        };
+        let notify = zero || percent(slot.item.durability) / step != percent(value) / step;
         let mut slots = old.to_vec();
         if broken {
             slots.retain(|entry| entry.place != slot.place);

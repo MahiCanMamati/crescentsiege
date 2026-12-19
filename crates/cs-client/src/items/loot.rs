@@ -463,7 +463,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='loot-fixture'\nversion='1.0.0'\nprofile_api='2.0'",
+                "name='loot-fixture'\nversion='1.0.0'\nprofile_api='3.0'",
             )
             .with(
                 "profile/ui/items.toml",

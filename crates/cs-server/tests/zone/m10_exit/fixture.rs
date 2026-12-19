@@ -176,7 +176,7 @@ pub(super) fn release_with_weapons() -> BuiltRelease {
 }
 
 fn build_release(override_experience: bool, items: &str) -> BuiltRelease {
-    const PROFILE: &str = "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','items','level','quests_party','helper_world']";
+    const PROFILE: &str = "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks','items','level','quests_party','helper_world']";
     let strings = cs_formats::strings::parse_source(
         "en",
         "exit",

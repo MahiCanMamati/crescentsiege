@@ -367,7 +367,7 @@ hostility = 1",
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks','skills','npc','level','combat']",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks','skills','npc','level','combat']",
             ),
             ("profile/combat.toml", "gm_immune = false"),
             ("profile/skills.toml", ""),

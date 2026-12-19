@@ -216,7 +216,7 @@ fn quest_folder(root: &Path) {
         ("package.toml", "name = 'base'\nversion = '1.0.0'\n"),
         (
             "profile/profile.toml",
-            "name = 'demo'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
+            "name = 'demo'\nversion = '1.0.0'\nprofile_api = '3.0'\n",
         ),
         ("tables/quests.toml", "[[row]]\nid = 7\ntitle = 'quest.seven'\n"),
         (

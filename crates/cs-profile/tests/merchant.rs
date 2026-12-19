@@ -19,7 +19,7 @@ fn load(group: &str, file: &str, contents: &str) -> Result<Profile, cs_profile::
     let source = MemorySource::new()
         .with(
             MANIFEST_ID,
-            format!("name='merchant-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['{group}']",),
+            format!("name='merchant-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['{group}']",),
         )
         .with(file, contents);
     Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap())

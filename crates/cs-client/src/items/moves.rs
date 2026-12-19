@@ -712,7 +712,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='equip-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['items']",
+                "name='equip-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['items']",
             )
             .with("profile/items.toml", "requirements = { str = 'grade' }")
             .with("tables/items.cstbl", items.bytes())

@@ -43,12 +43,19 @@ impl Prices {
         (price / self.sell_divisor).max(u64::from(price > 0))
     }
 
-    pub(crate) fn repair(self, price: u64, max: u32, durability: u32, percent: u16) -> Option<u64> {
-        let numerator = u128::from(price) * u128::from(max.saturating_sub(durability)) * u128::from(percent);
-        let denominator = u128::from(max) * 100 * u128::from(self.repair_divisor);
-        (denominator != 0)
-            .then(|| numerator.div_ceil(denominator).try_into().ok())
-            .flatten()
+    /// ISV-140's default `repair_price`: ⌈price × (M − durability) ÷ M × percent ÷ 100 ÷ `repair.divisor`⌉, signed
+    /// (Q-2025): a durability above M (a `server_durability` can give one) quotes a negative price, whose ceiling is
+    /// its truncation toward zero. None when M is 0 or the price does not fit an i64.
+    pub(crate) fn repair(self, price: u64, max: u32, durability: u32, percent: u16) -> Option<i64> {
+        let missing = i128::from(max) - i128::from(durability);
+        let numerator = i128::from(price) * missing * i128::from(percent);
+        let denominator = i128::from(max) * 100 * i128::from(self.repair_divisor);
+        if denominator == 0 {
+            return None;
+        }
+        let quotient = numerator / denominator;
+        let ceiling = quotient + i128::from(numerator % denominator > 0);
+        i64::try_from(ceiling).ok()
     }
 
     pub(crate) fn install(self, signatures: &mut [RuleSignature]) {
@@ -84,9 +91,13 @@ impl Prices {
                         .and_then(|v| v.as_int())
                         .and_then(|v| u32::try_from(v).ok());
                     let percent = percent.as_int().and_then(|v| u16::try_from(v).ok());
-                    price_value(price.zip(max).zip(durability.zip(percent)).and_then(
-                        |((price, max), (durability, percent))| self.repair(price, max, durability, percent),
-                    ))
+                    price
+                        .zip(max)
+                        .zip(durability.zip(percent))
+                        .and_then(|((price, max), (durability, percent))| {
+                            self.repair(price, max, durability, percent)
+                        })
+                        .map_or(Value::Nil, Value::Int)
                 }),
                 _ => continue,
             };
@@ -102,8 +113,38 @@ pub(crate) fn read_price(value: &Value) -> Option<u64> {
     }
 }
 
+/// A signed rule price (`repair_price`, Q-2025).
+pub(crate) fn read_signed_price(value: &Value) -> Option<i64> {
+    match value {
+        Value::Int(value) => Some(*value),
+        Value::Str(value) => value.parse().ok(),
+        _ => None,
+    }
+}
+
 fn price_value(price: Option<u64>) -> Value {
     price.map_or(Value::Nil, |price| {
         i64::try_from(price).map_or_else(|_| Value::Str(price.to_string()), Value::Int)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Prices;
+
+    /// ISV-140 (Q-2025): the default `repair_price` is signed. Below the maximum it rounds up; above it (a
+    /// `server_durability` past `durability_max`) the price is negative, rounded toward zero, which is its ceiling.
+    #[test]
+    fn isv_140_q2025_repair_price_is_negative_above_the_maximum() {
+        let prices = Prices::default();
+        // 2,999 × (1,000 − 600) ÷ 1,000 × 100 ÷ 100 ÷ 2 = 599.8.
+        assert_eq!(prices.repair(2_999, 1_000, 600, 100), Some(600));
+        // 2,999 × (1,000 − 1,400) ÷ 1,000 × 100 ÷ 100 ÷ 2 = −599.8.
+        assert_eq!(prices.repair(2_999, 1_000, 1_400, 100), Some(-599));
+        // Exactly divisible both ways, and nothing missing.
+        assert_eq!(prices.repair(3_000, 1_000, 1_400, 150), Some(-900));
+        assert_eq!(prices.repair(3_000, 1_000, 1_000, 150), Some(0));
+        // No maximum, no price.
+        assert_eq!(prices.repair(3_000, 0, 1_400, 100), None);
+    }
 }

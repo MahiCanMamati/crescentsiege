@@ -572,7 +572,7 @@ fn mesh_015_profile_threshold_suppresses_opaque_draw_at_equality() {
                     r#"
             name = "mesh-test"
             version = "0.1.0"
-            profile_api = "2.0"
+            profile_api = "3.0"
             [parts]
             values = ["render"]
         "#,

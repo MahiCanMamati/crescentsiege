@@ -46,7 +46,7 @@ max_seconds={seconds}"
             ("tables/hostility.toml", "[[row]]\nid=7\nplayers='not_team'"),
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','war','items']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks','war','items']",
             ),
             ("profile/items.toml", "[inventory]\nmoney_max=10"),
             ("tables/npc_templates.toml", "[[row]]\nid=7\nkind='npc'\n"),

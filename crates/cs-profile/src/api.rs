@@ -20,7 +20,7 @@ pub struct ApiVersion {
 }
 
 /// The profile API version this engine implements.
-pub const PROFILE_API: ApiVersion = ApiVersion { major: 2, minor: 2 };
+pub const PROFILE_API: ApiVersion = ApiVersion { major: 3, minor: 0 };
 
 /// Why a profile's API version is not loadable by this engine.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

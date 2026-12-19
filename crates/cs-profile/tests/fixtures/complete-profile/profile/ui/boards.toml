@@ -32,6 +32,7 @@ fade_in = 0.5
 hold = 3.5
 fade_out = 1.0
 role = "banner"
+effect = "outline"
 
 [blc.story]
 fade_out = 3.9

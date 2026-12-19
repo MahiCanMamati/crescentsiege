@@ -234,3 +234,36 @@ async fn isv_130_gm_item_commands_obey_levels_and_act_through_the_item_rules() {
     assert_eq!(refused, ItemCode::NotAllowed);
     world.end().await;
 }
+
+/// ISV-012 (Q-2024), ISV-130: an item a GM grants is a new instance, which takes the item's `server_durability`
+/// above its `durability_max`; `durability` may then set any value up to the larger of the two (ISV-041 applies),
+/// and refuses one above it.
+#[tokio::test]
+async fn isv_012_q2024_granted_items_take_server_durability_and_keep_its_range() {
+    let _timed = Timed::start("gm_server_durability");
+    let manifest = manifest(&["looks", "items"]);
+    let world = World::start(&[
+        ("profile/profile.toml", &manifest),
+        ("profile/items.toml", "[inventory]\ncapacity = 10\n"),
+        (
+            "tables/items.toml",
+            "[[row]]\nid = 1005\nname = 'items.lantern'\ncategory = 'weapon'\nslots = [0]\n\
+             durability_max = 100\nserver_durability = 140\n",
+        ),
+    ])
+    .await;
+    let id = world
+        .player(Seed::new("Keeper", Vec::new()).gm(GmLevel::GameMaster))
+        .await;
+    let (mut keeper, _, _) = world.join("Keeper", id).await;
+    let granted = command_and(&mut keeper, "give 1005", inventory_update).await;
+    assert_eq!(granted.changes[0].inst.as_ref().unwrap().durability, 140);
+    command_and(&mut keeper, "equip 0 1005", inventory_update).await;
+    let set = command_and(&mut keeper, "durability 0 130", inventory_update).await;
+    assert_eq!(set.changes[0].inst.as_ref().unwrap().durability, 130);
+    let refused = command(&mut keeper, "durability 0 141").await;
+    assert!(!refused.ok, "{refused:?}");
+    let inventory = gm(&mut keeper, "inventory").await;
+    assert!(inventory.contains("durability 130"), "{inventory}");
+    world.end().await;
+}

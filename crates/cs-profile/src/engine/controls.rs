@@ -973,7 +973,7 @@ mod tests {
 
     fn load(file: &str, contents: &str) -> Result<Profile, LoadError> {
         let source = MemorySource::new()
-            .with(MANIFEST_ID, "name='test'\nversion='1.0.0'\nprofile_api='2.0'")
+            .with(MANIFEST_ID, "name='test'\nversion='1.0.0'\nprofile_api='3.0'")
             .with(file, contents);
         Profile::load(
             &source,

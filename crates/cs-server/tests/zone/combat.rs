@@ -19,7 +19,7 @@ fn combat_release_with(regeneration: bool, rules: Option<&'static str>, settings
     let mut files = BTreeMap::from([
         (
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'combat', 'npc', 'regen']\n",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'interest', 'combat', 'npc', 'regen']\n",
         ),
         ("profile/interest.toml", "region_size = 8.0\nradius = 1\n"),
         ("profile/combat.toml", combat.as_str()),
@@ -1102,7 +1102,7 @@ async fn t_wld_19_high_level_monster_finds_chases_and_kills_bot() {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'regen']\n",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'regen']\n",
             ),
             ("profile/regen.toml", "interval = 60.0\n"),
             (
@@ -1325,7 +1325,7 @@ fn room_combat_release() -> BuiltRelease {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'combat', 'npc', 'regen', 'social']\n",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'interest', 'combat', 'npc', 'regen', 'social']\n",
             ),
             ("profile/interest.toml", "region_size = 8.0\nradius = 1\n"),
             (

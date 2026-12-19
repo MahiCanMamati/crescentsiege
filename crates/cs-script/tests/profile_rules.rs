@@ -91,7 +91,7 @@ max = 50
 fn manifest(tables: &[&str]) -> String {
     let tables: Vec<String> = tables.iter().map(|t| format!("\"{t}\"")).collect();
     format!(
-        "name = \"test-profile\"\nversion = \"0.1.0\"\nprofile_api = \"2.0\"\n\n[parts]\nvalues = []\n\
+        "name = \"test-profile\"\nversion = \"0.1.0\"\nprofile_api = \"3.0\"\n\n[parts]\nvalues = []\n\
          tables = [{}]\n",
         tables.join(", ")
     )
@@ -803,7 +803,7 @@ fn engine_signatures_map_the_registry() {
     );
     let mut source = MemorySource::new().with(
         cs_profile::MANIFEST_ID,
-        "name = 'test-rules'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
+        "name = 'test-rules'\nversion = '1.0.0'\nprofile_api = '3.0'\n",
     );
     for name in names {
         source.insert(

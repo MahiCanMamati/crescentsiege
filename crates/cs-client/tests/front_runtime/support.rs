@@ -16,7 +16,7 @@ use cs_profile::{
     engine::{engine_tables, profile_schema},
 };
 
-pub const MANIFEST: &str = "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n";
+pub const MANIFEST: &str = "name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n";
 pub const STUB: &str = r#"
 account = { name = "sample", password = "fixture" }
 worlds = [{ id = 1, name = "Test world" }]

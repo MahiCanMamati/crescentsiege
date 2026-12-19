@@ -19,8 +19,19 @@ use crate::{
     UiBehaviour, UiEvent, UiPlatform,
     input::{ButtonState, KeyboardEvent, LogicalKey, NamedKey, TextEvent, UiInput},
     tree::{ButtonVisual, NodeId, UiTree},
-    windows::WindowManager,
+    windows::{WindowId, WindowManager},
 };
+
+/// Where a posted box sits (UIS-051, IWN-088).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoxPlacement {
+    /// UIS-051: the shared box, centred on the screen; posting shows `entry` only for a prompt.
+    #[default]
+    Screen,
+    /// IWN-088 (Q-2021): a window's own box, centred on that window when posted and again whenever the window moves.
+    /// Unless the box is a prompt, posting leaves `entry` as the layout authors it.
+    Window(WindowId),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BoxStyle {
@@ -101,12 +112,18 @@ pub struct MessageBox {
     answers: Vec<(BoxAnswer, NodeId)>,
     pressed: Option<NodeId>,
     held_cursor: bool,
+    placement: BoxPlacement,
 }
 
 impl MessageBox {
     #[must_use]
     pub fn request(&self) -> &BoxRequest {
         &self.request
+    }
+
+    #[must_use]
+    pub fn placement(&self) -> BoxPlacement {
+        self.placement
     }
 
     fn configure(&mut self, controls: BoxControls<'_>) {
@@ -141,7 +158,12 @@ impl MessageBox {
             node.text = Some(self.request.title.clone().unwrap_or_default());
             node.hidden = node.text.as_deref() == Some("");
         }
-        if let Some(node) = self.entry.and_then(|id| self.tree.node_mut(id)) {
+        let authored_entry = self.placement != BoxPlacement::Screen && !self.request.prompt;
+        if let Some(node) = self
+            .entry
+            .filter(|_| !authored_entry)
+            .and_then(|id| self.tree.node_mut(id))
+        {
             node.hidden = !self.request.prompt;
             if let NodeKind::Entry(entry) = &mut node.kind {
                 entry.multi_line = false;
@@ -360,6 +382,19 @@ impl MessageBoxes {
         request: BoxRequest,
         controls: BoxControls<'_>,
     ) {
+        self.post_placed(windows, nation, request, controls, BoxPlacement::Screen);
+    }
+
+    /// [`Self::post`] at `placement`. Reusing a box for a window's own box, or a window's own box for a shared one,
+    /// rebuilds its tree from `nation`'s layout, since the two may come from different nations' layouts (IWN-088).
+    pub fn post_placed(
+        &mut self,
+        windows: &WindowManager,
+        nation: u32,
+        request: BoxRequest,
+        controls: BoxControls<'_>,
+        placement: BoxPlacement,
+    ) {
         let mut message = match self
             .boxes
             .iter()
@@ -368,7 +403,11 @@ impl MessageBoxes {
             Some(index) => {
                 let mut message = self.boxes.remove(index);
                 message.request = request;
-                windows.centre_message(&mut message.tree);
+                if placement != BoxPlacement::Screen || message.placement != BoxPlacement::Screen {
+                    message.tree = windows.message_tree(nation);
+                    message.held_cursor = false;
+                }
+                message.placement = placement;
                 message
             }
             None => MessageBox {
@@ -379,8 +418,10 @@ impl MessageBoxes {
                 answers: Vec::new(),
                 pressed: None,
                 held_cursor: false,
+                placement,
             },
         };
+        windows.place_message(&mut message.tree, message.placement);
         message.configure(controls);
         self.boxes.push(message);
     }
@@ -399,7 +440,16 @@ impl MessageBoxes {
 
     pub(crate) fn reflow(&mut self, windows: &WindowManager) {
         for message in &mut self.boxes {
-            windows.centre_message(&mut message.tree);
+            windows.place_message(&mut message.tree, message.placement);
+        }
+    }
+
+    /// IWN-088 (Q-2021): keeps each window's own box centred on its window as the window moves.
+    pub(crate) fn follow(&mut self, windows: &WindowManager) {
+        for message in &mut self.boxes {
+            if let BoxPlacement::Window(window) = message.placement {
+                windows.follow_message(&mut message.tree, window);
+            }
         }
     }
 

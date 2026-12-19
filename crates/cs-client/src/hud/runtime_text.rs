@@ -259,7 +259,7 @@ mod tests {
             .map(|(name, _)| format!("[{name}]\nlayout='ui/{name}.cslayout'\n"))
             .collect();
         let manifest = format!(
-            "name='runtime-text'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=[{}]\n",
+            "name='runtime-text'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=[{}]\n",
             parts
                 .iter()
                 .map(|(part, _)| format!("'{part}'"))

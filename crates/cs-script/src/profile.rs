@@ -49,7 +49,7 @@
 //! use cs_script::{Side, Value};
 //!
 //! let source = MemorySource::new()
-//!     .with("profile/profile.toml", "name = \"demo\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n")
+//!     .with("profile/profile.toml", "name = \"demo\"\nversion = \"1.0.0\"\nprofile_api = \"3.0\"\n")
 //!     .with(
 //!         "profile/rules/stats.luau",
 //!         "return { derive_stats = function(c) return { hp_max = 7 * c.level, mp_max = 0, \
@@ -908,7 +908,7 @@ mod tests {
     use super::*;
 
     const MANIFEST: &str =
-        "name = \"test-profile\"\nversion = \"0.1.0\"\nprofile_api = \"2.0\"\n\n[parts]\nvalues = []\n";
+        "name = \"test-profile\"\nversion = \"0.1.0\"\nprofile_api = \"3.0\"\n\n[parts]\nvalues = []\n";
     /// A rule that reports what it was given, so the test sees what the script saw.
     const ECHO: &str = "return { weapon_visuals = function(item)
         return { glow_effect = item.glow_effect, trail_colour = item.trail_colour }

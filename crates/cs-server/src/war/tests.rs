@@ -746,7 +746,7 @@ fn t_war_01_profile_defaults_and_invalid_war_data() {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='war_test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['war']",
+                "name='war_test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['war']",
             )
             .with("profile/war.toml", war);
         Profile::load(&source, &schema, &tables)

@@ -42,7 +42,7 @@ fn release_for_transfer(
         ("profile/items.toml", values),
         (
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'items']",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'items']",
         ),
     ]);
     if let Some(rule) = rule {

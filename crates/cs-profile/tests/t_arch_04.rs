@@ -49,7 +49,7 @@ fn t_arch_04_empty_profile_loads_with_defaults() {
     // The manifest without a [parts] table is just as empty.
     let src = MemorySource::new().with(
         "profile/profile.toml",
-        "name = \"bare\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n",
+        "name = \"bare\"\nversion = \"1.0.0\"\nprofile_api = \"3.0\"\n",
     );
     let p = Profile::load(&src, &schema, &EngineTables::new()).unwrap();
     for e in schema.entries() {
@@ -124,13 +124,13 @@ fn t_arch_04_unknown_key_names_file_and_key() {
         "profile/profile.toml",
         format!(
             "{}colour = \"red\"\n",
-            manifest("2.0", &[], &[]).replace("[parts]\n", "")
+            manifest("3.0", &[], &[]).replace("[parts]\n", "")
         ),
     );
     assert_names(&load_err(&src), "profile/profile.toml", "colour");
     let src = MemorySource::new().with(
         "profile/profile.toml",
-        format!("{}scripts = []\n", manifest("2.0", &[], &[])),
+        format!("{}scripts = []\n", manifest("3.0", &[], &[])),
     );
     assert_names(&load_err(&src), "profile/profile.toml", "parts.scripts");
 }
@@ -215,8 +215,8 @@ fn t_arch_04_wrong_api_version_names_file_and_key() {
         let src = MemorySource::new().with("profile/profile.toml", manifest(api, &[], &[]));
         Profile::load(&src, &schema, &EngineTables::new()).unwrap_err()
     };
-    // Wrong major (newer and older, including the last 1.x before the engine columns grew).
-    for api in ["3.0", "1.28", "0.9"] {
+    // Wrong major (newer and older, including the last 2.x before `items` gained `server_durability`).
+    for api in ["4.0", "2.4", "0.9"] {
         let e = run(api);
         let msg = e.to_string();
         assert_names(&msg, "profile/profile.toml", "profile_api");
@@ -247,7 +247,7 @@ fn t_arch_04_wrong_api_version_names_file_and_key() {
 
     // A wrong version stops loading before any value file is read: its keys may follow another API.
     let mut src = profile_with(&[("movement", "something_new = 1\n")]);
-    src.insert("profile/profile.toml", manifest("3.0", &["movement"], &[]));
+    src.insert("profile/profile.toml", manifest("4.0", &["movement"], &[]));
     let e = Profile::load(&src, &schema, &EngineTables::new()).unwrap_err();
     assert_eq!(e.problems.len(), 1, "{e}");
 }
@@ -255,35 +255,35 @@ fn t_arch_04_wrong_api_version_names_file_and_key() {
 #[test]
 fn manifest_problems_name_file_and_key() {
     let cases: &[(&str, &str)] = &[
-        ("version = \"1.0.0\"\nprofile_api = \"2.0\"\n", "name"),
-        ("name = \"x\"\nprofile_api = \"2.0\"\n", "version"),
+        ("version = \"1.0.0\"\nprofile_api = \"3.0\"\n", "name"),
+        ("name = \"x\"\nprofile_api = \"3.0\"\n", "version"),
         ("name = \"x\"\nversion = \"1.0.0\"\n", "profile_api"),
         (
-            "name = \"Bad Name\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n",
+            "name = \"Bad Name\"\nversion = \"1.0.0\"\nprofile_api = \"3.0\"\n",
             "name",
         ),
         (
-            "name = \"x\"\nversion = \"1.0\"\nprofile_api = \"2.0\"\n",
+            "name = \"x\"\nversion = \"1.0\"\nprofile_api = \"3.0\"\n",
             "version",
         ),
         (
-            "name = \"x\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\nparts = 1\n",
+            "name = \"x\"\nversion = \"1.0.0\"\nprofile_api = \"3.0\"\nparts = 1\n",
             "parts",
         ),
         (
-            "name = \"x\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n[parts]\nvalues = [\"a\", \"a\"]\n",
+            "name = \"x\"\nversion = \"1.0.0\"\nprofile_api = \"3.0\"\n[parts]\nvalues = [\"a\", \"a\"]\n",
             "parts.values",
         ),
         (
-            "name = \"x\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n[parts]\nvalues = [\"profile\"]\n",
+            "name = \"x\"\nversion = \"1.0.0\"\nprofile_api = \"3.0\"\n[parts]\nvalues = [\"profile\"]\n",
             "parts.values",
         ),
         (
-            "name = \"x\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n[parts]\ntables = [\"Bad\"]\n",
+            "name = \"x\"\nversion = \"1.0.0\"\nprofile_api = \"3.0\"\n[parts]\ntables = [\"Bad\"]\n",
             "parts.tables",
         ),
         (
-            "name = \"x\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n[parts]\nrules = [1]\n",
+            "name = \"x\"\nversion = \"1.0.0\"\nprofile_api = \"3.0\"\n[parts]\nrules = [1]\n",
             "parts.rules",
         ),
     ];
@@ -306,7 +306,7 @@ fn manifest_problems_name_file_and_key() {
     let src = MemorySource::new()
         .with(
             "profile/profile.toml",
-            format!("{}rules = [\"damage\"]\n", manifest("2.0", &[], &[])),
+            format!("{}rules = [\"damage\"]\n", manifest("3.0", &[], &[])),
         )
         .with("profile/rules/damage.luau", "read by the export reader");
     let p = Profile::load_with_rule_exports(&src, &test_schema(), &EngineTables::new(), |_, file, _| {

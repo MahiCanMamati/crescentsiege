@@ -16,7 +16,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((&selector, bytes)) = data.split_first() else {
         return;
     };
-    let source = MemorySource::new().with(MANIFEST_ID, "name='fuzz'\nversion='1.0.0'\nprofile_api='2.0'");
+    let source = MemorySource::new().with(MANIFEST_ID, "name='fuzz'\nversion='1.0.0'\nprofile_api='3.0'");
     let source = if selector % 2 == 0 {
         source.with(CURSORS_FILE, bytes)
     } else {

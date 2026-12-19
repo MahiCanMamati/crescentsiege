@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn audit_source(windows: &[(&str, &str)], nqp: &str) -> cs_profile::MemorySource {
     npc_source(windows)
-        .with(cs_profile::MANIFEST_ID, "name='audit-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','quests_party_ui','quests_party']")
+        .with(cs_profile::MANIFEST_ID, "name='audit-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','quests_party_ui','quests_party']")
         .with("profile/ui/quests_party.toml", nqp)
 }
 
@@ -1175,7 +1175,7 @@ priority=1
 #[test]
 fn t_nqp_053_milestones_remember_all_passed_rows_until_zone_clear() {
     let source = audit_source(&[("quest_popup", POPUP_LAYOUT)], "")
-        .with(cs_profile::MANIFEST_ID, "name='audit-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','quests_party_ui','helper_ui']")
+        .with(cs_profile::MANIFEST_ID, "name='audit-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','quests_party_ui','helper_ui']")
         .with("profile/ui/helper.toml", "[hlp.events]\nzones=[{zones=[15],event='arrival',clear=true}]");
     let script = incoming(WorldScript::new(OWN), 117, [snapshot()]);
     let script = incoming(script, 118, [self_stats(80, 100)]);

@@ -124,7 +124,7 @@ fn release_with_zone<'a>(
     let mut extra_files = BTreeMap::from([
         (
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks','quests_party']",
         ),
         ("profile/world/quests_party.toml", settings),
         ("profile/rules/dialogues.luau", rules),

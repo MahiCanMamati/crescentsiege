@@ -463,7 +463,7 @@ mod tests {
             .with_deferred_references()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='2.0'",
+                "name='test'\nversion='1.0.0'\nprofile_api='3.0'",
             )
             .with(CURSORS_FILE, "[shared]\nnormal='pointer'");
         let profile = Profile::load(&source, &schema, &tables).unwrap();

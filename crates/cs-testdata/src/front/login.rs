@@ -84,7 +84,7 @@ pub fn source(two_nations: bool, confirmation: bool) -> Result<MemorySource, Box
     let mut source = MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
+            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '3.0'\n",
         )
         .with(FRONT_FILE, FRONT)
         .with(

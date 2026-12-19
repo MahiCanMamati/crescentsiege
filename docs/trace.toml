@@ -3116,10 +3116,14 @@ source = "auto"
 
 [id."ITM-010"]
 file = "1D-items-looks.md"
-implemented = ["crates/cs-profile/src/rules/skills.rs"]
+implemented = [
+    "crates/cs-profile/src/rules/skills.rs",
+    "crates/cs-profile/src/engine/items.rs", # Q-2024: items.server_durability
+]
 tested = [
     "cs-world::items::tests::t_itm_02_all_item_columns_compile_from_toml_and_csv",
     "cs-world::items::tests::t_itm_03_combines_engine_and_profile_columns",
+    "cs-profile::engine::items::tests::isv_012_q2024_server_durability_is_a_nullable_u32_without_default", # Q-2024
 ]
 
 [id."ITM-011"]
@@ -12973,7 +12977,13 @@ tested = [
 [id."IWN-057"]
 file = "2C-item-windows.md"
 implemented = ["crates/cs-client/src/items/tooltip.rs::repair", "crates/cs-client/src/items/tooltip.rs::repair_price", "crates/cs-client/src/items/inventory.rs::repair_tooltip", "crates/cs-client/src/items/inventory.rs::repair_price"]
-tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_sell_and_repair_tooltips_quote_the_shared_price_rules", "cs-client::items::inventory::tests::iwn_064_isv_140_repair_quotes_the_shared_repair_price", "cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_repair_tooltip_runs_the_shared_repair_price"]
+tested = [
+    "cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips",
+    "cs-client::items::tooltip::tests::t_iwn_06_sell_and_repair_tooltips_quote_the_shared_price_rules",
+    "cs-client::items::inventory::tests::iwn_064_isv_140_repair_quotes_the_shared_repair_price",
+    "cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_repair_tooltip_runs_the_shared_repair_price",
+    "cs-client::items::tooltip::tests::iwn_057_q2025_repair_tooltip_shows_the_price_signed", # Q-2025
+]
 
 [id."IWN-060"]
 file = "2C-item-windows.md"
@@ -13037,8 +13047,18 @@ tested = [
 
 [id."IWN-064"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-client/src/items/inventory.rs::observe", "crates/cs-client/src/items/inventory.rs::repair_click", "crates/cs-client/src/items/inventory.rs::end_repair", "crates/cs-client/src/items/inventory.rs::repair_price"]
-tested = ["cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_menu_shop_and_repair", "cs-client::items::inventory::tests::iwn_064_isv_140_repair_quotes_the_shared_repair_price"]
+implemented = [
+    "crates/cs-client/src/items/inventory.rs::observe",
+    "crates/cs-client/src/items/inventory.rs::repair_click",
+    "crates/cs-client/src/items/inventory.rs::end_repair",
+    "crates/cs-client/src/items/inventory.rs::repair_price",
+    "crates/cs-client/src/items/inventory.rs::repair_press", # Q-2025: a price of 0 or below does nothing
+]
+tested = [
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_menu_shop_and_repair",
+    "cs-client::items::inventory::tests::iwn_064_isv_140_repair_quotes_the_shared_repair_price",
+    "cs-client::items::inventory::tests::iwn_064_q2025_repair_does_nothing_for_a_price_of_zero_or_below", # Q-2025
+]
 
 [id."IWN-065"]
 file = "2C-item-windows.md"
@@ -13126,8 +13146,25 @@ tested = ["cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_1
 
 [id."IWN-088"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-client/src/items/service.rs::input", "crates/cs-client/src/items/service.rs::key", "crates/cs-client/src/items/service.rs::perform", "crates/cs-ui/src/windows.rs::stop_escape", "crates/cs-client/src/items/service.rs::ready", "crates/cs-client/src/items/service.rs::answer"]
-tested = ["cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_10_service_at_sixty_frames", "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_088_service_ignores_escape_and_keeps_staged_items"]
+implemented = [
+    "crates/cs-client/src/items/service.rs::input",
+    "crates/cs-client/src/items/service.rs::key",
+    "crates/cs-client/src/items/service.rs::perform",
+    "crates/cs-ui/src/windows.rs::stop_escape",
+    "crates/cs-client/src/items/service.rs::ready",
+    "crates/cs-client/src/items/service.rs::answer",
+    "crates/cs-ui/src/message_box.rs::post_placed", # Q-2021
+    "crates/cs-ui/src/windows.rs::place_message", # Q-2021
+]
+tested = [
+    "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_10_service_at_sixty_frames",
+    "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_088_service_ignores_escape_and_keeps_staged_items",
+    "cs-profile/tests/items_ui.rs::iwn_088_q2021_confirm_at_and_layout_nation_default_parse_and_validate", # Q-2021
+    "cs-ui/tests/core_windows.rs::iwn_088_q2021_window_box_centres_on_its_window_follows_it_and_keeps_the_entry", # Q-2021
+    "cs-client/tests/world_session/item_windows/service_hotkey.rs::iwn_088_q2021_confirm_box_defaults_to_the_shared_screen_box", # Q-2021
+    "cs-client/tests/world_session/item_windows/service_hotkey.rs::iwn_088_q2021_window_box_centres_on_the_service_window_and_moves_with_it", # Q-2021
+    "cs-client/tests/world_session/item_windows/service_hotkey.rs::iwn_088_q2021_layout_nation_picks_that_nations_box_with_its_entry_as_authored", # Q-2021
+]
 
 [id."IWN-089"]
 file = "2C-item-windows.md"
@@ -13370,6 +13407,10 @@ tested = [
     "cs-client/tests/world_session/item_windows/skill_effects.rs::t_skc_032_skill_icons_share_the_configured_uv",
     "cs-client/tests/world_session/item_windows/skill_effects.rs::t_skc_032_frame_over_slots_draws_between_pies_and_slot_text",
     "cs-client/tests/world_session/item_windows/service_hotkey.rs::t_iwn_11_item_counts_use_and_disabled_look",
+    "cs-client::items::hotkey::tests::skc_032_q2022_default_none_keeps_the_name_tooltips", # Q-2022
+    "cs-client::items::hotkey::tests::skc_032_q2022_name_description_tooltip_in_the_colour", # Q-2022
+    "cs-client/tests/world_session/item_windows/skill_hotbar.rs::skc_032_q2022_restored_and_dropped_slots_carry_name_and_description", # Q-2022
+    "cs-profile/tests/skills_ui.rs::skc_032_q2022_slot_tooltip_keys_default_override_and_refuse", # Q-2022
 ]
 
 [id."SKC-033"]
@@ -17065,6 +17106,7 @@ source = "auto"
 tested = [
     "cs-profile/tests/m6_client_profile.rs::audit_level_tip_points_and_party_and_familiar_effect_keys",
     "cs-client/tests/world_session/m10/scenes.rs::t_blc_05_queue_fades_positions_and_character_restart",
+    "cs-client/tests/world_session/m10/scenes.rs::blc_033_q2020_tips_take_the_profile_s_text_effect", # Q-2020
 ]
 
 [id."BLC-040"]
@@ -19036,8 +19078,22 @@ tested = ["cs-server::t_isv_01_area_kinds_and_free_place_order", "cs-server/test
 
 [id."ISV-012"]
 file = "46-items-server.md"
-implemented = ["crates/cs-server/src/inventory/mod.rs", "crates/cs-storage/src/inventory.rs", "crates/cs-proto/protocol/messages.toml"]
-tested = ["cs-storage::sqlite::item_tests::isv_012_015_each_broken_place_rule_refuses_the_holdings", "cs-server::t_isv_01_area_kinds_and_free_place_order", "cs-storage/tests/storage_process.rs::t_isv_02_serials_and_inventory_survive_restarts_and_crash", "cs-proto/tests/item_messages.rs::t_msg_11_item_messages_round_trip_at_bounds_and_reject_truncation"]
+implemented = [
+    "crates/cs-server/src/inventory/mod.rs",
+    "crates/cs-storage/src/inventory.rs",
+    "crates/cs-proto/protocol/messages.toml",
+    "crates/cs-server/src/zone/inventory/wear.rs", # Q-2024: wear and GM durability within the range
+]
+tested = [
+    "cs-storage::sqlite::item_tests::isv_012_015_each_broken_place_rule_refuses_the_holdings",
+    "cs-server::t_isv_01_area_kinds_and_free_place_order",
+    "cs-storage/tests/storage_process.rs::t_isv_02_serials_and_inventory_survive_restarts_and_crash",
+    "cs-proto/tests/item_messages.rs::t_msg_11_item_messages_round_trip_at_bounds_and_reject_truncation",
+    "cs-profile::engine::items::tests::isv_012_q2024_server_durability_is_a_nullable_u32_without_default", # Q-2024
+    "cs-server::inventory::tests::isv_012_q2024_new_instance_takes_server_durability_above_the_maximum", # Q-2024
+    "cs-server::inventory::tests::isv_012_q2024_instance_range_reaches_the_larger_of_maximum_and_server_durability", # Q-2024
+    "cs-server/tests/unit_items/gm.rs::isv_012_q2024_granted_items_take_server_durability_and_keep_its_range", # Q-2024
+]
 
 [id."ISV-013"]
 file = "46-items-server.md"
@@ -19214,7 +19270,13 @@ tested = ["cs-server/tests/world/shops.rs::t_isv_08_sale_repair_and_t_isv_04_mon
 [id."ISV-064"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/zone/inventory/shops.rs", "crates/cs-server/src/inventory/prices.rs", "crates/cs-server/src/inventory/profile.rs::repair_forbidden"]
-tested = ["cs-server/tests/world/shops.rs::t_isv_08_sale_repair_and_t_isv_04_money_bounds", "cs-server/tests/unit_items/shops.rs::isv_063_064_selling_and_repair_check_flags_quotes_and_money", "cs-server/tests/unit_items/shops.rs::isv_064_repair_without_the_money_is_refused", "cs-server/tests/unit_items/shops.rs::isv_063_064_enabling_items_repair_areas_and_unbroken_worn_repairs"]
+tested = [
+    "cs-server/tests/world/shops.rs::t_isv_08_sale_repair_and_t_isv_04_money_bounds",
+    "cs-server/tests/unit_items/shops.rs::isv_063_064_selling_and_repair_check_flags_quotes_and_money",
+    "cs-server/tests/unit_items/shops.rs::isv_064_repair_without_the_money_is_refused",
+    "cs-server/tests/unit_items/shops.rs::isv_063_064_enabling_items_repair_areas_and_unbroken_worn_repairs",
+    "cs-server/tests/unit_items/shops.rs::isv_064_q2025_repair_at_or_above_the_maximum_is_refused_before_the_price", # Q-2025
+]
 
 [id."ISV-070"]
 file = "46-items-server.md"
@@ -19367,7 +19429,18 @@ tested = ["cs-server/tests/chat_gm/items.rs::t_isv_14_item_commands_levels_effec
 [id."ISV-140"]
 file = "46-items-server.md"
 implemented = ["crates/cs-profile/src/rules", "crates/cs-server/src/inventory/prices.rs", "crates/cs-server/src/zone/rules.rs", "crates/cs-server/src/zone/ground/roll.rs", "crates/cs-server/src/zone/ground/party.rs", "crates/cs-client/src/items/prices.rs"]
-tested = ["cs-client::items::prices::tests::isv_140_sell_price_runs_the_shared_rule_with_the_server_inputs", "cs-client::items::prices::tests::isv_140_repair_price_runs_the_shared_rule_with_the_server_inputs", "cs-client::items::prices::tests::isv_140_price_inputs_have_the_fields_of_the_server_views", "cs-server/tests/world/shops.rs::t_wld_16_rules_see_character_id_and_live_carried_money", "cs-server/tests/zone/m8_exit/mod.rs::t_isv_16_scripted_rules_and_spawned_shops", "cs-server/tests/zone/service.rs::t_isv_11_bot_services_commit_effects_and_secrets_atomically", "cs-server::t_isv_07_round_robin_skips_failed_members_and_money_has_remainder"]
+tested = [
+    "cs-client::items::prices::tests::isv_140_sell_price_runs_the_shared_rule_with_the_server_inputs",
+    "cs-client::items::prices::tests::isv_140_repair_price_runs_the_shared_rule_with_the_server_inputs",
+    "cs-client::items::prices::tests::isv_140_price_inputs_have_the_fields_of_the_server_views",
+    "cs-server/tests/world/shops.rs::t_wld_16_rules_see_character_id_and_live_carried_money",
+    "cs-server/tests/zone/m8_exit/mod.rs::t_isv_16_scripted_rules_and_spawned_shops",
+    "cs-server/tests/zone/service.rs::t_isv_11_bot_services_commit_effects_and_secrets_atomically",
+    "cs-server::t_isv_07_round_robin_skips_failed_members_and_money_has_remainder",
+    "cs-server::inventory::prices::tests::isv_140_q2025_repair_price_is_negative_above_the_maximum", # Q-2025
+    "cs-client::items::prices::tests::isv_140_q2025_repair_price_is_negative_above_the_maximum", # Q-2025
+    "cs-profile/tests/rules.rs::isv_140_q2025_repair_price_is_a_signed_exact_integer", # Q-2025
+]
 
 [id."ISV-150"]
 file = "46-items-server.md"

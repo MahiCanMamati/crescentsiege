@@ -794,7 +794,7 @@ mod tests {
         use crate::engine::{engine_tables, profile_schema};
         let mut source = source.with(
             crate::MANIFEST_ID,
-            format!("name='ui-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=[{parts}]"),
+            format!("name='ui-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=[{parts}]"),
         );
         for &(file, value) in files {
             source.insert(file, value);

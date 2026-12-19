@@ -950,6 +950,36 @@ impl FrontRuntime {
                     self.party_server_action("board", &[]);
                 }
                 Effect::YesNo { id, text } => self.post_item_confirmation(id, text),
+                Effect::WindowYesNo {
+                    id,
+                    text,
+                    window,
+                    nation,
+                } => {
+                    self.close_box(id);
+                    let nation = nation.map_or_else(
+                        || {
+                            self.player.as_ref().map_or_else(
+                                || self.cursor_nation(),
+                                |player| u32::from(player.character.summary.nation),
+                            )
+                        },
+                        u32::from,
+                    );
+                    self.post_placed_box(
+                        PostedBox {
+                            role: id.into(),
+                            text,
+                            text_id: id.into(),
+                            title_id: None,
+                            title: None,
+                            style: MessageStyle::YesNo,
+                            behaviour: MessageBehaviour::None,
+                        },
+                        nation,
+                        cs_ui::message_box::BoxPlacement::Window(window),
+                    );
+                }
                 Effect::CancelBox { id, text } => self.post_item_box(id, text, MessageStyle::Cancel),
                 Effect::DismissBox(id) => {
                     self.close_box(id);

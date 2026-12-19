@@ -28,6 +28,8 @@ macro_rules! names {
 
 names!(HotkeyPolicy { Keep => "keep", Validate => "validate", Clear => "clear" });
 names!(CooldownShape { Fan => "fan", Square => "square" });
+// SKC-032 (Q-2022): `name_description` gives every filled skill slot the tooltip `[name] description`.
+names!(SlotTooltip { None => "none", NameDescription => "name_description" });
 names!(TooltipSource {
     Description => "description", MpCost => "mp_cost", HpCost => "hp_cost",
     MpNeed => "mp_need", HpNeed => "hp_need", Level => "level", Points => "points",

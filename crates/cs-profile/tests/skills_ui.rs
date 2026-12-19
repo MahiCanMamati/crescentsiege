@@ -9,7 +9,8 @@ use cs_profile::{
         self,
         hud::TextEffect,
         skills_ui::{
-            self, Affects, Check, CooldownShape, HotkeyPolicy, Options, Rows, Settings, SkillString, Window,
+            self, Affects, Check, CooldownShape, HotkeyPolicy, Options, Rows, Settings, SkillString,
+            SlotTooltip, Window,
         },
     },
     rules::{RuleDefault, RuleType, engine_rule, engine_rules},
@@ -30,7 +31,7 @@ fn skill_source(values: &str) -> MemorySource {
     MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name='test-skills'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']",
+            "name='test-skills'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['skills']",
         )
         .with(skills_ui::FILE, values)
 }
@@ -245,6 +246,34 @@ fn skc_100_rejects_out_of_range_and_mistyped_values() {
     }
 }
 
+// SKC-032 (Q-2022): `hotkeys.slot_tooltip` defaults to `none` and `.slot_tooltip_colour` to 0xFF8080FF; both
+// take a set value and refuse an unknown name or a colour above u32.
+#[test]
+fn skc_032_q2022_slot_tooltip_keys_default_override_and_refuse() {
+    let defaults = load(&skill_source("").with(ENGLISH, OFFER)).unwrap();
+    assert_eq!(Options::from_profile(&defaults).slot_tooltip, SlotTooltip::None);
+    assert_eq!(Settings::from_profile(&defaults).slot_tooltip_colour, 0xff80_80ff);
+    let set = load(
+        &skill_source("hotkeys.slot_tooltip = 'name_description'\nhotkeys.slot_tooltip_colour = 0x11223344")
+            .with(ENGLISH, OFFER),
+    )
+    .unwrap();
+    assert_eq!(
+        Options::from_profile(&set).slot_tooltip,
+        SlotTooltip::NameDescription
+    );
+    assert_eq!(Settings::from_profile(&set).slot_tooltip_colour, 0x1122_3344);
+    assert_eq!(SlotTooltip::NameDescription.name(), "name_description");
+    for (key, value) in [
+        ("hotkeys.slot_tooltip", "'name'"),
+        ("hotkeys.slot_tooltip", "true"),
+        ("hotkeys.slot_tooltip_colour", "4294967296"),
+        ("hotkeys.slot_tooltip_colour", "-1"),
+    ] {
+        check_invalid(key, value);
+    }
+}
+
 fn check_invalid(key: &str, value: &str) {
     let error = load(&skill_source(&format!("{key} = {value}")).with(ENGLISH, OFFER)).unwrap_err();
     assert!(
@@ -284,7 +313,7 @@ fn skc_090_requires_the_offer_in_the_default_language() {
     let source = source
         .with(
             MANIFEST_ID,
-            "name='test-skills'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills','strings']",
+            "name='test-skills'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['skills','strings']",
         )
         .with("profile/strings.toml", "default_language='fr-CA'");
     let profile = load(&source).unwrap();
@@ -305,7 +334,7 @@ fn skc_090_requires_the_offer_in_the_default_language() {
     let previous = MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name='legacy'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['aim']",
+            "name='legacy'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['aim']",
         )
         .with("profile/aim.toml", "marker_effect=22");
     let profile = load(&previous).unwrap();
@@ -322,10 +351,16 @@ fn skc_090_requires_the_offer_in_the_default_language() {
         "name='shared-skills'\nversion='1.0.0'\nprofile_api='1.6'\n[parts]\nvalues=['skills']",
     );
     let error = load(&shared_skills).unwrap_err().to_string();
-    assert!(error.contains("loads only 2.x profiles"), "{error}");
+    assert!(
+        error.contains(&format!(
+            "loads only {}.x profiles",
+            cs_profile::PROFILE_API.major
+        )),
+        "{error}"
+    );
     let profile = load(&shared_skills.with("strings/en/skills.toml", OFFER).with(
         MANIFEST_ID,
-        "name='shared-skills'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']",
+        "name='shared-skills'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['skills']",
     ))
     .unwrap();
     assert_eq!(

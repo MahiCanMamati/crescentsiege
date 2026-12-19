@@ -75,7 +75,7 @@ impl Fixture {
     pub(super) fn new(layouts: &[(&str, &[&str])], edit: impl FnOnce(&mut MemorySource)) -> Self {
         let mut source = MemorySource::new().with(
             cs_profile::MANIFEST_ID,
-            "name='m13-ui-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['boards','boards_ui','item_extras','item_extras_ui']",
+            "name='m13-ui-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['boards','boards_ui','item_extras','item_extras_ui']",
         )
         .with("profile/boards.toml", "")
         .with("profile/ui/boards.toml", "")
@@ -460,7 +460,7 @@ fn seal_uses_a_root_child_mapping_and_merchant_empty_ids_are_unused() {
             ("stall_buy", &[]),
         ],
         |source| {
-            source.insert(cs_profile::MANIFEST_ID, "name='ui-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['boards','boards_ui','item_extras','item_extras_ui','stalls_ui']");
+            source.insert(cs_profile::MANIFEST_ID, "name='ui-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['boards','boards_ui','item_extras','item_extras_ui','stalls_ui']");
             source.insert(
                 "profile/ui/item_extras.toml",
                 r#"

@@ -45,7 +45,7 @@ fn q1031_hud_012_validates_own_nation_terms() {
 
 fn source(group: &str, values: &str) -> MemorySource {
     let groups = if group.is_empty() { vec![] } else { vec![group] };
-    let src = MemorySource::new().with(MANIFEST_ID, common::manifest("2.0", &groups, &[]));
+    let src = MemorySource::new().with(MANIFEST_ID, common::manifest("3.0", &groups, &[]));
     if group.is_empty() {
         src
     } else {
@@ -1120,6 +1120,11 @@ fn audit_level_tip_points_and_party_and_familiar_effect_keys() {
     assert_eq!(defaults.str("blc.tips.role"), Some("banner"));
     assert_eq!(defaults.float("blc.tips.title_size"), Some(28.0));
     assert_eq!(defaults.float("blc.tips.line_size"), Some(18.0));
+    // Q-2020: the tips' HUD-004 effect defaults to `none`.
+    assert_eq!(
+        TextEffect::from_profile(&defaults, "blc.tips.effect"),
+        TextEffect::None
+    );
     assert_eq!(defaults.str("nqp.party.name_effect"), Some("none"));
     assert_eq!(defaults.str("fam.bar.count_effect"), Some("none"));
     assert!(engine::familiar_profile::state_text_effects(&defaults).is_empty());
@@ -1130,16 +1135,22 @@ fn audit_level_tip_points_and_party_and_familiar_effect_keys() {
 blc.tips.role = "small_notice"
 blc.tips.title_size = 31.5
 blc.tips.line_size = 1
+blc.tips.effect = "outline"
 "#,
     ))
     .unwrap();
     assert_eq!(tips.str("blc.tips.role"), Some("small_notice"));
+    assert_eq!(
+        TextEffect::from_profile(&tips, "blc.tips.effect"),
+        TextEffect::Outline
+    );
     assert_eq!(tips.float("blc.tips.title_size"), Some(31.5));
     assert_eq!(tips.float("blc.tips.line_size"), Some(1.0));
     for invalid in [
         "blc.tips.title_size = 0.9",
         "blc.tips.line_size = 96.1",
         "blc.tips.font = 'old'",
+        "blc.tips.effect = 'glow'",
     ] {
         assert!(load(&source("boards_ui", invalid)).is_err(), "{invalid}");
     }

@@ -56,7 +56,7 @@ fn t_env_02_clock_midnight_date_and_server_sync_at_scale_ten() {
     let source = MemorySource::new()
         .with(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['time', 'weather']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['time', 'weather']",
         )
         .with("profile/time.toml", "scale=10.0\nday_max=30\nmonth_max=12")
         .with(

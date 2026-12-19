@@ -115,7 +115,7 @@ fn source() -> MemorySource {
     let mut source = cs_testdata::hud::source(&hud, false).unwrap();
     source.insert(
         cs_profile::MANIFEST_ID,
-        "name='test-social'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','social']",
+        "name='test-social'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','social']",
     );
     source.insert(
         "profile/social.toml",

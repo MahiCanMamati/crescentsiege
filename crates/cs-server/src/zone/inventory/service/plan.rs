@@ -7,8 +7,8 @@ use cs_storage::{
 
 use crate::inventory::services::{Branch, FamiliarAction, Service, Target};
 use crate::inventory::{
-    InventoryProfile, ItemError, ItemOutcome, ItemPlayer, Places, check_weight, column, initial_item,
-    into_slots, log, take, wire_item, wire_place,
+    InventoryProfile, ItemError, ItemOutcome, ItemPlayer, Places, check_weight, column, durability_limit,
+    initial_item, into_slots, log, take, wire_item, wire_place,
 };
 use crate::login::now;
 use crate::zone::ground::GrantContext;
@@ -406,7 +406,8 @@ impl<T: Context> Input<'_, T> {
                     item.durability = if branch.full_durability {
                         maximum
                     } else {
-                        item.durability.min(maximum)
+                        // ISV-012 (Q-2024): kept within the new item's range.
+                        item.durability.min(durability_limit(changed))
                     };
                 }
                 replacement = Some(item);

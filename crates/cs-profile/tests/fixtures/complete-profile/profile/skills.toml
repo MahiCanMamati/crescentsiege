@@ -110,6 +110,8 @@ item_icon = false
 
 [hotkeys]
 count_effect = "outline"
+slot_tooltip = "name_description"
+slot_tooltip_colour = 0xff7f7fff
 mouse_frames = []
 mouse_frame_time = 0.1
 mouse_alpha = 0.8

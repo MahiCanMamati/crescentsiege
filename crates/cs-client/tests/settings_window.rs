@@ -249,7 +249,7 @@ fn template_source(settings: &str) -> MemorySource {
         .with("profile/hud.toml", "buffs.per_row = 12")
         .with(
             cs_profile::MANIFEST_ID,
-            "name = 'template-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['hud']",
+            "name = 'template-test'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['hud']",
         )
 }
 
@@ -449,7 +449,7 @@ font = {{ role = 'ui', size = 10 }}
 "#
     );
     let mut source = template_source(&settings)
-        .with(cs_profile::MANIFEST_ID, "name='helper-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','quests_party_ui']")
+        .with(cs_profile::MANIFEST_ID, "name='helper-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','quests_party_ui']")
         .with(
             "profile/ui/windows.toml",
             "[helper]

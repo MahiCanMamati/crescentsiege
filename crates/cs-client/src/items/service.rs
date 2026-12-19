@@ -6,7 +6,9 @@ mod rows;
 use std::{collections::BTreeMap, mem};
 
 use cs_formats::layout::NodeKind;
-use cs_profile::engine::items_ui::{CellRole, Service as UiRules, ServiceCellRole, ServiceFailure};
+use cs_profile::engine::items_ui::{
+    CellRole, ConfirmAt, Service as UiRules, ServiceCellRole, ServiceFailure,
+};
 use cs_ui::{
     BoxAnswer, NodeId, UiFrame,
     input::{ButtonState, KeyboardEvent, LogicalKey, NamedKey},
@@ -1064,7 +1066,16 @@ impl Session {
             .or(self.row.confirm.as_deref());
         if let Some(text) = confirm.and_then(|id| data.text(id, &[])) {
             self.confirming = true;
-            vec![Effect::YesNo { id: CONFIRM, text }]
+            // IWN-088 (Q-2021): `confirm_at = "window"` gives the window a box of its own instead of the shared one.
+            vec![match self.rules.confirm_at {
+                ConfirmAt::Screen => Effect::YesNo { id: CONFIRM, text },
+                ConfirmAt::Window => Effect::WindowYesNo {
+                    id: CONFIRM,
+                    text,
+                    window: self.window,
+                    nation: self.rules.confirm_layout_nation,
+                },
+            }]
         } else {
             self.request(core, ui, windows, data, ServiceAction::Perform)
         }

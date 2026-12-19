@@ -44,6 +44,14 @@ pub(super) fn unsigned_exact() -> RuleType {
     }
 }
 
+/// An exact Luau integer of either sign, −(2^53 − 1) to 2^53 − 1.
+pub(super) fn signed_exact() -> RuleType {
+    RuleType::WideInteger {
+        min: -EXACT_INTEGER_MAX,
+        max: EXACT_INTEGER_MAX,
+    }
+}
+
 pub(super) fn number(min: f64, max: f64) -> RuleType {
     RuleType::Number { min, max }
 }

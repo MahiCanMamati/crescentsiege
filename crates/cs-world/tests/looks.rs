@@ -203,7 +203,7 @@ fn t_itm_06_looks_profile_defaults_custom_slots_and_validation() {
     let mut source = MemorySource::new();
     source.insert(
         "profile/profile.toml",
-        b"name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks']\n",
+        b"name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks']\n",
     );
     let load = |source: &MemorySource| Profile::load(source, &schema, &tables);
     let title = "x".repeat(32);

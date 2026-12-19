@@ -915,7 +915,7 @@ clips = [2]
         let source = MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name = 'clip-slots'\nversion = '0.1.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['entities']\n",
+                "name = 'clip-slots'\nversion = '0.1.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['entities']\n",
             )
             .with(
                 cs_profile::value_file("entities"),

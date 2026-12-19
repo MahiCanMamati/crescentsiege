@@ -65,7 +65,7 @@ async fn fms_011_ground_preserves_record_during_autosave_and_rehomes_it_before_p
         BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks', 'companions', 'items']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks', 'companions', 'items']",
             ),
             (
                 "profile/items.toml",
@@ -162,7 +162,7 @@ async fn fms_012_shared_storage_stall_contents_and_purchase_send_record_first() 
         BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks', 'companions', 'items', 'stalls']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks', 'companions', 'items', 'stalls']",
             ),
             ("profile/items.toml", "[storage]\nscope='account'"),
             ("profile/stalls.toml", "[stall]\nenabled=true\nrange=8"),

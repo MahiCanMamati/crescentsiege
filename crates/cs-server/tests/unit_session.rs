@@ -123,7 +123,7 @@ fn release() -> SyntheticRelease {
     synthetic_release::build(&[
         (
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'items', 'logout', 'interest', 'social']\n",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'items', 'logout', 'interest', 'social']\n",
         ),
         ("profile/items.toml", "[npc]\nwindow_range = 3\n"),
         ("profile/logout.toml", "combat_delay = 30\n"),

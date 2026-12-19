@@ -161,7 +161,7 @@ fn services_content(values: &str, rules: &str) -> Content {
     Content::new()
         .file(
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'quests_party']\n",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'quests_party']\n",
         )
         .file("profile/world/quests_party.toml", values)
         .file("profile/rules/world_services.luau", rules)

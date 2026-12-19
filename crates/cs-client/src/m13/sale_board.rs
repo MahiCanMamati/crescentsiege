@@ -887,7 +887,7 @@ mod tests {
             let source = MemorySource::new()
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='blc-050'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['boards','boards_ui']",
+                    "name='blc-050'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['boards','boards_ui']",
                 )
                 .with("profile/boards.toml", shared)
                 .with("profile/ui/boards.toml", ui);

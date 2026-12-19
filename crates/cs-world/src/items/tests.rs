@@ -15,7 +15,7 @@ fn profile_source(options: &str, schemas: &[(&str, &str)]) -> MemorySource {
     let names = schemas.iter().map(|(name, _)| name).collect::<Vec<_>>();
     let mut source = MemorySource::new().with(
         "profile/profile.toml",
-        format!("name = 'synthetic-items'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['items']\ntables = {names:?}\n"),
+        format!("name = 'synthetic-items'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['items']\ntables = {names:?}\n"),
     ).with(ITEMS_PROFILE, options);
     for (name, schema) in schemas {
         source.insert(schema_file_id(name), *schema);
@@ -205,6 +205,7 @@ fn t_itm_02_all_item_columns_compile_from_toml_and_csv() {
         ("carry_weight", "4294967295", "4294967295"),
         ("price", "9223372036854775807", "9223372036854775807"),
         ("durability_max", "4294967295", "4294967295"),
+        ("server_durability", "4294967295", "4294967295"),
         ("races", "[0, 65535]", "0;65535"),
         ("classes", "[0, 65535]", "0;65535"),
         ("level_min", "1", "1"),
@@ -925,7 +926,7 @@ glow_effect = 2
     );
     source.insert(
         "profile/profile.toml",
-        "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['items', 'looks']",
+        "name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['items', 'looks']",
     );
     source.insert(
         "profile/looks.toml",
@@ -1135,7 +1136,7 @@ fn itm_101_list_slot_and_part_slot_limits() {
         let mut source = profile_source("", &[]);
         source.insert(
             "profile/profile.toml",
-            "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['items', 'looks']",
+            "name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['items', 'looks']",
         );
         source.insert("profile/looks.toml", format!("part_slots = {}", names(count)));
         ItemProfile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap())

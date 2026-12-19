@@ -979,7 +979,7 @@ fn t_wkc_01_m12_hud_registers_synthetic_windows_and_lists_missing_controls() {
         .unwrap()
         .with(
             cs_profile::MANIFEST_ID,
-            "name='war-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','wkc']",
+            "name='war-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','wkc']",
         )
         .with(
             "profile/wkc.toml",

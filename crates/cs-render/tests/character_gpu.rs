@@ -753,7 +753,7 @@ fn t_chr_043_default_cloak_combines_textures_with_capped_fixed_lights() {
                         r#"
                         name = "cloak-test"
                         version = "0.1.0"
-                        profile_api = "2.0"
+                        profile_api = "3.0"
                         [parts]
                         values = ["render"]
                         "#,

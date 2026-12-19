@@ -101,6 +101,14 @@ pub enum Effect {
         id: &'static str,
         text: String,
     },
+    /// IWN-088 (Q-2021): a Yes/No box of `window`'s own, centred on it and moving with it, drawn from the
+    /// message-box layout of `nation` (absent: the player's), its entry as the layout authors it.
+    WindowYesNo {
+        id: &'static str,
+        text: String,
+        window: WindowId,
+        nation: Option<u8>,
+    },
     CancelBox {
         id: &'static str,
         text: String,
@@ -1106,13 +1114,14 @@ impl Inventory {
             return Vec::new();
         };
         let serial = item.serial;
-        if price == 0 {
-            return Vec::new();
-        }
-        if price > core.copy.money {
-            core.line(data, "items.repair.no_money", data.options.repair_no_money_colour);
-            return Vec::new();
-        }
+        let price = match repair_press(price, core.copy.money) {
+            RepairPress::Nothing => return Vec::new(),
+            RepairPress::NoMoney => {
+                core.line(data, "items.repair.no_money", data.options.repair_no_money_colour);
+                return Vec::new();
+            }
+            RepairPress::Send(price) => price,
+        };
         let npc = repair.npc;
         let seq = core.sequence();
         vec![Effect::Request {
@@ -1184,7 +1193,7 @@ impl Inventory {
                 } else {
                     "items.repair.cannot"
                 },
-                price.map(|price| ("repair_price", Format::UInt(price))),
+                price.map(|price| ("repair_price", Format::Int(price))),
             ),
         ] {
             windows.set_text(
@@ -1288,7 +1297,26 @@ pub fn player_drop(data: &Data<'_>) -> bool {
     data.profile.bool("ground.player_drop").unwrap_or(false)
 }
 
-fn repair_price(data: &Data<'_>, copy: &core::Copy, at: Place, item: &ItemInst, percent: u16) -> Option<u64> {
+/// What a press on a repairable item does with its quoted price (IWN-064).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepairPress {
+    /// A price of 0 or below (Q-2025: a durability at or above the maximum): nothing is printed or sent.
+    Nothing,
+    /// More than the carried money: `items.repair.no_money`.
+    NoMoney,
+    /// `Repair` with this price.
+    Send(u64),
+}
+
+fn repair_press(price: i64, money: u64) -> RepairPress {
+    match u64::try_from(price) {
+        Ok(0) | Err(_) => RepairPress::Nothing,
+        Ok(price) if price > money => RepairPress::NoMoney,
+        Ok(price) => RepairPress::Send(price),
+    }
+}
+
+fn repair_price(data: &Data<'_>, copy: &core::Copy, at: Place, item: &ItemInst, percent: u16) -> Option<i64> {
     let area = copy.areas(data).into_iter().find(|area| area.id == at.0)?;
     let context = data.context(item, NAME);
     // ISV-150 defaults until the item-server profile keys ship.

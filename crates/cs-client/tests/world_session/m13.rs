@@ -1099,7 +1099,7 @@ fn t_ixc_01_m13_hud_registers_hidden_windows_and_diagnoses_controls() {
         .unwrap()
         .with(
             cs_profile::MANIFEST_ID,
-            "name='m13-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','boards','boards_ui','stalls_ui','item_extras_ui']",
+            "name='m13-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','boards','boards_ui','stalls_ui','item_extras_ui']",
         )
         .with("profile/boards.toml", "[sale_board]\npage_rows=2")
         .with(

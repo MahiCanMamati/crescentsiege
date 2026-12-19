@@ -1458,7 +1458,7 @@ mod tests {
 
     fn profile(items: &str) -> Profile {
         let source = MemorySource::new()
-            .with(MANIFEST_ID, "name='money-fixture'\nversion='1.0.0'\nprofile_api='2.0'")
+            .with(MANIFEST_ID, "name='money-fixture'\nversion='1.0.0'\nprofile_api='3.0'")
             .with("profile/ui/items.toml", items)
             .with(
                 "strings/en/items.toml",

@@ -377,7 +377,7 @@ fn item_content(policy: &str) -> cs_client::front::roles::FrontContent {
     let mut assets = MemorySource::new()
         .with(
             "profile/profile.toml",
-            "name = 'synthetic-items'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['items']\n",
+            "name = 'synthetic-items'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['items']\n",
         )
         .with(
             ITEMS_PROFILE,

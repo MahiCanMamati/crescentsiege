@@ -11,7 +11,7 @@ fn profile(controls: &str) -> Profile {
     let source = MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name = 'input-test'\nversion = '1.0.0'\nprofile_api = '2.0'",
+            "name = 'input-test'\nversion = '1.0.0'\nprofile_api = '3.0'",
         )
         .with("profile/controls/controls.toml", controls);
     Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()

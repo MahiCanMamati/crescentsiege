@@ -384,7 +384,7 @@ fn t_gst_181_front_music_accepts_either_audio_asset_kind() {
         r#"
 name = "synthetic"
 version = "1.0.0"
-profile_api = "2.0"
+profile_api = "3.0"
 [parts]
 values = ["front"]
 "#,
@@ -413,7 +413,7 @@ fn t_auf_010_sound_table_checks_final_ids_and_kinds() {
         r#"
 name = "synthetic"
 version = "1.0.0"
-profile_api = "2.0"
+profile_api = "3.0"
 "#,
     );
     put(&input, "sound/tone.wav", wav(8000, 1, 80, 80));

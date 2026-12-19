@@ -213,7 +213,7 @@ impl Content {
             sources.insert(
                 "profile/profile.toml".to_owned(),
                 format!(
-                    "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = {parts:?}\n"
+                    "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = {parts:?}\n"
                 ),
             );
         }

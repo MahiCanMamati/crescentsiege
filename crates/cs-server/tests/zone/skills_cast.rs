@@ -186,7 +186,7 @@ return {{
         let combat_part = if extras.target_hp { ", 'combat'" } else { "" };
         let respawn_part = if wave_b.is_some() { ", 'respawn'" } else { "" };
         let manifest = format!(
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'skills', 'npc'{respawn_part}{level_part}{combat_part}]"
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'interest', 'skills', 'npc'{respawn_part}{level_part}{combat_part}]"
         );
         let npc_rows = if wave_b.is_some() {
             include_str!("combat_rows.toml").replace(

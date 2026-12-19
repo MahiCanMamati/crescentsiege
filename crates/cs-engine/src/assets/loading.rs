@@ -1089,7 +1089,11 @@ mod tests {
         let resolver = rule_release_api(&store, "1.0", &[(CLIENT_RULE, Role::Both, "local x = 1")]);
         let error = RuntimeProfile::load(&resolver, &[]).unwrap_err().to_string();
         assert!(
-            error.contains("profile API 1.0") && error.contains("loads only 2.x profiles"),
+            error.contains("profile API 1.0")
+                && error.contains(&format!(
+                    "loads only {}.x profiles",
+                    cs_profile::PROFILE_API.major
+                )),
             "{error}"
         );
     }
@@ -1156,7 +1160,7 @@ mod tests {
             Version::new(1, 0, 0),
         );
         builder.set_profile_api(Some(cs_profile::PROFILE_API.major));
-        let manifest = b"name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['logout', 'quests_party', 'render']\n";
+        let manifest = b"name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['logout', 'quests_party', 'render']\n";
         let shared = "profile/quests_party.toml";
         let world = "profile/world/quests_party.toml";
         for (id, role, bytes) in [

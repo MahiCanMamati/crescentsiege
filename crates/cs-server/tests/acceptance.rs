@@ -842,13 +842,13 @@ fn t_srv_01_accepts_declared_empty_profile() {
 #[test]
 fn t_srv_01_refuses_unsupported_profile_api_versions() {
     for (manifest_api, pkg_api, omit_profile) in [
-        // Wrong major (newer, and the last 1.x before Q-2009's engine column), newer minor.
-        (Some("3.0"), None, false),
-        (Some("1.28"), None, false),
-        (Some("2.99"), None, false),
-        (None, Some(3), false),
-        (None, Some(1), false),
-        (None, Some(3), true),
+        // Wrong major (newer, and the last 2.x before Q-2024's engine column), newer minor.
+        (Some("4.0"), None, false),
+        (Some("2.4"), None, false),
+        (Some("3.99"), None, false),
+        (None, Some(4), false),
+        (None, Some(2), false),
+        (None, Some(4), true),
     ] {
         let profile_manifest = manifest_api.map(|api| {
             format!(

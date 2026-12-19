@@ -238,7 +238,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='effects_test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['effects']",
+                "name='effects_test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['effects']",
             )
             .with(
                 "profile/effects.toml",

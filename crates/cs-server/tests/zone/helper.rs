@@ -6,7 +6,7 @@ use super::{ground::receive, *};
 fn release<'a>(profile: &'a str, rules: &'a str, mut overrides: ReleaseOverrides<'a>) -> BuiltRelease {
     overrides.extra_files.insert(
         "profile/profile.toml",
-        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'helper_world']\n",
+        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'helper_world']\n",
     );
     overrides
         .extra_files

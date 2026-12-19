@@ -1190,7 +1190,7 @@ fn q1888_a_start_in_a_war_zone_with_no_war_open_is_sent_home() {
     let source = cs_profile::MemorySource::new()
         .with(
             cs_profile::MANIFEST_ID,
-            "name='war-start'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['war']",
+            "name='war-start'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['war']",
         )
         .with(
             "profile/war.toml",
@@ -4096,7 +4096,7 @@ fn q1793_strip_entries_carry_their_style_and_order_to_the_entry_items() {
         let source = cs_profile::MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='strip-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['quests_party_ui','wkc']",
+                "name='strip-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['quests_party_ui','wkc']",
             )
             .with("profile/ui/quests_party.toml", quests)
             .with("profile/wkc.toml", format!("[wkc.strip]\nstyles={styles}\n"));

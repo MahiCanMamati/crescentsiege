@@ -307,7 +307,7 @@ impl Run<'_> {
             let durability = profile
                 .catalog
                 .resolve(item)
-                .map(|view| crate::inventory::column(view, "durability_max"));
+                .map(crate::inventory::new_durability);
             self.effects.extend(self.zone.showcase_effects(
                 self.player.spawn.id,
                 item,

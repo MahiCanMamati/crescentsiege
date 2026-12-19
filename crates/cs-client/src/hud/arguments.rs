@@ -182,7 +182,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name='fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['war']",
+                "name='fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['war']",
             )
             .with("profile/war.toml", war);
         Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()

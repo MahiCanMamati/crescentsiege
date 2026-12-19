@@ -33,7 +33,7 @@ pub(super) fn fixture(profile: &str, windows: &[(&str, [i32; 4], &str)], strings
         .unwrap()
         .with(
             cs_profile::MANIFEST_ID,
-            "name='war-wave-a'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','wkc']",
+            "name='war-wave-a'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','wkc']",
         )
         .with("profile/wkc.toml", profile)
         .with("strings/en/war_test.toml", strings);

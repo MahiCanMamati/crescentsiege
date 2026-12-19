@@ -1431,7 +1431,7 @@ mod cursor_tests {
         fs::write(dir.join("package.toml"), "name='demo'\nversion='1.0.0'").unwrap();
         fs::write(
             dir.join("profile/profile.toml"),
-            "name='demo'\nversion='1.0.0'\nprofile_api='2.0'",
+            "name='demo'\nversion='1.0.0'\nprofile_api='3.0'",
         )
         .unwrap();
         fs::write(dir.join("tables/nations.toml"), "[[row]]\nid=2\nname='ui.nation'").unwrap();
@@ -1496,7 +1496,7 @@ mod cursor_tests {
         fs::write(dir.join("package.toml"), "name='demo'\nversion='1.0.0'").unwrap();
         fs::write(
             dir.join("profile/profile.toml"),
-            "name='demo'\nversion='1.0.0'\nprofile_api='2.0'",
+            "name='demo'\nversion='1.0.0'\nprofile_api='3.0'",
         )
         .unwrap();
         fs::write(
@@ -1539,7 +1539,7 @@ mod cursor_tests {
             ),
             (
                 "profile/profile.toml",
-                "name='demo'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['items']",
+                "name='demo'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['items']",
             ),
             ("profile/items.toml", "variant_divisor=10"),
             ("tables/items.csv", "id,name,variant_set\n20,test.tool,3\n"),
@@ -1589,7 +1589,7 @@ mod cursor_tests {
         assert!(error.contains(expected), "{expected:?} not in {error}");
     }
 
-    const DEMO_PROFILE: &str = "name='demo'\nversion='1.0.0'\nprofile_api='2.0'";
+    const DEMO_PROFILE: &str = "name='demo'\nversion='1.0.0'\nprofile_api='3.0'";
 
     // PKG-082, PKG-091: every source maps to one asset of a kind with a validator, under the right folder and role.
     #[test]

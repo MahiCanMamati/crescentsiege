@@ -7,7 +7,7 @@ pub(crate) mod services;
 mod view;
 pub(crate) use moves::{MoveRequest, requested_count};
 pub(crate) use profile::{AreaKind, InventoryProfile, PlacementPlan};
-pub(crate) use view::{FamiliarItem, ItemPlayer, check_familiar, durability_percent, wire_item, wire_place};
+pub(crate) use view::{FamiliarItem, ItemPlayer, check_familiar, wire_item, wire_place};
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -130,11 +130,25 @@ pub(crate) fn initial_item(view: ItemView<'_>, now: u64) -> ItemInstance {
         serial: 0,
         item: view.id(),
         count: 1,
-        durability: column(view, "durability_max"),
+        durability: new_durability(view),
         state: 0,
         expires: (duration != 0).then(|| now.saturating_add(u64::from(duration) * 60)),
         props: Vec::new(),
     }
+}
+
+/// ISV-012 (Q-2024): a new instance's durability: the item's `server_durability` when set, which may exceed the
+/// maximum, else its combined `durability_max`.
+pub(crate) fn new_durability(view: ItemView<'_>) -> u32 {
+    view.get("server_durability")
+        .and_then(|value| value.as_u32())
+        .unwrap_or_else(|| column(view, "durability_max"))
+}
+
+/// ISV-012 (Q-2024): the highest durability an instance may hold: the larger of the combined `durability_max` and
+/// the item's `server_durability`. Repair (ISV-064) and wear (ISV-041) still measure against `durability_max`.
+pub(crate) fn durability_limit(view: ItemView<'_>) -> u32 {
+    column(view, "durability_max").max(column(view, "server_durability"))
 }
 
 pub(crate) fn column(view: ItemView<'_>, key: &str) -> u32 {

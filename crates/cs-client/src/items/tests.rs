@@ -86,7 +86,7 @@ layouts = [{slots=['slot_test'], icons=[], names=['slot_test'], counts=[], page=
         );
     }
     let source = MemorySource::new()
-        .with(MANIFEST_ID, "name='layout-test'\nversion='1.0.0'\nprofile_api='2.0'")
+        .with(MANIFEST_ID, "name='layout-test'\nversion='1.0.0'\nprofile_api='3.0'")
         .with(items_ui::FILE, ui_values)
         .with("strings/en/items.toml", "items.cannot_equip='Cannot equip'\nitems.destroy_confirm='Destroy?'\n[items.count]\nquantity='Quantity'");
     let profile = Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();

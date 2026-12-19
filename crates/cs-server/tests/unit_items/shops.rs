@@ -972,6 +972,76 @@ async fn isv_064_repair_without_the_money_is_refused() {
     world.end().await;
 }
 
+/// ISV-064 (Q-2024, Q-2025): an item whose `server_durability` put it above `durability_max` is refused
+/// `not_allowed` at or above the maximum, whatever price the request carries, before its price (negative there)
+/// is looked at, so no money moves. Below the maximum it repairs at the default price, to the maximum.
+#[tokio::test]
+async fn isv_064_q2025_repair_at_or_above_the_maximum_is_refused_before_the_price() {
+    let _timed = Timed::start("repair_above_maximum");
+    let items = format!(
+        "{ITEMS}\n[[row]]\nid = 1006\nname = 'items.lantern'\ndurability_max = 100\n\
+         server_durability = 140\nprice = 51\n"
+    );
+    let world = shop_world_with(None, &[("tables/items.toml", &items)]).await;
+    let id = world
+        .player(
+            Seed::new(
+                "Customer",
+                vec![
+                    with_durability(instance(1, 0, 101, 1006, 1), 140),
+                    with_durability(instance(1, 1, 102, 1006, 1), 100),
+                    with_durability(instance(1, 2, 103, 1006, 1), 60),
+                ],
+            )
+            .money(20),
+        )
+        .await;
+    let (mut bot, _, npcs) = arrive(&world, "Customer", id).await;
+    let npc = npcs[&1];
+    interact(&bot, npc);
+    menu(&mut bot, npc).await;
+    choose(&bot, npc, 1, 2);
+    message(&mut bot, |msg| {
+        matches!(msg, ServerMessage::RepairOpen(_)).then_some(())
+    })
+    .await;
+    let repair = |seq, at, serial, price| {
+        ClientMessage::Repair(Repair {
+            seq,
+            npc,
+            at: pos(at),
+            serial,
+            price,
+        })
+    };
+    for (seq, at, serial, price) in [
+        (1, (1, 0), 101, 0),
+        (2, (1, 0), 101, 1),
+        (3, (1, 0), 101, u64::MAX),
+        (4, (1, 1), 102, 0),
+    ] {
+        bot.send(repair(seq, at, serial, price)).unwrap();
+        result(&mut bot, seq, ItemCode::NotAllowed).await;
+    }
+    // ⌈51 × (100 − 60) ÷ 100 × 150 ÷ 100 ÷ 2⌉ = ⌈15.3⌉.
+    bot.send(repair(5, (1, 2), 103, 16)).unwrap();
+    let fixed = result(&mut bot, 5, ItemCode::Ok).await;
+    assert_eq!(fixed.inventory[0].money, Some(4));
+    assert_eq!(
+        fixed.inventory[0].changes[0].inst.as_ref().unwrap().durability,
+        100
+    );
+    bot.request_inventory().unwrap();
+    let snapshot = message(&mut bot, |msg| match msg {
+        ServerMessage::Inventory(snapshot) => Some(snapshot),
+        _ => None,
+    })
+    .await;
+    let durability: Vec<_> = snapshot.slots.iter().map(|slot| slot.inst.durability).collect();
+    assert_eq!((snapshot.money, durability), (4, vec![140, 100, 100]));
+    world.end().await;
+}
+
 /// ISV-030 and ISV-090: the common checks run in order before a request's own. A place that
 /// does not exist is `stale` (check 1) even for a dead character; a dead character's request
 /// is answered `dead` (check 2); while a trade is open other item requests answer `trading`

@@ -288,7 +288,7 @@ cmd.list = [
  {word='party.fixture.board', action='server', arg='board'},"#,
     );
     source
-        .with(cs_profile::MANIFEST_ID, "name='party-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','quests_party_ui','quests_party']")
+        .with(cs_profile::MANIFEST_ID, "name='party-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','quests_party_ui','quests_party']")
         .with("profile/hud.toml", hud)
         .with("fonts/party-fixture.ttf", include_bytes!("../../../../cs-testdata/fixtures/captures/regular.ttf").as_slice())
         .with("strings/en/party.toml", r#"

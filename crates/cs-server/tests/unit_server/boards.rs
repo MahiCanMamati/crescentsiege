@@ -10,7 +10,7 @@ fn board_content() -> Content {
     Content::new()
         .file(
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n\
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n\
              [parts]\nvalues = ['looks', 'items', 'boards']\n",
         )
         .file(
@@ -611,7 +611,7 @@ do = [
     let content = board_content()
         .file(
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n\
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n\
              [parts]\nvalues = ['looks', 'items', 'boards', 'quests_party']\n",
         )
         .file("tables/quests.toml", "[[row]]\nid = 61\ntitle = 'test.quest'\n")

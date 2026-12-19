@@ -1909,6 +1909,39 @@ impl WindowManager {
         );
         tree.place(rect, scale);
     }
+
+    /// Places a message box tree: centred on the screen (UIS-051), or centred on its window (IWN-088, Q-2021). A box
+    /// whose window is gone stays where it is.
+    pub(crate) fn place_message(&self, tree: &mut UiTree, placement: crate::message_box::BoxPlacement) {
+        match placement {
+            crate::message_box::BoxPlacement::Screen => self.centre_message(tree),
+            crate::message_box::BoxPlacement::Window(id) => {
+                if let Some(rect) = self.message_on_window(tree, id) {
+                    tree.place(rect, LayoutScale::Uniform(self.scale));
+                }
+            }
+        }
+    }
+
+    /// Re-centres a window's own box on its window when the window has moved since (IWN-088, Q-2021).
+    pub(crate) fn follow_message(&self, tree: &mut UiTree, window: WindowId) {
+        let Some(rect) = self.message_on_window(tree, window) else {
+            return;
+        };
+        if tree.root().and_then(|base| tree.node(base)).map(|node| node.rect) != Some(rect) {
+            tree.place(rect, LayoutScale::Uniform(self.scale));
+        }
+    }
+
+    /// The rectangle of a box tree centred on `window`'s rectangle.
+    fn message_on_window(&self, tree: &UiTree, window: WindowId) -> Option<Rect> {
+        let root = tree.authored_root(LayoutScale::Uniform(self.scale))?;
+        let [left, top, right, bottom] = self.window(window)?.rect();
+        let [width, height] = [root[2] - root[0], root[3] - root[1]];
+        let x = left.saturating_add((right - left - width).div_euclid(2));
+        let y = top.saturating_add((bottom - top - height).div_euclid(2));
+        Some([x, y, x.saturating_add(width), y.saturating_add(height)])
+    }
 }
 
 #[cfg(test)]

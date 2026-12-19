@@ -367,7 +367,7 @@ path = [[2, 2], [30, 30]]
         put(
             folder,
             "profile/profile.toml",
-            "name = 'demo'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
+            "name = 'demo'\nversion = '1.0.0'\nprofile_api = '3.0'\n",
         );
         put(folder, "tables/zones.toml", ZONES);
         put(

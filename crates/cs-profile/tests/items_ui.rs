@@ -28,7 +28,7 @@ fn source(values: &str) -> MemorySource {
     MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name = 'items-test'\nversion = '1.0.0'\nprofile_api = '2.0'",
+            "name = 'items-test'\nversion = '1.0.0'\nprofile_api = '3.0'",
         )
         .with(items_ui::FILE, values)
         .with(ENGLISH, REQUIRED)
@@ -671,6 +671,43 @@ fn map_783_written_mall_area_kinds_replace_only_the_mall_defaults() {
         let expected = default_layouts.resolve(window, &layout.root);
         assert_eq!(expected.cells.len(), 2);
         assert_eq!(layouts.resolve(window, &layout.root), expected);
+    }
+}
+
+// IWN-088 (Q-2021): a service's `confirm` box is the shared screen box unless `confirm_at = "window"`, and a window
+// box takes the layout of `confirm_layout_nation` when set (absent: the player's nation).
+#[test]
+fn iwn_088_q2021_confirm_at_and_layout_nation_default_parse_and_validate() {
+    let profile = load(&source(
+        "[iwn.services.plain]\nfinal_name = false\n\
+         [iwn.services.boxed]\nconfirm_at = 'window'\nconfirm_layout_nation = 2\n\
+         [iwn.services.own]\nconfirm_at = 'window'\n\
+         [iwn.services.screen]\nconfirm_at = 'screen'",
+    ))
+    .unwrap();
+    let rows = Rows::from_profile(&profile);
+    assert_eq!(rows.services["plain"].confirm_at, items_ui::ConfirmAt::Screen);
+    assert_eq!(rows.services["plain"].confirm_layout_nation, None);
+    assert_eq!(rows.services["boxed"].confirm_at, items_ui::ConfirmAt::Window);
+    assert_eq!(rows.services["boxed"].confirm_layout_nation, Some(2));
+    assert_eq!(rows.services["own"].confirm_at, items_ui::ConfirmAt::Window);
+    assert_eq!(rows.services["own"].confirm_layout_nation, None);
+    assert_eq!(rows.services["screen"].confirm_at, items_ui::ConfirmAt::Screen);
+    assert_eq!(
+        items_ui::Service::default().confirm_at,
+        items_ui::ConfirmAt::Screen
+    );
+    for value in [
+        "confirm_at = 'service'",
+        "confirm_at = true",
+        "confirm_layout_nation = 256",
+        "confirm_layout_nation = -1",
+        "confirm_layout_nation = '2'",
+    ] {
+        assert!(
+            load(&source(&format!("[iwn.services.sample]\n{value}"))).is_err(),
+            "{value} is refused"
+        );
     }
 }
 

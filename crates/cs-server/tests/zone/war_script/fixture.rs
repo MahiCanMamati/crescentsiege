@@ -94,7 +94,7 @@ block = [4.25, 3.75, 5.5, 4.25]
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'war', 'wkc', 'npc']",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'war', 'wkc', 'npc']",
             ),
             ("profile/war.toml", include_str!("war.toml")),
             (

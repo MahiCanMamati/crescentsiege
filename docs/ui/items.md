@@ -197,6 +197,13 @@ moves the focus elsewhere keeps that choice. While the window is open, a click
 elsewhere in it, `str_label` included, leaves the focus where it is (IWN-086,
 Q-1893).
 
+A service's `confirm` box is the shared message box, centred on the screen. With
+`iwn.services.<key>.confirm_at = "window"` it is instead a box of the service
+window's own: built from the message-box layout of nation
+`confirm_layout_nation` (default: the player's), centred on the service window
+and kept centred as the window moves, with its entry left as the layout authors
+it. Its answers work as the shared box's do (IWN-088, Q-2021).
+
 Playback uses elapsed time from the receipt frame. Authored frame controls run in
 index order for one `iwn.service_frame` each, followed by `iwn.cover_steps` intervals
 of `iwn.cover_step`. At the first cover interval both covers lose a tenth of their

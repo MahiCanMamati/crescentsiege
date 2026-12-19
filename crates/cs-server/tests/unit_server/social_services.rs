@@ -1181,7 +1181,7 @@ do=[{op='say',text='test.fallback'}]
     let content = super::npc_events::talk_content(events, "return {}", "", "")
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','social']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks','quests_party','social']",
         )
         .file("profile/social.toml", "[names]\ncharacter_in_clan=false\n");
     let f = Social::launch(

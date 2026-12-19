@@ -17,7 +17,7 @@ pub(super) fn level_capacity_release() -> BuiltRelease {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'items', 'level']",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'items', 'level']",
             ),
             ("profile/items.toml", "[inventory]\ncapacity = 5000"),
             ("profile/level.toml", "max = 3"),
@@ -53,7 +53,7 @@ fn build(scripted: bool) -> BuiltRelease {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'items', 'level']",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'items', 'level']",
             ),
             (
                 "profile/items.toml",

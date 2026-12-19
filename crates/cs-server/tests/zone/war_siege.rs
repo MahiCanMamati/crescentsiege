@@ -78,7 +78,7 @@ fn release_with(palette: &str, siege: &str) -> BuiltRelease {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','war','social','npc']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks','war','social','npc']",
             ),
             ("profile/social.toml", social.as_str()),
             ("profile/npc.toml", "corpse_time=0.0"),

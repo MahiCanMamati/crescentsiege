@@ -4,6 +4,27 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Profile API 3.0: the engine columns of `items` gain `server_durability` (u32, nullable, no default; ITM-010,
+  Q-2024), after `durability_max`: the durability the server gives a new instance, which may exceed the maximum;
+  null gives `durability_max`. An instance's durability may reach the larger of the two (ISV-012); `durability_max`
+  stays the maximum that tooltips show, repair restores and wear measures. A profile that restates the `items`
+  schema must add the column (TBL-011). The shared rule `repair_price` now returns a signed exact integer
+  (−(2^53 − 1) to 2^53 − 1), negative when the durability exceeds the maximum, and `tooltip_extra`'s
+  `ctx.repair_price` is signed to match (ISV-140, IWN-057, Q-2025).
+  Adding an engine column is a major change (TBL-011, Q-126): 2.x profiles no longer load, and profiles state
+  `profile_api = "3.0"`.
+- Profile API 3.0: `iwn.services.<key>` gains `confirm_at` (`screen` or `window`, default `screen`) and
+  `confirm_layout_nation` (u8, optional, default the player's nation). With `window` the service's `confirm` box is the
+  window's own: drawn from that nation's message-box layout, centred on the service window and moving with it, its
+  entry left as the layout authors it (IWN-088, Q-2021). New `items_ui::ConfirmAt`.
+- Profile API 3.0: `hotkeys.slot_tooltip` (`none`, the default, or `name_description`) and
+  `hotkeys.slot_tooltip_colour` (u32, default 0xFF8080FF). With `name_description` every filled skill slot of the
+  hotkey bar, an item's use-skill included, carries the UIS-040 tooltip `[name] description` in that colour, as
+  well as its name text (SKC-032, Q-2022).
+
+- Profile API 2.3: `blc.tips.effect` (a HUD-004 text effect, default `none`) draws the level and quest tips' title
+  and lines with that effect, for example `outline` for contrast over bright scenes (BLC-033, Q-2020).
+
 - Profile API 2.2: `tooltip.lines` rows gain `extras` (bool, default false). Such a row adds no line and marks where
   the sealed character's and the familiar's tooltip rows go; without one they follow every row (IWN-051, Q-2019).
   Number formats such as `ixc.seal.progress_format` also take `{value:W.N}`, padded to W characters (STR-010).

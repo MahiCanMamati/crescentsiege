@@ -203,7 +203,7 @@ fn shop_content(rules: Option<&str>, menus: &str, market: &str, settings: &str, 
     let mut content = Content::new()
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n\
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n\
              [parts]\nvalues=['looks','npc','items','stalls','stalls_world']\n",
         )
         .file("profile/npc.toml", "talk_action = 19\n")

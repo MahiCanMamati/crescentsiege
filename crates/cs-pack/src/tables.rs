@@ -392,7 +392,7 @@ mod tests {
         .unwrap()
         .0;
         // Golden hashes from the pre-TBL-005 writer, except for forms whose schema gained siege (INP-064)
-        // and skills whose flags gained locks_background (Q-1262); items last changed with carry_weight (Q-2009).
+        // and skills whose flags gained locks_background (Q-1262); items last changed with server_durability (Q-2024).
         let golden: &[(&str, &str)] = &[
             (
                 "chat_filter",
@@ -440,7 +440,7 @@ mod tests {
             ),
             (
                 "items",
-                "bb24c9df4a139bea51be434c5402118ad08fde0a40c57662217b4bf71d11623b",
+                "9eee5cbb7c9995dca9124f18b94c821f79778655e3a7a888acf767def417d3a1",
             ),
             (
                 "levels",

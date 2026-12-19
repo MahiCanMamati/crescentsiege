@@ -133,7 +133,7 @@ pub(super) fn talk_content(events: &str, rules: &str, settings: &str, server: &s
     Content::new()
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks','quests_party']",
         )
         .file("profile/world/quests_party.toml", settings)
         .rules(rules)

@@ -43,7 +43,7 @@ fn hotbar_source() -> cs_profile::MemorySource {
         r#"
 name='skill-hotbar-test'
 version='1.0.0'
-profile_api='2.0'
+profile_api='3.0'
 [parts]
 values=['skills']
 rules=['skill_known']
@@ -263,12 +263,24 @@ fn start_bar_in(
     dir: &std::path::Path,
     prepare: impl FnOnce(&mut cs_client::settings::store::SettingsStore),
 ) -> (FrontRuntime, FrameLoop, Recording) {
+    start_bar_with_tables(script, source, dir, prepare, |_| {})
+}
+
+/// [`start_bar_in`] with `tables` run on the content after the bar's own tables.
+fn start_bar_with_tables(
+    script: WorldScript,
+    source: &cs_profile::MemorySource,
+    dir: &std::path::Path,
+    prepare: impl FnOnce(&mut cs_client::settings::store::SettingsStore),
+    tables_hook: impl FnOnce(&mut FrontContent),
+) -> (FrontRuntime, FrameLoop, Recording) {
     let schema = profile_schema().unwrap();
     let tables = engine_tables().unwrap();
     let (items, _) = cs_engine::assets::load_item_profile(source, &schema, &tables).unwrap();
     let profile = items.profile().clone();
     let mut content = FrontContent::load(profile.clone(), source).unwrap();
     hotbar_tables(&mut content);
+    tables_hook(&mut content);
     let port = stub(script, "");
     let log = port.world_recording();
     let mut front = FrontRuntime::new(
@@ -840,6 +852,146 @@ fn t_skc_11_layout_cycles_pages_stop_and_relog_restores_choice() {
     shown(&front, ("layout_a", "layout_b"));
     assert_eq!(bar_text(&front, "layout_a", "page"), "1");
     assert_eq!(saved(&mut front), ["skill:31", "item:100"]);
+}
+
+/// SKC-032 (Q-2022): with `hotkeys.slot_tooltip = "name_description"` every filled slot carries the UIS-040 tooltip
+/// `[name] description` (the skill's, for an item's use-skill too) in `hotkeys.slot_tooltip_colour`: a skill and an
+/// item's use-skill restored at login, a skill dropped on the slot with the name text, which still shows the name,
+/// and an item's use-skill dropped from the bag. Resting over a slot makes it the hover tooltip; an emptied slot loses
+/// it again.
+#[test]
+fn skc_032_q2022_restored_and_dropped_slots_carry_name_and_description() {
+    use cs_profile::ProfileSource;
+
+    const USE_ITEM: u32 = 101;
+    const COLOUR: u32 = 0xff11_aa33;
+    const TOOLTIP: &str = "[Fixture Skill] Uses a reagent";
+    let mut source = hotbar_source();
+    let skills = String::from_utf8(source.read("profile/skills.toml", 32768).unwrap()).unwrap();
+    source.insert(
+        "profile/skills.toml",
+        skills.replace(
+            "count_effect = 'none'",
+            &format!(
+                "count_effect = 'none'\nslot_tooltip = 'name_description'\nslot_tooltip_colour = {COLOUR}"
+            ),
+        ),
+    );
+    let items_file = cs_profile::engine::items_ui::FILE;
+    let items = String::from_utf8(source.read(items_file, 32768).unwrap()).unwrap();
+    source.insert(items_file, format!("{items}\n[hotkeys]\nitem_mode='use_skill'\n"));
+    let script = WorldScript::new(OWN).at(0, snapshot(0, 0, 20, vec![(at(BAG, 0), stack(USE_ITEM, 2))]));
+    let dir = tempfile::tempdir().unwrap();
+    let (mut front, mut clock, _) = start_bar_with_tables(
+        script,
+        &source,
+        dir.path(),
+        |store| {
+            store.login_ok(1).unwrap();
+            store.select_character(1, 42).unwrap();
+            store.wait_for_worker().unwrap();
+            let mut values: toml::Table = format!(
+                "slots = [{{ layout=1, page=0, slot=1, ref=\"skill:{SKILL}\" }}, \
+                 {{ layout=1, page=0, slot=2, ref=\"item:{USE_ITEM}\" }}]"
+            )
+            .parse()
+            .unwrap();
+            store
+                .commit("state.hotkeys", values.remove("slots").unwrap())
+                .unwrap();
+        },
+        |content| {
+            // Item 101's use-skill is the second skill; item 100 stays as the shared fixture has it.
+            let engine = engine_tables().unwrap();
+            let mut builder = cs_formats::table::TableBuilder::new(engine.get("items").unwrap());
+            for (id, skill) in [(100_u32, None), (USE_ITEM, Some(SECOND))] {
+                let mut row = RowInput::new(())
+                    .with("id", id)
+                    .with("name", "items.fixture")
+                    .with("category", "other")
+                    .with("stack_max", 50_u32)
+                    .with("durability_max", 10_u32)
+                    .with("price", 80_u32)
+                    .with("icon", ICON);
+                if let Some(skill) = skill {
+                    row = row.with("use_skill", skill);
+                }
+                assert!(builder.push_row(row));
+            }
+            content.tables.insert(
+                "items".into(),
+                cs_formats::table::Table::from_bytes(
+                    builder.finish(&cs_formats::table::NoResolver).unwrap().bytes(),
+                )
+                .unwrap(),
+            );
+        },
+    );
+    let area = |front: &FrontRuntime, slot: &str| {
+        let node = window_tree(front, BAR)
+            .node(group_node(front, "layout_b", slot))
+            .unwrap();
+        (node.tooltip.clone(), node.tooltip_colour)
+    };
+    let expected = (Some(layout::TextValue::Literal(TOOLTIP.into())), Some(COLOUR));
+    assert_eq!(
+        saved(&mut front),
+        [format!("skill:{SKILL}"), format!("item:{USE_ITEM}")]
+    );
+    for slot in ["slot_1", "slot_2"] {
+        assert_eq!(area(&front, slot), expected, "restored {slot}");
+    }
+    assert_eq!(area(&front, "slot_0"), (None, None), "empty slot_0");
+
+    open_skills(&mut front, &mut clock);
+    let source_slot = point(&front, SOURCE_WINDOW, "slot_0");
+    let slot = group_point(&front, "layout_b", "slot_0");
+    left(&mut front, &mut clock, source_slot, slot);
+    open(&mut front, &mut clock);
+    let bag = point(&front, "inventory", "bag0");
+    let bar = group_point(&front, "layout_b", "slot_3");
+    left(&mut front, &mut clock, bag, bar);
+    assert_eq!(
+        saved(&mut front),
+        [
+            format!("skill:{SKILL}"),
+            format!("skill:{SKILL}"),
+            format!("item:{USE_ITEM}"),
+            format!("item:{USE_ITEM}")
+        ]
+    );
+    for slot in ["slot_0", "slot_3"] {
+        assert_eq!(area(&front, slot), expected, "dropped {slot}");
+    }
+
+    // Resting on the slot with the name text: the name text and the hover tooltip in the colour.
+    front.queue_input(InputEvent::CursorMoved(slot));
+    for _ in 0..4 {
+        clock.run(&mut front);
+    }
+    let tree = window_tree(&front, BAR);
+    let name = tree.node(tree.find(["layout_b", "slot_0"]).unwrap()).unwrap();
+    assert_eq!(name.text.as_deref(), Some("Fixture Skill"));
+    let tooltip = front.ui.windows.tooltip().unwrap();
+    assert_eq!(
+        (tooltip.node, &tooltip.text, tooltip.colour),
+        (
+            group_node(&front, "layout_b", "slot_0"),
+            &layout::TextValue::Literal(TOOLTIP.into()),
+            Some(COLOUR)
+        )
+    );
+
+    // A drag from the restored skill slot to outside the bar empties it.
+    let restored = group_point(&front, "layout_b", "slot_1");
+    left(
+        &mut front,
+        &mut clock,
+        restored,
+        CursorPosition { x: 500.0, y: 500.0 },
+    );
+    assert_eq!(area(&front, "slot_1"), (None, None), "emptied slot_1");
+    assert_eq!(area(&front, "slot_2"), expected);
 }
 
 #[path = "skill_effects.rs"]

@@ -26,7 +26,7 @@ The bots wait for each quest transaction’s reply before moving on. After the f
 
 The harness runs the synthetic sessions first. With `CS_M10_EXIT_RELEASE` set it also runs the selected sessions against that read-only package store. Compose the store with matching table schemas, host the referenced town and field zones, and include the cross-zone `town.points` row in the release profile. The ordinary same-zone town fallback fails the cross-zone check.
 
-Include the row in `profile/world/helper.toml` in the package source. Assign the file the `server` role, set `profile_api = "2.0"` in `profile/profile.toml`, and add `helper_world` to `[parts].values`. Build and validate the package with `cs-pack`, then sign the release as usual.
+Include the row in `profile/world/helper.toml` in the package source. Assign the file the `server` role, set `profile_api = "3.0"` in `profile/profile.toml`, and add `helper_world` to `[parts].values`. Build and validate the package with `cs-pack`, then sign the release as usual.
 
 ```sh
 set -a

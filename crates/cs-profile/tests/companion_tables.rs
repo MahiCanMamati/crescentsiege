@@ -75,7 +75,7 @@ fn companion_rows_load_with_declared_records_and_defaults() {
 fn t_isv_081_compiled_table_conditions_are_available_in_the_profile() {
     let mut source = MemorySource::new().with(
         cs_profile::MANIFEST_ID,
-        "name = 'test-conditions'\nversion = '1.0.0'\nprofile_api = '2.0'",
+        "name = 'test-conditions'\nversion = '1.0.0'\nprofile_api = '3.0'",
     );
     for (name, rows) in [(INVENTORY_AREAS, AREAS), (ITEM_SERVICES, SERVICES)] {
         source.insert(compiled_table_id(name), compiled(name, rows));
@@ -190,7 +190,7 @@ fn t_isv_item_table_references_resolve_in_a_complete_profile() {
     let services = SERVICES.replace("preview = true", "preview = true\nunseal_state = 1");
     let mut source = MemorySource::new().with(
         cs_profile::MANIFEST_ID,
-        "name = 'test-item-tables'\nversion = '1.0.0'\nprofile_api = '2.0'",
+        "name = 'test-item-tables'\nversion = '1.0.0'\nprofile_api = '3.0'",
     );
     for (name, rows) in [
         (ITEM_PROPS, PROPS),
@@ -364,7 +364,7 @@ fn fms_150_profile_splits_shared_and_server_values() {
         let source = MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='companions'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['companions', 'companions_world']",
+                "name='companions'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['companions', 'companions_world']",
             )
             .with(shared_file, shared_text)
             .with(world_file, world_text);

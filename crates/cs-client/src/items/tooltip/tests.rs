@@ -68,7 +68,7 @@ impl Fixture {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='tooltip-test'\nversion='1.0.0'\nprofile_api='2.0'",
+                "name='tooltip-test'\nversion='1.0.0'\nprofile_api='3.0'",
             )
             .with(
                 "strings/en/items.toml",
@@ -83,7 +83,7 @@ impl Fixture {
         let source = if let Some(seal) = seal {
             source.with(
                 MANIFEST_ID,
-                "name='tooltip-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['item_extras_ui']",
+                "name='tooltip-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['item_extras_ui']",
             )
             .with("profile/ui/item_extras.toml", seal)
         } else {
@@ -104,7 +104,7 @@ impl Fixture {
             source
                 .with(
                     MANIFEST_ID,
-                    "name='tooltip-test'\nversion='1.0.0'\nprofile_api='2.0'",
+                    "name='tooltip-test'\nversion='1.0.0'\nprofile_api='3.0'",
                 )
                 .with(cs_profile::compiled_table_id("item_services"), services.clone())
         } else {
@@ -1494,7 +1494,7 @@ fn t_itm_04_itm_028_shown_name_takes_replacing_variant_names_upgrades_and_selfna
     let source = MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name='name-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['items']",
+            "name='name-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['items']",
         )
         .with("profile/items.toml", "variant_divisor = 1000")
         .with("tables/items.cstbl", items.finish(&NoResolver).unwrap().bytes())
@@ -3009,6 +3009,127 @@ lines = [{text='{ctx} {name} {count:int}'}]
             Some(expected),
             "{step}: {lines:?}"
         );
+    }
+}
+
+// IWN-057 (Q-2025): the repair tooltip shows the repair price signed. Above the maximum it is negative: ISV-140's
+// default ⌈600 × (100 − 133) ÷ 100 × 50 ÷ 100 ÷ 2⌉ = −49, or a shared `repair_price` rule's negative result.
+#[test]
+fn iwn_057_q2025_repair_tooltip_shows_the_price_signed() {
+    use crate::items::{
+        checks::CheckInputs,
+        core::{Copy, Player},
+    };
+    let mut fixture = Fixture::new(
+        r#"
+[iwn]
+area_kinds = [{kind='bag_cells', role='inv', area=1, window='inventory'}]
+"#,
+    );
+    price_item(&mut fixture);
+    let mut slot = entry(BAG, 19);
+    slot.inst.durability = 133;
+    let mut tooltip = Tooltip::new(fixture.profile.profile());
+    tooltip.observe(&ServerMessage::Inventory {
+        money: 5_000,
+        weight: 0,
+        capacity: 0,
+        areas: vec![],
+        slots: vec![slot.clone()],
+    });
+    let registry = registry_for(&["inventory", "item_info", "repair_tip"]);
+    let mut ui = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
+    ui.insert_layout(
+        "ui/inventory".into(),
+        layout::read(
+            "format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,100,100]\n\
+             [[root.children]]\nid='cell_0'\nkind='area'\narea_kind='bag_cells'\nrect=[0,0,40,40]\n"
+                .as_bytes(),
+        )
+        .unwrap(),
+    );
+    ui.insert_layout("ui/item_info".into(), item_info_layout());
+    let mut repair =
+        String::from("format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,130,90]\n");
+    for (index, id) in [
+        "string_title",
+        "string_dur_max",
+        "string_dur_current",
+        "string_repairgold",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let top = index * 17;
+        repair += &format!(
+            "[[root.children]]\nid='{id}'\nkind='text'\nfont={{role='ui',size=11}}\nrect=[0,{top},120,{}]\n",
+            top + 17
+        );
+    }
+    ui.insert_layout("ui/repair_tip".into(), layout::read(repair.as_bytes()).unwrap());
+    let mut windows = Windows::default();
+    windows.register(
+        &mut ui,
+        Layouts::new(fixture.profile.profile(), |name| fixture.tables.get(name)),
+        1,
+        &registry,
+    );
+    ui.show(windows.id("inventory").unwrap(), true);
+    let inventory = Inventory::default();
+    let rules = std::sync::Arc::new(client_host(
+        "return { repair_price = function(c, item, instance) return item.durability_max - instance.durability end }",
+    ));
+    let copy = Copy {
+        money: 5_000,
+        money_known: true,
+        areas: BTreeMap::from([(BAG.area, 4)]),
+        slots: [((BAG.area, BAG.index), slot.inst.clone())].into(),
+        ..Copy::default()
+    };
+    let options = Options::from_profile(fixture.profile.profile());
+    let scripted = Player {
+        checks: CheckInputs {
+            host: Some(rules.clone()),
+            ..CheckInputs::default()
+        },
+        ..Player::default()
+    };
+    tooltip.observe(&ServerMessage::RepairOpen {
+        npc: 40,
+        price_percent: 50,
+    });
+    let repair_tip = windows.id("repair_tip").unwrap();
+    for (case, player, expected) in [
+        ("default", None, "Price -49"),
+        ("scripted", Some(&scripted), "Price -33"),
+    ] {
+        ui.hide_immediately(repair_tip);
+        let data = player.map(|player| item_data(&fixture, player, &options));
+        present_drawn(
+            &mut tooltip,
+            (&windows, &mut ui),
+            &fixture,
+            &inventory,
+            (20., 20.),
+            None,
+            Drawn {
+                prices: data.as_ref().map(|data| Prices { data, copy: &copy }),
+                ..Drawn::default()
+            },
+        );
+        let window = ui.window(repair_tip).filter(|window| window.visible());
+        let node = window.and_then(|window| {
+            let node = windows.control(&ui, "repair_tip", "string_repairgold")?;
+            window.tree.node(node)
+        });
+        let price = node.and_then(|node| node.text.clone()).unwrap_or_default();
+        assert_eq!(price, expected, "{case}");
+        // A negative price is never short of money, whatever is carried.
+        let colour = node.and_then(|node| match &node.kind {
+            layout::NodeKind::Text(text) => Some(text.colour),
+            _ => None,
+        });
+        assert_eq!(colour, Some(fixture.settings.repair_price_colour), "{case}");
     }
 }
 

@@ -92,7 +92,7 @@ pub(crate) fn source(social: &str) -> MemorySource {
     MemorySource::new()
         .with(
             MANIFEST_ID,
-            "name='social-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['social','hud']",
+            "name='social-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['social','hud']",
         )
         .with("profile/social.toml", social)
         .with("profile/hud.toml", DEFAULT_HUD)

@@ -141,7 +141,7 @@ fn t_wld_16_registry_contains_typed_signatures_and_defaults() {
 #[test]
 fn t_wld_16_profile_loads_exported_rules_by_name() {
     let source = MemorySource::new()
-        .with(MANIFEST_ID, manifest("2.0", &[], &[]))
+        .with(MANIFEST_ID, manifest("3.0", &[], &[]))
         .with(FILE, CHUNK);
     let mut calls = 0;
     let schema = profile_schema().unwrap();
@@ -177,7 +177,7 @@ fn t_wld_16_unknown_duplicate_and_invalid_rule_exports_fail_profile_load() {
     let schema = profile_schema().unwrap();
     let tables = engine_tables().unwrap();
     let source = MemorySource::new()
-        .with(MANIFEST_ID, manifest("2.0", &[], &[]))
+        .with(MANIFEST_ID, manifest("3.0", &[], &[]))
         .with(FILE, "return { unregistered = function() end }");
     let error = Profile::load_with_rule_exports(&source, &schema, &tables, |_, _, _| {
         Ok(vec!["unregistered".into()])
@@ -218,7 +218,7 @@ fn t_wld_16_unbound_rules_use_registry_defaults() {
         MANIFEST_ID,
         format!(
             "{}rules = ['derive_stats', 'weapon_visuals']\n",
-            manifest("2.0", &[], &[]),
+            manifest("3.0", &[], &[]),
         ),
     );
     let schema = profile_schema().unwrap();
@@ -227,7 +227,7 @@ fn t_wld_16_unbound_rules_use_registry_defaults() {
     assert!(profile.rule_bindings().is_empty());
     let source = source.with(
         MANIFEST_ID,
-        format!("{}rules = ['unregistered']\n", manifest("2.0", &[], &[]),),
+        format!("{}rules = ['unregistered']\n", manifest("3.0", &[], &[]),),
     );
     let error = Profile::load(&source, &schema, &tables).unwrap_err().to_string();
     assert!(
@@ -255,7 +255,7 @@ const M6_RULES: [&str; 14] = [
 
 #[test]
 fn t_wld_16_loads_each_m6_export() {
-    let mut source = MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[]));
+    let mut source = MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[]));
     for name in M6_RULES {
         source = source.with(
             format!("profile/rules/{name}.luau"),
@@ -661,6 +661,27 @@ fn isv_140_experience_and_loot_share_the_ordered_death_view() {
     }
 }
 
+/// ISV-140, IWN-057 (Q-2025): the shared `repair_price` returns a signed exact integer, negative when the durability
+/// exceeds the maximum, and the tooltip context carries the price signed.
+#[test]
+fn isv_140_q2025_repair_price_is_a_signed_exact_integer() {
+    let signed = RuleType::WideInteger {
+        min: -((1 << 53) - 1),
+        max: (1 << 53) - 1,
+    };
+    let repair = engine_rule("repair_price").unwrap();
+    assert!(repair.client_side);
+    assert_eq!(ty(&repair.outputs, "price"), &signed);
+    let sell = engine_rule("sell_price").unwrap();
+    assert!(matches!(
+        ty(&sell.outputs, "price"),
+        RuleType::WideInteger { min: 0, .. }
+    ));
+    let tooltip = engine_rule("tooltip_extra").unwrap();
+    let ctx = fields(ty(&tooltip.inputs, "ctx"));
+    assert_eq!(inner(ty(ctx, "repair_price")), &signed);
+}
+
 #[test]
 fn iwn_051_and_skc_016_tooltip_shapes() {
     let item = engine_rule("tooltip_extra").unwrap();
@@ -677,13 +698,7 @@ fn iwn_051_and_skc_016_tooltip_shapes() {
         RuleType::String { .. }
     ));
     assert_eq!(inner(ty(ctx, "currency")), &uint(255));
-    for name in [
-        "sell_price",
-        "repair_price",
-        "buy_price",
-        "stall_price",
-        "mall_price",
-    ] {
+    for name in ["sell_price", "buy_price", "stall_price", "mall_price"] {
         assert!(matches!(
             inner(ty(ctx, name)),
             RuleType::WideInteger { min: 0, .. }

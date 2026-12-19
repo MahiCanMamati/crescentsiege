@@ -11,7 +11,7 @@ use cs_profile::{
 };
 use libfuzzer_sys::fuzz_target;
 
-const MANIFEST: &str = "name = \"fuzz\"\nversion = \"1.0.0\"\nprofile_api = \"2.0\"\n\
+const MANIFEST: &str = "name = \"fuzz\"\nversion = \"1.0.0\"\nprofile_api = \"3.0\"\n\
                         [parts]\nvalues = [\"group\"]\ntables = [\"items\"]\n";
 
 fn schema() -> ProfileSchema {

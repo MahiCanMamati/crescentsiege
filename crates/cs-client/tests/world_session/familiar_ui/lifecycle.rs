@@ -371,7 +371,7 @@ fn worn_info(id: EntityId, serial_number: Option<u64>, value: Option<u16>) -> Se
 
 pub(super) fn item_source(feed_text: bool) -> cs_profile::MemorySource {
     let mut source = familiar_source(feed_text);
-    source.insert(cs_profile::MANIFEST_ID, "name='familiar-items-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','items','skills','companions','companions_ui']");
+    source.insert(cs_profile::MANIFEST_ID, "name='familiar-items-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','items','skills','companions','companions_ui']");
     source.insert("profile/companions.toml", "[familiars]\nslot=1");
     source.insert("profile/items.toml", "");
     source.insert("profile/skills.toml", "");

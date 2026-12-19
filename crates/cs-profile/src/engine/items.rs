@@ -212,6 +212,7 @@ fn items_columns() -> Vec<ColumnDef> {
         integer("carry_weight", U32).nullable(),
         integer("price", U64).with_default(0),
         integer("durability_max", U32).with_default(0),
+        integer("server_durability", U32).nullable(),
         list("races", ScalarType::int(U16), 32),
         list("classes", ScalarType::int(U16), 64),
         integer("level_min", U16).with_default(0),
@@ -1460,7 +1461,7 @@ mod tests {
         source
             .insert(
                 crate::MANIFEST_ID,
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n",
             )
             .insert(file, chunk);
 
@@ -1520,5 +1521,72 @@ mod tests {
         let names: Vec<&str> = items.columns().iter().map(|c| c.name.as_str()).collect();
         let weight = names.iter().position(|n| *n == "weight").expect("items.weight");
         assert_eq!(names.get(weight + 1), Some(&"carry_weight"), "{names:?}");
+    }
+
+    /// ISV-012, ITM-010 (Q-2024): `server_durability` is a nullable u32 without a default, after `durability_max`. A
+    /// row without it holds null (a new instance then takes `durability_max`); any u32 compiles, and a negative,
+    /// wider or non-integer value is refused.
+    #[test]
+    fn isv_012_q2024_server_durability_is_a_nullable_u32_without_default() {
+        use cs_formats::table::{
+            NoResolver,
+            source::{SourceFormat, SourceOptions, compile_format},
+        };
+
+        let tables = engine_tables().unwrap();
+        let items = tables.get(ITEMS).expect("engine table items");
+        let column = items
+            .column("server_durability")
+            .expect("items.server_durability");
+        assert_eq!(
+            column.ty,
+            ColumnType::Scalar(ScalarType::Int {
+                ty: IntType::U32,
+                min: None,
+                max: None,
+            })
+        );
+        assert!(column.nullable, "server_durability must be nullable");
+        assert_eq!(column.default, None, "server_durability has no default value");
+        assert!(!column.key);
+        let names: Vec<&str> = items.columns().iter().map(|c| c.name.as_str()).collect();
+        let max = names
+            .iter()
+            .position(|n| *n == "durability_max")
+            .expect("items.durability_max");
+        assert_eq!(names.get(max + 1), Some(&"server_durability"), "{names:?}");
+
+        let compile = |extra: &str| {
+            let text = format!("[[row]]\nid = 1\nname = 'item.test'\ndurability_max = 500\n{extra}");
+            compile_format(
+                items,
+                "tables/items.toml",
+                text.as_bytes(),
+                SourceFormat::Toml,
+                &NoResolver,
+                &SourceOptions::default(),
+            )
+        };
+        let value = |extra: &str| {
+            let compiled = compile(extra).unwrap_or_else(|errors| panic!("{extra:?}: {errors:?}"));
+            let table = Table::from_bytes(&compiled.bytes).unwrap();
+            let value = table
+                .value_by_name(0, "server_durability")
+                .map(|value| match value {
+                    Value::Null => None,
+                    Value::UInt(value) => Some(value),
+                    other => panic!("unexpected {other:?}"),
+                });
+            value.expect("the column is present")
+        };
+        assert_eq!(value(""), None);
+        assert_eq!(value("server_durability = 700"), Some(700));
+        assert_eq!(value("server_durability = 4294967295"), Some(u64::from(u32::MAX)));
+        for refused in ["-1", "4294967296", "'700'", "7.5"] {
+            assert!(
+                compile(&format!("server_durability = {refused}")).is_err(),
+                "server_durability = {refused} must be refused"
+            );
+        }
     }
 }

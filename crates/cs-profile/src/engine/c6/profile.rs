@@ -1140,7 +1140,7 @@ mod tests {
 
     fn load_with(war: &str, source: MemorySource) -> Result<Profile, crate::LoadError> {
         let source = source
-            .with(MANIFEST_ID, "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['quests_party','social','war','boards']")
+            .with(MANIFEST_ID, "name='test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['quests_party','social','war','boards']")
             .with(QUESTS_PARTY_WORLD_FILE, "[quests]\nmax_active=25")
             .with(QUESTS_PARTY_SHARED_FILE, "[party]\nmax_size=5")
             .with("profile/social.toml", "[clans]\nmember_max=100\n[rankings]\npage_size=20")
@@ -1191,7 +1191,7 @@ mod tests {
         let source = files.into_iter().fold(
             MemorySource::new().with(
                 MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['war','boards']",
+                "name='test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['war','boards']",
             ),
             |source, (file, text)| source.with(file, text),
         );

@@ -196,7 +196,7 @@ impl Driver {
     fn build(mut source: MemorySource, answers: &str, exit_menu: bool, loading_wait: Duration) -> Self {
         source.insert(
             cs_profile::MANIFEST_ID,
-            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['hud']",
+            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['hud']",
         );
         source.insert("profile/front/loading.toml", LOADING);
         source.insert("ui/load-fixture.cslayout", LOAD_LAYOUT);

@@ -255,7 +255,7 @@ mod tests {
             let source = cs_profile::MemorySource::new()
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='notes-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['helper_ui']",
+                    "name='notes-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['helper_ui']",
                 )
                 .with("profile/ui/helper.toml", format!("[hlp.world_map]\n{values}"));
             Profile::load(

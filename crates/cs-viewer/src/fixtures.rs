@@ -129,7 +129,7 @@ pub(crate) fn scripted(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     // Rule binding needs a profile newer than API 1.0, which the synthetic profile already targets.
     let profile = std::fs::read_to_string(path.join("profile/profile.toml"))?;
     assert!(
-        profile.contains("profile_api = \"2.0\""),
+        profile.contains("profile_api = \"3.0\""),
         "the synthetic profile's API version changed"
     );
     std::fs::create_dir_all(path.join("profile/rules"))?;

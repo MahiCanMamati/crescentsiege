@@ -40,19 +40,20 @@ impl Prices<'_> {
         let Some(view) = self.data.item(inst.item) else {
             return 0;
         };
-        self.scripted(SELL, || self.inputs(view, inst))
+        self.scripted(SELL, read_price, || self.inputs(view, inst))
             .unwrap_or_else(|| default_sell(self.data.profile, price(view)))
     }
 
-    /// The price of repairing `inst` at `price_percent`: the scripted `repair_price`, else the default. None for an
-    /// item without a view or a durability maximum, which the server refuses before running the rule.
-    pub(crate) fn repair(&self, inst: &ItemInst, price_percent: u16) -> Option<u64> {
+    /// The price of repairing `inst` at `price_percent`: the scripted `repair_price`, else the default. Signed
+    /// (Q-2025): negative when the durability exceeds the maximum. None for an item without a view or a durability
+    /// maximum, which the server refuses before running the rule.
+    pub(crate) fn repair(&self, inst: &ItemInst, price_percent: u16) -> Option<i64> {
         let view = self.data.item(inst.item)?;
         let max = durability_max(view);
         if max == 0 {
             return None;
         }
-        self.scripted(REPAIR, || {
+        self.scripted(REPAIR, read_signed_price, || {
             let [character, item, instance] = self.inputs(view, inst);
             [character, item, instance, Value::Int(price_percent.into())]
         })
@@ -70,14 +71,19 @@ impl Prices<'_> {
     /// The rule's price, or none when the rule is not scripted, is disabled or fails. A script failure is logged by
     /// the host, which answers with the registry default; inputs the host refuses are logged here, once at warning
     /// level.
-    fn scripted<const N: usize>(&self, rule: &str, inputs: impl FnOnce() -> [Value; N]) -> Option<u64> {
+    fn scripted<T, const N: usize>(
+        &self,
+        rule: &str,
+        read: fn(&Value) -> Option<T>,
+        inputs: impl FnOnce() -> [Value; N],
+    ) -> Option<T> {
         let checks = &self.data.player.checks;
         let mut host = checks.host.as_ref()?.lock().ok()?;
         if !host.is_scripted(rule) || host.is_disabled(rule) {
             return None;
         }
         match host.call(rule, &inputs()) {
-            Ok(output) if host.consecutive_failures(rule) == 0 => read_price(&output),
+            Ok(output) if host.consecutive_failures(rule) == 0 => read(&output),
             Ok(_) => None,
             Err(error) => {
                 if checks.prices_warned.swap(true, Ordering::Relaxed) {
@@ -167,6 +173,14 @@ fn read_price(value: &Value) -> Option<u64> {
     }
 }
 
+fn read_signed_price(value: &Value) -> Option<i64> {
+    match value {
+        Value::Int(value) => Some(*value),
+        Value::Str(value) => value.parse().ok(),
+        _ => None,
+    }
+}
+
 /// The combined item's `price`, 0 without one.
 pub(crate) fn price(view: ItemView<'_>) -> u64 {
     match view.get("price") {
@@ -187,18 +201,23 @@ pub(crate) fn default_sell(profile: &Profile, price: u64) -> u64 {
 }
 
 /// ISV-140's default `repair_price`: ⌈`price` × (M − durability) ÷ M × `price_percent` ÷ 100 ÷ `repair.divisor`⌉,
-/// none when M is 0.
+/// none when M is 0. Signed (Q-2025): a durability above M quotes a negative price, whose ceiling is its truncation
+/// toward zero.
 pub(crate) fn default_repair(
     profile: &Profile,
     price: u64,
     max: u32,
     durability: u32,
     price_percent: u16,
-) -> Option<u64> {
-    let numerator =
-        u128::from(price) * u128::from(max.saturating_sub(durability)) * u128::from(price_percent);
-    let denominator = u128::from(max) * 100 * u128::from(divisor(profile, "repair.divisor", 2));
-    (denominator != 0).then(|| u64::try_from(numerator.div_ceil(denominator)).unwrap_or(u64::MAX))
+) -> Option<i64> {
+    let missing = i128::from(max) - i128::from(durability);
+    let numerator = i128::from(price) * missing * i128::from(price_percent);
+    let denominator = i128::from(max) * 100 * i128::from(divisor(profile, "repair.divisor", 2));
+    if denominator == 0 {
+        return None;
+    }
+    let ceiling = numerator / denominator + i128::from(numerator % denominator > 0);
+    Some(i64::try_from(ceiling).unwrap_or(if ceiling < 0 { i64::MIN } else { i64::MAX }))
 }
 
 fn divisor(profile: &Profile, key: &str, default: u64) -> u64 {

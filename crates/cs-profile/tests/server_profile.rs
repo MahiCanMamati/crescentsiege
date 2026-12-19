@@ -18,11 +18,11 @@ fn load(source: &MemorySource) -> Result<Profile, LoadError> {
 
 #[test]
 fn t_tst_041_damage_level_max_default_override_and_bounds() {
-    let source = MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[]));
+    let source = MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[]));
     assert_eq!(load(&source).unwrap().int(server::DAMAGE_LEVEL_MAX), Some(10));
     let with = |value: &str| {
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["check"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["check"], &[]))
             .with("profile/check.toml", format!("damage_level_max = {value}"))
     };
     for value in [1, 11, 1_000] {
@@ -38,7 +38,7 @@ fn t_tst_041_damage_level_max_default_override_and_bounds() {
 #[test]
 fn t_arch_04_server_scalar_key_defaults_types_and_bounds() {
     let schema = profile_schema().unwrap();
-    let defaults = load(&MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[]))).unwrap();
+    let defaults = load(&MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[]))).unwrap();
     for (key, min, max, default) in [
         ("characters.delete_max_level", 0, 65_535, 0),
         ("characters.name_hold_days", 0, 65_535, 7),
@@ -155,7 +155,7 @@ fn t_arch_04_server_scalar_key_defaults_types_and_bounds() {
 
 #[test]
 fn t_cha_03_start_records_load_with_optional_position() {
-    let source = MemorySource::new().with(MANIFEST_ID, manifest("2.0", &["characters"], &[]));
+    let source = MemorySource::new().with(MANIFEST_ID, manifest("3.0", &["characters"], &[]));
     let no_start = load(&source.clone().with("profile/characters.toml", "")).unwrap();
     assert_eq!(no_start.list("characters.start"), Some([].as_slice()));
     let file = "profile/characters.toml";
@@ -278,7 +278,7 @@ fn t_cha_03_stats_schema_and_row_invariants() {
         ),
     ] {
         let source = MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &[], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &[], &[]))
             .with("tables/stats.cstbl", build(&tables, server::STATS, rows));
         let message = load(&source).unwrap_err().to_string();
         assert!(
@@ -295,7 +295,7 @@ fn t_cha_01_creation_table_budget_and_stat_limits() {
     let strings =
         cs_formats::strings::parse_source("en", "test", b"'test.a' = 'A'\n 'test.b' = 'B'").unwrap();
     let source = MemorySource::new()
-        .with(MANIFEST_ID, manifest("2.0", &[], &[]))
+        .with(MANIFEST_ID, manifest("3.0", &[], &[]))
         .with(
             "strings/en/test.csstr",
             cs_formats::strings::write(&strings).unwrap(),
@@ -377,7 +377,7 @@ fn t_cha_01_creation_table_budget_and_stat_limits() {
 fn wld_120_world_keys_load_defaults_and_reject_invalid_values() {
     let schema = profile_schema().unwrap();
     let tables = engine_tables().unwrap();
-    let source = MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[]));
+    let source = MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[]));
     let profile = Profile::load(&source, &schema, &tables).unwrap();
     assert_eq!(profile.float(server::COMBAT_APPROACH_MARGIN), Some(0.25));
     assert_eq!(profile.int(server::COMBAT_STALL_INTERVALS), Some(2));
@@ -433,7 +433,7 @@ fn wld_120_world_keys_load_defaults_and_reject_invalid_values() {
         let file = cs_profile::value_file(group);
         for value in invalid {
             let source = MemorySource::new()
-                .with(MANIFEST_ID, manifest("2.0", &[group], &[]))
+                .with(MANIFEST_ID, manifest("3.0", &[group], &[]))
                 .with(&file, format!("{local} = {value}"));
             let error = Profile::load(&source, &schema, &tables).unwrap_err();
             let message = error.to_string();
@@ -462,11 +462,11 @@ fn wld_097_q1468_protect_on_default_override_and_refusal() {
             })
             .collect()
     };
-    let default = load(&MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[]))).unwrap();
+    let default = load(&MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[]))).unwrap();
     assert_eq!(names(&default), ["respawn"]);
     let with = |value: &str| {
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["respawn"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["respawn"], &[]))
             .with("profile/respawn.toml", format!("protect_on = {value}"))
     };
     for (value, expected) in [
@@ -493,14 +493,14 @@ fn wld_097_q1468_protect_on_default_override_and_refusal() {
 #[test]
 fn wld_054_q1458_wander_route_default_override_and_refusal() {
     assert_eq!(
-        load(&MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[])))
+        load(&MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[])))
             .unwrap()
             .str("wander.route"),
         Some("always")
     );
     let with = |value: &str| {
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["wander"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["wander"], &[]))
             .with("profile/wander.toml", format!("route = {value}"))
     };
     for value in ["always", "outside_area"] {
@@ -516,14 +516,14 @@ fn wld_054_q1458_wander_route_default_override_and_refusal() {
 #[test]
 fn wld_061_q1456_leash_from_accepts_chase_point() {
     assert_eq!(
-        load(&MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[])))
+        load(&MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[])))
             .unwrap()
             .str("npc.leash_from"),
         Some("home")
     );
     let with = |value: &str| {
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["npc"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["npc"], &[]))
             .with("profile/npc.toml", format!("leash_from = {value}"))
     };
     for value in ["home", "target", "chase_point"] {
@@ -539,14 +539,14 @@ fn wld_061_q1456_leash_from_accepts_chase_point() {
 #[test]
 fn wld_060_q1455_npc_distance_default_override_and_refusal() {
     assert_eq!(
-        load(&MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[])))
+        load(&MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[])))
             .unwrap()
             .str("npc.distance"),
         Some("3d")
     );
     let with = |value: &str| {
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["npc"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["npc"], &[]))
             .with("profile/npc.toml", format!("distance = {value}"))
     };
     for value in ["3d", "horizontal"] {
@@ -564,7 +564,7 @@ fn wld_120_assist_search_regions_requires_activity_regions() {
     let schema = profile_schema().unwrap();
     let tables = engine_tables().unwrap();
     let source = MemorySource::new()
-        .with(MANIFEST_ID, manifest("2.0", &["npc"], &[]))
+        .with(MANIFEST_ID, manifest("3.0", &["npc"], &[]))
         .with("profile/npc.toml", "assist_search_regions = true");
     let error = Profile::load(&source, &schema, &tables).unwrap_err().to_string();
     assert!(
@@ -584,7 +584,7 @@ fn wld_063_region_search_requires_activity_regions() {
     let schema = profile_schema().unwrap();
     let tables = engine_tables().unwrap();
     let source = MemorySource::new()
-        .with(MANIFEST_ID, manifest("2.0", &["npc"], &[]))
+        .with(MANIFEST_ID, manifest("3.0", &["npc"], &[]))
         .with("profile/npc.toml", "search_scope = 'region_block'");
     let error = Profile::load(&source, &schema, &tables).unwrap_err().to_string();
     assert!(
@@ -604,7 +604,7 @@ fn nqs_110_time_start_defaults_bounds_and_calendar_limits() {
     let tables = engine_tables().unwrap();
     let with = |time: &str| {
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["time"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["time"], &[]))
             .with("profile/time.toml", time)
     };
     let record = |profile: &Profile| match profile.get(server::TIME_START) {
@@ -671,7 +671,7 @@ fn q_374_respawn_sources_are_distinct() {
     let tables = engine_tables().unwrap();
     let with = |respawn: &str| {
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["respawn"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["respawn"], &[]))
             .with("profile/respawn.toml", respawn)
     };
     assert!(
@@ -693,13 +693,13 @@ fn q_374_respawn_sources_are_distinct() {
 fn cha_002_q_1334_start_money_default_bounds_and_refusal() {
     let schema = profile_schema().unwrap();
     let tables = engine_tables().unwrap();
-    let defaults = load(&MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[]))).unwrap();
+    let defaults = load(&MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[]))).unwrap();
     assert_eq!(defaults.int(server::START_MONEY), Some(0));
     let entry = schema.entry(server::START_MONEY).unwrap();
     assert_eq!(entry.ty, ValueType::int(0, (1 << 53) - 1));
     let with = |characters: &str, items: &str| {
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["characters", "items"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["characters", "items"], &[]))
             .with("profile/characters.toml", characters)
             .with("profile/items.toml", items)
     };
@@ -762,7 +762,7 @@ fn war_084_arena_hostility_is_an_optional_hostility_row_id() {
     assert!(builder.push_row(RowInput::new(()).with("id", 0u32).with("players", "not_team")));
     let compiled = builder.finish(&NoResolver).unwrap();
     let source = MemorySource::new()
-        .with(MANIFEST_ID, manifest("2.0", &["war"], &[]))
+        .with(MANIFEST_ID, manifest("3.0", &["war"], &[]))
         .with(compiled_table_id(HOSTILITY), compiled.bytes());
     let with_arena = |settings: &str| {
         source
@@ -783,7 +783,7 @@ fn war_084_arena_hostility_is_an_optional_hostility_row_id() {
     );
     // Without a `hostility` table (no engine default rows) there is nothing to check the row against.
     let without_table = MemorySource::new()
-        .with(MANIFEST_ID, manifest("2.0", &["war"], &[]))
+        .with(MANIFEST_ID, manifest("3.0", &["war"], &[]))
         .with("profile/war.toml", "[arena]\nhostility = 1");
     assert_eq!(load(&without_table).unwrap().int("arena.hostility"), Some(1));
     for invalid in ["-1", "256", "'0'"] {
@@ -796,11 +796,11 @@ fn war_084_arena_hostility_is_an_optional_hostility_row_id() {
 
 #[test]
 fn war_entry_notice_paths_are_optional_strings() {
-    let source = MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[]));
+    let source = MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[]));
     let defaults = load(&source).unwrap();
     let profile = load(
         &MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["war"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["war"], &[]))
             .with(
                 "profile/war.toml",
                 "[war]\nnotices_file = 'ops/notices.txt'\nstrip_file = '/ops/strip.txt'",
@@ -832,7 +832,7 @@ fn war_entry_notice_paths_are_optional_strings() {
 #[test]
 fn audit_approach_profile_keys_validate_defaults_and_overrides() {
     let source = MemorySource::new()
-        .with(MANIFEST_ID, manifest("2.0", &["skills"], &[]))
+        .with(MANIFEST_ID, manifest("3.0", &["skills"], &[]))
         .with("profile/skills.toml", "")
         .with("strings/en/skills.toml", common::SKILLS_OFFER);
     let defaults = load(&source).unwrap();
@@ -878,12 +878,12 @@ fn audit_approach_profile_keys_validate_defaults_and_overrides() {
 fn nqs_070_quest_state_bits_parse_limits_and_duplicate_refusal() {
     let schema = profile_schema().unwrap();
     let tables = engine_tables().unwrap();
-    let defaults = load(&MemorySource::new().with(MANIFEST_ID, manifest("2.0", &[], &[]))).unwrap();
+    let defaults = load(&MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[]))).unwrap();
     assert_eq!(defaults.list(server::QUEST_STATE_BITS), Some(&[][..]));
     let file = cs_profile::value_file("entities");
     let with = |rows: &str| {
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["entities"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["entities"], &[]))
             .with(&file, format!("quest_state_bits = {rows}"))
     };
     let profile = Profile::load(
@@ -1009,7 +1009,7 @@ fn nqs_070_quest_state_bits_parse_limits_and_duplicate_refusal() {
     assert_eq!(key.as_deref(), Some("quest_state_bits"));
     let (key, offer_problem) = only_problem(
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["quests_party"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["quests_party"], &[]))
             .with(
                 "profile/world/quests_party.toml",
                 "[quests]\noffer_requires = { quest = 1, status = 'finished' }",
@@ -1029,7 +1029,7 @@ fn nqs_070_quest_state_bits_parse_limits_and_duplicate_refusal() {
 fn ops_033_social_pending_days_loads_from_the_social_file() {
     let with = |value: &str| {
         MemorySource::new()
-            .with(MANIFEST_ID, manifest("2.0", &["social"], &[]))
+            .with(MANIFEST_ID, manifest("3.0", &["social"], &[]))
             .with(
                 "profile/social.toml",
                 format!("[social]\npending_days = {value}\n"),
@@ -1054,7 +1054,7 @@ fn schema_file(key: &str) -> String {
 fn wld_098_q_2008_regen_check_and_alive_interval_load_defaults_and_reject_invalid_values() {
     let schema = profile_schema().unwrap();
     let tables = engine_tables().unwrap();
-    let base = MemorySource::new().with(MANIFEST_ID, manifest("2.0", &["regen"], &[]));
+    let base = MemorySource::new().with(MANIFEST_ID, manifest("3.0", &["regen"], &[]));
     let profile = Profile::load(&base.clone().with("profile/regen.toml", ""), &schema, &tables).unwrap();
     assert_eq!(profile.str("regen.check"), Some("timer"));
     assert_eq!(profile.float("regen.alive_interval"), Some(10.0));

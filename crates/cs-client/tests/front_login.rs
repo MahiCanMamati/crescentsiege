@@ -1431,7 +1431,7 @@ fn q1535_world_entries_keep_authored_order_and_optional_roles_are_silent() {
     let mut source = fixture(true, false);
     source.insert(
         cs_profile::MANIFEST_ID,
-        "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['ui']",
+        "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['ui']",
     );
     source.insert("profile/ui.toml", "copy_reverses_children = true");
     source.insert(

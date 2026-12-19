@@ -145,7 +145,7 @@ mod tests {
     fn end_sets(seed: u64, quits: usize) -> Vec<usize> {
         let mut source = login::source(false, false).unwrap().with(
             MANIFEST_ID,
-            "name='end-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['boards_ui']",
+            "name='end-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['boards_ui']",
         );
         let mut entries = String::from_utf8(
             source

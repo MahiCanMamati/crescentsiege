@@ -122,6 +122,8 @@ confirms = []
 needs_target = []
 level_from = ""
 final_name = true
+confirm_at = "window"
+confirm_layout_nation = 2
 
 [iwn.hotkey]
 accept = "stack_max > 1 | use_skill != null"

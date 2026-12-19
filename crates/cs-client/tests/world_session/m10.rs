@@ -1124,7 +1124,7 @@ rect=[0,0,160,25]
 kind='button'
 id='btn_close'
 rect=[250,5,280,25]
-"#)]).with(cs_profile::MANIFEST_ID, "name='npc-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']").with("profile/ui/quests_party.toml", "[nqp.windows.npc_dialogue.ids]\ntxt_title='authored_title'\n[nqp.dialogue]\nfit=false");
+"#)]).with(cs_profile::MANIFEST_ID, "name='npc-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']").with("profile/ui/quests_party.toml", "[nqp.windows.npc_dialogue.ids]\ntxt_title='authored_title'\n[nqp.dialogue]\nfit=false");
     let interact = ClientMessage::Interact { target: 12 };
     let dialog = |token| ServerMessage::NpcDialog {
         npc: Some(12),
@@ -1233,7 +1233,7 @@ rect=[70,80,120,100]
     )])
     .with(
         cs_profile::MANIFEST_ID,
-        "name='npc-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']",
+        "name='npc-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']",
     )
     .with("profile/ui/quests_party.toml", "[nqp.dialogue]\nfit=false");
     let interact = ClientMessage::Interact { target: 12 };
@@ -1338,7 +1338,7 @@ rect=[250,5,280,25]
     )])
     .with(
         cs_profile::MANIFEST_ID,
-        "name='npc-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']",
+        "name='npc-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']",
     )
     .with("profile/ui/quests_party.toml", "[nqp.dialogue]\nfit=false");
     let interact = ClientMessage::Interact { target: 12 };
@@ -2137,7 +2137,7 @@ fn t_nqp_02_ignored_npc_and_object_confirmation_use_the_existing_world_input_pat
     use cs_platform::input::MouseButton::{Left, Right};
 
     let source = npc_source(&[])
-        .with(cs_profile::MANIFEST_ID, "name='object-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']")
+        .with(cs_profile::MANIFEST_ID, "name='object-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']")
         .with("profile/ui/quests_party.toml", r#"
 [nqp.npc]
 ignore_types=[0]
@@ -2254,7 +2254,7 @@ mode='toggle'
 id='btn_check'
 rect=[0,0,17,17]
 "#),
-    ]).with(cs_profile::MANIFEST_ID, "name='journal-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']")
+    ]).with(cs_profile::MANIFEST_ID, "name='journal-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']")
         .with(cs_profile::engine::controls::BINDINGS_FILE, "bind=[{action='window:helper',keys=['F10']}]")
         .with("profile/ui/quests_party.toml", "[nqp.helper]\ntabs=[{tab='quests',groups=['quests']}]\n[nqp.tracker]\nmax=1\nfull_colour=0xffa03412");
     let script = WorldScript::new(OWN).at(
@@ -2484,7 +2484,7 @@ rect=[300,5,320,25]
     )])
     .with(
         cs_profile::MANIFEST_ID,
-        "name='npc-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']",
+        "name='npc-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','quests_party_ui']",
     )
     .with("profile/ui/quests_party.toml", "[nqp.viewer]\ndialogue_close=true");
     let interact = ClientMessage::Interact { target: 12 };
@@ -2569,7 +2569,7 @@ rect=[10,5,310,25]
 font={role='ui',size=12}
 "#),
         ("event_strip_premium", ""),
-    ]).with(cs_profile::MANIFEST_ID, "name='intro-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','quests_party_ui','controls']")
+    ]).with(cs_profile::MANIFEST_ID, "name='intro-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','quests_party_ui','controls']")
         .with(cs_profile::engine::controls::CONTROLS_FILE, "")
         .with(cs_profile::engine::controls::BINDINGS_FILE, r#"
 [[bind]]

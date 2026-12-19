@@ -37,7 +37,7 @@ fn ter_032_to_043_defaults_are_in_the_engine_profile() {
 #[test]
 fn ter_032_to_043_profile_overrides_reach_runtime_settings() {
     let source = MemorySource::new()
-        .with("profile/profile.toml", "name = 'terrain-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['terrain', 'move', 'water']\n")
+        .with("profile/profile.toml", "name = 'terrain-test'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['terrain', 'move', 'water']\n")
         .with("profile/terrain.toml", "edge_flat = 1.0\nedge_margin = 4.0\npick_box = 100.0")
         .with("profile/move.toml", "max_slope = 0.75")
         .with("profile/water.toml", "river_scroll = -0.25\nbob_interval = 0.2\nbob_step = 0.003\nbob_limit = 0.025\npond_diagonal = 3.0\npond_force = 0.02\npond_rate = 64.0\npond_warmup = 7\npond_warmup_visible_only = true");

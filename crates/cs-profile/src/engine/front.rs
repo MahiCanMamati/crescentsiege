@@ -2730,7 +2730,7 @@ mod tests {
     use super::*;
     use crate::{MANIFEST_ID, MemorySource, engine};
 
-    const MANIFEST: &str = "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n";
+    const MANIFEST: &str = "name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n";
 
     fn load(source: MemorySource) -> Result<Profile, LoadError> {
         Profile::load(

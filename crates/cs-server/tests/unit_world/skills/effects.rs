@@ -401,7 +401,7 @@ async fn sks_053_054_hp_changed_by_a_spell_names_its_caster_and_pushes_target_hp
             files: &[
                 (
                     "profile/profile.toml",
-                    "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'skills', 'npc', 'combat']",
+                    "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'interest', 'skills', 'npc', 'combat']",
                 ),
                 ("profile/combat.toml", "target_hp_push = true"),
             ],
@@ -494,7 +494,7 @@ end
             files: &[
                 (
                     "profile/profile.toml",
-                    "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'skills', 'npc', 'combat']",
+                    "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'interest', 'skills', 'npc', 'combat']",
                 ),
                 ("profile/combat.toml", "target_hp_push = true"),
             ],

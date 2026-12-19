@@ -80,7 +80,7 @@ impl Fixture {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='price-test'\nversion='1.0.0'\nprofile_api='2.0'",
+                "name='price-test'\nversion='1.0.0'\nprofile_api='3.0'",
             )
             .with("tables/items.cstbl", items.bytes())
             .with("tables/equipment_slots.cstbl", slots.bytes());
@@ -279,6 +279,38 @@ fn isv_140_repair_price_runs_the_shared_rule_with_the_server_inputs() {
             let failures = u32::from(case == "failing");
             assert_eq!(fixture.host().consecutive_failures(REPAIR), failures, "{case}");
         }
+    }
+}
+
+// ISV-140 (Q-2025): the repair price is signed. Above the maximum the default is negative, rounded toward zero
+// (⌈600 × (100 − 133) ÷ 100 × 50 ÷ 100 ÷ 2⌉ = ⌈−49.5⌉ = −49), and a scripted rule's negative price is read as it is.
+#[test]
+fn isv_140_q2025_repair_price_is_negative_above_the_maximum() {
+    let above = inst(19, ITEM, 2, 133);
+    for (case, script, expected) in [
+        ("no host", None, -49),
+        (
+            "scripted",
+            Some(
+                "return { repair_price = function(c, item, instance) return item.durability_max - instance.durability end }",
+            ),
+            -33,
+        ),
+    ] {
+        let fixture = Fixture::new(script);
+        let options = Options::from_profile(fixture.profile.profile());
+        let data = fixture.data(&options);
+        let prices = Prices {
+            data: &data,
+            copy: &fixture.copy,
+        };
+        assert_eq!(prices.repair(&above, 50), Some(expected), "{case}");
+        if script.is_some() {
+            assert_eq!(fixture.host().consecutive_failures(REPAIR), 0, "{case}");
+        }
+        // At the maximum the price is 0; below it, positive and rounded up.
+        assert_eq!(default_repair(data.profile, 600, 100, 100, 50), Some(0));
+        assert_eq!(default_repair(data.profile, 600, 100, 67, 50), Some(50));
     }
 }
 

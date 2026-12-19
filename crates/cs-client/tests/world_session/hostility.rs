@@ -134,7 +134,7 @@ fn war_084_war_085_stadium_hostility_replaces_the_zone_fallback() {
         let mut source = fixture::source(false, false).unwrap().with_deferred_references();
         source.insert(
             cs_profile::MANIFEST_ID,
-            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['war']",
+            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['war']",
         );
         let hostility = arena_row.map_or_else(String::new, |id| format!("\nhostility = {id}"));
         source.insert(
@@ -571,7 +571,7 @@ fn t_inp_090_movement_blocks_war_hostiles_including_hud_neutral_npcs() {
         let mut source = fixture::source(false, false).unwrap().with_deferred_references();
         source.insert(
             cs_profile::MANIFEST_ID,
-            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['hud']",
+            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['hud']",
         );
         source.insert("profile/hud.toml", "relation.neutral_nations = [0]");
         let (mut front, mut clock, _) = movement_session_from(script, &source, |content| {

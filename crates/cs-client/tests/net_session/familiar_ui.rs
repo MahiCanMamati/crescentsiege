@@ -111,7 +111,7 @@ cmd.list=[
 "#,
         "\"hud.test.dismiss\"='pet away'\n\"hud.test.loot\"='pet gather'",
     );
-    source.insert(cs_profile::MANIFEST_ID, "name='test-familiar'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','items','companions','companions_ui']");
+    source.insert(cs_profile::MANIFEST_ID, "name='test-familiar'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','items','companions','companions_ui']");
     source.insert(
         "profile/companions.toml",
         "[familiars]\nslot=1\nloot_supply='number = 612'",

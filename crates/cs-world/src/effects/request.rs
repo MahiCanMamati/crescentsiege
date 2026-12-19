@@ -722,7 +722,7 @@ pub(super) mod tests {
             &MemorySource::new()
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['effects']",
+                    "name='test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['effects']",
                 )
                 .with(
                     "profile/effects.toml",
@@ -1074,7 +1074,7 @@ pub(super) mod tests {
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['effects']",
+                "name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['effects']",
             )
             .with("profile/effects.toml", "max_instances = 16");
         let profile = Profile::load(

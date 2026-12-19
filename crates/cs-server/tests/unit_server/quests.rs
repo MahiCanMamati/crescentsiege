@@ -227,7 +227,7 @@ fn quest_content(auto_offers: bool, settings: &str) -> Content {
     talk_content(EVENTS, RULES, &settings, "")
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','items']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks','quests_party','items']",
         )
         .file("profile/items.toml", "[ground]\nplayer_drop=true")
         .file("tables/quests.toml", &quests)
@@ -1320,7 +1320,7 @@ async fn nqs_070_quest_state_bits_follow_the_record_on_entry_and_change() {
     let content = small_content("", "", quests, steps)
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','entities']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks','quests_party','entities']",
         )
         .file(
             "profile/entities/entities.toml",
@@ -1889,7 +1889,7 @@ async fn bls_020_a_hand_in_complete_event_scene_comes_after_the_reward_and_befor
         .combat(&combat)
         .file(
             "profile/profile.toml",
-            "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks','quests_party','items']",
+            "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks','quests_party','items']",
         )
         .file("profile/items.toml", "")
         .file("tables/quest_scripts.toml", "[[row]]\nquest=130\ncomplete_event=30")

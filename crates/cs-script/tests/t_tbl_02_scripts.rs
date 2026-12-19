@@ -96,7 +96,7 @@ type = "u32"
 nullable = true
 "#;
 
-const MANIFEST: &str = "name = \"test-profile\"\nversion = \"0.1.0\"\nprofile_api = \"2.0\"\n\n\
+const MANIFEST: &str = "name = \"test-profile\"\nversion = \"0.1.0\"\nprofile_api = \"3.0\"\n\n\
                         [parts]\nvalues = []\ntables = [\"items\", \"mounts\"]\n";
 
 /// Loads the profile, compiles both tables against its effective schemas, and opens them from the source

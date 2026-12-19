@@ -206,7 +206,7 @@ fn layout_source(social: &str) -> MemorySource {
         format!("{bindings}\n[[bind]]\naction='window:clan'\nkeys=['KeyH']\n").into_bytes(),
     );
     source.insert("profile/social.toml", social.as_bytes().to_vec());
-    source.insert(cs_profile::MANIFEST_ID, b"name='test-clans'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','social']\n".to_vec());
+    source.insert(cs_profile::MANIFEST_ID, b"name='test-clans'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','social']\n".to_vec());
     let mut registry: toml::Table = toml::from_str(
         std::str::from_utf8(
             &source

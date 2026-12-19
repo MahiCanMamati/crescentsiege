@@ -177,6 +177,12 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
         "Font role for level tips.",
     ))?;
     schema.register(binding(
+        "blc.tips.effect",
+        crate::engine::hud::TextEffect::value_type(),
+        "none".into(),
+        "HUD-004 text effect for level and quest tips (Q-2020).",
+    ))?;
+    schema.register(binding(
         "blc.board.columns",
         optional(array(
             record(

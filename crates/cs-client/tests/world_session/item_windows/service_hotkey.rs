@@ -1,11 +1,16 @@
 use super::*;
 use cs_client::session::messages::{ServiceAction, ServiceInput, ServiceItem};
+use cs_ui::message_box::BoxPlacement;
 
 const SERVICE: &str = "familiar_service";
 const NPC: u32 = 73;
 const SERVICE_ID: u16 = 4;
 const TEXT: &str = "kind='text'\nfont={role='default',size=12}";
 const SOUND_ID: u32 = 7;
+/// A service with a `confirm` box (IWN-088).
+const CONFIRM_ID: u16 = 5;
+/// Nation 2's message-box layout (IWN-088, Q-2021).
+const NATION_BOX: &str = "ui/message-nation-two.cslayout";
 const SOUND: &str = "audio/service-fixture.ogg";
 const SETTINGS: &str = r#"
 [iwn.services.fixture]
@@ -26,6 +31,34 @@ pub(super) fn register(source: &mut cs_profile::MemorySource, registry: &mut Str
         *registry += &format!("[{name}]\nlayout='{asset}'\nplace={{anchor={{edge='{place}'}}}}\n");
         source.insert(asset, layout::write(&layout_source("[0,0,160,170]", "")).unwrap());
     }
+    // IWN-088 (Q-2021): nation 2 has a message-box layout of its own, larger, with an entry authored shown; nations 0
+    // and 1 keep the shared fixture's.
+    let shared = "[message_box]\nlayout = \"ui/message.cslayout\"\n";
+    assert!(registry.contains(shared));
+    *registry = registry.replace(
+        shared,
+        &format!(
+            "[message_box]\nlayout = {{ \"0\" = \"ui/message.cslayout\", \"1\" = \"ui/message.cslayout\", \
+             \"2\" = \"{NATION_BOX}\" }}\n"
+        ),
+    );
+    let mut controls = String::new();
+    for (name, rect, kind) in [
+        ("message", "[5,5,235,40]", TEXT),
+        (
+            "entry",
+            "[5,45,235,65]",
+            "kind='entry'\nfont={role='default',size=12}",
+        ),
+        ("yes", "[5,80,65,110]", "kind='button'"),
+        ("no", "[175,80,235,110]", "kind='button'"),
+    ] {
+        controls += &node("root.children", name, rect, kind);
+    }
+    source.insert(
+        NATION_BOX,
+        layout::write(&layout_source("[0,0,240,120]", &controls)).unwrap(),
+    );
     companion_table(
         source,
         "item_services",
@@ -46,6 +79,14 @@ outcomes = [
     {{ id = 3, key = "none", animation = "none" }},
     {{ id = 4, key = "loud", animation = "success", text = "items.service.success", sound = {SOUND_ID} }},
 ]
+
+[[row]]
+id = {CONFIRM_ID}
+key = "confirmed"
+window = "{SERVICE}"
+confirm = "items.service.seal_confirm"
+inputs = [{{ role = 0, key = "target", slots = 1, required = 1, accept = "number = 100" }}]
+outcomes = [{{ id = 1, key = "done", animation = "none" }}]
 "#
         ),
     );
@@ -362,6 +403,178 @@ fn t_iwn_088_service_ignores_escape_and_keeps_staged_items() {
     click_at(&mut front, &mut clock, SERVICE, "btn_close", MouseButton::Left);
     assert!(!showing(&front));
     assert_eq!(logged(&log, &close), 1);
+}
+
+const CONFIRM_TEXT: &str = "Seal the staged item?";
+
+/// Opens the `confirmed` service with `extra` per-service keys and stages its input; nothing is confirmed yet.
+fn open_confirmed(extra: &str) -> (FrontRuntime, FrameLoop, Recording) {
+    let script = WorldScript::new(OWN)
+        .at(0, snapshot(1250, 0, 100, vec![(at(BAG, 0), stack(100, 5))]))
+        .at(
+            0,
+            ServerMessage::ServiceOpen {
+                npc: NPC,
+                service: CONFIRM_ID,
+            },
+        );
+    let settings = format!("[iwn.services.confirmed]\ncells = [{{role=0,controls=['target']}}]\n{extra}");
+    let (mut front, mut clock, log) = start_with(script, false, &settings, "0.05");
+    run_until(&mut front, &mut clock, |front| {
+        front
+            .ui
+            .windows
+            .named_window(SERVICE)
+            .and_then(|id| front.ui.windows.window(id))
+            .is_some_and(|window| window.accepts_input())
+    });
+    click_at(&mut front, &mut clock, SERVICE, "a_slot_0", MouseButton::Right);
+    assert!(front.ui.messages.focused().is_none());
+    (front, clock, log)
+}
+
+fn confirm_request() -> ClientMessage {
+    ClientMessage::ServiceRequest {
+        seq: 0,
+        npc: NPC,
+        service: CONFIRM_ID,
+        action: ServiceAction::Perform,
+        inputs: vec![ServiceInput {
+            role: 0,
+            pos: at(BAG, 0),
+            serial: 100,
+            count: 1,
+        }],
+        text: None,
+    }
+}
+
+/// The confirm box: its rectangle, whether its `entry` shows (none: the layout has no entry) and its placement.
+fn confirm_box(front: &FrontRuntime) -> Option<([i32; 4], Option<bool>, BoxPlacement)> {
+    let message = front
+        .ui
+        .messages
+        .visible()
+        .find(|message| message.request().text == CONFIRM_TEXT)?;
+    let tree = &message.tree;
+    Some((
+        tree.node(tree.root()?)?.rect,
+        tree.find(["entry"]).map(|entry| tree.is_visible(entry)),
+        message.placement(),
+    ))
+}
+
+fn click_box(front: &mut FrontRuntime, clock: &mut FrameLoop, button: &str) {
+    let message = front
+        .ui
+        .messages
+        .visible()
+        .find(|message| message.request().text == CONFIRM_TEXT)
+        .unwrap();
+    let [l, t, r, b] = message
+        .tree
+        .node(message.tree.find([button]).unwrap())
+        .unwrap()
+        .rect;
+    let at = CursorPosition {
+        x: f64::from(l + r) / 2.0,
+        y: f64::from(t + b) / 2.0,
+    };
+    mouse(front, clock, MouseButton::Left, ButtonState::Pressed, at);
+    mouse(front, clock, MouseButton::Left, ButtonState::Released, at);
+    run_frames(front, clock, 3);
+}
+
+/// A `[width, height]` rectangle centred on `outer`.
+fn centred([l, t, r, b]: [i32; 4], [width, height]: [i32; 2]) -> [i32; 4] {
+    let x = l + (r - l - width).div_euclid(2);
+    let y = t + (b - t - height).div_euclid(2);
+    [x, y, x + width, y + height]
+}
+
+fn service_rect(front: &FrontRuntime) -> [i32; 4] {
+    let id = front.ui.windows.named_window(SERVICE).unwrap();
+    front.ui.windows.window(id).unwrap().rect()
+}
+
+fn screen(front: &FrontRuntime) -> [i32; 4] {
+    let [width, height] = front.ui.windows.viewport();
+    [0, 0, width as i32, height as i32]
+}
+
+// IWN-088 (Q-2021): without `confirm_at`, `btn_ok` posts the shared UIS-051 box, centred on the screen, and Yes sends
+// `perform` as before.
+#[test]
+fn iwn_088_q2021_confirm_box_defaults_to_the_shared_screen_box() {
+    let (mut front, mut clock, log) = open_confirmed("");
+    click_at(&mut front, &mut clock, SERVICE, "btn_ok", MouseButton::Left);
+    let (rect, entry, placement) = confirm_box(&front).expect("btn_ok posts the confirm box");
+    assert_eq!(placement, BoxPlacement::Screen);
+    assert_eq!(rect, centred(screen(&front), [200, 90]));
+    assert_ne!(rect, centred(service_rect(&front), [200, 90]));
+    assert_eq!(entry, None, "the player's nation 1 layout has no entry");
+    assert!(
+        item_messages(&log).is_empty(),
+        "nothing is sent before the answer"
+    );
+    click_box(&mut front, &mut clock, "yes");
+    assert!(confirm_box(&front).is_none());
+    assert_eq!(item_messages(&log), vec![confirm_request()]);
+}
+
+// IWN-088 (Q-2021): with `confirm_at = "window"` the box is the window's own: from the player's nation's layout,
+// centred on the service window and re-centred when it moves. No closes it sending nothing; Yes sends `perform`.
+#[test]
+fn iwn_088_q2021_window_box_centres_on_the_service_window_and_moves_with_it() {
+    let (mut front, mut clock, log) = open_confirmed("confirm_at = 'window'");
+    assert_eq!(front.state().cursor_nation, 1);
+    let window = front.ui.windows.named_window(SERVICE).unwrap();
+    click_at(&mut front, &mut clock, SERVICE, "btn_ok", MouseButton::Left);
+    let (rect, entry, placement) = confirm_box(&front).expect("btn_ok posts the confirm box");
+    assert_eq!(placement, BoxPlacement::Window(window));
+    assert_eq!(rect, centred(service_rect(&front), [200, 90]));
+    assert_ne!(rect, centred(screen(&front), [200, 90]));
+    assert_eq!(entry, None, "the player's nation 1 layout has no entry");
+
+    front.ui.windows.move_to(window, [300, 250]);
+    clock.run(&mut front);
+    assert_eq!(service_rect(&front)[..2], [300, 250]);
+    assert_eq!(confirm_box(&front).unwrap().0, [280, 290, 480, 380]);
+    assert_eq!(
+        confirm_box(&front).unwrap().0,
+        centred(service_rect(&front), [200, 90])
+    );
+
+    click_box(&mut front, &mut clock, "no");
+    assert!(confirm_box(&front).is_none());
+    assert!(item_messages(&log).is_empty(), "No sends nothing");
+    click_at(&mut front, &mut clock, SERVICE, "btn_ok", MouseButton::Left);
+    assert_eq!(
+        confirm_box(&front).unwrap().0,
+        centred(service_rect(&front), [200, 90])
+    );
+    click_box(&mut front, &mut clock, "yes");
+    assert!(confirm_box(&front).is_none());
+    assert_eq!(item_messages(&log), vec![confirm_request()]);
+}
+
+// IWN-088 (Q-2021): `confirm_layout_nation` draws the window's box from that nation's layout, whatever the player's
+// nation, and leaves its entry as that layout authors it (shown here).
+#[test]
+fn iwn_088_q2021_layout_nation_picks_that_nations_box_with_its_entry_as_authored() {
+    let (mut front, mut clock, log) = open_confirmed("confirm_at = 'window'\nconfirm_layout_nation = 2");
+    assert_eq!(front.state().cursor_nation, 1);
+    click_at(&mut front, &mut clock, SERVICE, "btn_ok", MouseButton::Left);
+    let (rect, entry, _) = confirm_box(&front).expect("btn_ok posts the confirm box");
+    assert_eq!(rect, centred(service_rect(&front), [240, 120]));
+    assert_eq!(
+        entry,
+        Some(true),
+        "the entry shows as nation 2's layout authors it"
+    );
+    click_box(&mut front, &mut clock, "yes");
+    assert!(confirm_box(&front).is_none());
+    assert_eq!(item_messages(&log), vec![confirm_request()]);
 }
 
 #[test]

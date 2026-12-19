@@ -349,7 +349,7 @@ mod tests {
 
     fn profile(shared: bool) -> Profile {
         let source = MemorySource::new()
-            .with("profile/profile.toml", "name='effect-mesh-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['effects','render']")
+            .with("profile/profile.toml", "name='effect-mesh-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['effects','render']")
             .with("profile/render.toml", "transparent_max=64\npass_order=['opaque','water','effects','transparent','weather']")
             .with("profile/effects.toml", format!("shared_transparent_pass={shared}\nempty_frame='untextured'"));
         Profile::load(

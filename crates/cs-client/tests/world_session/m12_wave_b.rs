@@ -459,7 +459,7 @@ fn fixture(missing_count_ok: bool) -> MemorySource {
     ];
     let mut source = wave_a::fixture(PROFILE, &layouts, "");
     source.insert(cs_profile::MANIFEST_ID,
-        "name='war-wave-b'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','wkc','social']");
+        "name='war-wave-b'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','wkc','social']");
     source.insert(
         "profile/social.toml",
         r#"

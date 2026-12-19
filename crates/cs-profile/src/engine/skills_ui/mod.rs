@@ -43,6 +43,8 @@ pub(crate) fn contains_key(key: &str) -> bool {
                 | "hotkeys.window.start_layout"
                 | "hotkeys.window.frame_over_slots"
                 | "hotkeys.count_effect"
+                | "hotkeys.slot_tooltip"
+                | "hotkeys.slot_tooltip_colour"
                 | "hotkeys.mouse_frames"
                 | "hotkeys.mouse_frame_time"
                 | "hotkeys.mouse_alpha"
@@ -71,6 +73,7 @@ scalar_settings!(Settings, register_scalars, {
     buffs_item_icon: bool = true, "skills.buffs.item_icon", switch(V::Bool), "Use the item's skill icon for statuses from item use.";
     start_layout: u8 = 0, "hotkeys.window.start_layout", constant(V::int(0, 3)), "Initial hotkey layout index.";
     frame_over_slots: bool = false, "hotkeys.window.frame_over_slots", switch(V::Bool), "Redraw the active layout group over the slot icons and cooldown pies.";
+    slot_tooltip_colour: u32 = 0xff80_80ff_u32, "hotkeys.slot_tooltip_colour", constant(U32), "Colour of a filled hotkey slot's name and description tooltip.";
     mouse_frame_time: f32 = 0.08, "hotkeys.mouse_frame_time", constant(V::float(f64::from(f32::MIN_POSITIVE), f64::from(f32::MAX))), "Seconds between mouse slot animation frames.";
     mouse_alpha: f32 = 1.0, "hotkeys.mouse_alpha", constant(UNIT), "Mouse slot marker opacity.";
     cooldown_segments: u8 = 6, "hotkeys.cooldown.segments", constant(V::int(1, 64)), "Triangle count for the cooldown fan.";
@@ -186,6 +189,12 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
             "Effect on hotkey item count text.",
         ),
         (
+            "hotkeys.slot_tooltip",
+            SlotTooltip::value_type(),
+            "none".into(),
+            "Tooltip a filled skill hotkey slot carries besides its name text.",
+        ),
+        (
             "hotkeys.mouse_frames",
             array(V::asset_id(), 32),
             EMPTY,
@@ -237,6 +246,7 @@ pub struct Options {
     pub page_up: Option<String>,
     pub page_down: Option<String>,
     pub count_effect: TextEffect,
+    pub slot_tooltip: SlotTooltip,
     pub mouse_frames: Vec<String>,
     pub cooldown_shape: CooldownShape,
     pub ready_sound: Option<u32>,
@@ -262,6 +272,7 @@ impl Options {
             page_up: read(profile, "hotkeys.window.page_up"),
             page_down: read(profile, "hotkeys.window.page_down"),
             count_effect: read(profile, "hotkeys.count_effect").unwrap_or(TextEffect::Drop),
+            slot_tooltip: read(profile, "hotkeys.slot_tooltip").unwrap_or(SlotTooltip::None),
             mouse_frames: read(profile, "hotkeys.mouse_frames").unwrap_or_default(),
             cooldown_shape: read(profile, "hotkeys.cooldown.shape").unwrap_or(CooldownShape::Fan),
             ready_sound: read(profile, "hotkeys.cooldown.ready_sound"),

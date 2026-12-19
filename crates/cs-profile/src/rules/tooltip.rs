@@ -125,7 +125,18 @@ pub(super) fn signature() -> RuleSignature {
             "sealed_class",
         ]
         .into_iter()
-        .map(|name| field(name, optional(amount.clone()))),
+        .map(|name| {
+            // ISV-140 (Q-2025): the repair price is signed, negative above the maximum (IWN-057).
+            let ty = if name == "repair_price" {
+                RuleType::WideInteger {
+                    min: -((1 << 53) - 1),
+                    max: (1 << 53) - 1,
+                }
+            } else {
+                amount.clone()
+            };
+            field(name, optional(ty))
+        }),
     );
     let line = RuleType::Record {
         fields: vec![

@@ -91,7 +91,7 @@ values = ["walk", "trot", "gallop"]
 
 fn profile_source(items: &str) -> MemorySource {
     MemorySource::new()
-        .with("profile/profile.toml", manifest("2.0", &[], &["items", "mounts"]))
+        .with("profile/profile.toml", manifest("3.0", &[], &["items", "mounts"]))
         .with("profile/tables/items.schema.toml", items)
         .with("profile/tables/mounts.schema.toml", MOUNTS)
 }
@@ -252,7 +252,7 @@ fn t_tbl_02_table_compiled_against_old_schema_is_refused() {
 
 #[test]
 fn engine_table_without_profile_schema_keeps_engine_schema() {
-    let src = MemorySource::new().with("profile/profile.toml", manifest("2.0", &[], &[]));
+    let src = MemorySource::new().with("profile/profile.toml", manifest("3.0", &[], &[]));
     let profile = load(&src).unwrap();
     let t = profile.tables().get("items").unwrap();
     assert_eq!(t.origin, TableOrigin::Engine);
@@ -301,7 +301,7 @@ fn invalid_profile_schema_files_name_the_file() {
 
     // Declared but missing, and present but undeclared.
     let src = MemorySource::new()
-        .with("profile/profile.toml", manifest("2.0", &[], &["mounts"]))
+        .with("profile/profile.toml", manifest("3.0", &[], &["mounts"]))
         .with("profile/tables/items.schema.toml", ITEMS_EXTENDED);
     let msg = load(&src).unwrap_err().to_string();
     assert!(msg.contains("profile/tables/mounts.schema.toml"), "{msg}");

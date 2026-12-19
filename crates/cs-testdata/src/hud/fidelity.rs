@@ -34,7 +34,7 @@ pub fn source() -> Result<MemorySource, Box<dyn std::error::Error>> {
     )?;
     source.insert(
         MANIFEST_ID,
-        "name='test-hud-fidelity'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','skills']\n",
+        "name='test-hud-fidelity'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','skills']\n",
     );
     source.insert(
         "fonts/hud-fixture.ttf",

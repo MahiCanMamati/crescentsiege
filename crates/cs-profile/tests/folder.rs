@@ -22,7 +22,7 @@ fn t_pkg_07_loads_a_profile_folder_with_provenance_sidecars() {
     fs::create_dir_all(root.join("profile/rules")).unwrap();
     fs::write(
         root.join("profile/profile.toml"),
-        manifest("2.0", &["movement"], &["mounts"]),
+        manifest("3.0", &["movement"], &["mounts"]),
     )
     .unwrap();
     fs::write(

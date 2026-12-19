@@ -197,7 +197,7 @@ fn gst_195_login_world_handoff_and_quit_use_encoded_messages() {
     let source = MemorySource::new()
         .with(
             cs_profile::MANIFEST_ID,
-            "name='fixture'\nversion='1.0.0'\nprofile_api='2.0'",
+            "name='fixture'\nversion='1.0.0'\nprofile_api='3.0'",
         )
         .with("profile/front/front.toml", "nation_select='always'")
         .with("profile/ui/windows.toml", "[end_screen]");

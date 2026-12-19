@@ -342,6 +342,8 @@ impl UiRuntime {
         }
         let pointer = frame.input.pointer_only();
         let previous = self.windows.sample_cursor(pointer.cursor);
+        // IWN-088 (Q-2021): a window's own box sits on its window, wherever the host moved it since the last frame.
+        self.messages.follow(&self.windows);
         frame.mouse_used = self.messages.mouse(&pointer, behaviour, &mut frame.events);
         if frame.mouse_used {
             self.windows.block_pointer(&pointer);
@@ -358,6 +360,7 @@ impl UiRuntime {
             frame.camera_wheel = wheel;
         }
         self.windows.tick(dt, behaviour, &mut frame.events);
+        self.messages.follow(&self.windows);
         self.messages.tick(dt, behaviour, &mut frame.events);
         self.sync_platform(platform, behaviour);
         behaviour.finish_frame(&self.windows, &self.messages, &mut frame.events);

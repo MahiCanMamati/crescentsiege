@@ -49,7 +49,7 @@ impl Fixture {
                 r#"
 name = 'outfit-test'
 version = '1.0.0'
-profile_api = '2.0'
+profile_api = '3.0'
 [parts]
 values = ['items', 'looks', 'audio']
 "#,
@@ -375,7 +375,7 @@ fn t_csc_015_clan_grade_dresses_the_body_plug_with_the_matching_rank_glow() {
                 cs_profile::MANIFEST_ID,
                 "name='grade-fixture'
 version='1.0.0'
-profile_api='2.0'
+profile_api='3.0'
 [parts]
 values=['social']",
             )
@@ -999,7 +999,7 @@ fn t_itm_087_emissive_conditions_use_the_combined_view() {
         MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = 'emissive-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['items']\n",
+                "name = 'emissive-test'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['items']\n",
             )
             .with(
                 "profile/items.toml",

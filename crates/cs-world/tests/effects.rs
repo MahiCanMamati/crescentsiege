@@ -582,7 +582,7 @@ fn fxr_122_request_limit_counts_refusals_and_asset_limit_is_checked() {
             "profile/profile.toml",
             "name = 'effects'
 version = '1.0.0'
-profile_api = '2.0'
+profile_api = '3.0'
 [parts]
 values = ['effects']",
         )

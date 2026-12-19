@@ -12,7 +12,7 @@ const VALUES: &str = include_str!("fixtures/complete-profile/profile/world/helpe
 fn load(group: &str, file: &str, values: &str) -> Result<Profile, LoadError> {
     let mut source = MemorySource::new().with(
         MANIFEST_ID,
-        format!("name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues={group}"),
+        format!("name='test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues={group}"),
     );
     if !file.is_empty() {
         source.insert(file, values);

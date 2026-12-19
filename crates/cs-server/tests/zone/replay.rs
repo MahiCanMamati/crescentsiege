@@ -92,7 +92,7 @@ impl Replay {
             extra_files: BTreeMap::from([
                 (
                     "profile/profile.toml",
-                    "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'level', 'npc', 'regen']\n",
+                    "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'level', 'npc', 'regen']\n",
                 ),
                 (
                     "profile/level.toml",

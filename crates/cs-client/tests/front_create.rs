@@ -46,7 +46,7 @@ fn fixture(settings: &str) -> MemorySource {
     let mut source = cs_testdata::front::login::source(true, false).unwrap();
     source.insert(
         cs_profile::MANIFEST_ID,
-        "name = 'test-create'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['strings']",
+        "name = 'test-create'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['strings']",
     );
     source.insert(
         "profile/front/front.toml",

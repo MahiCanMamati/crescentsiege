@@ -1065,7 +1065,7 @@ fn level_source(mode: &str, rows: &[(u32, u64)]) -> MemorySource {
         .unwrap()
         .with(
             cs_profile::MANIFEST_ID,
-            "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['hud', 'effects', 'level']\n",
+            "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['hud', 'effects', 'level']\n",
         )
         .with("profile/level.toml", format!("experience_mode = '{mode}'\n"))
         .with(
@@ -1680,7 +1680,7 @@ fn notice_source(extra: &str) -> MemorySource {
         .unwrap()
         .with(
             cs_profile::MANIFEST_ID,
-            "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['hud', 'effects', 'zone']\n",
+            "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['hud', 'effects', 'zone']\n",
         )
         .with("profile/zone.toml", "arrival_notice_colour = 0xff235ca1\n")
         .with(
@@ -1867,7 +1867,7 @@ fn uis_023_hide_all_restore_keeps_the_empty_top_notice_strip_hidden() {
     let source = designed_notice_source("")
         .with(
             cs_profile::MANIFEST_ID,
-            "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['hud', 'effects', 'zone', 'ui']\n",
+            "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['hud', 'effects', 'zone', 'ui']\n",
         )
         .with(
             "profile/ui.toml",
@@ -2470,7 +2470,7 @@ fn t_inp_027_fullscreen_focus_exit_counts_down_and_local_attacks_cancel_it() {
     )
     .with(
         cs_profile::MANIFEST_ID,
-        "name='focus-exit'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','controls']",
+        "name='focus-exit'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','controls']",
     )
     .with(CONTROLS_FILE, "focus_loss_exit = 'fullscreen'\nbattle_time = 2.0");
     let strike = |attacker, target| ServerMessage::AttackResult {
@@ -2760,7 +2760,7 @@ fn skc_001_lay_060_hud_registers_and_resolves_skill_windows() {
     const CLASS: &str = "ui/hud/class_change.cslayout";
 
     let mut source = fixture::source(fixture::HUD, false).unwrap()
-        .with(MANIFEST_ID, "name='skills-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','skills']")
+        .with(MANIFEST_ID, "name='skills-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','skills']")
         .with("strings/en/skills.toml", "skills.class.offer='Change class?'")
         .with("profile/skills.toml", r#"
             [window]

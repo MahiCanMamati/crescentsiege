@@ -1490,7 +1490,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
+                "name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n",
             )
             .with(
                 "profile/rules/derive_stats.luau",
@@ -1536,7 +1536,7 @@ end }
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
+                "name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n",
             )
             .with(
                 "profile/rules/experience.luau",
@@ -1806,7 +1806,7 @@ return {
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\ntables = ['npc_templates']\n",
+                "name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\ntables = ['npc_templates']\n",
             )
             .with("profile/tables/npc_templates.schema.toml", schema.as_str());
         let profile = Profile::load(&source, &ProfileSchema::new(), &engine_tables().unwrap()).unwrap();
@@ -2217,7 +2217,7 @@ return {
         let source = MemorySource::new()
             .with(
                 "profile/profile.toml",
-                "name = 'test'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\ntables = ['npc_templates']\n",
+                "name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\ntables = ['npc_templates']\n",
             )
             .with(
                 "profile/tables/npc_templates.schema.toml",

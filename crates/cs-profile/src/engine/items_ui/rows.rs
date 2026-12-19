@@ -68,6 +68,9 @@ enumeration!(ClickAction {
     Hotkey = "hotkey", Equip = "equip", Unequip = "unequip", Use = "use", SealInfo = "seal_info", None = "none",
 });
 enumeration!(Align { Centre = "centre", Left = "left" });
+// IWN-088 (Q-2021): where a service's `confirm` box goes: the shared box centred on the screen (UIS-051), or a box of
+// the service window's own, centred on it and moving with it.
+enumeration!(ConfirmAt { Screen = "screen", Window = "window" });
 
 row!(AreaKind {
     kind: cs_formats::layout::AreaKind, role: CellRole, #[serde(default, deserialize_with = "area_id")] area: String, #[serde(default)] offset: i32,
@@ -254,6 +257,10 @@ pub struct Service {
     pub needs_target: Vec<RoleText>,
     pub level_from: Option<LevelFrom>,
     pub final_name: bool,
+    /// IWN-088 (Q-2021): `screen` posts the shared `confirm` box; `window` gives the window a box of its own.
+    pub confirm_at: ConfirmAt,
+    /// IWN-088 (Q-2021): the nation whose message-box layout a `window` box is drawn from; absent, the player's.
+    pub confirm_layout_nation: Option<u8>,
 }
 
 impl Default for Service {
@@ -270,6 +277,8 @@ impl Default for Service {
             needs_target: Vec::new(),
             level_from: None,
             final_name: false,
+            confirm_at: ConfirmAt::Screen,
+            confirm_layout_nation: None,
         }
     }
 }
@@ -392,6 +401,8 @@ fn services() -> V {
                     )),
                 ),
                 ("final_name", V::Bool),
+                ("confirm_at", ConfirmAt::schema()),
+                ("confirm_layout_nation", V::Int { min: 0, max: 255 }),
             ],
         ),
         256,

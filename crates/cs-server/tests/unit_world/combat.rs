@@ -1206,7 +1206,7 @@ pub(super) fn with_reach_radius(content: Content, values: &[&str]) -> Content {
         .file(
             "profile/profile.toml",
             &format!(
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\n\
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\n\
                  values = {values:?}\ntables = ['npc_templates']\n"
             ),
         )

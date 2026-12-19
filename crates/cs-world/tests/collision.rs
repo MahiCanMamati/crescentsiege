@@ -20,7 +20,7 @@ fn settings() -> CollisionSettings {
 
 fn loaded_settings(collision: &str, arrival: &str) -> Profile {
     let source = MemorySource::new()
-        .with("profile/profile.toml", "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['collision', 'arrival']\n")
+        .with("profile/profile.toml", "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['collision', 'arrival']\n")
         .with("profile/collision.toml", collision)
         .with("profile/arrival.toml", arrival);
     Profile::load(

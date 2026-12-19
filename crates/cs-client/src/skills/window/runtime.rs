@@ -542,7 +542,7 @@ mod tests {
     fn skc_101_completed_quests_reach_the_hotbar_rules() -> Result<(), Box<dyn std::error::Error>> {
         let source = MemorySource::new().with(
             MANIFEST_ID,
-            "name='skill-quests'\nversion='1.0.0'\nprofile_api='2.0'",
+            "name='skill-quests'\nversion='1.0.0'\nprofile_api='3.0'",
         );
         let profile = Profile::load(&source, &engine::profile_schema()?, &engine::engine_tables()?)?;
         let content = FrontContent::empty(profile.clone())?;
@@ -708,7 +708,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='skill-views'\nversion='1.0.0'\nprofile_api='2.0'",
+                "name='skill-views'\nversion='1.0.0'\nprofile_api='3.0'",
             )
             .with("tables/items.cstbl", items.bytes())
             .with("tables/equipment_slots.cstbl", slots.bytes());

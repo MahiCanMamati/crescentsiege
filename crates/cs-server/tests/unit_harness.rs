@@ -600,7 +600,7 @@ async fn tst_004_say_reaches_the_zone_cleaned_and_not_another_zone() {
     let release = synthetic_release::build(&[
         (
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'chat']\n",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'chat']\n",
         ),
         (
             "profile/chat.toml",
@@ -660,7 +660,7 @@ async fn tst_004_one_strike_reports_the_result_and_the_target_hp() {
     let release = synthetic_release::build(&[
         (
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'combat', 'npc', 'regen']\n",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'interest', 'combat', 'npc', 'regen']\n",
         ),
         ("profile/interest.toml", "region_size = 8.0\nradius = 1\n"),
         (

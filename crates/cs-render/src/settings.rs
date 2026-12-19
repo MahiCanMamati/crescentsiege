@@ -331,7 +331,7 @@ mod tests {
                 r#"
                 name = "test-render"
                 version = "0.1.0"
-                profile_api = "2.0"
+                profile_api = "3.0"
                 [parts]
                 values = ["render"]
             "#,

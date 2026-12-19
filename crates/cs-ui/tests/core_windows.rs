@@ -13,7 +13,7 @@ use cs_ui::{
         ButtonState, CursorPosition, InputEvent, InputSampler, KeyEvent, KeyboardEvent, LogicalKey,
         MouseButton, MouseButtonState, NamedKey, TextEvent, UiInput,
     },
-    message_box::{BoxControls, BoxRequest, BoxStyle},
+    message_box::{BoxControls, BoxPlacement, BoxRequest, BoxStyle},
     placement::{UiScale, contains},
     tree::{ButtonVisual, MissingControls, UiTree},
     windows::{SavedWindow, WindowId, WindowManager},
@@ -699,6 +699,77 @@ fn t_uis_03_messages_reuse_by_text_and_answer_per_style() {
     assert_eq!(frame.unhandled_keyboard.len(), 2);
     assert!(ui.messages.hide("choose"));
     assert!(!ui.messages.hide("choose"));
+}
+
+// IWN-088 (Q-2021): a window's own box is centred on that window when posted and again after the window moves, and
+// leaves its entry as the layout authors it; the shared box keeps UIS-051's screen centre and hides that entry.
+#[test]
+fn iwn_088_q2021_window_box_centres_on_its_window_follows_it_and_keeps_the_entry() {
+    let mut ui = runtime(BOX_REGISTRY);
+    let panel = ui.windows.create("foreground", 0).unwrap();
+    assert!(ui.windows.show(panel, true));
+    let request = |text: &str| BoxRequest {
+        role: "confirm".into(),
+        text: text.into(),
+        style: BoxStyle::YesNo,
+        ..BoxRequest::default()
+    };
+    ui.messages
+        .post(&ui.windows, 0, request("shared"), BoxControls::default());
+    ui.messages.post_placed(
+        &ui.windows,
+        0,
+        request("own"),
+        BoxControls::default(),
+        BoxPlacement::Window(panel),
+    );
+    let posted = |ui: &UiRuntime, text: &str| -> ([i32; 4], bool, BoxPlacement) {
+        let message = ui
+            .messages
+            .visible()
+            .find(|message| message.request().text == text)
+            .unwrap();
+        let tree = &message.tree;
+        let rect = tree.node(tree.root().unwrap()).unwrap().rect;
+        (
+            rect,
+            tree.is_visible(tree.find(["entry"]).unwrap()),
+            message.placement(),
+        )
+    };
+    let centred_on_panel = |ui: &UiRuntime| {
+        let [l, t, r, b] = ui.windows.window(panel).unwrap().rect();
+        // The box is 200 x 100 px.
+        let [x, y] = [l + (r - l - 200).div_euclid(2), t + (b - t - 100).div_euclid(2)];
+        [x, y, x + 200, y + 100]
+    };
+    assert_eq!(
+        posted(&ui, "shared"),
+        ([412, 334, 612, 434], false, BoxPlacement::Screen)
+    );
+    let (rect, entry, placement) = posted(&ui, "own");
+    assert_eq!(placement, BoxPlacement::Window(panel));
+    assert_eq!(rect, centred_on_panel(&ui));
+    assert_ne!(rect, [412, 334, 612, 434]);
+    assert!(entry, "the own box leaves the authored entry shown");
+
+    ui.windows.move_to(panel, [300, 200]);
+    run(&mut ui, &mut Controls::default(), UiInput::default());
+    assert_eq!(posted(&ui, "own").0, centred_on_panel(&ui));
+    assert_eq!(posted(&ui, "own").0, [260, 200, 460, 300]);
+    assert_eq!(
+        posted(&ui, "shared").0,
+        [412, 334, 612, 434],
+        "the shared box stays"
+    );
+
+    // Reposting the text as a shared box brings back UIS-051's placement and entry.
+    ui.messages
+        .post(&ui.windows, 0, request("own"), BoxControls::default());
+    assert_eq!(
+        posted(&ui, "own"),
+        ([412, 334, 612, 434], false, BoxPlacement::Screen)
+    );
 }
 
 #[test] // T-UIS-03: content and button routing through non-default paths.

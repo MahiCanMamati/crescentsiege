@@ -971,7 +971,7 @@ mod image_size_tests {
         let assets = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=[]",
+                "name='test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=[]",
             )
             .with(layout::registry::ASSET_ID, "[loading]\nlayout='ui/one.cslayout'")
             .with(
@@ -1082,7 +1082,7 @@ mod loading_war_tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['war']",
+                "name='test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['war']",
             )
             .with(
                 "profile/war.toml",
@@ -1285,7 +1285,7 @@ mod front_set_tests {
         };
         let source = MemorySource::new()
             .with_deferred_references()
-            .with(MANIFEST_ID, "name='test'\nversion='1.0.0'\nprofile_api='2.0'")
+            .with(MANIFEST_ID, "name='test'\nversion='1.0.0'\nprofile_api='3.0'")
             .with(
                 "profile/ui/windows.toml",
                 "[login]\nlayout='ui/login.cslayout'\n\

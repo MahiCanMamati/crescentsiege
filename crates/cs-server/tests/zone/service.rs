@@ -317,7 +317,7 @@ fn release_using(rules: Option<&'static str>, text_rule: bool) -> BuiltRelease {
     let mut files = BTreeMap::from([
         (
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'items']\n",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'items']\n",
         ),
         ("profile/items.toml", "log_days = 30\n"),
         (

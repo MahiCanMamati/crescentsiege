@@ -16,7 +16,7 @@ fn package(folder: &Path) {
     put(
         folder,
         "profile/profile.toml",
-        "name = 'companion'\nversion = '1.0.0'\nprofile_api = '2.0'",
+        "name = 'companion'\nversion = '1.0.0'\nprofile_api = '3.0'",
     );
     put(
         folder,

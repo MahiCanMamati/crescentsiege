@@ -260,7 +260,7 @@ mod tests {
         let source = MemorySource::new()
             .with(
                 MANIFEST_ID,
-                "name='symbol_test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['social']",
+                "name='symbol_test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['social']",
             )
             .with("profile/social.toml", social);
         let profile = Profile::load(

@@ -99,7 +99,7 @@ mod tests {
         .unwrap();
         fs::write(
             root.join("profile/profile.toml"),
-            "name='fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['front']\n",
+            "name='fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['front']\n",
         )
         .unwrap();
         let audio = include_bytes!("../../../cs-audio/fuzz/corpus/decode/sine.flac");

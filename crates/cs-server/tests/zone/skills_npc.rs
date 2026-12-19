@@ -110,7 +110,7 @@ fn fixture_with_skills<'a>(
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'interest', 'npc', 'wander', 'leash', 'regen', 'combat', 'skills']\n",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'interest', 'npc', 'wander', 'leash', 'regen', 'combat', 'skills']\n",
             ),
             ("profile/skills.toml", "range_target_radius = true\n"),
             // SKC-090: a profile with a skills file supplies the class offer in its default language.

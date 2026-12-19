@@ -61,7 +61,7 @@ fn fixture_source(with_items: bool, config: &str) -> MemorySource {
     let mut source = fixture::source(fixture::HUD, false).unwrap();
     source.insert(
         MANIFEST_ID,
-        "name='test-info'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects']\n",
+        "name='test-info'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects']\n",
     );
     source.insert(
         "fonts/hud-fixture.ttf",
@@ -315,7 +315,7 @@ warnings=[{when='stat.free_stat_points > 0',text='items.stat_warning'}]
             ))
             .unwrap();
     } else {
-        source.insert(MANIFEST_ID, "name='test-info'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','items']\n");
+        source.insert(MANIFEST_ID, "name='test-info'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','items']\n");
         source.insert("profile/items.toml", "[stats]\npoints_stat='free_stat_points'\n");
     }
     let request = ClientMessage::SpendStatPoint {
@@ -421,7 +421,7 @@ fn warning_source(rows: &str) -> MemorySource {
     let mut source = fixture_source(false, &format!("[iwn.status]\nwarnings=[{rows}]\n"));
     source.insert(
         MANIFEST_ID,
-        "name='test-info'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','wkc']\n",
+        "name='test-info'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','wkc']\n",
     );
     source.insert("profile/wkc.toml", "zone_rule_not=[4]\n");
     source
@@ -887,7 +887,7 @@ fn t_iwn_06_live_repair_tooltip_runs_the_shared_repair_price() {
     let mut source = fixture_source(true, "");
     source.insert(
         MANIFEST_ID,
-        "name='test-info'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects']\nrules=['repair_price']\n",
+        "name='test-info'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects']\nrules=['repair_price']\n",
     );
     source.insert(
         "profile/rules/prices.luau",

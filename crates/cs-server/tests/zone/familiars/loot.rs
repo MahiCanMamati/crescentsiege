@@ -59,7 +59,7 @@ weight=10000
         BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='synthetic'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks', 'companions', 'companions_world', 'items', 'quests_party']",
+                "name='synthetic'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks', 'companions', 'companions_world', 'items', 'quests_party']",
             ),
             (
                 "profile/items.toml",

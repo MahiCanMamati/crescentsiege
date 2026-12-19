@@ -1,7 +1,7 @@
-# Profile format (profile API 2.2)
+# Profile format (profile API 3.0)
 
 Normative for `cs-profile` (ARCH-012). Implements 02-architecture §5.1 (ARCH-040 to ARCH-043) and 11-tables §2
-(TBL-010 to TBL-012). Current profile API version is **2.2** (`cs_profile::PROFILE_API`).
+(TBL-010 to TBL-012). Current profile API version is **3.0** (`cs_profile::PROFILE_API`).
 
 A **profile** is the data that makes the engine a particular game. It lives in a content package under the asset
 IDs `profile/...` (PKG-033); it is never compiled into the engine. The engine itself ships no profile values,
@@ -60,7 +60,7 @@ is an integer: it is the profile API **major** version of the profile the packag
 ```toml
 name = "example"            # required: [a-z0-9][a-z0-9_-]*, at most 64 bytes
 version = "1.4.0"           # required: Semantic Versioning 2.0
-profile_api = "2.0"          # required: the profile API version targeted (section 2)
+profile_api = "3.0"          # required: the profile API version targeted (section 2)
 
 [parts]                     # optional; each list defaults to empty
 values = ["camera", "movement"]   # value files profile/<group>.toml
@@ -145,7 +145,7 @@ Every problem in every file is reported, not only the first. Message form:
 profile/movement.toml: key `turn_rate`: 9999 is out of range: must be 0 to 720
 profile/movement.toml: key `walk_sped`: unknown key: the engine defines no profile entry `movement.walk_sped`
 profile/camera.toml: key `follow.lag`: wrong type: expected a duration string such as "250ms" or "1.5s", found an integer
-profile/profile.toml: key `profile_api`: the profile targets profile API 1.28, but this engine implements profile API 2.0 and loads only 2.x profiles
+profile/profile.toml: key `profile_api`: the profile targets profile API 2.4, but this engine implements profile API 3.0 and loads only 3.x profiles
 ```
 
 A value file for a group the schema does not define is an error naming the file. Entries a profile does not set
@@ -442,7 +442,8 @@ Server-role script blobs can be absent from the client store. A missing blob for
 
 The item rule signatures use WLD-110 entity views and combined item views. `buy_price`, `sell_price`
 and `repair_price` are shared with the client. Prices, money and fees in Luau use exact integers
-0–2^53 − 1. Table money columns declared as u64 retain their full storage range. A loot owner is
+0–2^53 − 1, except `repair_price`, which is signed (−(2^53 − 1) to 2^53 − 1): negative when an
+instance's durability exceeds the maximum, as an item's `server_durability` allows. Table money columns declared as u64 retain their full storage range. A loot owner is
 absent or a record with `kind = "character"` and `character`, or `kind = "party"` and `party`.
 After type validation use `check_loot_owner_shape` to check the selected field. A party money
 share list allows up to 64 entries. Secret text allows up to 64 bytes, the ServiceRequest limit.
@@ -456,7 +457,7 @@ that depend on gameplay state are supplied by the host:
 | `carry_capacity`, `can_use`, `use_item` | Read `inventory.capacity`, check equipment requirements, and apply the item's use skill and consume count. |
 | `loot_owner`, `drop_money`, `produce_item` | Choose the most damage, draw within the NPC money bounds, and choose a weighted eligible production row. |
 | `party_loot_receiver`, `party_money_share` | Route loot using the party's mode and eligibility and split money equally, giving the remainder to the taker. |
-| `buy_price`, `shop_tax`, `sell_price`, `repair_price` | Apply the shop price override and tax, resolve zone tax, divide the sell price with a positive floor of one, and round repair cost up after scaling by missing durability and the repair percent. |
+| `buy_price`, `shop_tax`, `sell_price`, `repair_price` | Apply the shop price override and tax, resolve zone tax, divide the sell price with a positive floor of one, and round repair cost up after scaling by missing durability and the repair percent (negative, rounded toward zero, above the maximum). |
 | `storage_open`, `trade_allowed` | Allow storage with `storage.open_fee`, and apply nation, zone and cross-nation trade settings. |
 | `service_outcome`, `service_text_check` | Draw against the recipe chance and check the account's service secret. Enrol a first secret only with the effects of an accepted perform (ISV-085). |
 

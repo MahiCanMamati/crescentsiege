@@ -46,7 +46,7 @@ font={role='ui',size=12}
 fn source(windows: &[(&str, &str)], boards: &str, strip: &str) -> MemorySource {
     let mut source = super::npc_source(windows).with(
         cs_profile::MANIFEST_ID,
-        "name='scene-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['hud','effects','boards_ui','wkc']",
+        "name='scene-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','boards_ui','wkc']",
     )
         .with("fonts/fixture.ttf", include_bytes!("../../../../cs-testdata/fixtures/captures/regular.ttf").as_slice())
         .with("profile/ui/boards.toml", boards)
@@ -128,6 +128,79 @@ fn coloured_tip(front: &mut FrontRuntime) -> Vec<cs_ui::draw::UiQuad> {
                 && (185.0..310.0).contains(&quad.rect[1])
         })
         .collect()
+}
+
+/// The first tip's glyph quads at full alpha for a boards profile: its fills and the black copies in the tips' rows.
+fn tip_glyphs(boards: &str) -> (Vec<cs_ui::draw::UiQuad>, Vec<cs_ui::draw::UiQuad>) {
+    let fixture = source(&[], boards, "");
+    let xp = ServerMessage::SelfStats {
+        hp: 10,
+        hp_max: 10,
+        mp: 10,
+        mp_max: 10,
+        stats: vec![],
+        experience: 250,
+        hp_source: None,
+        attack_interval: None,
+        attack_reach: None,
+        attack_centre_limit: None,
+    };
+    let script = WorldScript::new(OWN).on_send(trigger(42), [(0, xp)]);
+    let install_tables = |content: &mut cs_client::front::roles::FrontContent| {
+        add_quest_table(
+            content,
+            "tips",
+            "[[row]]\nid=3\ntitle='fixture.item'\nlines=['fixture.goal']\nlevels=[5,5]\nexperience=[250,250]\n",
+        );
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let (mut front, mut clock, _) = start_with_disk(script, &fixture, directory.path(), &[], install_tables);
+    front.resize_ui([1024, 768], UiScale::resolve(None, 1.0));
+    front.send_world(trigger(42)).unwrap();
+    tick(&mut front, &mut clock, 11);
+    let glyphs: Vec<_> = render(&mut front)
+        .quads
+        .into_iter()
+        .filter(|quad| {
+            matches!(quad.texture, UiTexture::GlyphAtlas(_)) && (185.0..280.0).contains(&quad.rect[1])
+        })
+        .collect();
+    let fills = glyphs
+        .iter()
+        .filter(|quad| quad.colour == 0xffff_ff00)
+        .cloned()
+        .collect();
+    let black = glyphs
+        .into_iter()
+        .filter(|quad| quad.colour == 0xff00_0000)
+        .collect();
+    (fills, black)
+}
+
+// BLC-033 (Q-2020): `blc.tips.effect` draws the tip's title and lines with a HUD-004 effect; `none` adds no copies.
+#[test]
+fn blc_033_q2020_tips_take_the_profile_s_text_effect() {
+    let (plain, plain_black) = tip_glyphs("");
+    assert!(!plain.is_empty());
+    let (fills, black) = tip_glyphs("[blc.tips]\neffect = 'outline'\n");
+    assert_eq!(fills.len(), plain.len());
+    assert_eq!(black.len() - plain_black.len(), 8 * fills.len());
+    // Each fill has its eight black copies at the eight 1-pixel neighbour offsets.
+    for fill in &fills {
+        let mut offsets: Vec<_> = black
+            .iter()
+            .filter(|copy| copy.uv == fill.uv)
+            .map(|copy| [copy.rect[0] - fill.rect[0], copy.rect[1] - fill.rect[1]])
+            .filter(|[x, y]| x.abs() <= 1.0 && y.abs() <= 1.0)
+            .map(|[x, y]| (x as i32, y as i32))
+            .collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        assert_eq!(offsets.len(), 8, "{fill:?}");
+        assert!(!offsets.contains(&(0, 0)));
+    }
+    let (_, none_black) = tip_glyphs("[blc.tips]\neffect = 'none'\n");
+    assert_eq!(none_black.len(), plain_black.len());
 }
 
 // T-BLC-05. Only the experience change and matching QuestUpdate enqueue tips.

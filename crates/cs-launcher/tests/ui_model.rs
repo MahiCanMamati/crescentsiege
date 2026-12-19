@@ -370,7 +370,7 @@ fn t_pkg_04_profile_api_mismatch_uses_release_refusal_message() {
         "1.0.0",
         br#"{"format":1,"kinds":{"profile":[1,1]},"profile_api":"1.11"}"#,
     );
-    fixture.profile_content(1, 2);
+    fixture.profile_content(1, cs_profile::PROFILE_API.major);
     let mut instance = fixture.instance();
     let mut launcher = fixture.open(&mut instance);
     configure(&mut launcher, Settings::default());
@@ -385,7 +385,13 @@ fn t_pkg_04_profile_api_mismatch_uses_release_refusal_message() {
         message.contains("The release was refused (test.synthetic:"),
         "{message}"
     );
-    assert!(message.contains("profile API major version 2"), "{message}");
+    assert!(
+        message.contains(&format!(
+            "profile API major version {}",
+            cs_profile::PROFILE_API.major
+        )),
+        "{message}"
+    );
     assert!(message.contains("profile API 1.11"), "{message}");
 }
 

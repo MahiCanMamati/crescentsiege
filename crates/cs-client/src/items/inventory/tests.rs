@@ -129,7 +129,7 @@ impl Fixture {
         let schema = profile_schema().unwrap();
         let definitions = engine_tables().unwrap();
         let source = MemorySource::new()
-            .with(MANIFEST_ID, "name='inventory-fixture'\nversion='1.0.0'\nprofile_api='2.0'")
+            .with(MANIFEST_ID, "name='inventory-fixture'\nversion='1.0.0'\nprofile_api='3.0'")
             .with("profile/ui/items.toml", items)
             .with(
                 "strings/en/items.toml",
@@ -544,4 +544,25 @@ fn iwn_064_isv_140_repair_quotes_the_shared_repair_price() {
         let price = repair_price(&data, &fixture.copy, (BAG, 0), &inst(19, ITEM, 2, 40), 50);
         assert_eq!(price, Some(expected), "scripted {}", script.is_some());
     }
+}
+
+// IWN-064 (Q-2025): a press on an item whose repair price is 0 or below (a durability at or above the maximum) does
+// nothing: no `Repair`, no line. A positive price above the money prints `items.repair.no_money`; otherwise
+// `Repair` carries the price.
+#[test]
+fn iwn_064_q2025_repair_does_nothing_for_a_price_of_zero_or_below() {
+    use crate::items::prices::tests::{BAG, Fixture, ITEM, inst};
+
+    let fixture = Fixture::new(None);
+    let options = Options::from_profile(fixture.profile.profile());
+    let data = fixture.data(&options);
+    // ⌈600 × (100 − 133) ÷ 100 × 50 ÷ 100 ÷ 2⌉ = −49.
+    let price = repair_price(&data, &fixture.copy, (BAG, 0), &inst(19, ITEM, 2, 133), 50).unwrap();
+    assert_eq!(price, -49);
+    assert_eq!(repair_press(price, 5_000), RepairPress::Nothing);
+    assert_eq!(repair_press(0, 5_000), RepairPress::Nothing);
+    assert_eq!(repair_press(i64::MIN, 0), RepairPress::Nothing);
+    assert_eq!(repair_press(90, 5_000), RepairPress::Send(90));
+    assert_eq!(repair_press(90, 90), RepairPress::Send(90));
+    assert_eq!(repair_press(91, 90), RepairPress::NoMoney);
 }

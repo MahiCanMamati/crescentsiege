@@ -475,7 +475,7 @@ mod tests {
         );
 
         let source = MemorySource::new()
-            .with("profile/profile.toml", "name = 'effects'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['effects']")
+            .with("profile/profile.toml", "name = 'effects'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['effects']")
             .with("profile/effects.toml", "turn_quantum = 0.0001\nupright_double_roll = true\npull_forward = 'look_at'\nscreen_depth_factor = 1.5\npull_margin = 0.25");
         let profile = Profile::load(
             &source,

@@ -245,7 +245,7 @@ fn release_shop_with_assets<const N: usize, const M: usize>(
         r#"
 name = "synthetic"
 version = "1.0.0"
-profile_api = "2.0"
+profile_api = "3.0"
 [parts]
 values = {groups:?}
 "#

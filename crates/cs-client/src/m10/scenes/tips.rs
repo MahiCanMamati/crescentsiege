@@ -299,6 +299,9 @@ impl FrontRuntime {
         let first_gap = int("blc.tips.first_gap", 45) as f32;
         let line_gap = int("blc.tips.line_gap", 25) as f32;
         let role = profile.str("blc.tips.role").unwrap_or("banner");
+        // Q-2020: `none` keeps the plain drawing (and any role effect); the others replace it.
+        let effect = cs_profile::engine::hud::TextEffect::from_profile(profile, "blc.tips.effect");
+        let effect_offsets = (effect != cs_profile::engine::hud::TextEffect::None).then(|| effect.offsets());
         let start = list.quads.len();
         let mut draw = self.controls.text_frame(list);
         for (index, text) in tip.text.iter().enumerate() {
@@ -326,6 +329,7 @@ impl FrontRuntime {
                 TextDraw {
                     origin: [(width as f32 - width_text) * 0.5, (y + offset) * scale],
                     colour,
+                    effect_offsets,
                     ..TextDraw::default()
                 },
             ) {

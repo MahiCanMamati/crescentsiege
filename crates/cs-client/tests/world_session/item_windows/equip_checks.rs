@@ -49,6 +49,7 @@ column = [
     { name = "carry_weight", type = "u32", nullable = true },
     { name = "price", type = "u64", default = 0 },
     { name = "durability_max", type = "u32", default = 0 },
+    { name = "server_durability", type = "u32", nullable = true },
     { name = "races", type = "list<u16>", max_items = 32, default = [] },
     { name = "classes", type = "list<u16>", max_items = 64, default = [] },
     { name = "level_min", type = "u16", default = 0 },
@@ -137,7 +138,7 @@ fn source(scripted_equip: bool) -> cs_profile::MemorySource {
     source.insert(
         cs_profile::MANIFEST_ID,
         format!(
-            "name='equip-check-tests'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['items']\ntables=['items']\nrules=[{rules}]"
+            "name='equip-check-tests'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['items']\ntables=['items']\nrules=[{rules}]"
         ),
     );
     source.insert(NO_ICON, Vec::new());

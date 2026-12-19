@@ -10,7 +10,7 @@ use cs_profile::{
     ProfileValue,
     engine::{
         items_ui::{CellRole, CountMode, HotkeyLayout, ItemMode, Recheck},
-        skills_ui::HotkeyPolicy,
+        skills_ui::{HotkeyPolicy, SlotTooltip},
     },
 };
 use cs_ui::{
@@ -110,7 +110,8 @@ pub struct Hotkey {
     mouse: Option<Slot>,
     mouse_since: f64,
     now: f64,
-    tooltips: BTreeMap<NodeId, Option<TextValue>>,
+    /// The authored UIS-040 tooltip text and colour of each slot area whose tooltip a filled slot replaced.
+    tooltips: BTreeMap<NodeId, (Option<TextValue>, Option<u32>)>,
     pub(crate) skills: Skills,
     pub(crate) cooldowns: crate::skills::cooldown::Cooldowns,
     dirty: bool,
@@ -1129,7 +1130,11 @@ impl Hotkey {
         data: &Data<'_>,
     ) {
         self.sync_layout(ui, windows, data.profile, data.rows);
-        let count_effect = cs_profile::engine::skills_ui::Options::from_profile(data.profile).count_effect;
+        let options = cs_profile::engine::skills_ui::Options::from_profile(data.profile);
+        let count_effect = options.count_effect;
+        // SKC-032 (Q-2022): with `name_description` a filled skill slot carries `[name] description` in this colour.
+        let slot_tooltip_colour = (options.slot_tooltip == SlotTooltip::NameDescription)
+            .then(|| cs_profile::engine::skills_ui::Settings::from_profile(data.profile).slot_tooltip_colour);
         let Some(id) = windows.id(NAME) else { return };
         let bindings = self.bindings(ui, windows, data);
         let Some(window) = ui.window_mut(id) else { return };
@@ -1163,14 +1168,32 @@ impl Hotkey {
                         .unwrap_or_default(),
                 );
             }
+            // SKC-032: the slot area's UIS-040 tooltip. A skill slot (an item's use-skill included) carries
+            // `[name] description` in `hotkeys.slot_tooltip_colour` under `name_description` (Q-2022), whether or
+            // not the layout has a name text; otherwise a filled slot without a name text shows its name in the
+            // area's own tooltip colour. An emptied slot gets its authored tooltip back.
+            let tooltip = match (reference, slot_tooltip_colour) {
+                (Some(Reference::Skill(skill) | Reference::ItemSkill { skill, .. }), Some(colour)) => {
+                    let description = skill_row(data, skill)
+                        .and_then(|row| hotbar::localized(data, row, "description"))
+                        .unwrap_or_default();
+                    let name = name.as_deref().unwrap_or_default();
+                    Some((Some(format!("[{name}] {description}")), Some(colour)))
+                }
+                (Some(_), _) if binding.name.is_none() => Some((name, None)),
+                _ => None,
+            };
             if let Some(node) = window.tree.node_mut(binding.area) {
-                if reference.is_some() && binding.name.is_none() {
-                    self.tooltips
+                if let Some((text, colour)) = tooltip {
+                    let authored = self
+                        .tooltips
                         .entry(binding.area)
-                        .or_insert_with(|| node.tooltip.clone());
-                    node.tooltip = name.map(TextValue::Literal);
-                } else if let Some(tooltip) = self.tooltips.remove(&binding.area) {
+                        .or_insert_with(|| (node.tooltip.clone(), node.tooltip_colour));
+                    node.tooltip_colour = colour.or(authored.1);
+                    node.tooltip = text.map(TextValue::Literal);
+                } else if let Some((tooltip, colour)) = self.tooltips.remove(&binding.area) {
                     node.tooltip = tooltip;
+                    node.tooltip_colour = colour;
                 }
             }
         }
@@ -1467,7 +1490,7 @@ rect=[0,35,60,65]
             let source = MemorySource::new()
                 .with(
                     MANIFEST_ID,
-                    "name='hotkey-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['skills']",
+                    "name='hotkey-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['skills']",
                 )
                 .with(
                     "profile/skills.toml",
@@ -1582,7 +1605,7 @@ rect=[0,35,60,65]
         let player = core::Player::default();
         for shared in [false, true] {
             let source = MemorySource::new()
-                .with(MANIFEST_ID, "name='hotkey-mirror'\nversion='1.0.0'\nprofile_api='2.0'")
+                .with(MANIFEST_ID, "name='hotkey-mirror'\nversion='1.0.0'\nprofile_api='3.0'")
                 .with(
                     "profile/ui/items.toml",
                     "[hotkeys]\nitem_mode='use_skill'\nmirror_layouts=true",
@@ -1690,7 +1713,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let source = MemorySource::new().with(
             MANIFEST_ID,
-            "name='light-check'\nversion='1.0.0'\nprofile_api='2.0'",
+            "name='light-check'\nversion='1.0.0'\nprofile_api='3.0'",
         );
         let profile = Profile::load(&source, &profile_schema()?, &definitions)?;
         let rows = items_ui::Rows::from_profile(&profile);
@@ -1864,7 +1887,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let files = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotkey-no-form'\nversion='1.0.0'\nprofile_api='2.0'",
+            "name='hotkey-no-form'\nversion='1.0.0'\nprofile_api='3.0'",
         );
         let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
         let rows = items_ui::Rows::from_profile(&profile);
@@ -1934,7 +1957,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let files = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotkey-carried'\nversion='1.0.0'\nprofile_api='2.0'",
+            "name='hotkey-carried'\nversion='1.0.0'\nprofile_api='3.0'",
         );
         let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
         let rows = items_ui::Rows::from_profile(&profile);
@@ -2007,7 +2030,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let files = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotkey-count-mode'\nversion='1.0.0'\nprofile_api='2.0'",
+            "name='hotkey-count-mode'\nversion='1.0.0'\nprofile_api='3.0'",
         );
         let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
         let mut rows = items_ui::Rows::from_profile(&profile);
@@ -2081,7 +2104,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let files = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotkey-use-skill-icon'\nversion='1.0.0'\nprofile_api='2.0'",
+            "name='hotkey-use-skill-icon'\nversion='1.0.0'\nprofile_api='3.0'",
         );
         let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
         let rows = items_ui::Rows::from_profile(&profile);
@@ -2165,7 +2188,7 @@ rect=[0,35,60,65]
         let catalog = Catalog::new("en")?;
         let files = MemorySource::new().with(
             MANIFEST_ID,
-            "name='hotkey-replay'\nversion='1.0.0'\nprofile_api='2.0'",
+            "name='hotkey-replay'\nversion='1.0.0'\nprofile_api='3.0'",
         );
         let profile = Profile::load(&files, &profile_schema()?, &definitions)?;
         let mut rows = items_ui::Rows::from_profile(&profile);
@@ -2270,6 +2293,206 @@ rect=[0,35,60,65]
                 Some(19982),
                 "total: the non-worn places for {reference:?}"
             );
+        }
+        Ok(())
+    }
+
+    /// Each slot area's UIS-040 tooltip text and colour, and the name text.
+    type SlotTooltips = (Vec<(Option<String>, Option<u32>)>, String);
+
+    /// A two-slot bar (slot 0 with a name text, slot 1 without) under `hotkeys.slot_tooltip = mode`: one refresh
+    /// with `references` in the slots and the cursor over slot 0, then one with both slots emptied. Each area
+    /// starts with the authored tooltip "Authored" in 0xff00ff00.
+    fn q2022_slot_tooltips(
+        mode: &str,
+        references: [Reference; 2],
+    ) -> Result<[SlotTooltips; 2], Box<dyn std::error::Error>> {
+        const LAYOUT: &str = r#"
+format=1
+design_size=[100,100]
+[root]
+kind='window'
+rect=[0,0,100,100]
+[[root.children]]
+id='active'
+kind='window'
+rect=[0,0,100,100]
+[[root.children.children]]
+id='slot_0'
+kind='area'
+area_kind='fixture'
+rect=[0,0,30,30]
+[[root.children.children]]
+id='slot_1'
+kind='area'
+area_kind='fixture'
+rect=[40,0,70,30]
+[[root.children.children]]
+id='name_0'
+kind='text'
+font={role='ui',size=12}
+colour=0xff445566
+rect=[0,35,60,65]
+"#;
+        let layout = layout::read(LAYOUT.as_bytes())?;
+        let registry = registry::read(b"[hotkeys]\nlayout='ui/test.cslayout'")?;
+        let definitions = engine_tables()?;
+        let mut skills = TableBuilder::new(definitions.get("skills").ok_or("missing skills schema")?);
+        for (id, name) in [(1u32, "skills.fixture"), (2, "skills.potion")] {
+            assert!(
+                skills.push_row(
+                    RowInput::new(())
+                        .with("id", id)
+                        .with("name", name)
+                        .with("description", format!("{name}.description").as_str())
+                )
+            );
+        }
+        let tables = BTreeMap::from([(
+            "skills".into(),
+            Table::from_bytes(skills.finish(&NoResolver)?.bytes())?,
+        )]);
+        let string_id = strings::asset_path("en", "skills")?;
+        let skill_strings = strings::write(&strings::parse_source(
+            "en",
+            "skills",
+            b"'skills.class.offer'='Change class?'\n'skills.fixture'='Test'\n\
+              'skills.fixture.description'='Mends a little'\n'skills.potion'='Draught'\n\
+              'skills.potion.description'='Restores mana'",
+        )?)?;
+        let mut catalog = Catalog::new("en")?;
+        catalog.insert(&string_id, skill_strings.clone())?;
+        let source = MemorySource::new()
+            .with(
+                MANIFEST_ID,
+                "name='hotkey-slot-tooltip'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['skills']",
+            )
+            .with(
+                "profile/skills.toml",
+                format!(
+                    "[hotkeys]\nslot_tooltip='{mode}'\n[hotkeys.window]\n\
+                     layouts=[{{group='active',slots=['slot_0','slot_1'],icons=[],counts=[],names=['name_0'],page='page'}}]"
+                ),
+            )
+            .with(&string_id, skill_strings);
+        let profile = Profile::load(&source, &profile_schema()?, &definitions)?;
+        let rows = items_ui::Rows::from_profile(&profile);
+        let options = items_ui::Options::from_profile(&profile);
+        let player = core::Player::default();
+        let data = Data {
+            profile: &profile,
+            item_profile: None,
+            tables: &tables,
+            catalog: &catalog,
+            language: "en",
+            player: &player,
+            rows: &rows,
+            options: &options,
+        };
+        let mut ui = WindowManager::new(registry.clone(), [100, 100], Default::default())?;
+        ui.insert_layout("ui/test.cslayout".into(), layout);
+        let mut windows = Windows::default();
+        windows.register(
+            &mut ui,
+            items_ui::layouts::Layouts::new(&profile, |_| None),
+            1,
+            &registry,
+        );
+        let window = windows.id(NAME).ok_or("missing hotkey window")?;
+        ui.show(window, true);
+        let tree = &mut ui.window_mut(window).ok_or("missing hotkey tree")?.tree;
+        let areas = ["slot_0", "slot_1"]
+            .map(|id| tree.find(["active", id]).ok_or("missing slot area"))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        let name = tree.find(["active", "name_0"]).ok_or("missing name text")?;
+        for &area in &areas {
+            let node = tree.node_mut(area).ok_or("missing slot area")?;
+            node.tooltip = Some(TextValue::Literal("Authored".into()));
+            node.tooltip_colour = Some(0xff00_ff00);
+        }
+        let core = Core::default();
+        let mut hotkey = Hotkey::new(0, &profile, &rows);
+        hotkey
+            .references
+            .extend([((0, 0, 0), references[0]), ((0, 0, 1), references[1])]);
+        hotkey.hovered = Some((0, 0, 0));
+        let mut shown = |hotkey: &mut Hotkey| -> Result<SlotTooltips, Box<dyn std::error::Error>> {
+            hotkey.refresh(&core, &mut ui, &windows, &data);
+            let tree = &ui.window(window).ok_or("missing hotkey tree")?.tree;
+            let tooltips = areas
+                .iter()
+                .map(|&area| {
+                    let node = tree.node(area)?;
+                    let text = node.tooltip.as_ref().map(|text| match text {
+                        TextValue::Literal(text) => text.clone(),
+                        TextValue::Id(id) => format!("id:{id:?}"),
+                    });
+                    Some((text, node.tooltip_colour))
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or("missing slot area")?;
+            let name = tree
+                .node(name)
+                .and_then(|node| node.text.clone())
+                .unwrap_or_default();
+            Ok((tooltips, name))
+        };
+        let filled = shown(&mut hotkey)?;
+        hotkey.references.clear();
+        let emptied = shown(&mut hotkey)?;
+        Ok([filled, emptied])
+    }
+
+    fn authored() -> Vec<(Option<String>, Option<u32>)> {
+        vec![(Some("Authored".into()), Some(0xff00_ff00)); 2]
+    }
+
+    // SKC-032: with the default `hotkeys.slot_tooltip = "none"`, a filled slot with a name text keeps its authored
+    // tooltip and shows its name in the text; a slot without one shows the name (for an item's use-skill too) as
+    // its tooltip in the area's own colour. Emptied slots get their authored tooltips back.
+    #[test]
+    fn skc_032_q2022_default_none_keeps_the_name_tooltips() -> Result<(), Box<dyn std::error::Error>> {
+        let [filled, emptied] = q2022_slot_tooltips(
+            "none",
+            [Reference::Skill(1), Reference::ItemSkill { skill: 2, source: 70 }],
+        )?;
+        assert_eq!(
+            filled,
+            (
+                vec![
+                    (Some("Authored".into()), Some(0xff00_ff00)),
+                    (Some("Draught".into()), Some(0xff00_ff00)),
+                ],
+                "Test".into()
+            )
+        );
+        assert_eq!(emptied, (authored(), String::new()));
+        Ok(())
+    }
+
+    // SKC-032 (Q-2022): with `hotkeys.slot_tooltip = "name_description"` a filled skill slot and an item's
+    // use-skill slot both carry `[name] description` (the skill's) in `hotkeys.slot_tooltip_colour`, with or without
+    // a name text, and the name text still shows. Emptied slots get their authored tooltips and colours back.
+    #[test]
+    fn skc_032_q2022_name_description_tooltip_in_the_colour() -> Result<(), Box<dyn std::error::Error>> {
+        for references in [
+            [Reference::Skill(1), Reference::ItemSkill { skill: 2, source: 70 }],
+            [Reference::ItemSkill { skill: 1, source: 70 }, Reference::Skill(2)],
+        ] {
+            let [filled, emptied] = q2022_slot_tooltips("name_description", references)?;
+            assert_eq!(
+                filled,
+                (
+                    vec![
+                        (Some("[Test] Mends a little".into()), Some(0xff80_80ff)),
+                        (Some("[Draught] Restores mana".into()), Some(0xff80_80ff)),
+                    ],
+                    "Test".into()
+                ),
+                "{references:?}"
+            );
+            assert_eq!(emptied, (authored(), String::new()), "{references:?}");
         }
         Ok(())
     }

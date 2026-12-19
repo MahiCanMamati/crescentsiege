@@ -471,7 +471,7 @@ async fn war_074_national_points_are_the_clan_counter_for_donations_shares_and_r
     let content = Content::new()
         .file(
             "profile/profile.toml",
-            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['looks', 'social', 'war']\n",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'social', 'war']\n",
         )
         .file("profile/social.toml", "[clans]\npoints_counter = 'war_credit'\ndonate_interval = 0\n")
         .file(

@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use super::windows::Window;
 use super::{Resident, Zone};
 use crate::data::{Listing, MAX_ENTRIES, Shop};
-use crate::inventory::prices::{Prices, read_price};
+use crate::inventory::prices::{Prices, read_price, read_signed_price};
 use crate::inventory::{ItemError, Places, balance, check_weight, column, initial_item, log, take};
 use crate::login::now;
 use crate::war::treasury::TaxAuthority;
@@ -711,7 +711,7 @@ impl Zone {
         let price = if self.simulation.shops.repair_rule {
             let combined = profile.item_view(view, item);
             let instance = profile.instance_view(item);
-            self.rule_price(
+            let price = self.shop_rule(
                 "repair_price",
                 &[
                     player.inventory_rule_view(),
@@ -719,7 +719,8 @@ impl Zone {
                     instance,
                     Value::Int(percent.into()),
                 ],
-            )?
+            )?;
+            read_signed_price(&price).ok_or(ItemCode::Unavailable)?
         } else {
             self.simulation
                 .shops
@@ -727,9 +728,11 @@ impl Zone {
                 .repair(combined_price(view), max, item.durability, percent)
                 .ok_or(ItemCode::Unavailable)?
         };
-        if req.price != price {
-            return Err(ItemCode::PriceChanged);
-        }
+        // Q-2025: the price is signed, but a request's price is not, so a negative price is never charged.
+        let price = u64::try_from(price)
+            .ok()
+            .filter(|&price| price == req.price)
+            .ok_or(ItemCode::PriceChanged)?;
         let money = balance(
             player.character.state.money,
             -i128::from(price),

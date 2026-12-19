@@ -133,7 +133,7 @@ pub(super) fn front_parts(
         .with(
             MANIFEST_ID,
             format!(
-                "name='helper-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\n\
+                "name='helper-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\n\
                  values=['helper_ui','quests_party_ui'{parts}]"
             ),
         )

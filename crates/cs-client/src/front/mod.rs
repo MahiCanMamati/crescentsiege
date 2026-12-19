@@ -1171,6 +1171,20 @@ impl FrontRuntime {
     }
 
     fn post_resolved_box(&mut self, posted: PostedBox) {
+        self.post_placed_box(
+            posted,
+            self.cursor_nation(),
+            cs_ui::message_box::BoxPlacement::Screen,
+        );
+    }
+
+    /// [`Self::post_resolved_box`] from `nation`'s message-box layout at `placement` (UIS-051; IWN-088, Q-2021).
+    fn post_placed_box(
+        &mut self,
+        posted: PostedBox,
+        nation: u32,
+        placement: cs_ui::message_box::BoxPlacement,
+    ) {
         let [message, title, entry, ok, yes, no, cancel] =
             cs_profile::engine::ui_bindings::hud::message_box_paths(&self.content.profile);
         let controls = BoxControls {
@@ -1186,7 +1200,7 @@ impl FrontRuntime {
         request.ignore_keys = posted.role == crate::hud::RESPAWN_PROMPT;
         self.ui
             .messages
-            .post(&self.ui.windows, self.cursor_nation(), request, controls);
+            .post_placed(&self.ui.windows, nation, request, controls, placement);
         self.boxes.retain(|entry| entry.text != posted.text);
         self.boxes.push(posted);
     }
@@ -2345,7 +2359,7 @@ mod audio_tests {
         let source = cs_profile::MemorySource::new()
             .with(
                 cs_profile::MANIFEST_ID,
-                "name='sound-fixture'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['audio']",
+                "name='sound-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['audio']",
             )
             .with("profile/audio.toml", "ui_channel_gain=0.5");
         cs_profile::Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()

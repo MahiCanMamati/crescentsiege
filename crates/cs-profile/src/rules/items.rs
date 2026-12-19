@@ -2,7 +2,7 @@
 
 use super::world::{
     character_id, computed, death_snapshot, entity, list, name, names, number, open_view, optional,
-    party_view, record, rule, unsigned_exact, view,
+    party_view, record, rule, signed_exact, unsigned_exact, view,
 };
 use super::{RuleDefault as D, RuleField, RuleSignature, RuleType as T, field, integer, number_map};
 
@@ -351,7 +351,8 @@ pub(super) fn signatures() -> [RuleSignature; 23] {
                 instance(),
                 field("price_percent", integer(0, u16::MAX)),
             ],
-            [("price", unsigned_exact(), money_default())],
+            // Q-2025: signed, negative when the durability exceeds the maximum.
+            [("price", signed_exact(), money_default())],
         )),
         rule(
             "storage_open",

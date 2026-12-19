@@ -208,7 +208,7 @@ async fn t_ses_03_ordered_character_checks_delete_policy_and_combat_logout() {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='world-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks', 'characters', 'logout']\n",
+                "name='world-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks', 'characters', 'logout']\n",
             ),
             ("profile/characters.toml", "slots = 3\ndelete_max_level = 2\n"),
             ("profile/logout.toml", "combat_delay = 1\n"),
@@ -1253,7 +1253,7 @@ fn script_release(script: &'static str) -> super::BuiltRelease {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='world-rules'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks']\n",
+                "name='world-rules'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks']\n",
             ),
             ("profile/rules/derive_stats.luau", script),
         ]),
@@ -2334,7 +2334,7 @@ async fn cha_002_q_1334_new_character_starting_values() {
         extra_files: BTreeMap::from([
             (
                 "profile/profile.toml",
-                "name='world-test'\nversion='1.0.0'\nprofile_api='2.0'\n[parts]\nvalues=['looks', 'characters', 'items']\n",
+                "name='world-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['looks', 'characters', 'items']\n",
             ),
             ("profile/characters.toml", "start_money = 12345\n"),
             (

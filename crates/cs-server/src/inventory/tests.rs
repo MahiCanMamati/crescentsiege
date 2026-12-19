@@ -147,12 +147,17 @@ name = 'item.feather'
 stack_max = 10
 weight = 2
 carry_weight = 0
+[[row]]
+id = 105
+name = 'item.lantern'
+durability_max = 60
+server_durability = 84
 "#;
 
 fn model(areas: &str) -> Result<InventoryProfile, String> {
     let mut assets = MemorySource::new().with(
         "profile/profile.toml",
-        "name = 'inventory-test'\nversion = '1.0.0'\nprofile_api = '2.0'\n",
+        "name = 'inventory-test'\nversion = '1.0.0'\nprofile_api = '3.0'\n",
     );
     let profile = ItemProfile::load(&assets, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();
     for (name, text) in [("items", ITEMS), ("inventory_areas", areas)] {
@@ -364,6 +369,43 @@ fn isv_020_q_2009_carried_weight_counts_carry_weight_where_set() {
     ]);
     // 2 stones × 3 + 3 tonics × 5 (not 2) + 7 feathers × 0 (not 2).
     assert_eq!(model.weight(&places, false), 21);
+}
+
+/// ISV-012 (Q-2024): a new instance takes the item's `server_durability` when set, even above `durability_max`;
+/// without one it takes `durability_max`.
+#[test]
+fn isv_012_q2024_new_instance_takes_server_durability_above_the_maximum() {
+    let model = model(AREAS).unwrap();
+    let durability = |id| initial_item(model.catalog.resolve(id).unwrap(), 0).durability;
+    assert_eq!(durability(105), 84);
+    assert_eq!(durability(101), 60);
+    assert_eq!(durability(102), 0);
+}
+
+/// ISV-012 (Q-2024): an instance's durability may reach the larger of `durability_max` and `server_durability`, and
+/// no further; an item without `server_durability` stops at `durability_max`.
+#[test]
+fn isv_012_q2024_instance_range_reaches_the_larger_of_maximum_and_server_durability() {
+    let model = model(AREAS).unwrap();
+    let character = character();
+    let player = ItemPlayer {
+        familiar: None,
+        character: &character,
+        rule_view: cs_script::Value::Nil,
+        rules: None,
+    };
+    let put = |id, durability| {
+        let mut item = initial_item(model.catalog.resolve(id).unwrap(), 0);
+        item.durability = durability;
+        model
+            .put(&Places::new(), &item, 1, &player, |_| Ok(vec![1]))
+            .map(|places| places.values().map(|item| item.durability).collect::<Vec<_>>())
+    };
+    assert_eq!(put(105, 84), Ok(vec![84]));
+    assert_eq!(put(105, 70), Ok(vec![70]));
+    assert_eq!(put(105, 85), Err(ItemError::NotAllowed));
+    assert_eq!(put(101, 60), Ok(vec![60]));
+    assert_eq!(put(101, 61), Err(ItemError::NotAllowed));
 }
 
 #[test]

@@ -131,7 +131,7 @@ fn check(case: Case) -> Found {
         .collect::<Vec<_>>()
         .join(", ");
     let manifest =
-        format!("name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = [{parts}]\n");
+        format!("name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = [{parts}]\n");
     let mut files: BTreeMap<&'static str, &str> = case.files.iter().copied().collect();
     files.insert("profile/profile.toml", &manifest);
     files.insert("profile/ui/windows.toml", case.windows);

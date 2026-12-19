@@ -127,7 +127,7 @@ pub(crate) struct WindowFields<'a> {
     pub price_percent: Option<u16>,
     pub buy_price: Option<u64>,
     pub sell_price: Option<u64>,
-    pub repair_price: Option<u64>,
+    pub repair_price: Option<i64>,
     pub stall_price: Option<u64>,
     pub mall_price: Option<u64>,
     pub mall_count: Option<u32>,
@@ -149,7 +149,7 @@ impl WindowFields<'_> {
             "price_percent" => u64::from(self.price_percent?),
             "buy_price" => self.buy_price?,
             "sell_price" => self.sell_price?,
-            "repair_price" => self.repair_price?,
+            "repair_price" => return Some(Argument::Int(self.repair_price?)),
             "stall_price" => self.stall_price?,
             "mall_price" => self.mall_price?,
             "mall_count" => u64::from(self.mall_count?),
@@ -1541,18 +1541,28 @@ impl Composer<'_, '_> {
         let current = hover.item.instance.map_or(0, |item| item.durability);
         let max = hover.item.max_durability();
         let lines = [
-            (ItemString::RepairTitle, "", 0),
-            (ItemString::RepairMax, "durability_max", u64::from(max)),
-            (ItemString::RepairCurrent, "durability", u64::from(current)),
-            (ItemString::RepairPrice, "repair_price", price),
+            (ItemString::RepairTitle, "", Argument::UInt(0)),
+            (
+                ItemString::RepairMax,
+                "durability_max",
+                Argument::UInt(max.into()),
+            ),
+            (
+                ItemString::RepairCurrent,
+                "durability",
+                Argument::UInt(current.into()),
+            ),
+            // IWN-057 (Q-2025): signed.
+            (ItemString::RepairPrice, "repair_price", Argument::Int(price)),
         ]
         .map(|(id, field, number)| {
             Some(
                 self.strings
-                    .optional(id, |name| (name == field).then_some(Argument::UInt(number))),
+                    .optional(id, |name| (name == field).then_some(number)),
             )
         });
-        let colour = if price > money {
+        // Q-2025: a negative price (a durability above the maximum) is shown, never short of money.
+        let colour = if u64::try_from(price).is_ok_and(|price| price > money) {
             self.settings.repair_short_colour
         } else {
             self.settings.repair_price_colour
@@ -1584,7 +1594,7 @@ fn repair_price(
     prices: Option<Prices<'_>>,
     item: Item<'_>,
     price_percent: u16,
-) -> Option<u64> {
+) -> Option<i64> {
     let inst = item.instance?;
     match prices {
         Some(prices) => prices.repair(inst, price_percent),

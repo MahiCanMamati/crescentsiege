@@ -172,7 +172,7 @@ fn source(delete: &str) -> MemorySource {
     fixture
         .insert(
             MANIFEST_ID,
-            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '2.0'\n[parts]\nvalues = ['strings']",
+            "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['strings']",
         )
         .insert(FRONT_FILE, format!("[select]\ndelete = '{delete}'"))
         .insert("profile/strings.toml", "[name]\nforbidden = 'X'")
