@@ -20,7 +20,7 @@ pub use particles::{
     PETAL_UVS, ParticleFade, ParticleGeometry, ParticleKind, ParticleSystem, SNOW_UVS, WeatherSound,
 };
 pub use random::{PresentationRandom, STAR_STREAM, WEATHER_STREAM};
-pub use sky::{CloudBlend, CloudChanges, CloudLayer, Star};
+pub use sky::{CloudBlend, CloudChanges, CloudLayer, Star, cloud_phase_offsets, wrap_cloud_offset};
 pub use weather::{PendingChange as PendingDarkening, ScheduleLookup, Transitions, WeatherState};
 
 use schedule::Schedule;
@@ -410,6 +410,19 @@ impl Environment {
     /// the game never sets them.
     pub fn set_cloud_offsets(&mut self, offsets: [[f64; 2]; 2]) {
         self.visuals.set_cloud_offsets(offsets);
+    }
+
+    /// ENV-043: the sky's scroll rates, `cloud_scroll` (UV units per second, UV sets 0 and 1), and its
+    /// `cloud_scroll_step` in seconds.
+    pub fn cloud_scroll(&self) -> ([[f32; 2]; 2], f32) {
+        (self.asset.sky.cloud_scroll, self.asset.sky.cloud_scroll_step)
+    }
+
+    /// Q-2037 (ENV-043): sets both cloud UV sets' offsets to those of `seconds` of scroll from (0, 0)
+    /// ([`cloud_phase_offsets`]), whatever the scroll accumulator held, and restarts the accumulator; returns the
+    /// offsets set. A capture replay's `[[cloud_phase]]` (REF-033); the game never sets them.
+    pub fn set_cloud_phase(&mut self, seconds: f64) -> [[f64; 2]; 2] {
+        self.visuals.set_cloud_phase(seconds, &self.asset.sky)
     }
 
     /// Sets the game time at the most recent monotonic frame boundary.

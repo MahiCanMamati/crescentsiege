@@ -68,6 +68,10 @@ Options:
                                 [--fit-npc-pose <template>[@x,z] with --filter: print the match of
                                  each whole frame of each clip of that NPC's idle binding with the
                                  recording, at --fit-checkpoint <name> or the first checkpoint]
+                                [--fit-cloud-phase with --filter: print the match of the clouds at each
+                                 time of scroll over one period of their pattern with the recording, at
+                                 --fit-checkpoint <name> or the first checkpoint, in --fit-step <seconds>
+                                 steps from 0 (default the sky's cloud_scroll_step)]
   --dev --capture <file>        render one front capture with --content and --report <dir>
   --report <path>               capture report directory or UI test JSON file
   --set <section.key=value>     override a configuration value (repeatable)

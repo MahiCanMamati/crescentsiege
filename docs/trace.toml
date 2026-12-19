@@ -2475,8 +2475,15 @@ file = "18-environment.md"
 implemented = [
     "crates/cs-world/src/environment/sky.rs::Clouds",
     "crates/cs-world/src/environment/sky.rs::update",
+    "crates/cs-world/src/environment/sky.rs::wrap_cloud_offset", # Q-2037: a component above 10 less 10, while above 10
+    "crates/cs-world/src/environment/sky.rs::cloud_phase_offsets", # Q-2037: oₖ = cloud_scroll[k] × seconds, wrapped
+    "crates/cs-world/src/environment/sky.rs::set_cloud_phase", # Q-2037
 ]
-tested = ["cs-world/tests/environment.rs::t_env_05_sky_geometry_cloud_cross_fades_star_count_and_zone_holds"]
+tested = [
+    "cs-world/tests/environment.rs::t_env_05_sky_geometry_cloud_cross_fades_star_count_and_zone_holds",
+    "cs-world::environment::sky::tests::q2037_env_043_cloud_phase_offsets_are_scroll_times_seconds_wrapped", # Q-2037
+    "cs-world::environment::sky::tests::q2037_env_043_a_cloud_phase_replaces_what_the_accumulator_held", # Q-2037
+]
 
 [id."ENV-044"]
 file = "18-environment.md"
@@ -23326,6 +23333,23 @@ implemented = [
     "crates/cs-world/src/entities/anim.rs::idle_clips", # Q-2029: the idle binding row's clips for the loaded look
     "crates/cs-world/src/entities/anim.rs::action_row_clips", # Q-2029: the row a variant request reads (ENT-056)
     "crates/cs-world/src/animation/mod.rs::set_main", # Q-2029: the main controller set to the pinned frame
+    # Q-2037: a capture's `[[cloud_phase]]` entries (top level of capture.toml; session, setup and front captures): at
+    # each one's checkpoint, the frame the report compares draws the sky's clouds at `seconds` of scroll, wrapped.
+    "crates/cs-engine/src/capture/model.rs::CloudPhase", # Q-2037: checkpoint, seconds
+    "crates/cs-engine/src/capture/model.rs::validate_cloud_phase", # Q-2037: a checkpoint name, finite nonnegative seconds, one entry per checkpoint
+    "crates/cs-engine/src/capture/model.rs::unknown_cloud_phase", # Q-2037: the checkpoint is one of the capture's
+    "crates/cs-client/src/capture/session/model.rs::known_cloud_phase", # Q-2037: session and setup checkpoints
+    "crates/cs-client/src/capture/session/cloud.rs::CloudPins", # Q-2037: each pin due once, at its checkpoint's first compared frame
+    "crates/cs-client/src/capture/session/live.rs::show_cloud_phase", # Q-2037: before the compared frame is drawn; no sky is a setup error
+    "crates/cs-client/src/capture/scene.rs::session_sky", # Q-2037: the select scene's zone on character select and create, else the entered zone
+    "crates/cs-client/src/capture/scene.rs::session_cloud_phase", # Q-2037
+    "crates/cs-engine/src/front_scene/render.rs::zone_mut", # Q-2037: the select scene's sky
+    "crates/cs-engine/src/scene/world.rs::set_cloud_phase", # Q-2037
+    "crates/cs-world/src/environment/mod.rs::set_cloud_phase", # Q-2037: whatever the accumulator held, which restarts
+    "crates/cs-client/src/capture/session/cloud.rs::frame_name", # Q-2037: a front capture's checkpoint is its compared image's file stem
+    "crates/cs-client/src/capture/session/cloud.rs::front_pins", # Q-2037: each compared image's pin; a name that is no image refused
+    "crates/cs-client/src/capture/runner.rs::front_cloud_pins", # Q-2037: front captures (select and create screens), checked in run_one and validate_manifest
+    "crates/cs-client/src/capture/runner.rs::Draws", # Q-2037: the pin set before each draw of its image in the front trial
 ]
 tested = [
     "cs-client::front::screens::world::entity_point_tests::ref_033_a_tall_entity_is_pressed_on_its_visible_part",
@@ -23375,6 +23399,13 @@ tested = [
     "cs-world::entities::tests::q2029_a_pinned_idle_plays_its_clip_alone_and_shows_its_frame_at_the_pinned_time", # Q-2029
     "cs-world::entities::tests::q2029_idle_clips_name_the_rows_clips_once_the_look_is_loaded", # Q-2029
     "cs-world::entities::anim::tests::q2029_a_pins_frame_follows_the_clip_rate_and_wraps", # Q-2029
+    "cs-engine::capture::model::tests::q2037_cloud_phase_entries_parse_and_refuse_bad_seconds_and_repeats", # Q-2037
+    "cs-client::capture::session::model::tests::q2037_session_cloud_phase_is_top_level_and_names_a_checkpoint", # Q-2037
+    "cs-client::capture::session::model::tests::q2037_setup_cloud_phase_names_one_of_its_marks", # Q-2037
+    "cs-client::capture::session::cloud::tests::q2037_cloud_pins_are_due_once_at_their_checkpoints_compared_frame", # Q-2037
+    "cs-world::environment::sky::tests::q2037_env_043_cloud_phase_offsets_are_scroll_times_seconds_wrapped", # Q-2037
+    "cs-world::environment::sky::tests::q2037_env_043_a_cloud_phase_replaces_what_the_accumulator_held", # Q-2037
+    "cs-client::capture::runner::tests::q2037_front_cloud_phase_pins_the_compared_image_it_names", # Q-2037: front captures
 ]
 
 [id."REF-034"]
@@ -23421,7 +23452,7 @@ tested = [
 [id."REF-035"]
 file = "61-reference-captures.md"
 status = "n/a" # Q-1978, Q-1979
-reason = "How a reference is recorded: from the shared synthetic setup and input script. The engine's side, replaying the same start state and steps and scoring every pixel, is REF-020A, REF-033 and REF-032. Q-1993's measuring of a start's `[[npc_facing]]` from a recording is the developer facing fit below, and Q-2029's of an `[[npc_pose]]` the developer pose fit."
+reason = "How a reference is recorded: from the shared synthetic setup and input script. The engine's side, replaying the same start state and steps and scoring every pixel, is REF-020A, REF-033 and REF-032. Q-1993's measuring of a start's `[[npc_facing]]` from a recording is the developer facing fit below, Q-2029's of an `[[npc_pose]]` the developer pose fit, and Q-2037's of a `[[cloud_phase]]` the developer cloud phase fit."
 implemented = [
     # Q-1993: `--run-captures --filter <capture> --fit-npc-facing <template>[@x,z] [--fit-checkpoint <name>]` draws the
     # NPC at each heading in 5° steps on the checkpoint's frame, turning only its drawn placement, and prints each
@@ -23459,6 +23490,17 @@ implemented = [
     "crates/cs-client/src/capture/session/fit.rs::FitKind", # Q-2029
     "crates/cs-client/src/front/screens/world.rs::session_draw_main", # Q-2029
     "crates/cs-engine/src/scene/entities.rs::replace_main", # Q-2029
+    # Q-2037: `--run-captures --filter <capture> --fit-cloud-phase [--fit-checkpoint <name>] [--fit-step <seconds>]`
+    # draws the checkpoint's frame with the clouds at 0, the step, twice the step, … over one period of their pattern,
+    # and prints each time's score, the best, the second best and the best that is not a neighbour, with margins.
+    "crates/cs-client/src/capture/session/cloud.rs::run_fit", # Q-2037
+    "crates/cs-client/src/capture/session/cloud.rs::sweep", # Q-2037: re-render only, the region the clouds' draws cover
+    "crates/cs-client/src/capture/session/cloud.rs::period", # Q-2037: lcm(qₖ) / gcd(pₖ), else ENV-043's wrap period
+    "crates/cs-client/src/capture/session/cloud.rs::candidates", # Q-2037
+    "crates/cs-client/src/capture/session/cloud.rs::CloudRanking", # Q-2037
+    "crates/cs-client/src/capture/session/fit.rs::cloud_step", # Q-2037: --fit-step in seconds
+    "crates/cs-client/src/capture/session/cloud.rs::fit_frame", # Q-2037: the fit on a session frame or a front capture's image
+    "crates/cs-client/src/capture/runner.rs::FrontFit", # Q-2037: a front capture's fit image, named by file stem or the first
 ]
 tested = [
     "cs-client::capture::session::fit::tests::q1993_headings_are_72_five_degree_steps_in_radians", # Q-1993
@@ -23487,6 +23529,12 @@ tested = [
     "cs-client::capture::session::pose::tests::q2029_the_fit_ranks_poses_and_names_the_best_of_another_clip", # Q-2029
     "cs-client::capture::session::fit::tests::q2029_parses_the_pose_fits_template_and_place", # Q-2029
     "cs-client::capture::runner::tests::q2029_pose_fit_options_need_run_captures_with_a_filter", # Q-2029
+    "cs-client::capture::session::cloud::tests::q2037_cloud_period_is_the_smallest_whole_uv_time", # Q-2037
+    "cs-client::capture::session::cloud::tests::q2037_cloud_fit_candidates_cover_one_period_in_steps", # Q-2037
+    "cs-client::capture::session::cloud::tests::q2037_cloud_ranking_gives_the_margin_to_the_best_non_neighbour", # Q-2037
+    "cs-client::capture::session::fit::tests::q2037_parses_the_cloud_phase_fits_checkpoint_and_step", # Q-2037
+    "cs-client::capture::runner::tests::q2037_cloud_phase_fit_options_need_run_captures_with_a_filter", # Q-2037
+    "cs-client::capture::runner::tests::q2037_front_cloud_fit_runs_on_the_named_or_first_compared_image", # Q-2037
 ]
 
 [file."70-hosting.md"]

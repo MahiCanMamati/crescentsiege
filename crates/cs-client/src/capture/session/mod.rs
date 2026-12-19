@@ -2,6 +2,7 @@
 
 mod arrive;
 mod bots;
+pub(super) mod cloud;
 mod constants;
 mod facing;
 pub(super) mod fit;

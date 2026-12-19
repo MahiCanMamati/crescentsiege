@@ -1,5 +1,6 @@
 //! Developer facing fit (REF-035, Q-1993): the heading, in 5° steps or those of `--fit-step`, at which the replay
-//! draws an NPC most like the recorded frame of a checkpoint, for a start's `[[npc_facing]]`.
+//! draws an NPC most like the recorded frame of a checkpoint, for a start's `[[npc_facing]]`. The pose fit (Q-2029)
+//! and the cloud phase fit (Q-2037, [`super::cloud`]) run from here too.
 //!
 //! Headings are CS radians (ARCH-111, MAP-203): about +Y, heading 0 facing +Z, positive headings turning
 //! counter-clockwise seen from above; the convention of a spawn's `heading` and of `[[npc_facing]]`'s.
@@ -35,10 +36,13 @@ pub(in crate::capture) enum FitKind {
     Facing,
     /// The idle clip and frame an NPC is drawn at (Q-2029, `--fit-npc-pose`).
     Pose,
+    /// The time of scroll the sky's clouds are drawn at (Q-2037, `--fit-cloud-phase`).
+    CloudPhase,
 }
 
-/// `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`, or
-/// `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`.
+/// `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`,
+/// `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`, or `--fit-cloud-phase` with `--fit-checkpoint
+/// <name>` and `--fit-step <seconds>`.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::capture) struct Request {
     pub kind: FitKind,
@@ -49,6 +53,9 @@ pub(in crate::capture) struct Request {
     pub checkpoint: Option<String>,
     /// The step between the headings tried, in degrees ([`STEP_DEGREES`] without `--fit-step`).
     pub step: u32,
+    /// Q-2037: the cloud phase fit's step between the times tried, in seconds, from `--fit-step`; the sky's
+    /// `cloud_scroll_step` when absent.
+    pub cloud_step: Option<f64>,
 }
 
 impl Request {
@@ -91,7 +98,34 @@ impl Request {
             near,
             checkpoint,
             step: STEP_DEGREES,
+            cloud_step: None,
         })
+    }
+
+    /// Q-2037: `--fit-cloud-phase`, at `checkpoint` or the first.
+    pub fn cloud(checkpoint: Option<String>) -> std::result::Result<Self, String> {
+        if checkpoint.as_deref().is_some_and(str::is_empty) {
+            return Err("--fit-checkpoint needs a checkpoint name".into());
+        }
+        Ok(Self {
+            kind: FitKind::CloudPhase,
+            template: 0,
+            near: None,
+            checkpoint,
+            step: STEP_DEGREES,
+            cloud_step: None,
+        })
+    }
+
+    /// Q-2037: `--fit-step <seconds>` of the cloud phase fit: a finite, positive number of seconds.
+    pub fn cloud_step(text: &str) -> std::result::Result<f64, String> {
+        text.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|step| step.is_finite() && *step > 0.0)
+            .ok_or_else(|| {
+                format!("--fit-step with --fit-cloud-phase needs a positive number of seconds, not {text:?}")
+            })
     }
 
     /// `--fit-step <degrees>`: a whole number of degrees from 1 to 90 that divides 360, so the headings tried stay a
@@ -115,6 +149,7 @@ impl FitKind {
         match self {
             Self::Facing => "--fit-npc-facing",
             Self::Pose => "--fit-npc-pose",
+            Self::CloudPhase => "--fit-cloud-phase",
         }
     }
 
@@ -123,6 +158,7 @@ impl FitKind {
         match self {
             Self::Facing => "facing fit",
             Self::Pose => "pose fit",
+            Self::CloudPhase => "cloud phase fit",
         }
     }
 }
@@ -516,11 +552,12 @@ pub(in crate::capture) fn sweep(
 }
 
 /// Runs `fit` on the frame `live` stands at, drawn at `time` and compared with the recorded `frame`. The facing fit
-/// ([`run_facing`]) or the pose fit ([`super::pose::run_fit`]).
+/// ([`run_facing`]), the pose fit ([`super::pose::run_fit`]) or the cloud phase fit ([`super::cloud::run_fit`]).
 pub(super) fn run(live: &mut Live<'_>, fit: &Fit, time: f64, frame: &Path) -> Result<()> {
     match fit.request.kind {
         FitKind::Facing => run_facing(live, fit, time, frame),
         FitKind::Pose => super::pose::run_fit(live, fit, time, frame),
+        FitKind::CloudPhase => super::cloud::run_fit(live, fit, time, frame),
     }
 }
 
@@ -674,6 +711,7 @@ mod tests {
                 near: None,
                 checkpoint: None,
                 step: STEP_DEGREES,
+                cloud_step: None,
             }
         );
         assert_eq!(
@@ -684,6 +722,7 @@ mod tests {
                 near: Some([-10.5, 30.0]),
                 checkpoint: Some("arrival".into()),
                 step: STEP_DEGREES,
+                cloud_step: None,
             }
         );
         for bad in ["", "x", "7@", "7@1", "7@1,z", "7@1,inf", "-1", "7@1,2,3"] {
@@ -704,6 +743,7 @@ mod tests {
                 near: Some([-10.5, 30.0]),
                 checkpoint: Some("shop".into()),
                 step: STEP_DEGREES,
+                cloud_step: None,
             }
         );
         assert_eq!(
@@ -714,6 +754,37 @@ mod tests {
             pick_for("--fit-npc-pose", 7, &[(1, [0.0, 0.0]), (2, [1.0, 1.0])], None),
             Err("2 NPCs of template 7 are held (1 at 0,0; 2 at 1,1): give --fit-npc-pose 7@x,z".into())
         );
+    }
+
+    /// Q-2037: `--fit-cloud-phase` takes `--fit-checkpoint` as the NPC fits do; its `--fit-step` is a positive number
+    /// of seconds.
+    #[test]
+    fn q2037_parses_the_cloud_phase_fits_checkpoint_and_step() {
+        assert_eq!(
+            Request::cloud(Some("select".into())).unwrap(),
+            Request {
+                kind: FitKind::CloudPhase,
+                template: 0,
+                near: None,
+                checkpoint: Some("select".into()),
+                step: STEP_DEGREES,
+                cloud_step: None,
+            }
+        );
+        assert_eq!(Request::cloud(None).unwrap().flag(), "--fit-cloud-phase");
+        assert!(Request::cloud(Some(String::new())).is_err());
+        for (text, step) in [("0.05", 0.05), (" 1 ", 1.0), ("2.5", 2.5), ("1e-3", 0.001)] {
+            assert_eq!(Request::cloud_step(text), Ok(step), "{text:?}");
+        }
+        for bad in ["0", "-0.05", "inf", "NaN", "five", ""] {
+            assert_eq!(
+                Request::cloud_step(bad),
+                Err(format!(
+                    "--fit-step with --fit-cloud-phase needs a positive number of seconds, not {bad:?}"
+                )),
+                "{bad:?}"
+            );
+        }
     }
 
     /// Q-1993: the region is every pixel at which a draw differs from the first, in any colour channel.

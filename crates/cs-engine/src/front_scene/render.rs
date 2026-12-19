@@ -108,6 +108,22 @@ impl SelectScene {
         })
     }
 
+    /// The zone the scene stands in, whose sky it draws; `None` for a scene on a backdrop, which draws no sky.
+    pub fn zone(&self) -> Option<&WorldScene> {
+        match &self.background {
+            Background::Zone(world) => Some(world),
+            Background::Backdrop(_) => None,
+        }
+    }
+
+    /// [`Self::zone`], to change: a capture replay sets its sky's cloud phase (Q-2037).
+    pub fn zone_mut(&mut self) -> Option<&mut WorldScene> {
+        match &mut self.background {
+            Background::Zone(world) => Some(world),
+            Background::Backdrop(_) => None,
+        }
+    }
+
     pub fn camera(&self) -> &SelectCamera {
         &self.camera
     }

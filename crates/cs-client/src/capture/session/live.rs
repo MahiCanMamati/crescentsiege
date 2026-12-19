@@ -116,6 +116,8 @@ pub(super) struct Live<'a> {
     pub fit: Option<super::fit::Fit>,
     /// Q-2029 (REF-033): the start's `[[npc_pose]]` pins, which the client's NPCs hold from world entry.
     poses: Option<super::pose::Poses>,
+    /// Q-2037 (REF-033): the capture's `[[cloud_phase]]` pins, each drawn in its checkpoint's first compared frame.
+    clouds: super::cloud::CloudPins,
     /// The client steps played so far; the next one's time on the replay's clock is this many fixed steps.
     frames: u64,
     /// The steps played while the client loaded a zone's assets, which run in real time: the embedded server's clock
@@ -265,6 +267,7 @@ impl<'a> Live<'a> {
             .map(|recording| super::pose::Poses::of(recording, points))
             .transpose()?
             .flatten();
+        let clouds = recording.map(super::cloud::CloudPins::of).unwrap_or_default();
         let start = recording.map(|recording| &recording.manifest.session.start);
         let hour = start_hour(start, &mut notes);
         let start_clouds = start_clouds(start, &mut notes);
@@ -288,6 +291,7 @@ impl<'a> Live<'a> {
             first_session_boxes: BTreeSet::new(),
             fit: None,
             poses,
+            clouds,
             frames: 0,
             held_frames: 0,
             frame_step,
@@ -346,6 +350,30 @@ impl<'a> Live<'a> {
     /// Q-2029 (REF-035): the start's pins, for the developer pose fit.
     pub(super) fn poses(&self) -> Option<&super::pose::Poses> {
         self.poses.as_ref()
+    }
+
+    /// Q-2037 (REF-035): the capture's cloud phase pins, for the developer cloud phase fit.
+    pub(super) fn cloud_pins(&self) -> &super::cloud::CloudPins {
+        &self.clouds
+    }
+
+    /// Q-2037 (REF-033): before the frame the report compares at this tick is drawn: the drawn sky of each pin whose
+    /// checkpoint is compared in it, for the first time, shows its clouds at the pin's `seconds` of scroll (ENV-043,
+    /// wrapped), whatever the sky's own accumulator held; the accumulator restarts, so a later frame of the checkpoint
+    /// scrolls on from there. A pin whose frame draws no sky is a setup error.
+    fn show_cloud_phase(&mut self, report: &Report<'_>) -> Result<()> {
+        for (checkpoint, seconds) in self.clouds.due(|name| report.compared_frame(name).is_some()) {
+            let offsets = self.renderer.scene.session_cloud_phase(seconds).ok_or_else(|| {
+                format!(
+                    "cloud_phase for checkpoint {checkpoint:?}: the frame the report compares draws no sky (Q-2037)"
+                )
+            })?;
+            self.notes.push(format!(
+                "cloud phase (Q-2037): checkpoint {checkpoint:?} draws the clouds at {seconds} s of scroll, offsets \
+                 {offsets:?}"
+            ));
+        }
+        Ok(())
     }
 
     /// Q-2029: the replay's timeline stands at `tick` on `clock`; the pins' checkpoints are compared at the ticks
@@ -1808,6 +1836,8 @@ impl<'a> Live<'a> {
             // Q-2029: a pin whose checkpoint is compared at this tick shows its frame in the frame drawn for it.
             self.show_poses(tick)?;
             if compare && let Some(report) = report.as_mut() {
+                // Q-2037: a cloud phase pin whose checkpoint is compared at this tick draws its clouds in this frame.
+                self.show_cloud_phase(report)?;
                 // REF-035 (Q-1993, Q-2029): the recorded frame the developer fit is run on, when its checkpoint is
                 // compared at this tick.
                 let fit_frame = self

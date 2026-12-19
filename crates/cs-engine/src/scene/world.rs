@@ -1420,6 +1420,18 @@ impl WorldScene {
         self.environment.runtime.set_cloud_offsets(offsets);
     }
 
+    /// ENV-043: the zone sky's `cloud_scroll` rates (UV sets 0 and 1) and its `cloud_scroll_step` in seconds.
+    pub fn cloud_scroll(&self) -> ([[f32; 2]; 2], f32) {
+        self.environment.runtime.cloud_scroll()
+    }
+
+    /// Q-2037 (ENV-043): sets both cloud UV sets' offsets to those of `seconds` of scroll from (0, 0), whatever the
+    /// scroll accumulator held, and restarts it; returns the offsets set. For a capture replay's `[[cloud_phase]]`
+    /// (REF-033).
+    pub fn set_cloud_phase(&mut self, seconds: f64) -> [[f64; 2]; 2] {
+        self.environment.runtime.set_cloud_phase(seconds)
+    }
+
     /// Edit the live controls, then apply clock and weather updates in frame order.
     pub fn edit_controls(
         &mut self,

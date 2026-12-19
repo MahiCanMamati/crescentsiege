@@ -52,6 +52,9 @@ pub struct Capture {
     pub tolerance: Option<Tolerance>,
     #[serde(default)]
     pub omit: Vec<Omit>,
+    /// Q-2037 (REF-033): `[[cloud_phase]]`, the cloud offsets the replay draws at a checkpoint's compared frame.
+    #[serde(default)]
+    pub cloud_phase: Vec<CloudPhase>,
     pub notes: Option<String>,
     pub sequence: Option<Sequence>,
     pub timing: Option<Timing>,
@@ -74,6 +77,58 @@ fn refused(key: &str) -> Result<(), String> {
         return Err(format!("unknown field `{key}` (Q-1979: nothing is masked)"));
     }
     Ok(())
+}
+
+/// Q-2037 (REF-033): one `[[cloud_phase]]` entry: at the checkpoint `checkpoint`, the frame the report compares draws
+/// the sky's clouds with offsets oₖ = `cloud_scroll`[k] × `seconds`, wrapped as ENV-043 wraps them, whatever the sky's
+/// own scroll accumulator holds.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudPhase {
+    pub checkpoint: String,
+    pub seconds: f64,
+    /// Prose: how the value was fitted.
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// Q-2037: checks a capture's `[[cloud_phase]]` entries on their own: each names a checkpoint and has a finite,
+/// nonnegative `seconds`, and no two name the same checkpoint. Whether the checkpoints exist is the reader's check,
+/// which knows them ([`unknown_cloud_phase`]).
+pub fn validate_cloud_phase(entries: &[CloudPhase]) -> Result<(), String> {
+    let mut names = BTreeSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let number = index + 1;
+        if entry.checkpoint.trim().is_empty() {
+            return Err(format!(
+                "cloud_phase entry {number} needs a checkpoint name (Q-2037)"
+            ));
+        }
+        if !entry.seconds.is_finite() || entry.seconds < 0.0 {
+            return Err(format!(
+                "cloud_phase entry {number} (checkpoint {:?}) needs a finite, nonnegative `seconds`, not {} (Q-2037)",
+                entry.checkpoint, entry.seconds
+            ));
+        }
+        if !names.insert(entry.checkpoint.as_str()) {
+            return Err(format!(
+                "duplicate cloud_phase entry for checkpoint {:?} (Q-2037)",
+                entry.checkpoint
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Q-2037: the error for the first `[[cloud_phase]]` entry whose checkpoint `known` does not hold, if any.
+pub fn unknown_cloud_phase(entries: &[CloudPhase], known: impl Fn(&str) -> bool) -> Result<(), String> {
+    match entries.iter().find(|entry| !known(&entry.checkpoint)) {
+        Some(entry) => Err(format!(
+            "cloud_phase names unknown checkpoint {:?} (Q-2037)",
+            entry.checkpoint
+        )),
+        None => Ok(()),
+    }
 }
 
 /// REF-035 (Q-1996): how a capture was recorded. Checks only a shared-setup recording can meet (`NO_ARRIVE`, Q-1994)
@@ -812,6 +867,7 @@ impl Capture {
             tolerance.validate()?;
         }
         self.validate_recording(warnings)?;
+        validate_cloud_phase(&self.cloud_phase)?;
         if let Some(align) = &self.align {
             if self.kind() != Kind::Sequence {
                 return Err("align requires a sequence capture".into());
@@ -1871,5 +1927,91 @@ columns = ["t", "event", "frame_before", "frame_after"]
         }
         assert!(parse(&[0xff]).is_err());
         assert!(parse(&vec![b' '; MAX_CAPTURE_BYTES + 1]).is_err());
+    }
+
+    /// Q-2037 (REF-033): `[[cloud_phase]]` entries sit at the top level of capture.toml, each with a `checkpoint` and a
+    /// finite, nonnegative `seconds` (and optional `notes`); an entry with an unknown key, a missing or empty
+    /// checkpoint, a negative or non-finite `seconds`, or a second entry for a checkpoint is refused, naming it.
+    #[test]
+    fn q2037_cloud_phase_entries_parse_and_refuse_bad_seconds_and_repeats() {
+        let manifest = |entries: &str| {
+            format!("kind = 'sequence'\n{VIEW}\n[[frames]]\nfile = 'a.png'\nt = 0\n{entries}")
+        };
+        let (capture, warnings) = parse(manifest("").as_bytes()).unwrap();
+        assert!(capture.cloud_phase.is_empty());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let (capture, warnings) = parse(
+            manifest(
+                "[[cloud_phase]]\ncheckpoint = 'a'\nseconds = 12.35\nnotes = 'fitted'\n\
+                 [[cloud_phase]]\ncheckpoint = 'b'\nseconds = 0\n",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            capture.cloud_phase,
+            [
+                CloudPhase {
+                    checkpoint: "a".into(),
+                    seconds: 12.35,
+                    notes: Some("fitted".into()),
+                },
+                CloudPhase {
+                    checkpoint: "b".into(),
+                    seconds: 0.0,
+                    notes: None,
+                },
+            ]
+        );
+        for (entries, expected) in [
+            (
+                "[[cloud_phase]]\ncheckpoint = 'a'\nseconds = -0.05\n",
+                "cloud_phase entry 1 (checkpoint \"a\") needs a finite, nonnegative `seconds`, not -0.05 (Q-2037)",
+            ),
+            (
+                "[[cloud_phase]]\ncheckpoint = 'a'\nseconds = 1\n[[cloud_phase]]\ncheckpoint = 'b'\nseconds = inf\n",
+                "cloud_phase entry 2 (checkpoint \"b\") needs a finite, nonnegative `seconds`, not inf (Q-2037)",
+            ),
+            (
+                "[[cloud_phase]]\ncheckpoint = 'a'\nseconds = nan\n",
+                "cloud_phase entry 1 (checkpoint \"a\") needs a finite, nonnegative `seconds`, not NaN (Q-2037)",
+            ),
+            (
+                "[[cloud_phase]]\ncheckpoint = 'a'\nseconds = 1\n[[cloud_phase]]\ncheckpoint = 'a'\nseconds = 2\n",
+                "duplicate cloud_phase entry for checkpoint \"a\" (Q-2037)",
+            ),
+            (
+                "[[cloud_phase]]\ncheckpoint = ' '\nseconds = 1\n",
+                "cloud_phase entry 1 needs a checkpoint name (Q-2037)",
+            ),
+            (
+                "[[cloud_phase]]\ncheckpoint = 'a'\nseconds = 1\nphase = 2\n",
+                "unknown field `phase`",
+            ),
+            ("[[cloud_phase]]\ncheckpoint = 'a'\n", "missing field `seconds`"),
+            ("[[cloud_phase]]\nseconds = 1\n", "missing field `checkpoint`"),
+        ] {
+            let error = parse(manifest(entries).as_bytes())
+                .err()
+                .unwrap_or_else(|| panic!("{entries:?} loaded"));
+            assert!(error.contains(expected), "{entries:?}: {error}");
+        }
+        let entries = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| CloudPhase {
+                    checkpoint: (*name).into(),
+                    seconds: 1.0,
+                    notes: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let known = |name: &str| ["a", "b"].contains(&name);
+        assert_eq!(unknown_cloud_phase(&entries(&["a", "b"]), known), Ok(()));
+        assert_eq!(
+            unknown_cloud_phase(&entries(&["a", "c"]), known),
+            Err("cloud_phase names unknown checkpoint \"c\" (Q-2037)".into())
+        );
     }
 }

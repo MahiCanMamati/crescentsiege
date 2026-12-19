@@ -87,6 +87,27 @@ impl StarCount {
     }
 }
 
+/// ENV-043: a cloud UV offset component above 10 has 10 subtracted, until it is 10 or less; one at or below 10 is
+/// kept.
+pub fn wrap_cloud_offset(value: f64) -> f64 {
+    if !value.is_finite() || value <= 10.0 {
+        return value;
+    }
+    // Many subtractions at once, then single ones for what rounding leaves.
+    let mut wrapped = value - 10.0 * ((value - 10.0) / 10.0).floor();
+    while wrapped > 10.0 {
+        wrapped -= 10.0;
+    }
+    wrapped
+}
+
+/// Q-2037 (ENV-043): the offsets of clouds that have scrolled `seconds` from (0, 0) in one piece: oₖ =
+/// `scroll`[k] × `seconds` (each `scroll` component as the scroll step adds it, in f64), each component reduced by 10
+/// while above 10 ([`wrap_cloud_offset`]).
+pub fn cloud_phase_offsets(scroll: [[f32; 2]; 2], seconds: f64) -> [[f64; 2]; 2] {
+    scroll.map(|set| set.map(|rate| wrap_cloud_offset(f64::from(rate) * seconds)))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CloudLayer {
     pub uv_offset: [f32; 2],
@@ -434,6 +455,15 @@ impl Visuals {
         self.clouds.set_offsets(offsets);
     }
 
+    /// Q-2037 (ENV-043): sets both cloud UV sets' offsets to those of `seconds` of scroll at `sky`'s rates
+    /// ([`cloud_phase_offsets`]), whatever the scroll accumulator held, and restarts the accumulator; returns the
+    /// offsets set.
+    pub fn set_cloud_phase(&mut self, seconds: f64, sky: &Sky) -> [[f64; 2]; 2] {
+        let offsets = cloud_phase_offsets(sky.cloud_scroll, seconds);
+        self.clouds.set_offsets(offsets);
+        offsets
+    }
+
     pub fn star_count(&self) -> u16 {
         self.stars.count
     }
@@ -443,7 +473,7 @@ impl Visuals {
 mod tests {
     use cs_formats::environment::{Colour, DEFAULT_DAY_LENGTH, Target, parse};
 
-    use super::{CloudChanges, Mix, Visuals};
+    use super::{CloudChanges, Mix, Visuals, cloud_phase_offsets, wrap_cloud_offset};
 
     const SOURCE: &str = "format = 1
 [sky]
@@ -583,5 +613,68 @@ role = 'base'
         }
         assert_eq!(visuals.cloud_offsets(), expected);
         assert_ne!(expected, set);
+    }
+
+    // Q-2037 (ENV-043): a cloud phase of `seconds` gives each UV set's offset as its scroll × `seconds`, each
+    // component reduced by 10 while above 10 (a value of exactly 10 is kept), whatever the size of the value.
+    #[test]
+    fn q2037_env_043_cloud_phase_offsets_are_scroll_times_seconds_wrapped() {
+        let scroll = [[0.0625, 0.125], [0.5, 0.0]];
+        assert_eq!(cloud_phase_offsets(scroll, 0.0), [[0.0; 2]; 2]);
+        assert_eq!(cloud_phase_offsets(scroll, 8.0), [[0.5, 1.0], [4.0, 0.0]]);
+        // 0.0625 × 160 = 10 stays; 0.125 × 160 = 20 → 10; 0.5 × 160 = 80 → 10.
+        assert_eq!(cloud_phase_offsets(scroll, 160.0), [[10.0, 10.0], [10.0, 0.0]]);
+        // 0.0625 × 161 = 10.0625 → 0.0625; 0.125 × 161 = 20.125 → 0.125; 0.5 × 161 = 80.5 → 0.5.
+        assert_eq!(cloud_phase_offsets(scroll, 161.0), [[0.0625, 0.125], [0.5, 0.0]]);
+        // Far above the wrap: 0.5 × 1_000_001 = 500_000.5 → 0.5.
+        assert_eq!(cloud_phase_offsets(scroll, 1_000_001.0)[1], [0.5, 0.0]);
+        // The default rates, as f32: each offset is the f32 rate × seconds in f64, wrapped.
+        let defaults = [[0.005, 0.015], [0.015, 0.025]];
+        let offsets = cloud_phase_offsets(defaults, 1000.0);
+        for (offset, rate) in offsets.iter().flatten().zip(defaults.iter().flatten()) {
+            let mut expected = f64::from(*rate) * 1000.0;
+            while expected > 10.0 {
+                expected -= 10.0;
+            }
+            assert_eq!(*offset, expected);
+            assert!((0.0..=10.0).contains(offset));
+        }
+        assert!((offsets[1][1] - 5.0).abs() < 1e-4, "{offsets:?}");
+        assert_eq!(wrap_cloud_offset(-3.0), -3.0);
+        assert_eq!(wrap_cloud_offset(10.0), 10.0);
+    }
+
+    // Q-2037 (ENV-043): a cloud phase replaces the offsets whatever the scroll accumulator held, and restarts it: the
+    // next scroll step counts from the phase's offsets.
+    #[test]
+    fn q2037_env_043_a_cloud_phase_replaces_what_the_accumulator_held() {
+        let asset = parse("test.csenv", SOURCE.as_bytes(), DEFAULT_DAY_LENGTH).unwrap();
+        let sky = &asset.sky;
+        let step = f64::from(sky.cloud_scroll_step);
+        let mut visuals = Visuals::new(asset.initial, sky, CloudChanges::ByLayer);
+        for _ in 0..7 {
+            visuals.update(step, sky);
+        }
+        let partial = 0.6 * step;
+        visuals.update(partial, sky);
+        let before = visuals.cloud_offsets();
+        assert_ne!(before, [[0.0; 2]; 2]);
+
+        let seconds = 1234.5;
+        let set = visuals.set_cloud_phase(seconds, sky);
+        assert_eq!(set, cloud_phase_offsets(sky.cloud_scroll, seconds));
+        assert_eq!(visuals.cloud_offsets(), set);
+        assert_eq!(
+            visuals.layers().map(|layer| layer.uv_offset),
+            set.map(|offset| offset.map(|v| v as f32))
+        );
+        // The accumulator restarted: the partial step from before no longer counts.
+        visuals.update(partial, sky);
+        assert_eq!(visuals.cloud_offsets(), set);
+        // The same phase set again gives the same offsets, wherever the clouds stood.
+        visuals.update(partial, sky);
+        assert_ne!(visuals.cloud_offsets(), set);
+        assert_eq!(visuals.set_cloud_phase(seconds, sky), set);
+        assert_eq!(visuals.cloud_offsets(), set);
     }
 }

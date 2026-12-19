@@ -339,6 +339,42 @@ impl Scene {
             .is_some()
     }
 
+    /// Q-2037 (REF-033): the world scene whose sky the frame draws: on the character-selection screen (select and
+    /// create) the select scene's zone, elsewhere the entered zone; `None` when the frame draws no sky (no zone
+    /// entered, or a select scene on a backdrop).
+    #[cfg(feature = "dev")]
+    pub(super) fn session_sky(&self) -> Option<&WorldScene> {
+        if self.screen == Screen::CharacterSelect {
+            return self.select.as_ref().and_then(SelectScene::zone);
+        }
+        self.zones.entered().map(PlaceholderWorld::session_sky)
+    }
+
+    /// [`Self::session_sky`], to change.
+    #[cfg(feature = "dev")]
+    fn session_sky_mut(&mut self) -> Option<&mut WorldScene> {
+        if self.screen == Screen::CharacterSelect {
+            return self.select.as_mut().and_then(SelectScene::zone_mut);
+        }
+        self.zones.entered_mut().map(PlaceholderWorld::session_sky_mut)
+    }
+
+    /// Q-2037 (REF-033): the drawn sky's clouds set to `seconds` of scroll from (0, 0) (ENV-043, wrapped), whatever
+    /// its scroll accumulator held; the offsets set, or `None`, changing nothing, when the frame draws no sky.
+    #[cfg(feature = "dev")]
+    pub(super) fn session_cloud_phase(&mut self, seconds: f64) -> Option<[[f64; 2]; 2]> {
+        self.session_sky_mut().map(|sky| sky.set_cloud_phase(seconds))
+    }
+
+    /// Q-2037: sets the drawn sky's two cloud UV offsets and restarts their scroll accumulator (ENV-043); `false`,
+    /// changing nothing, when the frame draws no sky.
+    #[cfg(feature = "dev")]
+    pub(super) fn session_sky_cloud_offsets(&mut self, offsets: [[f64; 2]; 2]) -> bool {
+        self.session_sky_mut()
+            .map(|sky| sky.set_cloud_offsets(offsets))
+            .is_some()
+    }
+
     #[cfg(feature = "dev")]
     pub fn release_folder_scene(&mut self, front: &mut FrontRuntime) {
         if let Some(world) = self.zones.entered_mut() {

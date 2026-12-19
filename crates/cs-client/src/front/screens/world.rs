@@ -894,6 +894,18 @@ impl PlaceholderWorld {
         self.scene.cloud_offsets()
     }
 
+    /// Q-2037 (REF-033): the zone's world scene, whose sky a capture replay's `[[cloud_phase]]` sets.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_sky(&self) -> &cs_engine::scene::WorldScene {
+        &self.scene
+    }
+
+    /// [`Self::session_sky`], to change.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_sky_mut(&mut self) -> &mut cs_engine::scene::WorldScene {
+        &mut self.scene
+    }
+
     pub(crate) fn zone(&self) -> u32 {
         self.scene.id()
     }

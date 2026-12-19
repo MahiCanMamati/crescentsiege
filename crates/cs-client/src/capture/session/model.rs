@@ -11,7 +11,10 @@ use cs_engine::{
     assets::Result,
     capture::{
         front::{At, Loading, State},
-        model::{Capture, FilePattern, MAX_CAPTURE_BYTES, MAX_TICKS, Milestone, Setup, TextFace, Tolerance},
+        model::{
+            Capture, CloudPhase, FilePattern, MAX_CAPTURE_BYTES, MAX_TICKS, Milestone, Setup, TextFace,
+            Tolerance, unknown_cloud_phase, validate_cloud_phase,
+        },
     },
 };
 use serde::{Deserialize, Serialize};
@@ -56,6 +59,9 @@ pub(super) struct Manifest {
     pub milestone: Option<Milestone>,
     /// REF-035 (Q-1996): `shared` for a recording from the shared setup.
     pub setup: Option<Setup>,
+    /// Q-2037 (REF-033): `[[cloud_phase]]`, the cloud offsets the replay draws at a checkpoint's compared frame.
+    #[serde(default)]
+    pub cloud_phase: Vec<CloudPhase>,
 }
 
 #[derive(Deserialize)]
@@ -555,6 +561,7 @@ impl Recording {
                 return Err(format!("checkpoint alignment names unknown checkpoint {:?}", entry.name).into());
             }
         }
+        known_cloud_phase(&manifest, &checkpoints)?;
         let frames = if record {
             vec![]
         } else {
@@ -655,6 +662,7 @@ impl Recording {
             windows: capture.windows,
             milestone: capture.milestone,
             setup: capture.setup,
+            cloud_phase: capture.cloud_phase,
         };
         let mut manifest = manifest;
         let start = &mut manifest.session.start;
@@ -733,6 +741,7 @@ impl Recording {
             return Err(format!("mark {name:?} has no listed image").into());
         }
         checkpoints.sort_by(|a, b| a.t.total_cmp(&b.t));
+        known_cloud_phase(&manifest, &checkpoints)?;
         Ok(Self {
             folder: folder.into(),
             manifest,
@@ -839,8 +848,17 @@ impl Manifest {
             }
             validate_align(frame.align.as_ref())?;
         }
+        validate_cloud_phase(&self.cloud_phase)?;
         Ok(())
     }
+}
+
+/// Q-2037: each `[[cloud_phase]]` entry of `manifest` names one of the capture's `checkpoints`.
+fn known_cloud_phase(manifest: &Manifest, checkpoints: &[Checkpoint]) -> Result<()> {
+    unknown_cloud_phase(&manifest.cloud_phase, |name| {
+        checkpoints.iter().any(|checkpoint| checkpoint.name == name)
+    })?;
+    Ok(())
 }
 
 /// REF-020A (Q-1726): a setup's `start.toml` holds its state under `[session.start]`, as a session's does; the same
@@ -2952,5 +2970,131 @@ national_points = 1234
             read_traffic(dir, "traffic.csv").is_err(),
             "times stay nondecreasing"
         );
+    }
+
+    /// Q-2037 (REF-033): a session capture lists `[[cloud_phase]]` at the top level of capture.toml (beside
+    /// `[[checkpoint]]`), each naming one of its checkpoints with a finite, nonnegative `seconds`; an entry naming
+    /// another checkpoint, a bad `seconds`, a second entry for a checkpoint, or the table under `[session.start]` is
+    /// refused.
+    #[test]
+    fn q2037_session_cloud_phase_is_top_level_and_names_a_checkpoint() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let capture = |root: &str, start: &str| {
+            format!(
+                "id = \"synthetic\"\nkind = \"session\"\n{root}\n[session]\nrate = 20\nsteps = \"steps.toml\"\n\
+                 video = \"frames/frame-%05d.png\"\n\n[session.start]\n\
+                 character = {{ race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }}\n{start}"
+            )
+        };
+        std::fs::write(
+            dir.join("checkpoints.csv"),
+            "name,t,frame,kind,settle,draw_rate\nsample,0.2,4,still,0.1,20\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("steps.toml"),
+            "[session]\nrate = 20\n[[step]]\nt = 0.2\naction = 'mark'\nname = 'sample'\nkind = 'still'\nsettle = 0.1\n",
+        )
+        .unwrap();
+        let read = |root: &str, start: &str| {
+            std::fs::write(dir.join("capture.toml"), capture(root, start)).unwrap();
+            Recording::read(dir, true)
+        };
+        assert!(read("", "").unwrap().manifest.cloud_phase.is_empty());
+        let recording = read(
+            "[[cloud_phase]]\ncheckpoint = 'sample'\nseconds = 37.25\nseconds_notes = 'fitted'\n",
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            recording.manifest.cloud_phase,
+            [CloudPhase {
+                checkpoint: "sample".into(),
+                seconds: 37.25,
+                notes: None,
+            }]
+        );
+        for (root, start, expected) in [
+            (
+                "[[cloud_phase]]\ncheckpoint = 'other'\nseconds = 1\n",
+                "",
+                "cloud_phase names unknown checkpoint \"other\" (Q-2037)",
+            ),
+            (
+                "[[cloud_phase]]\ncheckpoint = 'sample'\nseconds = -1\n",
+                "",
+                "cloud_phase entry 1 (checkpoint \"sample\") needs a finite, nonnegative `seconds`, not -1 (Q-2037)",
+            ),
+            (
+                "[[cloud_phase]]\ncheckpoint = 'sample'\nseconds = 1\n[[cloud_phase]]\ncheckpoint = 'sample'\nseconds = 2\n",
+                "",
+                "duplicate cloud_phase entry for checkpoint \"sample\" (Q-2037)",
+            ),
+            (
+                "[[cloud_phase]]\ncheckpoint = 'sample'\nseconds = 1\nphase = 1\n",
+                "",
+                "unknown field `phase`",
+            ),
+            (
+                "",
+                "[[session.start.cloud_phase]]\ncheckpoint = 'sample'\nseconds = 1\n",
+                "unknown field `cloud_phase`",
+            ),
+        ] {
+            let error = read(root, start)
+                .err()
+                .unwrap_or_else(|| panic!("{root}{start} loaded"))
+                .to_string();
+            assert!(error.contains(expected), "{root}{start}: {error}");
+        }
+    }
+
+    /// Q-2037 (REF-033): a setup capture (REF-020A) lists `[[cloud_phase]]` at the top level of its capture.toml too;
+    /// its checkpoints are its images' marks.
+    #[test]
+    fn q2037_setup_cloud_phase_names_one_of_its_marks() {
+        let read = |entries: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let start = format!("[session.start]\n[session.start.character]\n{Q1726_CHARACTER}");
+            std::fs::write(folder.path().join("start.toml"), start).unwrap();
+            std::fs::write(
+                folder.path().join("steps.toml"),
+                "[[step]]\nt = 2.0\naction = 'mark'\nname = 'image'\n",
+            )
+            .unwrap();
+            let capture =
+                format!("kind = 'screenshot'\nviewport = {{ width = 1024, height = 768 }}\n{entries}");
+            let capture: Capture = toml::from_str(&capture).unwrap();
+            Recording::read_sidecars(
+                folder.path(),
+                capture,
+                "setup".into(),
+                Some("image.png".into()),
+                vec![],
+            )
+            .map(|recording| recording.manifest.cloud_phase)
+        };
+        assert_eq!(
+            read("[[cloud_phase]]\ncheckpoint = 'image'\nseconds = 0.5\n").unwrap(),
+            [CloudPhase {
+                checkpoint: "image".into(),
+                seconds: 0.5,
+                notes: None,
+            }]
+        );
+        let error = read("[[cloud_phase]]\ncheckpoint = 'login'\nseconds = 0.5\n")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("cloud_phase names unknown checkpoint \"login\" (Q-2037)"),
+            "{error}"
+        );
+        let error = read("[[cloud_phase]]\ncheckpoint = 'image'\nseconds = -0.5\n")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("needs a finite, nonnegative `seconds`"), "{error}");
     }
 }
