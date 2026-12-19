@@ -158,7 +158,8 @@ impl Link {
 
     /// Q-2023 (REF-030): before a client step at `front` on the replay's clock, the embedded server takes what the
     /// client sent, runs its simulation to `front`, and what it sent by then is queued for the client, so the step
-    /// sees the same server traffic run to run. Nothing for a server on real time.
+    /// sees the same server traffic run to run. The client's network thread then runs its clock to the server's
+    /// (Q-2028). Nothing for a server on real time.
     pub fn sync(&mut self, step: u64, front: Duration) -> Result<()> {
         let Some(pump) = self.pump.clone() else {
             return Ok(());
@@ -167,6 +168,7 @@ impl Link {
         self.flush_outbound()?;
         pump.settle()?;
         pump.advance_to(front)?;
+        self.follow(pump.as_ref())?;
         let boundary = self.deliver(pump.as_ref())?;
         if tracing::enabled!(target: SYNC_LOG, tracing::Level::DEBUG) {
             let received: Vec<_> = self.synced.iter().skip(before).filter_map(described).collect();
@@ -208,8 +210,17 @@ impl Link {
             pump.stall()?;
         }
         pump.settle()?;
+        self.follow(pump.as_ref())?;
         *stalled = true;
         self.deliver(pump.as_ref()).map(drop)
+    }
+
+    /// Q-2028 (NET-031): the client's network thread runs its virtual clock on to the server's, wherever the server's
+    /// clock has got to, so the client's keep-alive pings and its own timeouts count the same virtual time as the
+    /// server's read-idle, queue-full and login deadlines. Sent at this boundary, a ping reaches the server before its
+    /// clock moves again.
+    fn follow(&mut self, pump: &dyn Pump) -> Result<()> {
+        Ok(self.port.advance_clock(pump.now())?)
     }
 
     /// Whether the client asked for `role`'s connection and has not yet seen it open or fail.
@@ -240,7 +251,12 @@ impl Link {
             if Instant::now() >= deadline {
                 return Err("the replay's client did not finish sending to the embedded server".into());
             }
-            std::thread::sleep(Duration::from_micros(100));
+            // Q-2028: on the virtual clock the network thread counts what the transport wrote when it is woken.
+            if sending {
+                self.port.settle()?;
+            } else {
+                std::thread::sleep(Duration::from_micros(100));
+            }
         }
     }
 

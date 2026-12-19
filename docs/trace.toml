@@ -10800,10 +10800,15 @@ implemented = [
     "crates/cs-client/src/hud/target.rs::prepare",
     "crates/cs-client/src/hud/target.rs::marker_position",
     "crates/cs-render/src/hud/marker.rs::prepare",
+    "crates/cs-render/src/hud/marker.rs::part_models",
 ]
 tested = [
     "cs-render::hud::marker::tests::t_hud_06_marker_scale_and_q342_ground_samples",
     "cs-client::hud::target::tests::hud_059_an_object_npc_is_marked_at_its_linked_shape_with_its_class_scale",
+    "cs-render::hud::marker::tests::t_hud_059_marker_part_faces_camera_y",
+    "cs-render::hud::marker::tests::t_hud_059_marker_lit_part_takes_scene_lights",
+    "cs-render::hud::marker::tests::t_hud_059_marker_minus_z_part_normal_faces_camera",
+    "cs-render::hud::marker::tests::t_hud_059_marker_facing_part_lit_from_behind_takes_ambient",
 ]
 
 [id."HUD-060"]
@@ -23115,6 +23120,10 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::open_runtime", # Q-2023: only a replay on its virtual clock settles its loads
     "crates/cs-client/src/capture/load_log.rs::LoadLog", # Q-2023: the replay step diagnostic of looks drawn, clips, effects, caches and the target
     "crates/cs-client/src/front/screens/world.rs::log_loads", # Q-2023: what each world update changed of the world's loads, at the replay's step
+    "crates/cs-client/src/net/mod.rs::on_virtual_clock", # Q-2028: a replay's network thread on a paused clock that only the replay moves
+    "crates/cs-client/src/net/mod.rs::advance_clock", # Q-2028: settle, run the clock on to the replay's time, settle again
+    "crates/cs-client/src/net/mod.rs::VirtualClock", # Q-2028: the frame thread's queue stamps read the same clock
+    "crates/cs-client/src/capture/session/traffic.rs::follow", # Q-2028: at each step boundary and wait, the client's clock follows the server's
 ]
 tested = [
     "cs-client::capture::session::server::rank_mark_tests::q1987_seeded_midnight_ranking_mark_survives_the_start_date", # Q-1987, Q-1988: the seeded mark survives the start date
@@ -23173,6 +23182,8 @@ tested = [
     "cs-client/tests/net_session/reference.rs::ref_q2023_replays_draw_idles_and_a_looping_effect_the_same_however_long_loads_take", # Q-2023
     "cs-client::capture::load_log::tests::ref_q2023_the_load_log_tells_installs_and_clip_changes_but_not_the_clocks_moving_on", # Q-2023
     "cs-client::capture::load_log::tests::ref_q2023_the_load_log_tells_cache_failure_size_and_target_changes_once", # Q-2023
+    "cs-client::capture::session::server::net_clock_tests::ref_q2028_a_replay_without_input_keeps_its_connection_on_the_virtual_clock", # Q-2028
+    "cs-client::net::tests::q2028_a_live_clients_round_trip_pings_follow_the_wall_clock", # Q-2028: outside a replay, the wall clock
 ]
 
 [id."REF-031"]

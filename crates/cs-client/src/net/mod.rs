@@ -63,6 +63,37 @@ pub struct NetSessionPort {
     /// The network thread's runtime and its parks, for [`Self::settle`].
     #[cfg(feature = "dev")]
     idle: (tokio::runtime::Handle, Arc<idle::Parks>),
+    /// A capture replay's virtual clock, which the network thread keeps in place of the wall clock (Q-2028).
+    #[cfg(feature = "dev")]
+    clock: Option<VirtualClock>,
+}
+
+/// Q-2028 (REF-030, NET-031): the network thread's clock in a capture replay. Its runtime's Tokio clock is paused and
+/// moves only when the replay moves it ([`NetSessionPort::advance_clock`]) to the time on the replay's clock, so the
+/// round-trip pings, the send stall and the transport's own pings and timeouts all count the replay's virtual time, as
+/// the embedded server's timers do. The frame thread's stamps on the queues read the same clock.
+#[cfg(feature = "dev")]
+#[derive(Debug)]
+struct VirtualClock {
+    handle: tokio::runtime::Handle,
+    /// The clock when the runtime started.
+    origin: tokio::time::Instant,
+    /// While held, a blocking task keeps Tokio from advancing the paused clock by itself whenever the thread is idle;
+    /// dropping it lets the clock run freely again, for the thread's shutdown, whose waits must end.
+    hold: Option<thread_channel::Sender<()>>,
+}
+
+#[cfg(feature = "dev")]
+impl VirtualClock {
+    fn now(&self) -> Instant {
+        let _context = self.handle.enter();
+        tokio::time::Instant::now().into_std()
+    }
+
+    fn elapsed(&self) -> Duration {
+        let _context = self.handle.enter();
+        tokio::time::Instant::now().duration_since(self.origin)
+    }
 }
 
 #[derive(Debug)]
@@ -146,6 +177,27 @@ impl NetSessionPort {
     /// Start the runtime thread with one trust policy for both role connections and the `engine.*` network
     /// settings (ENG-140).
     pub fn with_config(tls: ClientTls, config: NetConfig) -> io::Result<Self> {
+        Self::start(
+            tls,
+            config,
+            #[cfg(feature = "dev")]
+            false,
+        )
+    }
+
+    /// Q-2028 (REF-030, NET-031): [`Self::with_config`] for a capture replay, whose network thread keeps the replay's
+    /// virtual clock: it stands still until the replay runs it on with [`Self::advance_clock`], and every network
+    /// timer of the client counts it.
+    #[cfg(feature = "dev")]
+    pub fn on_virtual_clock(tls: ClientTls, config: NetConfig) -> io::Result<Self> {
+        Self::start(tls, config, true)
+    }
+
+    fn start(
+        tls: ClientTls,
+        config: NetConfig,
+        #[cfg(feature = "dev")] virtual_clock: bool,
+    ) -> io::Result<Self> {
         // Construct the runtime first so startup errors reach the caller synchronously.
         let mut builder = tokio::runtime::Builder::new_current_thread();
         builder.enable_all();
@@ -156,9 +208,28 @@ impl NetSessionPort {
             builder.on_thread_park(move || parked.parked());
             parks
         };
+        #[cfg(feature = "dev")]
+        builder.start_paused(virtual_clock);
         let runtime = builder.build()?;
         #[cfg(feature = "dev")]
         let idle = (runtime.handle().clone(), parks);
+        #[cfg(feature = "dev")]
+        let (clock, held) = if virtual_clock {
+            let handle = runtime.handle().clone();
+            let origin = {
+                let _context = handle.enter();
+                tokio::time::Instant::now()
+            };
+            let (hold, held) = thread_channel::channel::<()>();
+            let clock = VirtualClock {
+                handle,
+                origin,
+                hold: Some(hold),
+            };
+            (Some(clock), Some(held))
+        } else {
+            (None, None)
+        };
         let (start, connections) = mpsc::channel(4);
         let (notify_finished, finished) = thread_channel::channel();
         let wrong_state_requests = Arc::new(AtomicU64::new(0));
@@ -167,7 +238,18 @@ impl NetSessionPort {
             // ENG-049: a panic here closes the connection (the session's task is caught and its queue closed),
             // which the screens treat as lost; it is not a crash (PLAT-061).
             let _handled = cs_platform::crash::PanicsHandled::enter();
-            runtime.block_on(runtime::run(connections, tls, counter));
+            runtime.block_on(async move {
+                // Q-2028: Tokio advances a paused clock by itself only while no blocking task runs, so while this one
+                // waits, the virtual clock moves only when the replay advances it. It is spawned before the thread
+                // first parks.
+                #[cfg(feature = "dev")]
+                let _hold = held.map(|held| {
+                    tokio::task::spawn_blocking(move || {
+                        let _ = held.recv();
+                    })
+                });
+                runtime::run(connections, tls, counter).await;
+            });
             // Outstanding OS lookups may outlive a cancelled dial.
             runtime.shutdown_background();
             let _ = notify_finished.send(());
@@ -186,6 +268,8 @@ impl NetSessionPort {
             scratch: Vec::new(),
             #[cfg(feature = "dev")]
             idle,
+            #[cfg(feature = "dev")]
+            clock,
         })
     }
 
@@ -193,6 +277,9 @@ impl NetSessionPort {
     /// and queued for [`SessionPort::poll`], and what it took to send is written. A capture replay calls it at a step
     /// boundary, once its embedded server has settled: the step then takes all the server sent, however promptly the
     /// thread ran. It runs three rounds at least, and more while a round still changed its queues.
+    ///
+    /// On the virtual clock (Q-2028) the thread's look at a busy outbound queue waits for the clock to move, so each
+    /// round also wakes every connection's loop, which counts what the transport has written (ENG-095).
     #[cfg(feature = "dev")]
     pub fn settle(&self) -> io::Result<()> {
         const SETTLE_ROUNDS: usize = 3;
@@ -207,6 +294,11 @@ impl NetSessionPort {
         };
         let mut last = queued();
         for round in 1..=MAX_ROUNDS {
+            if self.clock.is_some() {
+                for port in [&self.login, &self.world].into_iter().flatten() {
+                    port.shared.send_ready.notify_one();
+                }
+            }
             if !parks.round(handle, ROUND_WAIT) {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -225,6 +317,35 @@ impl NetSessionPort {
         ))
     }
 
+    /// Q-2028 (REF-030, NET-031): runs the network thread's virtual clock on to `to`, the time on the replay's clock
+    /// (the embedded server's, counted from its start), so the thread's timers fire as they would have by then: its
+    /// round-trip pings, its send stall, and the transport's own pings and timeouts. The thread first takes what
+    /// already reached it, at the time its clock stands at ([`Self::settle`]), and afterwards finishes what the timers
+    /// started, so a step boundary sees the same traffic however promptly the thread runs. Nothing on the wall clock,
+    /// or when `to` is not ahead of the thread's clock.
+    #[cfg(feature = "dev")]
+    pub fn advance_clock(&self, to: Duration) -> io::Result<()> {
+        let Some(clock) = &self.clock else {
+            return Ok(());
+        };
+        let now = clock.elapsed();
+        if to <= now {
+            return Ok(());
+        }
+        self.settle()?;
+        clock.handle.block_on(tokio::time::advance(to - now));
+        self.settle()
+    }
+
+    /// The clock of the queues' stamps: the network thread's (Q-2028), which is the wall clock outside a replay.
+    fn now(&self) -> Instant {
+        #[cfg(feature = "dev")]
+        if let Some(clock) = &self.clock {
+            return clock.now();
+        }
+        Instant::now()
+    }
+
     /// The network statistics of the role's connection, if it has one (ENG-121): receive-queue depth and oldest
     /// age, the backlog (ENG-093), outbound bytes and round-trip times.
     pub fn stats(&self, role: SessionRole) -> Option<NetStats> {
@@ -232,7 +353,7 @@ impl NetSessionPort {
             SessionRole::Login => self.login.as_ref(),
             SessionRole::World => self.world.as_ref(),
         }?;
-        let now = Instant::now();
+        let now = self.now();
         let (recv_depth, recv_bytes, oldest_age) = {
             let recv = port.shared.recv();
             (recv.len(), recv.bytes(), recv.oldest_age(now))
@@ -260,6 +381,11 @@ impl NetSessionPort {
         self.close(SessionRole::Login);
         self.close(SessionRole::World);
         self.start = None;
+        // Q-2028: the virtual clock runs freely again, so the closes' waits end.
+        #[cfg(feature = "dev")]
+        if let Some(clock) = &mut self.clock {
+            clock.hold = None;
+        }
         let Some(thread) = self.thread.take() else { return };
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
         let _ = self.finished.recv_timeout(SHUTDOWN_TIMEOUT);
@@ -297,7 +423,7 @@ impl NetSessionPort {
         let bytes = request_bytes(&request, shared.minor.load(Ordering::Acquire), &mut self.scratch);
         shared
             .send()
-            .offer(request, bytes, Instant::now())
+            .offer(request, bytes, self.now())
             .map_err(|_| SessionError::socket(0))?;
         shared.send_ready.notify_one();
         Ok(())
@@ -352,7 +478,7 @@ impl NetSessionPort {
             }));
             return;
         };
-        let now = Instant::now();
+        let now = self.now();
         let mut queued = false;
         {
             let mut send = shared.send();
@@ -371,7 +497,7 @@ impl NetSessionPort {
     }
 
     fn poll_role(&mut self, role: SessionRole) -> Option<SessionEvent> {
-        let now = Instant::now();
+        let now = self.now();
         let slot = match role {
             SessionRole::Login => &mut self.login,
             SessionRole::World => &mut self.world,

@@ -108,14 +108,9 @@ impl Marker {
         let Some(mesh) = self.mesh.asset() else {
             return Ok(result);
         };
-        let pose = self.shape.evaluate(
-            age.as_secs_f64(),
-            Transform::default(),
-            (camera - placement.position).to_array(),
-            |_| 0.0,
-        )?;
+        let models = part_models(&self.shape, placement, age, camera)?;
         let source = self.shape.mesh_asset();
-        for (index, (part, pose)) in self.shape.parts().iter().zip(pose.parts()).enumerate() {
+        for (index, (part, (model, local_model))) in self.shape.parts().iter().zip(models).enumerate() {
             let Some(((cpu, gpu_mesh), material)) = source
                 .meshes()
                 .get(part.mesh)
@@ -144,12 +139,6 @@ impl Marker {
                         clock.advance(age, textures);
                         textures.views(&clock)
                     });
-            let local_model = glam::DMat4::from_cols_array_2d(&pose.matrix.columns()).as_mat4();
-            let model = Mat4::from_scale_rotation_translation(
-                placement.scale,
-                glam::Quat::IDENTITY,
-                placement.position,
-            ) * local_model;
             for (cpu, primitive) in cpu.primitives.iter().zip(&gpu_mesh.primitives) {
                 let draw = primitive.draw();
                 let range = draw.indices.map_or(DrawRange::Vertices(draw.vertices), |index| {
@@ -195,6 +184,39 @@ impl Marker {
         }
         Ok(result)
     }
+}
+
+/// Each part's world model and its model in the shape's own space, in [`ShapeAsset::parts`] order. The world model
+/// poses the parts under the marker's placement (scale and translation, HUD-059) as any placed shape's are, so a
+/// `face_camera_y` part turns to the camera about its world pivot (MESH-042). The ground ring (HUD-060) places its
+/// vertices from the shape-space model.
+fn part_models(
+    shape: &ShapeAsset,
+    placement: Placement,
+    age: Duration,
+    camera: Vec3,
+) -> Result<Vec<(Mat4, Mat4)>, MarkerError> {
+    let time = age.as_secs_f64();
+    let placed = Transform {
+        translation: placement.position.to_array(),
+        scale: placement.scale.to_array(),
+        ..Transform::default()
+    };
+    let world = shape.evaluate(time, placed, camera.to_array(), |_| 0.0)?;
+    let local = shape.evaluate(
+        time,
+        Transform::default(),
+        (camera - placement.position).to_array(),
+        |_| 0.0,
+    )?;
+    let model =
+        |matrix: cs_formats::shape::Matrix| glam::DMat4::from_cols_array_2d(&matrix.columns()).as_mat4();
+    Ok(world
+        .parts()
+        .iter()
+        .zip(local.parts())
+        .map(|(world, local)| (model(world.matrix), model(local.matrix)))
+        .collect())
 }
 
 #[derive(Debug)]
@@ -244,6 +266,12 @@ impl PreparedMarker<'_> {
 
 #[cfg(test)]
 mod tests {
+    use cs_formats::{
+        gltf::{self, AccessorData, AccessorSpec, CS_MATERIAL, CS_PART, CS_SHAPE, ElementType, GlbBuilder},
+        mesh::ColourOp,
+        shape::{FaceAxis, PartBehavior, ShapeRoot},
+    };
+
     use super::*;
 
     #[test]
@@ -279,5 +307,366 @@ mod tests {
         let outside = Vec3::new(1.0, 2.0, 1.0);
         assert!((marker.ring_vertex(outside, None, &edge).y - 5.2).abs() < 1e-4);
         assert!((centre_marker.ring_vertex(outside, None, &edge).y - 5.2).abs() < 1e-4);
+    }
+
+    /// A synthetic marker of two parts, each a quad in its local xy plane with one material: part 0 at `pivot` with
+    /// `behavior` and `face_axis`, part 1 a plain part at the origin, under a root turned by `root_rotation`.
+    struct TestShape {
+        pivot: [f32; 3],
+        behavior: PartBehavior,
+        face_axis: FaceAxis,
+        root_rotation: [f32; 4],
+        normal: Option<[f32; 3]>,
+        normal_scale: Option<f32>,
+        material: Material,
+    }
+
+    impl TestShape {
+        fn new(pivot: [f32; 3], behavior: PartBehavior, lit: bool) -> Self {
+            let mut material = Material::default();
+            material.lit = lit;
+            material.two_sided = true;
+            material.colour_op = ColourOp::Diffuse;
+            Self {
+                pivot,
+                behavior,
+                face_axis: FaceAxis::PlusZ,
+                root_rotation: [0.0, 0.0, 0.0, 1.0],
+                normal: None,
+                normal_scale: None,
+                material,
+            }
+        }
+
+        fn glb(&self) -> Vec<u8> {
+            let mut builder = GlbBuilder::new();
+            let mut vertex = |data, kind| {
+                builder
+                    .add_accessor(AccessorSpec::new(data, kind).vertex())
+                    .unwrap()
+            };
+            let mut attributes = std::collections::BTreeMap::new();
+            if let Some(normal) = self.normal {
+                attributes.insert(
+                    "NORMAL".into(),
+                    vertex(AccessorData::F32(normal.repeat(4)), ElementType::Vec3),
+                );
+            }
+            if let Some(scale) = self.normal_scale {
+                attributes.insert(
+                    cs_formats::mesh::CS_NORMAL_SCALE.into(),
+                    vertex(AccessorData::F32(vec![scale; 4]), ElementType::Scalar),
+                );
+            }
+            let positions = builder
+                .add_accessor(
+                    AccessorSpec::new(
+                        AccessorData::F32(
+                            [
+                                [-1.0, -1.0, 0.0],
+                                [1.0, -1.0, 0.0],
+                                [-1.0, 1.0, 0.0],
+                                [1.0, 1.0, 0.0],
+                            ]
+                            .concat(),
+                        ),
+                        ElementType::Vec3,
+                    )
+                    .vertex()
+                    .bounds(),
+                )
+                .unwrap();
+            attributes.insert("POSITION".into(), positions);
+            let indices = builder
+                .add_accessor(
+                    AccessorSpec::new(AccessorData::U16(vec![0, 1, 2, 2, 1, 3]), ElementType::Scalar).index(),
+                )
+                .unwrap();
+            let mut primitive = gltf::Primitive::default();
+            primitive.attributes = attributes;
+            primitive.indices = Some(indices);
+            primitive.material = Some(0);
+            let mut mesh = gltf::Mesh::default();
+            mesh.primitives = vec![primitive];
+            let mut gltf_material = gltf::Material::default();
+            gltf_material
+                .extensions
+                .insert(CS_MATERIAL.into(), self.material.to_json());
+            let mut root = gltf::Node::default();
+            root.children = vec![1, 2];
+            root.rotation = Some(self.root_rotation);
+            root.extensions
+                .insert(CS_SHAPE.into(), ShapeRoot::default().to_json());
+            let mut first = gltf::Node::default();
+            first.mesh = Some(0);
+            first.translation = Some(self.pivot);
+            first.extensions.insert(
+                CS_PART.into(),
+                self.behavior.to_json_with_face_axis(self.face_axis),
+            );
+            let mut second = gltf::Node::default();
+            second.mesh = Some(0);
+            let mut scene = gltf::Scene::default();
+            scene.nodes = vec![0];
+            let doc = builder.document_mut();
+            doc.meshes = vec![mesh];
+            doc.materials = vec![gltf_material];
+            doc.nodes = vec![root, first, second];
+            doc.scenes = vec![scene];
+            doc.scene = Some(0);
+            builder.require_extension(CS_MATERIAL);
+            cs_formats::shape::finish_glb(builder).unwrap()
+        }
+    }
+
+    fn marker_shape(pivot: [f32; 3], behavior: PartBehavior, lit: bool) -> Vec<u8> {
+        TestShape::new(pivot, behavior, lit).glb()
+    }
+
+    // HUD-059 with MESH-040 and MESH-042: under the marker's scale and translation, a `face_camera_y` part stays at
+    // its pivot's world position (position + scale × pivot) and turns about world Y so its local +z points
+    // horizontally at the camera, whatever the camera's yaw; its vertical axis keeps the marker's y scale. A plain
+    // part does not turn.
+    #[test]
+    fn t_hud_059_marker_part_faces_camera_y() {
+        let facing = PartBehavior {
+            face_camera_y: true,
+            sway: None,
+        };
+        let pivot = Vec3::new(1.0, 0.5, -0.5);
+        let shape = ShapeAsset::from_slice(&marker_shape(pivot.to_array(), facing, true)).unwrap();
+        let placement = Placement {
+            position: Vec3::new(10.0, 2.0, 5.0),
+            scale: Vec3::new(2.0, 3.0, 2.0),
+            lift: 0.1,
+            ring_ground: RingGround::Vertex,
+        };
+        let world_pivot = placement.position + placement.scale * pivot;
+        let plain = Mat4::from_translation(placement.position) * Mat4::from_scale(placement.scale);
+        let close = |a: Vec3, b: Vec3| assert!(a.abs_diff_eq(b, 1e-4), "{a} != {b}");
+        for yaw in [0.0_f32, 0.7, 2.5, -1.2, -3.0] {
+            let toward = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+            let camera = world_pivot + toward * 4.0 + Vec3::Y * 6.0;
+            let models = part_models(&shape, placement, Duration::ZERO, camera).unwrap();
+            let (model, _) = models[0];
+            close(model.transform_point3(Vec3::ZERO), world_pivot);
+            close(model.transform_vector3(Vec3::Z).normalize(), toward);
+            close(model.transform_vector3(Vec3::Y), Vec3::Y * placement.scale.y);
+            assert!(models[1].0.abs_diff_eq(plain, 1e-5), "{}", models[1].0);
+        }
+    }
+
+    /// Renders a marker built from `glb` on a 16 × 16 target under an identity view and projection (so world x and y
+    /// are the screen's, and z 0..1 its depth), with the given scene ambient and lights, and returns pixel `at`'s
+    /// colour. `eye` is the camera position the marker's parts face and the lighting's eye.
+    #[cfg(feature = "gpu")]
+    fn render(
+        glb: Vec<u8>,
+        placement: Placement,
+        eye: Vec3,
+        (ambient, lights, normalize_normals): (f32, &[crate::shading::Light], bool),
+        at: [u32; 2],
+    ) -> [u8; 3] {
+        use std::convert::Infallible;
+
+        use cs_platform::window::PixelSize;
+
+        use crate::{
+            MeshCache, MeshCacheConfig, OffscreenTarget, RenderOptions, TextureCacheConfig,
+            material::MaterialDefaults,
+            passes::{ClassicRenderer, PassSettings},
+            shading::{Camera, LightingSettings, Scene},
+        };
+
+        let size = PixelSize::new(16, 16);
+        let gpu = GpuDevice::headless().unwrap();
+        let options = RenderOptions::default();
+        let shape = ShapeAsset::from_slice(&glb).unwrap();
+        let mut meshes = MeshCache::with_colour_pipeline(
+            gpu.clone(),
+            MeshCacheConfig::default(),
+            options.color_pipeline,
+            move |_| Ok::<_, Infallible>(glb.clone()),
+        )
+        .unwrap();
+        let mesh = meshes.load("mesh/marker.glb".parse().unwrap());
+        meshes.finish(&mesh, Duration::from_secs(30)).unwrap();
+        let mut textures = TextureCache::new(gpu.clone(), TextureCacheConfig::default(), |_| {
+            Ok::<_, Infallible>(Vec::new())
+        })
+        .unwrap();
+        let marker = Marker::new(shape, mesh, &mut textures).unwrap();
+        let mut renderer =
+            ClassicRenderer::with_vertex_layout(&gpu, options, MeshVertexLayout::LAYOUT).unwrap();
+        let target = renderer.create_target(size).unwrap();
+        let mut output = OffscreenTarget::with_device(&gpu, size, options).unwrap();
+        let mut lighting = LightingSettings::default();
+        lighting.normalize_normals = normalize_normals;
+        let scene = Scene {
+            camera: Camera {
+                eye,
+                view: Mat4::IDENTITY,
+                projection: Mat4::IDENTITY,
+                far: 100.0,
+            },
+            ambient: [ambient; 3],
+            fog: None,
+            lighting,
+        };
+        let prepared = marker
+            .prepare(&gpu, placement, usize::MAX, Duration::ZERO, eye, |_| None)
+            .unwrap();
+        let mut frame = renderer.begin_frame_with_lights(
+            scene,
+            MaterialDefaults::default(),
+            PassSettings::default(),
+            lights,
+        );
+        prepared.submit(&mut frame).unwrap();
+        let prepared = target.prepare(frame, wgpu::Color::BLACK, |_, _| {}).unwrap();
+        output
+            .render(wgpu::Color::BLACK, |pass| prepared.present(pass))
+            .unwrap();
+        let image = output.read_back().unwrap();
+        let [x, y] = at;
+        let at = ((y * size.width + x) * 4) as usize;
+        [image.rgba[at], image.rgba[at + 1], image.rgba[at + 2]]
+    }
+
+    #[cfg(feature = "gpu")]
+    fn sun(direction: Vec3, diffuse: f32) -> crate::shading::Light {
+        crate::shading::Light {
+            kind: crate::shading::LightKind::Directional { direction },
+            diffuse: [diffuse; 3],
+            ambient: [0.0; 3],
+            specular: [0.0; 3],
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    fn near(colour: [u8; 3], expected: f32) {
+        let expected = (expected * 255.0).round() as u8;
+        assert!(
+            colour.iter().all(|value| value.abs_diff(expected) <= 1),
+            "{colour:?} != {expected}"
+        );
+    }
+
+    // HUD-059 with MESH-020: the marker's parts are drawn as any shape part is. A `lit` part takes the frame's scene
+    // lights and ambient, so its colour follows them; an unlit part's lit colour is white whatever they are.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn t_hud_059_marker_lit_part_takes_scene_lights() {
+        let placement = Placement {
+            position: Vec3::new(0.0, 0.0, 0.5),
+            scale: Vec3::splat(0.5),
+            lift: 0.0,
+            ring_ground: RingGround::Vertex,
+        };
+        for lit in [true, false] {
+            let centre = |ambient, diffuse| {
+                render(
+                    marker_shape([0.0; 3], PartBehavior::default(), lit),
+                    placement,
+                    Vec3::new(0.0, 0.0, -1.0),
+                    // The quad faces the light, which travels along -z.
+                    (ambient, &[sun(Vec3::NEG_Z, diffuse)], true),
+                    [8, 8],
+                )
+            };
+            let base = centre(0.1, 0.2);
+            let brighter_light = centre(0.1, 0.5);
+            let brighter_ambient = centre(0.4, 0.2);
+            if lit {
+                // Material ambient and diffuse are white and the light hits the quad head on: ambient + diffuse.
+                near(base, 0.3);
+                near(brighter_light, 0.6);
+                near(brighter_ambient, 0.6);
+            } else {
+                assert_eq!(base, [255; 3]);
+                assert_eq!(brighter_light, base);
+                assert_eq!(brighter_ambient, base);
+            }
+        }
+    }
+
+    /// The structure of a converted marker: a root turned 180° about y; part 0 a camera-facing quad (`minus_z`) whose
+    /// normal is its face axis, above the origin; an additive (one, one) lit material with ambient 0.5 and no
+    /// diffuse, emissive or specular set.
+    fn converted_marker(normal: [f32; 3]) -> TestShape {
+        let mut shape = TestShape::new(
+            [0.0, 1.0908, 0.0],
+            PartBehavior {
+                face_camera_y: true,
+                sway: None,
+            },
+            true,
+        );
+        shape.face_axis = FaceAxis::MinusZ;
+        shape.root_rotation = [0.0, 1.0, 0.0, 0.0];
+        shape.normal = Some(normal);
+        shape.normal_scale = Some(1.0);
+        let mut material = Material::default();
+        material.ambient = [0.5; 4];
+        material.blend = cs_formats::mesh::Blend::Factors {
+            src: cs_formats::mesh::BlendFactor::One,
+            dst: cs_formats::mesh::BlendFactor::One,
+        };
+        material.depth_write = false;
+        material.two_sided = true;
+        shape.material = material;
+        shape
+    }
+
+    // HUD-059 with MESH-042 and REN-021: a `minus_z` camera-facing part under a root turned 180° turns its local -z,
+    // and with it a -z normal, horizontally toward the camera, whichever side the camera is on.
+    #[test]
+    fn t_hud_059_marker_minus_z_part_normal_faces_camera() {
+        let shape = ShapeAsset::from_slice(&converted_marker([0.0, 0.0, -1.0]).glb()).unwrap();
+        let placement = Placement {
+            position: Vec3::new(3.0, 1.0, -2.0),
+            scale: Vec3::new(0.8, 2.3, 0.8),
+            lift: 0.1,
+            ring_ground: RingGround::Vertex,
+        };
+        for yaw in [0.0_f32, 0.7, 2.5, -1.2, -3.0] {
+            let toward = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+            let camera = placement.position + toward * 6.0 + Vec3::Y * 4.0;
+            let (model, _) = part_models(&shape, placement, Duration::ZERO, camera).unwrap()[0];
+            let normal = crate::shading::normal_matrix(model)
+                .transform_vector3(Vec3::NEG_Z)
+                .normalize();
+            assert!(normal.abs_diff_eq(toward, 1e-4), "{normal} != {toward}");
+        }
+    }
+
+    // HUD-059 with MESH-020, MESH-042 and REN-022: the converted marker's camera-facing part, lit by a sun from above
+    // and behind it and seen from in front, gets no diffuse light: its lit colour is its ambient term, material
+    // ambient 0.5 × scene ambient, with normals renormalised or not.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn t_hud_059_marker_facing_part_lit_from_behind_takes_ambient() {
+        let placement = Placement {
+            position: Vec3::new(0.0, 0.0, 0.5),
+            scale: Vec3::splat(0.3),
+            lift: 0.0,
+            ring_ground: RingGround::Vertex,
+        };
+        // Part 0 spans y 0.03 to 0.63 around its pivot (0, 0.327, 0.5); pixel (8, 5) is at y 0.31 on screen. The
+        // camera stands on either side of the part, with the sun above and behind the part as seen from it.
+        for side in [-1.0, 1.0] {
+            let eye = Vec3::new(0.0, 0.327, 5.0 * side);
+            let behind_above = sun(Vec3::new(0.0, -1.0, side).normalize(), 1.0);
+            for normalize in [true, false] {
+                let colour = render(
+                    converted_marker([0.0, 0.0, -1.0]).glb(),
+                    placement,
+                    eye,
+                    (0.4, &[behind_above], normalize),
+                    [8, 5],
+                );
+                near(colour, 0.5 * 0.4);
+            }
+        }
     }
 }

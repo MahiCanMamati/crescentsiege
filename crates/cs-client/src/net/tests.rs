@@ -559,3 +559,67 @@ fn t_eng_14_quitting_with_an_unresponsive_server_finishes_within_5_s() {
         "the network thread stopped within the wait"
     );
 }
+
+/// Q-2028 (ENG-090): outside a capture replay the network thread keeps the wall clock. With nothing running any clock
+/// on, its round-trip pings reach a server every `engine.rtt_interval` of real time.
+#[tokio::test]
+async fn q2028_a_live_clients_round_trip_pings_follow_the_wall_clock() {
+    use std::{
+        sync::{Arc, Mutex, PoisonError},
+        time::Instant,
+    };
+
+    use cs_net::PreDecodeDecision;
+
+    use crate::front::{
+        messages::SessionRole,
+        session::{SessionEvent, SessionPort as _},
+    };
+
+    const RTT: Duration = Duration::from_millis(100);
+    let host = "127.0.0.1";
+    let identity = generate_simple_self_signed(vec![host.into()]).unwrap();
+    let tls = ServerTls::from_der(
+        vec![identity.cert.der().clone()],
+        identity.signing_key.serialize_der().try_into().unwrap(),
+    )
+    .unwrap();
+    let listener = Listener::bind(ListenerConfig::new("127.0.0.1:0".parse().unwrap(), tls))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = super::NetConfig {
+        rtt_interval: RTT,
+        ..super::NetConfig::default()
+    };
+    let mut port =
+        super::NetSessionPort::with_config(realm_tls(&[spki_pin(&identity)], true, host).unwrap(), config)
+            .unwrap();
+    port.connect(SessionRole::Login, host, address.port()).unwrap();
+    let incoming = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let pings = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&pings);
+    let ping = cs_proto::ClientMessage::Ping(cs_proto::Ping { value: 0 }).id();
+    let (_server, _from_client) = incoming.split_with(Box::new(move |id, _| {
+        if id == ping {
+            seen.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Instant::now());
+        }
+        PreDecodeDecision::Accept
+    }));
+    let start = Instant::now();
+    tokio::time::sleep(RTT * 10).await;
+    let pings = pings.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert!(pings.len() >= 5, "{} pings in {:?}", pings.len(), start.elapsed());
+    // Each a round-trip interval after the one before, in real time, give or take the scheduler.
+    for pair in pings.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(gap >= RTT / 2, "pings {gap:?} apart");
+    }
+    assert_eq!(port.poll(), Some(SessionEvent::Connected(SessionRole::Login)));
+    port.shutdown();
+}

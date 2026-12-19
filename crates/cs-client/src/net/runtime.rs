@@ -49,9 +49,9 @@ const TRANSPORT_INBOUND: usize = 8;
 /// How often the network thread looks at an outbound queue that is not empty or is full.
 const SEND_POLL: Duration = Duration::from_millis(10);
 
-/// The network thread's clock: Tokio's, which reads the monotonic clock unless a test pauses it. Its round-trip
-/// pings, receive-queue stamps and send stall (ENG-090, ENG-091, ENG-095) then step with the transport's own
-/// timers.
+/// The network thread's clock: Tokio's, which reads the monotonic clock unless a test pauses it, or a capture replay
+/// keeps it on the replay's virtual clock (Q-2028). Its round-trip pings, receive-queue stamps and send stall
+/// (ENG-090, ENG-091, ENG-095) then step with the transport's own timers.
 fn now() -> Instant {
     tokio::time::Instant::now().into_std()
 }

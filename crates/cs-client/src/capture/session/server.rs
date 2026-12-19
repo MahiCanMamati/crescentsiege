@@ -4055,6 +4055,10 @@ mod clock;
 mod clock_tests;
 
 #[cfg(test)]
+#[path = "server/net_clock_tests.rs"]
+mod net_clock_tests;
+
+#[cfg(test)]
 #[path = "server/rank_mark_tests.rs"]
 mod rank_mark_tests;
 

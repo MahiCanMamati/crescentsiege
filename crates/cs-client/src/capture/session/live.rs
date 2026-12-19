@@ -40,7 +40,7 @@ use crate::{
         roles::FrontContent, session::SessionPort, stub::find_zone,
     },
     items::hotkey::ReplayKey,
-    net::{NetSessionPort, realm_tls},
+    net::{NetConfig, NetSessionPort, realm_tls},
     session::{
         messages::{ClientMessage, ServerMessage, state_bits},
         npc::WarpSource,
@@ -180,11 +180,20 @@ impl<'a> Live<'a> {
             height: 768,
         };
         let pins = server.pin.as_slice();
-        let link = Link::new(NetSessionPort::new(realm_tls(pins, true, &server.host)?)?, record);
         // Q-2023 (REF-030): the embedded server keeps the replay's virtual clock, which the client's steps run.
-        if let Target::Embedded(server) = target {
-            link.borrow_mut().pump = server.pump();
-        }
+        let pump = match target {
+            Target::Embedded(server) => server.pump(),
+            Target::External(_) => None,
+        };
+        let tls = realm_tls(pins, true, &server.host)?;
+        // Q-2028 (NET-031): so does the client's network thread, whose timers then count the same time as the server's.
+        let port = if pump.is_some() {
+            NetSessionPort::on_virtual_clock(tls, NetConfig::default())?
+        } else {
+            NetSessionPort::new(tls)?
+        };
+        let link = Link::new(port, record);
+        link.borrow_mut().pump = pump;
         // Q-2002 (REF-035): a held quest's record reaching the client fails the run.
         if let Some(recording) = recording {
             link.borrow_mut()
