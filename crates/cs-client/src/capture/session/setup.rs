@@ -210,6 +210,32 @@ pub(super) struct Placement {
     pub hp_fraction: Option<f64>,
     /// Q-1906 (REF-020A): as `hp_fraction`, for MP.
     pub mp_fraction: Option<f64>,
+    /// Q-2054 (REF-020A): a monster placement's drop at its death; the template's drop table when left out.
+    pub loot: Option<Loot>,
+}
+
+/// Q-2054 (REF-020A): what a placed monster drops at its death.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Loot {
+    /// The template's drop table rolls, as in play.
+    #[default]
+    Table,
+    /// No drop.
+    None,
+    /// A drop always appears: the table's roll, or the template's money alone when the roll is empty.
+    Chest,
+}
+
+impl Loot {
+    /// The value's spelling in a setup, for messages.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Table => "table",
+            Self::None => "none",
+            Self::Chest => "chest",
+        }
+    }
 }
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
@@ -236,7 +262,7 @@ fn canonical(id: &str) -> &str {
 }
 
 impl PlacementKind {
-    fn name(&self) -> &'static str {
+    pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Player => "player",
             Self::Npc => "npc",
@@ -281,14 +307,43 @@ impl Placement {
         }))
     }
 
-    /// Q-1906: the player's `hp_fraction` and `mp_fraction`, each 1 when left out; `None` when it gives neither.
+    /// Q-1906: a player placement's `hp_fraction` and `mp_fraction`, each 1 when left out; `None` when it gives
+    /// neither, and for an npc or monster, whose `hp_fraction` is [`Self::npc_hp_fraction`] (Q-2054).
     pub fn fractions(&self) -> Option<[f64; 2]> {
-        (self.hp_fraction.is_some() || self.mp_fraction.is_some())
+        (self.kind == PlacementKind::Player && (self.hp_fraction.is_some() || self.mp_fraction.is_some()))
             .then(|| [self.hp_fraction.unwrap_or(1.0), self.mp_fraction.unwrap_or(1.0)])
+    }
+
+    /// Q-2054: an npc or monster placement's `hp_fraction`, its starting HP as a share of its template's maximum;
+    /// `None` when left out (full HP) and for a player.
+    pub fn npc_hp_fraction(&self) -> Option<f64> {
+        self.hp_fraction.filter(|_| self.kind != PlacementKind::Player)
     }
 
     pub fn validate(&self) -> Result<()> {
         model::identifier(&self.id, "placement id")?;
+        // Q-1906, Q-2054: `hp_fraction` and `mp_fraction` are numbers from 0 to 1 wherever they are taken.
+        for (key, fraction) in [
+            ("hp_fraction", self.hp_fraction),
+            ("mp_fraction", self.mp_fraction),
+        ] {
+            if let Some(fraction) = fraction.filter(|fraction| !(0.0..=1.0).contains(fraction)) {
+                return Err(format!(
+                    "placement {:?}: {key} {fraction} is not a number from 0 to 1 (Q-1906)",
+                    self.id
+                )
+                .into());
+            }
+        }
+        // Q-2054: `loot` is a monster's.
+        if self.loot.is_some() && self.kind != PlacementKind::Monster {
+            return Err(format!(
+                "{} placement {:?}: loot is taken only by a monster placement (Q-2054)",
+                self.kind.name(),
+                self.id
+            )
+            .into());
+        }
         if [self.ground.is_some(), self.ahead.is_some(), self.within.is_some()]
             .into_iter()
             .filter(|&specified| specified)
@@ -391,20 +446,7 @@ impl Placement {
             for entry in &self.equipment {
                 entry.validate()?;
             }
-            // Q-1906: each share is a number from 0 to 1 of a living player's maximum, which only a player in the
-            // world has.
-            for (key, fraction) in [
-                ("hp_fraction", self.hp_fraction),
-                ("mp_fraction", self.mp_fraction),
-            ] {
-                if let Some(fraction) = fraction.filter(|fraction| !(0.0..=1.0).contains(fraction)) {
-                    return Err(format!(
-                        "placement {:?}: {key} {fraction} is not a number from 0 to 1 (Q-1906)",
-                        self.id
-                    )
-                    .into());
-                }
-            }
+            // Q-1906: each share is of a living player's maximum, which only a player in the world has.
             if self.fractions().is_some() && (self.dead || self.online == Some(false)) {
                 return Err(format!(
                     "placement {:?}: hp_fraction and mp_fraction need a living player in the world (Q-1906)",
@@ -425,7 +467,8 @@ impl Placement {
             || self.class.is_some()
             || self.level.is_some()
             || !self.equipment.is_empty()
-            || self.fractions().is_some()
+            // Q-2054: `hp_fraction` is an npc's or monster's too; `mp_fraction` stays a player's.
+            || self.mp_fraction.is_some()
         {
             return Err(format!(
                 "{} placement {:?} takes only NPC fields",
@@ -1419,21 +1462,19 @@ entity = "guard"
         }
     }
 
-    /// Q-1906 (REF-020A): the fractions are shares of a player's maximums, so an npc or monster placement may not
-    /// take them, nor a `dead` player or one kept offline.
+    /// Q-1906 (REF-020A): `mp_fraction` is a share of a player's maximum, so an npc or monster placement may not take
+    /// it (Q-2054 gives them `hp_fraction` only); a `dead` player or one kept offline takes neither.
     #[test]
-    fn q1906_fractions_are_refused_on_npcs_monsters_dead_and_offline_players() {
+    fn q1906_mp_fraction_is_refused_on_npcs_and_monsters_and_both_on_dead_and_offline_players() {
         for (anchor, kind, id) in [
             ("hold = true\n", "npc", "guard"),
             ("within = 2\n", "monster", "mob"),
         ] {
-            for field in ["hp_fraction = 0.5\n", "mp_fraction = 0.5\n"] {
-                let message = refusal(&SCENARIO.replace(anchor, &format!("{anchor}{field}")));
-                assert!(
-                    message.contains(&format!("{kind} placement \"{id}\" takes only NPC fields")),
-                    "{field}: {message}"
-                );
-            }
+            let message = refusal(&SCENARIO.replace(anchor, &format!("{anchor}mp_fraction = 0.5\n")));
+            assert!(
+                message.contains(&format!("{kind} placement \"{id}\" takes only NPC fields")),
+                "{kind}: {message}"
+            );
         }
         for state in ["dead = true\n", "online = false\nparty = false\n"] {
             let scenario = SCENARIO.replace("party = true\n", "").replace(
@@ -1446,6 +1487,81 @@ entity = "guard"
                     "placement \"friend\": hp_fraction and mp_fraction need a living player in the world"
                 ),
                 "{state}: {message}"
+            );
+        }
+    }
+
+    /// Q-2054 (REF-020A): an npc or monster placement takes `hp_fraction`, its starting HP as a share of its
+    /// template's maximum, from 0 to 1; it is not a player's bar share.
+    #[test]
+    fn q2054_npc_and_monster_placements_take_hp_fraction_from_0_to_1() {
+        for (anchor, id) in [("hold = true\n", "guard"), ("within = 2\n", "mob")] {
+            let placement = |field: &str| {
+                let start = parse(&SCENARIO.replace(anchor, &format!("{anchor}{field}"))).unwrap();
+                let placement = start
+                    .placements
+                    .into_iter()
+                    .find(|placement| placement.id == id)
+                    .unwrap();
+                (placement.npc_hp_fraction(), placement.fractions())
+            };
+            assert_eq!(placement(""), (None, None));
+            assert_eq!(placement("hp_fraction = 0.25\n"), (Some(0.25), None));
+            assert_eq!(placement("hp_fraction = 0\n"), (Some(0.0), None));
+            assert_eq!(placement("hp_fraction = 1\n"), (Some(1.0), None));
+            for (field, shown) in [
+                ("hp_fraction = 1.5\n", "hp_fraction 1.5"),
+                ("hp_fraction = nan\n", "hp_fraction NaN"),
+            ] {
+                let message = refusal(&SCENARIO.replace(anchor, &format!("{anchor}{field}")));
+                assert!(
+                    message.contains(&format!(
+                        "placement \"{id}\": {shown} is not a number from 0 to 1"
+                    )),
+                    "{field}: {message}"
+                );
+            }
+        }
+        let start =
+            parse(&SCENARIO.replace("command_rank = 2\n", "command_rank = 2\nhp_fraction = 0.5\n")).unwrap();
+        let friend = start
+            .placements
+            .iter()
+            .find(|placement| placement.id == "friend")
+            .unwrap();
+        assert_eq!(
+            (friend.npc_hp_fraction(), friend.fractions()),
+            (None, Some([0.5, 1.0]))
+        );
+    }
+
+    /// Q-2054 (REF-020A): `loot` is `table` (the default), `none` or `chest`, on a monster placement only.
+    #[test]
+    fn q2054_loot_is_a_monster_placement_key_of_table_none_or_chest() {
+        let loot = |field: &str| {
+            let start = parse(&SCENARIO.replace("within = 2\n", &format!("within = 2\n{field}"))).unwrap();
+            start
+                .placements
+                .into_iter()
+                .find(|placement| placement.id == "mob")
+                .unwrap()
+                .loot
+        };
+        assert_eq!(loot(""), None);
+        assert_eq!(loot("loot = \"table\"\n"), Some(Loot::Table));
+        assert_eq!(loot("loot = \"none\"\n"), Some(Loot::None));
+        assert_eq!(loot("loot = \"chest\"\n"), Some(Loot::Chest));
+        assert!(parse(&SCENARIO.replace("within = 2\n", "within = 2\nloot = \"gold\"\n")).is_err());
+        for (anchor, kind, id) in [
+            ("hold = true\n", "npc", "guard"),
+            ("command_rank = 2\n", "player", "friend"),
+        ] {
+            let message = refusal(&SCENARIO.replace(anchor, &format!("{anchor}loot = \"chest\"\n")));
+            assert!(
+                message.contains(&format!(
+                    "{kind} placement \"{id}\": loot is taken only by a monster placement"
+                )),
+                "{kind}: {message}"
             );
         }
     }

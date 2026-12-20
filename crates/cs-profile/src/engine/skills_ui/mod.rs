@@ -57,7 +57,7 @@ scalar_settings!(Settings, register_scalars, {
     pages: u8 = 0, "skills.window.pages", constant(V::int(0, 64)), "Fixed page count, or zero to use the last filled page.";
     rebuild_keeps_page: bool = true, "skills.window.rebuild_keeps_page", switch(V::Bool), "Keep the displayed page and tab when rebuilding.";
     slots: u8 = 6, "skills.window.slots", constant(V::int(1, 32)), "Skill icon slots per page.";
-    disabled_colour: u32 = 0xff80_8080_u32, "skills.window.disabled_colour", constant(U32), "Colour multiplied into disabled skill icons.";
+    disabled_colour: u32 = 0xa028_2828_u32, "skills.window.disabled_colour", constant(U32), "Colour of the flat quad blended over disabled skill icons.";
     cooldown_pie: bool = false, "skills.window.cooldown_pie", switch(V::Bool), "Show cooldown covers in the skill window.";
     drag_colour: u32 = 0xff80_80ff_u32, "skills.tooltip.drag_colour", constant(U32), "Drag tooltip colour.";
     colour_error: u32 = 0xffff_3b3b_u32, "skills.messages.colour_error", constant(U32), "Default skill error colour.";

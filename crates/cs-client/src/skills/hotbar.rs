@@ -359,6 +359,18 @@ pub(crate) fn draw_skill_icon(
     );
 }
 
+/// SKC-013, SKC-032 (Q-2048): a known skill icon failing the light check (SKC-045) is drawn lit, then covered by a
+/// flat quad of `skills.window.disabled_colour` over the icon's rectangle, alpha-blended over it.
+pub(crate) fn draw_disabled_cover(list: &mut UiDrawList, rect: [f32; 4], colour: u32) {
+    list.quads.push(UiQuad {
+        texture: UiTexture::Solid,
+        rect,
+        uv: [0.0; 4],
+        colour,
+        filter: cs_ui::draw::UiFilter::Point,
+    });
+}
+
 fn draw_mapped(list: &mut UiDrawList, id: &str, rect: [f32; 4], colour: u32, uv: [f32; 4]) {
     list.quads.push(UiQuad {
         texture: UiTexture::MappedAsset {

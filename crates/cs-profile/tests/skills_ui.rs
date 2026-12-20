@@ -48,7 +48,8 @@ fn skc_100_defaults_and_typed_overrides() {
         (6, 0, 6)
     );
     assert!(settings.predict && settings.cooldown_clockwise && settings.buffs_item_icon);
-    assert_eq!(settings.disabled_colour, 0xff80_8080);
+    // SKC-013 (Q-2048): (40, 40, 40) at alpha 160, blended over the icon.
+    assert_eq!(settings.disabled_colour, 0xa028_2828);
     assert_eq!(settings.cooldown_colour, 0x8cf4_6161);
     assert_eq!(settings.npc_cast_action, "cast_start");
     assert_eq!(settings.npc_release_action, "cast_release");
@@ -138,6 +139,7 @@ fn skc_100_defaults_and_typed_overrides() {
     );
     assert!((settings.request_timeout - 0.5).abs() < f32::EPSILON);
     assert!((settings.aim_ring_shrink - 10.0).abs() < f32::EPSILON);
+    assert_eq!(settings.disabled_colour, u32::MAX, "an explicit colour overrides");
     assert_eq!(
         rows.check_order,
         [

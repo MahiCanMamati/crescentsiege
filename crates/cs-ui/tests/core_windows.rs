@@ -2140,3 +2140,96 @@ save_position = true
     ));
     assert!(!ui.windows.window(copy).unwrap().visible());
 }
+
+#[test] // GST-055, UIS-022 (Q-2050): owned windows sit directly in front of their owner, the last attached front-most,
+// and are asked for the mouse before it; a click on the owner or on an owned window raises the owner with them and
+// focuses the owner; `always_on_top` windows stay in front of both; an owned window is never raised on its own.
+fn gst_055_owned_windows_stay_in_front_of_their_owner_when_it_is_raised() {
+    let mut ui = runtime(
+        "[owner]
+layout = 'ui/panel.cslayout'
+[other]
+layout = 'ui/panel.cslayout'
+[entry]
+layout = 'ui/panel.cslayout'
+[overlay]
+layout = 'ui/panel.cslayout'
+styles = ['always_on_top', 'never_focus']",
+    );
+    let [owner, other, overlay] =
+        ["owner", "other", "overlay"].map(|name| ui.windows.create(name, 0).unwrap());
+    let [first, second] = [0, 1].map(|_| ui.windows.instantiate_layout("entry", 0).unwrap());
+    assert!(!ui.windows.set_owner(owner, Some(owner)));
+    assert!(ui.windows.set_owner(first, Some(owner)));
+    assert!(ui.windows.set_owner(second, Some(owner)));
+    // One level only.
+    assert!(!ui.windows.set_owner(other, Some(first)));
+    assert!(!ui.windows.set_owner(owner, Some(other)));
+    assert_eq!(ui.windows.owner(second), Some(owner));
+    assert_eq!(ui.windows.owner(owner), None);
+    for (id, at) in [
+        (owner, [100, 100]),
+        (first, [160, 100]),
+        (second, [160, 200]),
+        (other, [500, 100]),
+        (overlay, [700, 500]),
+    ] {
+        ui.windows.move_to(id, at);
+    }
+    for id in [owner, first, second, other, overlay] {
+        assert!(ui.windows.show(id, true));
+    }
+    assert_eq!(visible(&ui), [overlay, other, second, first, owner]);
+    assert_eq!(ui.windows.focused(), Some(other));
+
+    let mut controls = Controls::default();
+    let mut press = |ui: &mut UiRuntime, x, y| {
+        let hover = UiInput {
+            cursor: Some(point(x, y)),
+            ..UiInput::default()
+        };
+        run(ui, &mut controls, hover);
+        let frame = run(ui, &mut controls, pressed(x, y));
+        run(ui, &mut controls, released(x, y));
+        frame.events
+    };
+    // A press on the owner's own control raises it; its owned windows stay in front of it.
+    let events = press(&mut ui, 125, 145);
+    assert!(events.contains(&UiEvent::Click {
+        node: node(&ui, owner, "front")
+    }));
+    assert_eq!(visible(&ui), [overlay, second, first, owner, other]);
+    assert_eq!(ui.windows.focused(), Some(owner));
+    press(&mut ui, 505, 135);
+    assert_eq!(visible(&ui), [overlay, other, second, first, owner]);
+    // A press where an owned window lies over its owner goes to the owned window, and raises the owner.
+    let events = press(&mut ui, 185, 145);
+    assert_eq!(
+        events,
+        [UiEvent::Click {
+            node: node(&ui, first, "front")
+        }]
+    );
+    assert_eq!(visible(&ui), [overlay, second, first, owner, other]);
+    assert_eq!(ui.windows.focused(), Some(owner));
+    let events = press(&mut ui, 185, 245);
+    assert_eq!(
+        events,
+        [UiEvent::Click {
+            node: node(&ui, second, "front")
+        }]
+    );
+    assert_eq!(visible(&ui), [overlay, second, first, owner, other]);
+    // Nothing raises an owned window on its own.
+    ui.windows.focus(other);
+    ui.windows.bring_to_front(&[first]);
+    assert_eq!(visible(&ui), [overlay, other, second, first, owner]);
+    // Released, a window stacks on its own again; dropping the owner releases the rest.
+    assert!(ui.windows.set_owner(second, None));
+    ui.windows.bring_to_front(&[owner]);
+    assert_eq!(visible(&ui), [overlay, first, owner, other, second]);
+    assert!(ui.windows.drop_window(owner));
+    assert_eq!(ui.windows.owner(first), None);
+    ui.windows.bring_to_front(&[other]);
+    assert_eq!(visible(&ui), [overlay, other, first, second]);
+}

@@ -928,6 +928,11 @@ impl<'a> Live<'a> {
                     .iter()
                     .filter(|placement| placement.kind != PlacementKind::Player)
                 {
+                    // Q-2054: a value the replay server cannot apply yet is left out, with a warning.
+                    if let Some(warning) = super::server::unapplied_npc_fields(placement) {
+                        self.notes.push(warning.clone());
+                        self.warnings.push(warning);
+                    }
                     let npc = server
                         .spawn(placement, position, heading)
                         .map_err(|error| format!("placement {:?}: {error}", placement.id))?;

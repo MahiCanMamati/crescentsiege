@@ -72,7 +72,7 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
             0.0,
             1.0,
             0.643,
-            "Maximum horizontal normal length for a two-sided ground pick.",
+            "Maximum horizontal normal length for a ground pick hit on a face toward the camera.",
         ),
         (
             "arrival.angle_step",

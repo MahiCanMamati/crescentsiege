@@ -41,7 +41,7 @@ use super::{
     Content, Endpoint,
     bots::{Goods, Login, PlayerBot, SeededBot},
     model::Recording,
-    setup::{self, ClanRole, Cloak, Event, MoveKind, Placement, PlacementKind, TimedEvent},
+    setup::{self, ClanRole, Cloak, Event, Loot, MoveKind, Placement, PlacementKind, TimedEvent},
     start::{Equipment, Id, Inventory, Nation, ServerProfile, Slot, Start, UNSPENT, Zone},
     traffic::{Pump, SYNC_MARK},
 };
@@ -4097,6 +4097,28 @@ fn link_path(from: &Path, to: &Path, folder: bool) -> std::io::Result<()> {
     } else {
         fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(drop))
     }
+}
+
+/// Q-2054 (REF-020A): an npc's or monster's `hp_fraction` below 1 and a monster's `loot` other than `table` are the
+/// replay server's to apply, which has no hook for either yet: the placement is spawned without them, and this is
+/// the warning the capture's report records for it; `None` when the placement gives neither.
+pub(super) fn unapplied_npc_fields(placement: &Placement) -> Option<String> {
+    let mut fields = Vec::new();
+    if let Some(fraction) = placement.npc_hp_fraction().filter(|&fraction| fraction != 1.0) {
+        fields.push(format!("hp_fraction {fraction}"));
+    }
+    if let Some(loot) = placement.loot.filter(|&loot| loot != Loot::Table) {
+        fields.push(format!("loot {:?}", loot.name()));
+    }
+    (!fields.is_empty()).then(|| {
+        format!(
+            "{} placement {:?}: {} not applied, as the replay server cannot yet set a placed NPC's starting HP or \
+             drop (Q-2054)",
+            placement.kind.name(),
+            placement.id,
+            fields.join(" and ")
+        )
+    })
 }
 
 #[path = "server/clock.rs"]

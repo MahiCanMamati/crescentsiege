@@ -664,7 +664,8 @@ fn t_skc_01_tabs_pages_and_rebuilds() {
     assert_eq!(text(&front, "skills", "page_points_1"), "1");
     assert_eq!(text(&front, "skills", "slot_name_0"), "Full");
     assert_eq!(text(&front, "skills", "slot_name_1"), "Paid");
-    assert_eq!(icon(&mut front, "slot_0"), Some((ICON.into(), 0xff80_8080)));
+    // A known icon failing the light check is drawn lit, then covered by a blended quad (SKC-013, Q-2048).
+    assert_eq!(icon(&mut front, "slot_0"), Some((ICON.into(), u32::MAX)));
     assert_eq!(icon(&mut front, "slot_1"), Some((UNKNOWN.into(), u32::MAX)));
     pointer(&mut front, &mut clock, "tab_0");
     assert_eq!(text(&front, "skills", "tip_0"), "Tab description");

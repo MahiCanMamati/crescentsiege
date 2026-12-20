@@ -603,16 +603,21 @@ fn t_zon_06_ground_pick() {
         origin: -2.0 * Vec3::Y,
         direction: Vec3::Y,
     };
-    for (slope, back_hit) in [(0.5, true), (2.0, false)] {
+    // Every face gets a front test, so the back of either face is never picked. A straight-down ray has no
+    // horizontal direction, so it picks the steep face only once `pick_steep` admits it.
+    for (slope, pick_steep, top_hit) in [(0.5, 0.643, true), (2.0, 0.643, false), (2.0, 0.9, true)] {
+        settings.pick_steep = pick_steep;
         set_faces(&mut zone, vec![floor(0.0, slope)]);
-        for (ray, expect_hit) in [(top, true), (bottom, back_hit)] {
+        for (ray, expect_hit) in [(top, top_hit), (bottom, false)] {
             let result = zone.ground_pick(ray, &settings, || None);
-            assert_eq!(result.is_some(), expect_hit);
+            assert_eq!(result.is_some(), expect_hit, "slope {slope}, {ray:?}");
             if let Some(GroundPick::Zone(hit)) = result {
                 assert_point(hit.point, Vec3::ZERO);
             }
         }
     }
+    settings.pick_steep = 0.643;
+    set_faces(&mut zone, vec![floor(0.0, 0.5)]);
     assert_eq!(
         zone.ground_pick(top, &settings, || Some(Vec3::Y)),
         Some(GroundPick::Terrain(Vec3::Y))
@@ -862,7 +867,16 @@ fn t_zon_05_movement_probe_starts_at_probe_height_and_walks_to_its_end() {
 #[test]
 fn t_zon_06_ground_pick_walks_to_the_pick_length() {
     let settings = settings();
-    let row = row_with_faces_in_last_cell(vec![wall(3.0 * Vec3::X, Vec3::NEG_X, 0)]);
+    // A gentle ramp rising through (3, 0, 0), facing back along the ray.
+    let ramp = Face {
+        vertices: [
+            Vec3::new(1.0, -1.0, -2.0),
+            Vec3::new(1.0, -1.0, 6.0),
+            Vec3::new(9.0, 3.0, -2.0),
+        ],
+        flags: 0,
+    };
+    let row = row_with_faces_in_last_cell(vec![ramp]);
     let ray = Ray {
         origin: Vec3::ZERO,
         direction: Vec3::X,
@@ -876,8 +890,8 @@ fn t_zon_06_ground_pick_walks_to_the_pick_length() {
 
 #[test]
 fn t_zon_06_ground_pick_steepness_uses_the_face_normal() {
-    // A level face away from the grid origin, with vertices that do not share the origin's height,
-    // is seen two-sided, so a ray from below still picks it.
+    // A level face away from the grid origin, with vertices that do not share the ray origin's height,
+    // is gentle, so a straight-down ray (no horizontal direction) still picks it.
     let mut zone = single_cell();
     let settings = settings();
     set_faces(
@@ -891,15 +905,143 @@ fn t_zon_06_ground_pick_steepness_uses_the_face_normal() {
             flags: 0,
         }],
     );
-    let below = Ray {
-        origin: Vec3::ZERO,
-        direction: Vec3::Y,
+    let above = Ray {
+        origin: 8.0 * Vec3::Y,
+        direction: Vec3::NEG_Y,
     };
-    let pick = zone.ground_pick(below, &settings, || None);
+    let pick = zone.ground_pick(above, &settings, || None);
     assert!(
         matches!(pick, Some(GroundPick::Zone(hit)) if hit.point.abs_diff_eq(4.0 * Vec3::Y, 1e-5)),
         "{pick:?}"
     );
+}
+
+fn cursor_ray(origin: Vec3, direction: Vec3) -> Ray {
+    Ray {
+        origin,
+        direction: direction.normalize(),
+    }
+}
+
+fn zone_point(pick: Option<GroundPick>) -> Option<Vec3> {
+    match pick {
+        Some(GroundPick::Zone(hit)) => Some(hit.point),
+        _ => None,
+    }
+}
+
+#[test]
+fn t_zon_06_ground_pick_skips_a_wall_facing_the_camera() {
+    let mut zone = single_cell();
+    let settings = settings();
+    let wall = wall(2.0 * Vec3::X, Vec3::NEG_X, 0);
+    set_faces(&mut zone, vec![wall]);
+    let ray = cursor_ray(4.0 * Vec3::Y, Vec3::new(1.0, -1.0, 0.0));
+    // The ray meets the wall's front at (2, 2, 0) on its way to the ground at (4, 0, 0).
+    assert_point(
+        ray.hit(wall.vertices, FaceTest::Front, 0.0).unwrap().point,
+        Vec3::new(2.0, 2.0, 0.0),
+    );
+    let ground = Vec3::new(4.0, 0.0, 0.0);
+    assert_eq!(
+        zone.ground_pick(ray, &settings, || Some(ground)),
+        Some(GroundPick::Terrain(ground))
+    );
+    assert_eq!(zone.ground_pick(ray, &settings, || None), None);
+}
+
+#[test]
+fn t_zon_06_ground_pick_takes_a_gentle_face_from_above() {
+    let mut zone = single_cell();
+    let settings = settings();
+    // The slope's horizontal normal points back toward the camera; only its gentleness lets it count.
+    set_faces(&mut zone, vec![floor(0.0, 0.5)]);
+    let ray = cursor_ray(4.0 * Vec3::Y, Vec3::new(1.0, -1.0, 0.0));
+    let pick = zone.ground_pick(ray, &settings, || Some(Vec3::new(4.0, 0.0, 0.0)));
+    assert_point(zone_point(pick).unwrap(), Vec3::new(8.0 / 3.0, 4.0 / 3.0, 0.0));
+}
+
+#[test]
+fn t_zon_06_ground_pick_ignores_the_back_of_a_gentle_face() {
+    let mut zone = single_cell();
+    let settings = settings();
+    for face in [floor(0.0, 0.0), floor(0.0, 0.5)] {
+        set_faces(&mut zone, vec![face]);
+        // From below, straight up and with the horizontal direction along the face's horizontal normal.
+        for ray in [
+            cursor_ray(-2.0 * Vec3::Y, Vec3::Y),
+            cursor_ray(Vec3::new(1.0, -2.0, 0.0), Vec3::new(-1.0, 1.0, 0.0)),
+        ] {
+            assert!(ray.hit(face.vertices, FaceTest::TwoSided, 0.0).is_some());
+            assert_eq!(
+                zone.ground_pick(ray, &settings, || None),
+                None,
+                "{face:?} {ray:?}"
+            );
+            let terrain = ray.origin + 4.0 * ray.direction;
+            assert_eq!(
+                zone.ground_pick(ray, &settings, || Some(terrain)),
+                Some(GroundPick::Terrain(terrain))
+            );
+        }
+    }
+}
+
+#[test]
+fn t_zon_06_ground_pick_takes_a_steep_face_turned_along_the_ray() {
+    let mut zone = single_cell();
+    let settings = settings();
+    // Unit normal (0.8, 0.6, 0): a steep slope turned away from the camera, met from above by a steeper ray.
+    let away = floor(0.0, -4.0 / 3.0);
+    // Unit normal (0.8, -0.6, 0): an overhang's underside, met from below by a steep upward ray.
+    let [a, b, c] = floor(0.0, 4.0 / 3.0).vertices;
+    let overhang = Face {
+        vertices: [a, c, b],
+        flags: 0,
+    };
+    for (face, ray, expected) in [
+        (
+            away,
+            cursor_ray(6.0 * Vec3::Y, Vec3::new(1.0, -3.0, 0.0)),
+            Some(Vec3::new(3.6, -4.8, 0.0)),
+        ),
+        (
+            overhang,
+            cursor_ray(-6.0 * Vec3::Y, Vec3::new(1.0, 3.0, 0.0)),
+            Some(Vec3::new(3.6, 4.8, 0.0)),
+        ),
+        // The same slope seen from the other side faces the camera and is skipped.
+        (
+            away,
+            cursor_ray(Vec3::new(7.2, 6.0, 0.0), Vec3::new(-1.0, -3.0, 0.0)),
+            None,
+        ),
+    ] {
+        set_faces(&mut zone, vec![face]);
+        assert!(
+            ray.hit(face.vertices, FaceTest::Front, 0.0).is_some(),
+            "{face:?} {ray:?}"
+        );
+        let pick = zone_point(zone.ground_pick(ray, &settings, || None));
+        assert_eq!(pick.is_some(), expected.is_some(), "{face:?} {ray:?}");
+        if let (Some(pick), Some(expected)) = (pick, expected) {
+            assert_point(pick, expected);
+        }
+    }
+}
+
+#[test]
+fn t_zon_06_ground_pick_passes_a_skipped_wall_to_a_farther_face() {
+    let mut zone = single_cell();
+    let settings = settings();
+    let near_wall = wall(2.0 * Vec3::X, Vec3::NEG_X, 0);
+    let ground = floor(1.0, 0.0);
+    let ray = cursor_ray(4.0 * Vec3::Y, Vec3::new(1.0, -1.0, 0.0));
+    for faces in [vec![near_wall, ground], vec![ground, near_wall]] {
+        set_faces(&mut zone, faces);
+        let pick = zone.ground_pick(ray, &settings, || Some(Vec3::new(5.0, -1.0, 0.0)));
+        assert_point(zone_point(pick).unwrap(), Vec3::new(3.0, 1.0, 0.0));
+    }
 }
 
 #[test]

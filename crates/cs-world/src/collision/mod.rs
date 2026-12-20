@@ -296,6 +296,10 @@ impl ZoneCollision {
     }
 
     /// Picks the nearer of the zone face and the caller's TER-036 result on the cursor ray (ZON-047).
+    ///
+    /// Every face gets a front test. A hit counts when the face is gentle (horizontal normal length at most
+    /// `pick_steep`) or when its horizontal normal points along the ray's horizontal direction, so a steep
+    /// face toward the camera never hides the ground behind it.
     pub fn ground_pick(
         &self,
         ray: Ray,
@@ -305,14 +309,14 @@ impl ZoneCollision {
         let end = ray.origin + ray.direction * settings.pick_length;
         let zone = nearest_hit(
             self.faces_along(ray.origin, end, false, settings.max_cells, FaceLayer::Ordinary)
-                .filter_map(|face| {
+                .filter(|face| {
                     let normal = unit_normal(face.vertices);
-                    let test = if normal.x.hypot(normal.z) <= f64::from(settings.pick_steep) {
-                        FaceTest::TwoSided
-                    } else {
-                        FaceTest::Front
-                    };
-                    ray.hit(face.vertices, test, 0.0)
+                    let direction = ray.direction.as_dvec3();
+                    normal.x.hypot(normal.z) <= f64::from(settings.pick_steep)
+                        || normal.x * direction.x + normal.z * direction.z > 0.0
+                })
+                .filter_map(|face| {
+                    ray.hit(face.vertices, FaceTest::Front, 0.0)
                         .filter(|hit| hit.t <= f64::from(settings.pick_length))
                 }),
         );

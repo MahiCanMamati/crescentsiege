@@ -115,6 +115,8 @@ pub struct UiWindow {
     slide: Option<Sliding>,
     attached_popup: Option<WindowId>,
     stacked_below: Option<WindowId>,
+    /// The window this one belongs to, and when it was attached ([WindowManager::set_owner]).
+    owner: Option<(WindowId, u64)>,
     pointer: WindowPointer,
 }
 
@@ -293,6 +295,7 @@ pub struct WindowManager {
     copy_reverses_children: bool,
     tree_built: Option<TreeBuilt>,
     next_id: u64,
+    next_owned: u64,
     instances: HashMap<WindowId, UiWindow>,
     named: HashMap<String, WindowId>,
     order: Vec<WindowId>,
@@ -322,6 +325,7 @@ impl WindowManager {
             copy_reverses_children: false,
             tree_built: None,
             next_id: 0,
+            next_owned: 0,
             instances: HashMap::new(),
             named: HashMap::new(),
             order: Vec::new(),
@@ -509,6 +513,7 @@ impl WindowManager {
             slide: None,
             attached_popup: None,
             stacked_below: None,
+            owner: None,
             pointer: WindowPointer::default(),
         };
         window.place(rect, self.scale, self.viewport);
@@ -1090,10 +1095,43 @@ impl WindowManager {
         self.order_by_style();
     }
 
+    /// UIS-022: a click on an owned window raises its owner, which keeps the owned windows in front of it.
     fn click(&mut self, id: WindowId) {
         self.clear_priority_entries_except(id);
-        self.raise(id);
+        self.raise(self.owner(id).unwrap_or(id));
         self.focus = self.front_focus(UiWindow::can_focus);
+    }
+
+    /// The window `id` belongs to ([Self::set_owner]).
+    #[must_use]
+    pub fn owner(&self, id: WindowId) -> Option<WindowId> {
+        self.window(id)?.owner.map(|(owner, _)| owner)
+    }
+
+    /// Makes `id` part of `owner` (GST-055), or of no window with `None`. While both are shown, the owned windows
+    /// sit directly in front of their owner, the last attached front-most, so they draw after it and are asked for
+    /// the mouse before it; raising the owner keeps them there and `always_on_top` windows still go in front of
+    /// both. A click on an owned window raises its owner (UIS-022), and focus passes over owned windows to the
+    /// window behind them. One level only: an owner cannot itself be owned, and an owned window cannot own.
+    pub fn set_owner(&mut self, id: WindowId, owner: Option<WindowId>) -> bool {
+        if let Some(owner) = owner
+            && (owner == id
+                || self.window(owner).is_none_or(|window| window.owner.is_some())
+                || self
+                    .instances
+                    .values()
+                    .any(|window| window.owner.is_some_and(|(other, _)| other == id)))
+        {
+            return false;
+        }
+        let sequence = self.next_owned;
+        let Some(window) = self.window_mut(id) else {
+            return false;
+        };
+        window.owner = owner.map(|owner| (owner, sequence));
+        self.next_owned += 1;
+        self.order_by_style();
+        true
     }
 
     fn order_by_style(&mut self) {
@@ -1117,6 +1155,23 @@ impl WindowManager {
                 self.order.insert(to, id);
             }
         }
+        // GST-055: owned windows directly in front of their shown owner, in the order they were attached.
+        let mut owned: Vec<_> = self
+            .order
+            .iter()
+            .filter_map(|&id| {
+                let (owner, sequence) = self.instances.get(&id)?.owner?;
+                self.order.contains(&owner).then_some((sequence, id, owner))
+            })
+            .collect();
+        owned.sort_unstable_by_key(|&(sequence, _, _)| sequence);
+        self.order
+            .retain(|id| !owned.iter().any(|&(_, owned, _)| owned == *id));
+        for &(_, id, owner) in owned.iter().rev() {
+            if let Some(at) = self.order.iter().position(|&window| window == owner) {
+                self.order.insert(at, id);
+            }
+        }
     }
 
     /// Keep a window behind another visible window, even when the lower window takes focus.
@@ -1131,7 +1186,7 @@ impl WindowManager {
 
     fn front_focus(&self, eligible: impl Fn(&UiWindow) -> bool) -> Option<WindowId> {
         self.visible()
-            .find_map(|(id, window)| eligible(window).then_some(id))
+            .find_map(|(id, window)| (window.owner.is_none() && eligible(window)).then_some(id))
     }
 
     fn refocus(&mut self) {
@@ -1330,6 +1385,9 @@ impl WindowManager {
             }
             if window.stacked_below == Some(id) {
                 window.stacked_below = None;
+            }
+            if window.owner.is_some_and(|(owner, _)| owner == id) {
+                window.owner = None;
             }
         }
         true

@@ -357,7 +357,8 @@ impl Plates {
         } else {
             name.into_owned()
         };
-        if gm_view && !name.is_empty() {
+        // HUD-073 (Q-2052): the suffix goes on every name, an empty one included, so its line is the suffix alone.
+        if gm_view {
             name.push_str(
                 &frame
                     .text
@@ -721,6 +722,7 @@ mod type_tests {
             "en",
             "hud",
             b"'hud.plate.gm_npc'='#{id} type {type}'\n'hud.plate.npc_title'='[{title}]'\n\
+              'hud.plate.gm_level'=' ({level})'\n\
               'hud.fixture.title'='Keeper'",
         )
         .unwrap();
@@ -875,6 +877,45 @@ mod type_tests {
         assert_eq!(
             plate(&content, &catalog, &world),
             (ENEMY, vec!["#5 type 0".to_owned()])
+        );
+    }
+
+    /// HUD-073 (Q-2052): in GM view an empty name still gets the level suffix, so its line is drawn holding the
+    /// suffix alone; outside GM view the empty name has no line.
+    #[test]
+    fn q_2052_gm_view_gives_an_empty_name_the_level_suffix() {
+        let content = content();
+        let catalog = catalog();
+        let world = world(&content);
+        let plates = Plates::new(&content.profile, &HudSettings::from_profile(&content.profile));
+        let text = Text {
+            profile: &content.profile,
+            catalog: &catalog,
+            language: "en",
+        };
+        let frame = |gm_level| NameFrame {
+            marks: PlateMarks {
+                entities: &world.store,
+                hostility: Hostility::new(&content, 1, ZoneRules::default(), &[]),
+                event_player: None,
+                party: &[],
+            },
+            tables: &content.tables,
+            text,
+            zone: 1,
+            gm_level,
+            gm_threshold: 1,
+        };
+        let own = world.store.own_entity().unwrap();
+        let npc = world.store.get(NPC).unwrap();
+        assert_eq!(npc.name, "");
+        assert_eq!(
+            plates.name_line(frame(1), own, npc).map(|line| line.text),
+            Some(" (1)".to_owned())
+        );
+        assert_eq!(
+            plates.name_line(frame(0), own, npc).map(|line| line.text),
+            Some(String::new())
         );
     }
 

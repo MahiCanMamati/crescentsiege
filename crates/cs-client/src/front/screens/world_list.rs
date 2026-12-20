@@ -435,8 +435,11 @@ impl FrontRuntime {
                 self.world_list.selected = self.selected_group_worlds().first().copied();
             }
             let nation = self.default_nation();
+            // GST-055 (Q-2050): the entries belong to `login`, so raising it keeps them in front of it.
+            let login = self.ui.windows.named_window("login");
             for world in self.selected_group_worlds().to_vec() {
                 if let Some(id) = self.ui.windows.instantiate_layout("world_entry", nation) {
+                    self.ui.windows.set_owner(id, login);
                     self.ui.windows.show(id, true);
                     self.init_world_entry(id, world);
                     self.world_list.entries.push((world, id));

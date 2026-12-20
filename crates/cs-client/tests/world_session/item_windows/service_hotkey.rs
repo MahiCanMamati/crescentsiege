@@ -1241,6 +1241,59 @@ fn skc_045_item_skill_slot_greys_while_the_player_is_stunned() {
     }
 }
 
+// SKC-032, IWN-005 (Q-2053): a disabled `use_skill` item slot is covered as any skill slot is, by
+// `skills.window.disabled_colour`, not by `iwn.tint_disabled`, which is only for `item`-mode slots.
+#[test]
+fn q_2053_a_disabled_use_skill_slot_takes_the_skill_cover_colour() {
+    use cs_client::session::messages::state_bits::STUNNED;
+    // The skill cover keeps its default; the item tint is moved so the two can be told apart.
+    const ITEM_TINT: u32 = 0xa010_2030;
+    const COVER: u32 = 0xa028_2828;
+    let script = WorldScript::new(OWN)
+        .at(
+            0,
+            snapshot(
+                0,
+                0,
+                100,
+                vec![(at(BAG, 0), stack(503, 1)), (at(BAG, 1), stack(501, 3))],
+            ),
+        )
+        .on_send(
+            ClientMessage::Emote { action: 1 },
+            [(
+                0,
+                ServerMessage::EntityState {
+                    id: OWN,
+                    state: STUNNED,
+                    hp_pct: 100,
+                },
+            )],
+        );
+    let settings = format!(
+        "{SETTINGS}\n[[iwn.inventory.right_click]]\nwhen='area = 1 & use_skill != null'\naction='hotkey'\n[hotkeys]\nitem_mode='use_skill'\n[iwn]\ntint_disabled={ITEM_TINT}\n"
+    );
+    let (mut front, mut clock, _log) = start_with(script, false, &settings, "0.05");
+    open(&mut front, &mut clock);
+    right(&mut front, &mut clock, "bag0");
+    let covers = |front: &mut FrontRuntime, colour: u32| {
+        draw(front)
+            .quads
+            .iter()
+            .filter(|quad| quad.colour == colour)
+            .count()
+    };
+    assert_eq!(covers(&mut front, COVER), 0, "skill 17 passes its light check");
+    front.send_world(ClientMessage::Emote { action: 1 }).unwrap();
+    run_frames(&mut front, &mut clock, 3);
+    assert_eq!(
+        covers(&mut front, COVER),
+        1,
+        "the stunned slot takes the skill cover"
+    );
+    assert_eq!(covers(&mut front, ITEM_TINT), 0, "not iwn.tint_disabled");
+}
+
 #[test]
 fn t_iwn_11_zone_restrictions_and_move_reply_recheck() {
     let move_item = ClientMessage::ItemMove {

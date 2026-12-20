@@ -5436,3 +5436,49 @@ fn q2002_a_held_quest_the_release_lacks_is_refused() {
         "session.start.quests_held: quest 92 is no row of the release's quests table (Q-2002)"
     );
 }
+
+/// Q-2054 (REF-020A): a placed npc's or monster's `hp_fraction` below 1 and a monster's `loot` other than `table`
+/// are the replay server's to apply, so until it can, the placement is spawned without them and the capture's report
+/// warns by name; full HP and the table's roll need no warning.
+#[test]
+fn q2054_unapplied_hp_fraction_and_loot_are_warned_by_name() {
+    let monster = |hp_fraction, loot| Placement {
+        id: "worm".into(),
+        kind: PlacementKind::Monster,
+        template: Some(750),
+        ground: Some([1.0, 2.0]),
+        hp_fraction,
+        loot,
+        ..Placement::default()
+    };
+    for (hp_fraction, loot) in [
+        (None, None),
+        (Some(1.0), Some(Loot::Table)),
+        (None, Some(Loot::Table)),
+    ] {
+        assert_eq!(
+            unapplied_npc_fields(&monster(hp_fraction, loot)),
+            None,
+            "{hp_fraction:?} {loot:?}"
+        );
+    }
+    for (hp_fraction, loot, shown) in [
+        (None, Some(Loot::Chest), "loot \"chest\""),
+        (None, Some(Loot::None), "loot \"none\""),
+        (Some(0.5), None, "hp_fraction 0.5"),
+        (Some(0.0), Some(Loot::Chest), "hp_fraction 0 and loot \"chest\""),
+    ] {
+        let warning = unapplied_npc_fields(&monster(hp_fraction, loot)).unwrap();
+        assert!(
+            warning.starts_with(&format!("monster placement \"worm\": {shown} not applied")),
+            "{warning}"
+        );
+    }
+    let player = Placement {
+        id: "friend".into(),
+        kind: PlacementKind::Player,
+        hp_fraction: Some(0.5),
+        ..Placement::default()
+    };
+    assert_eq!(unapplied_npc_fields(&player), None);
+}

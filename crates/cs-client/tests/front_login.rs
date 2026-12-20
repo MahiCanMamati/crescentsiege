@@ -1609,6 +1609,63 @@ fn t_gst_06_connect_button_and_keyboard_use_the_open_group() {
     driver.until(|front| front.screen() == Screen::NationSelect);
 }
 
+// GST-055, UIS-022 (Q-2050): the world entries belong to `login`: they draw after it in the order they were opened,
+// a click on one of its controls (Connect included) raises it with the entries still in front, and the entries still
+// take a click before it.
+#[test]
+fn q2050_gst_055_raising_login_keeps_the_world_entries_in_front_of_it() {
+    fn stack(driver: &Driver) -> Vec<String> {
+        driver
+            .front
+            .ui
+            .windows
+            .visible()
+            .take(4)
+            .map(|(_, window)| {
+                let tree = &window.tree;
+                match tree.find(["entry", "name"]).and_then(|id| tree.node(id)) {
+                    Some(name) if window.name() == "world_entry" => name.text.clone().unwrap(),
+                    _ => window.name().to_owned(),
+                }
+            })
+            .collect()
+    }
+    let source = fixture(true, false);
+    let mut driver = default_driver(&source, "", "");
+    driver.worlds();
+    driver.click("login", "world_list/group_1");
+    // Front to back: the last opened entry first, then `login`.
+    assert_eq!(stack(&driver), ["locked", "two", "one", "login"]);
+    let entries = driver.entries();
+    let [x, y, _, _] = entries[2].0;
+    driver.click_at(x + 95, y + 2);
+    assert_eq!(driver.selected_world().as_deref(), Some("locked"));
+    // UIS-020: the entry keeps the mouse on the frame the cursor leaves it, so the cursor moves first.
+    let [l, t, r, b] = driver.panel("world_list/connect").rect;
+    driver.front.queue_input(InputEvent::CursorMoved(CursorPosition {
+        x: f64::from((l + r) / 2),
+        y: f64::from((t + b) / 2),
+    }));
+    driver.frame();
+    driver.click("login", "world_list/connect");
+    driver.role("world.closed");
+    driver.answer("world.closed", BoxAnswer::Ok);
+    assert_eq!(stack(&driver), ["locked", "two", "one", "login"]);
+    assert_eq!(driver.front.ui.windows.focused(), Some(driver.id("login")));
+    // A press on `login` away from its controls raises it too.
+    let [left, top, _, _] = driver.panel("introduction").rect;
+    driver.click_at(left + 2, top + 2);
+    assert_eq!(stack(&driver), ["locked", "two", "one", "login"]);
+    // The entries still take a click before `login`, and keep their placement, gauges and selection colours.
+    let [x, y, _, _] = entries[1].0;
+    driver.click_at(x + 95, y + 2);
+    assert_eq!(driver.selected_world().as_deref(), Some("two"));
+    assert_eq!(driver.entries(), entries);
+    assert_eq!(stack(&driver), ["locked", "two", "one", "login"]);
+    driver.key(NamedKey::Escape, KeyCode::Escape);
+    assert!(driver.entries().is_empty());
+}
+
 #[test]
 fn t_gst_07_world_checks_refusals_and_reentry() {
     let source = fixture(true, false);

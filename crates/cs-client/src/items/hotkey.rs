@@ -1330,29 +1330,33 @@ impl Hotkey {
                     || self
                         .skills
                         .light_check(&core.copy, data, skill, self.skills.rules.zone, false);
-                let colour = if enabled {
-                    u32::MAX
-                } else {
-                    cs_profile::engine::skills_ui::Settings::from_profile(data.profile).disabled_colour
-                };
-                hotbar::draw_skill_icon(data.profile, list, icon, rect, colour);
+                // SKC-032: greyed like the window (SKC-013, Q-2048): the icon lit, then the cover over it, before
+                // the slot's count and cooldown.
+                hotbar::draw_skill_icon(data.profile, list, icon, rect, u32::MAX);
+                if !enabled {
+                    hotbar::draw_disabled_cover(
+                        list,
+                        rect,
+                        cs_profile::engine::skills_ui::Settings::from_profile(data.profile).disabled_colour,
+                    );
+                }
             }
         } else if let Reference::ItemSkill { skill, .. } = reference
             && let Some(icon) = skill_row(data, skill).and_then(hotbar::icon)
         {
             // SKC-032: a slot made from an item in `use_skill` mode draws its use-skill's own icon through
-            // `skills.icon_uv`, as any skill slot does; its disabled look stays the item slot's (IWN-092, IWN-005).
+            // `skills.icon_uv`, as any skill slot does. It is disabled by IWN-092 (the item not held, or the skill
+            // failing its light check) and then covered as any skill slot is, by `skills.window.disabled_colour`
+            // (Q-2053; `iwn.tint_disabled` is only for `item`-mode slots, IWN-005).
             hotbar::draw_skill_icon(data.profile, list, icon, rect, u32::MAX);
             let disabled = self.pressed.map(|drag| drag.slot) != Some(key)
                 && !self.usable.get(&key).copied().unwrap_or(false);
             if disabled {
-                list.quads.push(cs_ui::draw::UiQuad {
+                hotbar::draw_disabled_cover(
+                    list,
                     rect,
-                    texture: cs_ui::draw::UiTexture::Solid,
-                    uv: [0.0; 4],
-                    colour: data.integer("iwn.tint_disabled", 0xa028_2828),
-                    filter: cs_ui::draw::UiFilter::Point,
-                });
+                    cs_profile::engine::skills_ui::Settings::from_profile(data.profile).disabled_colour,
+                );
             }
         } else if let Some(number) = reference.source() {
             let placeholder = ItemInst {
@@ -1367,7 +1371,24 @@ impl Hotkey {
             let item = source(&core.copy, data, reference).map_or(&placeholder, |(_, item)| item);
             let disabled = self.pressed.map(|drag| drag.slot) != Some(key)
                 && !self.usable.get(&key).copied().unwrap_or(false);
-            data.draw_cell_icon(list, item, NAME, Some(CellRole::Hotkey), rect, disabled);
+            // SKC-032 (Q-2053): a `use_skill` slot whose skill has no icon draws its item's icon, but it is still a
+            // skill slot, so it is covered by `skills.window.disabled_colour`, not `iwn.tint_disabled`.
+            let skill_slot = matches!(reference, Reference::ItemSkill { .. });
+            data.draw_cell_icon(
+                list,
+                item,
+                NAME,
+                Some(CellRole::Hotkey),
+                rect,
+                disabled && !skill_slot,
+            );
+            if disabled && skill_slot {
+                hotbar::draw_disabled_cover(
+                    list,
+                    rect,
+                    cs_profile::engine::skills_ui::Settings::from_profile(data.profile).disabled_colour,
+                );
+            }
         }
     }
 
@@ -1591,6 +1612,144 @@ rect=[0,35,60,65]
                 .as_slice()
             };
             assert_eq!(layers, expected, "frame_over_slots={enabled}");
+        }
+        Ok(())
+    }
+
+    // SKC-032, SKC-013 (Q-2048): a skill slot failing the light check (SKC-045) draws its icon lit, then one flat
+    // quad of `skills.window.disabled_colour` (0xa0282828) over the icon's rectangle, before the slot's count and
+    // cooldown pie; a lit slot draws no cover.
+    #[test]
+    fn skc_032_disabled_skill_slot_is_drawn_lit_then_covered_by_a_blended_quad()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::session::messages::state_bits;
+        const LAYOUT: &str = r#"
+format=1
+design_size=[100,100]
+[root]
+kind='window'
+rect=[0,0,100,100]
+[[root.children]]
+id='active'
+kind='window'
+rect=[0,0,100,100]
+[[root.children.children]]
+id='slot'
+kind='area'
+area_kind='fixture'
+rect=[10,20,42,52]
+[[root.children.children]]
+id='count'
+kind='text'
+font={role='ui',size=12}
+colour=0xff112233
+rect=[10,20,42,52]
+"#;
+        let layout = layout::read(LAYOUT.as_bytes())?;
+        let registry = registry::read(b"[hotkeys]\nlayout='ui/test.cslayout'")?;
+        let definitions = engine_tables()?;
+        let mut skills = TableBuilder::new(definitions.get("skills").ok_or("missing skills schema")?);
+        skills.push_row(
+            RowInput::new(())
+                .with("id", 1u32)
+                .with("name", "skills.fixture")
+                .with("icon", "icons/skill.ktx2"),
+        );
+        let tables = BTreeMap::from([(
+            "skills".into(),
+            Table::from_bytes(skills.finish(&NoResolver)?.bytes())?,
+        )]);
+        let catalog = Catalog::new("en")?;
+        let source = MemorySource::new()
+            .with(
+                MANIFEST_ID,
+                "name='hotkey-cover'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['skills']",
+            )
+            .with(
+                "profile/skills.toml",
+                "[hotkeys.window]\nlayouts=[{group='active',slots=['slot'],icons=[],counts=['count'],names=[],page='page'}]",
+            )
+            .with("strings/en/skills.toml", "skills.class.offer='Change class?'");
+        let profile = Profile::load(&source, &profile_schema()?, &definitions)?;
+        let rows = items_ui::Rows::from_profile(&profile);
+        let options = items_ui::Options::from_profile(&profile);
+        let player = core::Player::default();
+        let core = Core::default();
+        let data = Data {
+            profile: &profile,
+            item_profile: None,
+            tables: &tables,
+            catalog: &catalog,
+            language: "en",
+            player: &player,
+            rows: &rows,
+            options: &options,
+        };
+        let mut ui = WindowManager::new(registry.clone(), [100, 100], Default::default())?;
+        ui.insert_layout("ui/test.cslayout".into(), layout);
+        let mut windows = Windows::default();
+        windows.register(
+            &mut ui,
+            items_ui::layouts::Layouts::new(&profile, |_| None),
+            1,
+            &registry,
+        );
+        let window = windows.id(NAME).ok_or("missing hotkey window")?;
+        ui.show(window, true);
+        let tree = &mut ui.window_mut(window).ok_or("missing hotkey tree")?.tree;
+        let count = tree.find(["active", "count"]).ok_or("missing count")?;
+        tree.node_mut(count).ok_or("missing count")?.text = Some("3".into());
+        let font =
+            Arc::<[u8]>::from(&include_bytes!("../../../cs-testdata/fixtures/captures/regular.ttf")[..]);
+        let font_roles = roles::read(b"[roles.ui]\nregular='fonts/fixture.ttf'")?;
+        let mut hotkey = Hotkey::new(0, &profile, &rows);
+        hotkey.references.insert((0, 0, 0), Reference::Skill(1));
+        hotkey.cooldowns.observe(
+            &ServerMessage::Cooldowns {
+                full: true,
+                entries: vec![CooldownEntry {
+                    key: CooldownKey::Skill,
+                    id: 1,
+                    remaining: 1.0,
+                    total: 1.0,
+                }],
+            },
+            None,
+            |_| None,
+            &profile,
+            20,
+            0.0,
+        );
+        let rect = [10.0, 20.0, 42.0, 52.0];
+        for stunned in [false, true] {
+            hotkey.skills.rules.state = if stunned { state_bits::STUNNED } else { 0 };
+            let text = TextEngine::new(font_roles.clone(), |_| Some(font.clone()))?;
+            let mut controls = Controls::new(text, Default::default());
+            let mut list = UiDrawList::default();
+            hotkey.draw(&core, &ui, &windows, &data, &mut controls, &mut list)?;
+            let mut layers: Vec<_> = list
+                .quads
+                .iter()
+                .filter_map(|quad| match (&quad.texture, quad.colour) {
+                    (UiTexture::SolidTriangle, _) => Some(("pie", None)),
+                    (UiTexture::GlyphAtlas(_), 0xff11_2233) => Some(("count", None)),
+                    (UiTexture::Solid, colour) => Some(("cover", Some((quad.rect, colour)))),
+                    (texture, colour) => Some((texture.asset_id()?, Some((quad.rect, colour)))),
+                })
+                .collect();
+            layers.dedup();
+            let icon = ("icons/skill.ktx2", Some((rect, u32::MAX)));
+            let expected = if stunned {
+                vec![
+                    icon,
+                    ("cover", Some((rect, 0xa028_2828))),
+                    ("count", None),
+                    ("pie", None),
+                ]
+            } else {
+                vec![icon, ("count", None), ("pie", None)]
+            };
+            assert_eq!(layers, expected, "stunned={stunned}");
         }
         Ok(())
     }

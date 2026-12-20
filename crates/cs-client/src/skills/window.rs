@@ -62,7 +62,8 @@ struct Icon {
     slot: NodeId,
     skill: u32,
     asset: Option<String>,
-    colour: u32,
+    /// SKC-013 (Q-2048): the colour of the flat quad blended over a known icon failing the light check.
+    cover: Option<u32>,
 }
 
 impl SkillWindow {
@@ -397,23 +398,19 @@ impl SkillWindow {
                 continue;
             };
             let known = context.known(self, row);
-            let (asset, colour) = if known {
+            let (asset, cover) = if known {
                 (
                     name(row, "icon"),
-                    if context.light(self, row) {
-                        u32::MAX
-                    } else {
-                        self.settings.disabled_colour
-                    },
+                    (!context.light(self, row)).then_some(self.settings.disabled_colour),
                 )
             } else {
-                (self.options.unknown_icon.as_deref(), u32::MAX)
+                (self.options.unknown_icon.as_deref(), None)
             };
             self.icons.push(Icon {
                 slot,
                 skill,
                 asset: asset.map(str::to_owned),
-                colour,
+                cover,
             });
             if hover.is_some_and(|point| tree.node(slot).is_some_and(|node| node.icon_hit_test(point))) {
                 hovered = Some(row);
@@ -429,19 +426,23 @@ impl SkillWindow {
 
     pub(crate) fn draw(&self, tree: &UiTree, profile: &cs_profile::Profile, list: &mut UiDrawList) {
         let uv = cs_profile::engine::skills_ui::icon_uv(profile);
-        list.quads.extend(self.icons.iter().filter_map(|icon| {
-            let node = tree.node(icon.slot)?;
-            Some(UiQuad {
-                texture: UiTexture::MappedAsset {
-                    id: icon.asset.clone()?,
-                    angle: 0.0,
-                },
-                rect: node.rect.map(|coord| coord as f32),
+        for icon in &self.icons {
+            let (Some(node), Some(id)) = (tree.node(icon.slot), icon.asset.clone()) else {
+                continue;
+            };
+            let rect = node.rect.map(|coord| coord as f32);
+            list.quads.push(UiQuad {
+                texture: UiTexture::MappedAsset { id, angle: 0.0 },
+                rect,
                 uv,
-                colour: icon.colour,
+                colour: u32::MAX,
                 filter: UiFilter::Point,
-            })
-        }));
+            });
+            // SKC-013 (Q-2048): the cover goes right over its own icon, under the cooldown covers drawn later.
+            if let Some(colour) = icon.cover {
+                super::hotbar::draw_disabled_cover(list, rect, colour);
+            }
+        }
     }
 
     pub(crate) fn keep_hotkey(
@@ -542,4 +543,186 @@ fn allows(row: RowRef<'_>, column: &str, id: u32) -> bool {
 
 pub(crate) fn price_arg(price: u64) -> [(&'static str, Format<'static>); 1] {
     [("price", Format::UInt(price))]
+}
+
+#[cfg(test)]
+mod tests {
+    use cs_formats::{
+        layout,
+        strings::Catalog,
+        table::{NoResolver, RowInput, Table, TableBuilder},
+    };
+    use cs_profile::{
+        MANIFEST_ID, MemorySource,
+        engine::{engine_tables, items_ui, profile_schema, skills_ui},
+    };
+
+    use super::*;
+    use crate::{
+        front::{
+            messages::{CharacterState, CharacterSummary},
+            screens::world::WorldPlayer,
+        },
+        items::core::Player,
+    };
+
+    const LAYOUT: &str = "format=1\ndesign_size=[100,100]\n[root]\nkind='window'\nrect=[0,0,100,100]\n\
+        [[root.children]]\nid='slot_0'\nkind='area'\narea_kind='fixture'\nrect=[0,0,30,30]\n\
+        [[root.children]]\nid='slot_1'\nkind='area'\narea_kind='fixture'\nrect=[30,0,60,30]\n\
+        [[root.children]]\nid='slot_2'\nkind='area'\narea_kind='fixture'\nrect=[60,0,90,30]\n";
+
+    /// One draw of the skill window's icons: per quad, the asset (or `solid`), rectangle and colour.
+    type Drawn = Vec<(String, [f32; 4], u32)>;
+
+    fn draw_icons(values: &str) -> Result<Drawn, Box<dyn std::error::Error>> {
+        let definitions = engine_tables()?;
+        let mut trees = TableBuilder::new(definitions.get(TREES).ok_or("missing skill_trees schema")?);
+        assert!(trees.push_row(RowInput::new(()).with("id", 1u32).with("label", "skills.tree")));
+        let mut skills = TableBuilder::new(definitions.get(SKILLS).ok_or("missing skills schema")?);
+        let skill = |id: u32, icon: &str| {
+            RowInput::new(())
+                .with("id", id)
+                .with("name", "skills.fixture")
+                .with("icon", icon)
+                .with("tree", 1u32)
+                .with("order", id as u16)
+        };
+        for row in [
+            // Lit.
+            skill(1, "icons/lit.ktx2"),
+            // Known, failing the light check's `zone` (the player is in zone 1).
+            skill(2, "icons/dark.ktx2").with("zones", vec![5u16]),
+            // Not known (level 1 below 99): the unknown icon, never covered.
+            skill(3, "icons/hidden.ktx2")
+                .with("required", 99u16)
+                .with("zones", vec![5u16]),
+        ] {
+            assert!(skills.push_row(row));
+        }
+        let tables = BTreeMap::from([
+            (
+                TREES.to_owned(),
+                Table::from_bytes(trees.finish(&NoResolver)?.bytes())?,
+            ),
+            (
+                SKILLS.to_owned(),
+                Table::from_bytes(skills.finish(&NoResolver)?.bytes())?,
+            ),
+        ]);
+        let source = MemorySource::new()
+            .with(
+                MANIFEST_ID,
+                "name='skill-window'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['skills']",
+            )
+            .with(skills_ui::FILE, values)
+            .with("strings/en/skills.toml", "skills.class.offer='Change class?'")
+            .with("icons/unknown.ktx2", Vec::<u8>::new());
+        let profile = Profile::load(&source, &profile_schema()?, &definitions)?;
+        let catalog = Catalog::new("en")?;
+        let player = Player::default();
+        let rows = items_ui::Rows::from_profile(&profile);
+        let options = items_ui::Options::from_profile(&profile);
+        let data = Data {
+            profile: &profile,
+            item_profile: None,
+            tables: &tables,
+            catalog: &catalog,
+            language: "en",
+            player: &player,
+            rows: &rows,
+            options: &options,
+        };
+        let world = WorldPlayer {
+            zone: 1,
+            position: [0.0; 3],
+            heading: 0.0,
+            character: Box::new(CharacterState {
+                summary: CharacterSummary {
+                    id: 1,
+                    name: "Fixture".into(),
+                    nation: 1,
+                    race: 1,
+                    class: 1,
+                    level: 1,
+                    zone: 1,
+                    appearance: vec![],
+                    equipment: vec![],
+                },
+                hp: 1,
+                hp_max: 1,
+                mp: 0,
+                mp_max: 0,
+                stats: vec![],
+                experience: 0,
+                experience_next: 1,
+                flags: 0,
+                social: None,
+            }),
+            time_of_day: 12.0,
+            tick: 0,
+            tick_rate: 20,
+        };
+        let copy = Copy::default();
+        let context = rules::Context::new(&data, &copy, &world, None, None, 0, None);
+        let layout = layout::read(LAYOUT.as_bytes())?;
+        let mut tree = UiTree::new(&layout.root, Default::default());
+        let control = |tree: &UiTree, name: &str| tree.find([name]);
+        let mut window = SkillWindow::new(&profile, 1, 1);
+        window.rebuild(&data);
+        window.fill(&mut tree, &control, &context, None);
+        let mut list = UiDrawList::default();
+        window.draw(&tree, &profile, &mut list);
+        Ok(list
+            .quads
+            .into_iter()
+            .map(|quad| {
+                let texture = match &quad.texture {
+                    UiTexture::Solid => "solid".to_owned(),
+                    texture => texture.asset_id().unwrap_or("other").to_owned(),
+                };
+                (texture, quad.rect, quad.colour)
+            })
+            .collect())
+    }
+
+    /// The renderer's UI blend (src alpha, one minus src alpha) of `cover` over one 8-bit channel `lit`.
+    fn blend(cover: u32, lit: u8) -> u8 {
+        let alpha = f64::from(cover >> 24) / 255.0;
+        let colour = f64::from((cover >> 16) & 0xff);
+        (colour * alpha + f64::from(lit) * (1.0 - alpha)).round() as u8
+    }
+
+    // SKC-013 (Q-2048): a known icon failing the light check (SKC-045) is drawn lit, then covered by one flat quad
+    // of `skills.window.disabled_colour` (default 0xa0282828) over the icon's own rectangle; a lit icon and an
+    // unknown one get no cover. Blended, each channel becomes 0.373 × lit + 25.
+    #[test]
+    fn skc_013_disabled_icon_is_drawn_lit_then_covered_by_a_blended_quad()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const UNKNOWN: &str = "[window]\nunknown_icon='icons/unknown.ktx2'";
+        let lit = [0.0, 0.0, 30.0, 30.0];
+        let dark = [30.0, 0.0, 60.0, 30.0];
+        let hidden = [60.0, 0.0, 90.0, 30.0];
+        let drawn = draw_icons(UNKNOWN)?;
+        assert_eq!(
+            drawn,
+            [
+                ("icons/lit.ktx2".to_owned(), lit, u32::MAX),
+                ("icons/dark.ktx2".to_owned(), dark, u32::MAX),
+                ("solid".to_owned(), dark, 0xa028_2828),
+                ("icons/unknown.ktx2".to_owned(), hidden, u32::MAX),
+            ]
+        );
+        let cover = drawn[2].2;
+        assert_eq!(
+            (blend(cover, 0), blend(cover, 214), blend(cover, 255)),
+            (25, 105, 120)
+        );
+
+        // An explicit `disabled_colour` is the cover's colour.
+        let drawn = draw_icons(&format!("{UNKNOWN}\ndisabled_colour=0x80102030"))?;
+        assert_eq!(drawn[1], ("icons/dark.ktx2".to_owned(), dark, u32::MAX));
+        assert_eq!(drawn[2], ("solid".to_owned(), dark, 0x8010_2030));
+        assert_eq!(drawn.len(), 4);
+        Ok(())
+    }
 }

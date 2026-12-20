@@ -1958,7 +1958,16 @@ source = "auto"
 [id."ZON-047"]
 file = "17-zones.md"
 implemented = ["crates/cs-world/src/collision/mod.rs"]
-tested = ["cs-world/tests/collision.rs::t_zon_06_ground_pick"]
+tested = [
+    "cs-world/tests/collision.rs::t_zon_06_ground_pick",
+    "cs-world/tests/collision.rs::t_zon_06_ground_pick_ignores_the_back_of_a_gentle_face",
+    "cs-world/tests/collision.rs::t_zon_06_ground_pick_passes_a_skipped_wall_to_a_farther_face",
+    "cs-world/tests/collision.rs::t_zon_06_ground_pick_skips_a_wall_facing_the_camera",
+    "cs-world/tests/collision.rs::t_zon_06_ground_pick_steepness_uses_the_face_normal",
+    "cs-world/tests/collision.rs::t_zon_06_ground_pick_takes_a_gentle_face_from_above",
+    "cs-world/tests/collision.rs::t_zon_06_ground_pick_takes_a_steep_face_turned_along_the_ray",
+    "cs-world/tests/collision.rs::t_zon_06_ground_pick_walks_to_the_pick_length",
+]
 
 [id."ZON-048"]
 file = "17-zones.md"
@@ -8136,8 +8145,8 @@ tested = [
 
 [id."UIS-022"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/windows.rs::click", "crates/cs-ui/src/windows.rs::order_by_style", "crates/cs-ui/src/windows.rs::mouse", "crates/cs-ui/src/windows.rs::focus"]
-tested = ["cs-ui/tests/core_windows.rs::t_uis_022_click_raises_never_focus_below_always_on_top", "cs-ui/tests/core_windows.rs::t_uis_01_window_focus_drag_and_child_order"]
+implemented = ["crates/cs-ui/src/windows.rs::click", "crates/cs-ui/src/windows.rs::order_by_style", "crates/cs-ui/src/windows.rs::mouse", "crates/cs-ui/src/windows.rs::focus", "crates/cs-ui/src/windows.rs::set_owner"]
+tested = ["cs-ui/tests/core_windows.rs::t_uis_022_click_raises_never_focus_below_always_on_top", "cs-ui/tests/core_windows.rs::t_uis_01_window_focus_drag_and_child_order", "cs-ui/tests/core_windows.rs::gst_055_owned_windows_stay_in_front_of_their_owner_when_it_is_raised"]
 
 [id."UIS-023"]
 file = "26-ui-system.md"
@@ -9758,6 +9767,8 @@ tested = [
     "cs-client/tests/front_login.rs::q1535_world_entries_keep_authored_order_and_optional_roles_are_silent",
     "cs-profile::engine::front::tests::hud_007_gst_040_group_names_are_a_run_and_gauges_are_scanned_without_a_report",
     "cs-client::front::roles::control_role_tests::q1535_q1670_gst_012_roles_are_reported_by_their_screen_role_mark",
+    "cs-client/tests/front_login.rs::q2050_gst_055_raising_login_keeps_the_world_entries_in_front_of_it",
+    "cs-ui/tests/core_windows.rs::gst_055_owned_windows_stay_in_front_of_their_owner_when_it_is_raised",
 ]
 
 [id."GST-056"]
@@ -10936,8 +10947,9 @@ tested = [
 [id."HUD-073"]
 file = "29-hud.md"
 # Q-1774: the GM NPC line's `{type}` is the NPC's flag byte, 0 since no message sets it; the title line keeps the type.
+# Q-2052: the GM level suffix goes on an empty name too, so its line holds the suffix alone.
 implemented = ["crates/cs-client/src/hud/plates.rs::name_line", "crates/cs-client/src/hud/plates.rs::colour_mark", "crates/cs-client/src/hud/plates.rs::npc_lines", "crates/cs-client/src/hud/plates.rs::npc_flag"]
-tested = ["cs-client/tests/world_text/acceptance.rs::t_hud_07_plate_bands_camera_limits_rules_and_gm_information", "cs-client::hud::plates::type_tests::q_1774_gm_line_type_is_the_flag_byte_while_the_title_follows_the_type"]
+tested = ["cs-client/tests/world_text/acceptance.rs::t_hud_07_plate_bands_camera_limits_rules_and_gm_information", "cs-client::hud::plates::type_tests::q_1774_gm_line_type_is_the_flag_byte_while_the_title_follows_the_type", "cs-client::hud::plates::type_tests::q_2052_gm_view_gives_an_empty_name_the_level_suffix"]
 
 [id."HUD-074"]
 file = "29-hud.md"
@@ -12807,6 +12819,7 @@ implemented = [
     "crates/cs-client/src/items/core.rs::draw_cell_icon",
 ]
 tested = [
+    "cs-client/tests/world_session/item_windows/service_hotkey.rs::q_2053_a_disabled_use_skill_slot_takes_the_skill_cover_colour", # Q-2053: only item-mode slots
     "cs-client/tests/world_session/item_windows.rs::t_iwn_02_scripted_inventory_draw_lists",
     "cs-profile/tests/items_ui.rs::iwn_100_audit_options_accept_typed_rules_and_reject_unknown_keys",
     "cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_storage_right_click_and_occupied_drop_policy",
@@ -13466,10 +13479,15 @@ file = "2D-skills.md"
 implemented = [
     "crates/cs-client/src/skills/window.rs::rebuild",
     "crates/cs-client/src/skills/window.rs::fill",
+    "crates/cs-client/src/skills/window.rs::draw", # Q-2048
+    "crates/cs-client/src/skills/hotbar.rs::draw_disabled_cover", # Q-2048
+    "crates/cs-profile/src/engine/skills_ui/mod.rs::Settings", # Q-2048
 ]
 tested = [
     "cs-client/tests/world_session/skill_window.rs::t_skc_01_tabs_pages_and_rebuilds",
     "cs-client/tests/world_session/skill_window.rs::skc_013_no_form_skill_with_a_form_list_is_listed_outside_the_form",
+    "cs-client::skills::window::tests::skc_013_disabled_icon_is_drawn_lit_then_covered_by_a_blended_quad", # Q-2048
+    "cs-profile/tests/skills_ui.rs::skc_100_defaults_and_typed_overrides", # Q-2048
 ]
 
 [id."SKC-014"]
@@ -13545,6 +13563,8 @@ source = "auto"
 file = "2D-skills.md"
 implemented = [
     "crates/cs-client/src/skills/hotbar.rs::draw_skill_icon",
+    "crates/cs-client/src/skills/hotbar.rs::draw_disabled_cover", # Q-2048
+    "crates/cs-client/src/items/hotkey.rs::draw_reference", # Q-2048
     "crates/cs-client/src/items/hotkey.rs::refresh",
     "crates/cs-client/src/items/hotkey.rs::count",
     "crates/cs-client/src/items/hotkey.rs::held_count",
@@ -13553,6 +13573,7 @@ implemented = [
     "crates/cs-profile/src/engine/skills_ui/mod.rs::Settings",
 ]
 tested = [
+    "cs-client/tests/world_session/item_windows/service_hotkey.rs::q_2053_a_disabled_use_skill_slot_takes_the_skill_cover_colour", # Q-2053
     "cs-client::items::hotkey::tests::hotkey_draw_orders_cooldown_frame_mouse_and_text",
     "cs-client::items::hotkey::tests::iwn_091_item_slots_read_the_shared_carried_walk_without_the_worn_area",
     "cs-client::items::hotkey::tests::q1756_skc_032_skill_slot_count_follows_count_mode",
@@ -13564,6 +13585,7 @@ tested = [
     "cs-client::items::hotkey::tests::skc_032_q2022_name_description_tooltip_in_the_colour", # Q-2022
     "cs-client/tests/world_session/item_windows/skill_hotbar.rs::skc_032_q2022_restored_and_dropped_slots_carry_name_and_description", # Q-2022
     "cs-profile/tests/skills_ui.rs::skc_032_q2022_slot_tooltip_keys_default_override_and_refuse", # Q-2022
+    "cs-client::items::hotkey::tests::skc_032_disabled_skill_slot_is_drawn_lit_then_covered_by_a_blended_quad", # Q-2048
 ]
 
 [id."SKC-033"]
@@ -23037,7 +23059,10 @@ tested = [
     "cs-client::capture::session::server::setup_tests::q1836_start_with_stats_is_seeded_as_recorded", # Q-1836
     "cs-client::capture::session::server::setup_tests::q1836_placed_party_members_get_the_creation_base_hp_and_mp", # Q-1836
     "cs-client::capture::session::setup::tests::q1906_player_placements_take_hp_and_mp_fractions_from_0_to_1", # Q-1906
-    "cs-client::capture::session::setup::tests::q1906_fractions_are_refused_on_npcs_monsters_dead_and_offline_players", # Q-1906
+    "cs-client::capture::session::setup::tests::q1906_mp_fraction_is_refused_on_npcs_and_monsters_and_both_on_dead_and_offline_players", # Q-1906
+    "cs-client::capture::session::setup::tests::q2054_npc_and_monster_placements_take_hp_fraction_from_0_to_1", # Q-2054
+    "cs-client::capture::session::setup::tests::q2054_loot_is_a_monster_placement_key_of_table_none_or_chest", # Q-2054
+    "cs-client::capture::session::server::setup_tests::q2054_unapplied_hp_fraction_and_loot_are_warned_by_name", # Q-2054
     "cs-client::capture::session::server::setup_tests::q1906_placed_party_member_fractions_set_its_hp_and_mp", # Q-1906
     "cs-client/tests/net_session/reference.rs::q1906_party_row_of_a_placed_member_shows_its_fractions", # Q-1906
     "cs-client::capture::session::server::setup_tests::q1823_start_letters_are_sent_in_list_order", # Q-1823
