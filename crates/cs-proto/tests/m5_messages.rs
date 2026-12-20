@@ -293,6 +293,7 @@ fn server_messages(sample: Sample, character: char, number: f32) -> Vec<ServerMe
             slots: sample.list(16, |index| {
                 (sample.present() || index % 2 == 0).then(|| summary(sample, character))
             }),
+            last_winner: sample.u8(),
         }),
         ServerMessage::CreateCharacterResult(CreateCharacterResult {
             result,
@@ -1728,4 +1729,39 @@ fn q_1718_event_effect_wire_shape_states_seed_and_bounds() {
     let mut wire = vec![7, 0, 0, 0, 65, 0];
     wire.extend(b"e".repeat(65));
     assert!(ServerMessage::decode(0x0312, &wire, 0).is_err());
+}
+
+/// SES-011 (Q-2066): `CharacterList` ends with `last_winner`, one `u8` byte after the slots: the nation
+/// that won the realm's most recently finished war, or 0. The whole range 0 – 255 round-trips, and a body
+/// without it, or with a byte past it, is refused.
+#[test]
+fn ses_011_q_2066_character_list_carries_last_winner_after_slots() {
+    let decode = |body: &[u8]| ServerMessage::decode(0x0202, body, 0);
+    for (slots, last_winner, seed) in [
+        (
+            2,
+            0_u8,
+            &include_bytes!("../fuzz/corpus/message_decode/q2066_0202_character_list_last_winner_none")[..],
+        ),
+        (
+            1,
+            u8::MAX,
+            &include_bytes!("../fuzz/corpus/message_decode/q2066_0202_character_list_last_winner_max")[..],
+        ),
+    ] {
+        let list = ServerMessage::CharacterList(CharacterList {
+            slots: vec![None; slots],
+            last_winner,
+        });
+        let body = list.encode(0).unwrap();
+        assert!(body.len() <= list.max_body_len());
+        // A u16 count, one absent tag per empty slot, then the winner.
+        let expected = [&(slots as u16).to_le_bytes()[..], &vec![0; slots], &[last_winner]].concat();
+        assert_eq!(body, expected);
+        assert_eq!(decode(&body).unwrap(), list);
+        assert!(decode(&body[..body.len() - 1]).is_err());
+        assert!(decode(&[&body[..], &[0]].concat()).is_err());
+        assert_eq!(seed[..4], [0x02, 0x02, 0, 0]);
+        assert_eq!(seed[4..], body[..]);
+    }
 }

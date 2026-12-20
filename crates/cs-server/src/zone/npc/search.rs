@@ -377,6 +377,8 @@ mod tests {
             replay_feature: None,
             #[cfg(feature = "test-hooks")]
             replay_service: None,
+            #[cfg(feature = "test-hooks")]
+            replay_loot: crate::server::ReplayLoot::Table,
         }
     }
 

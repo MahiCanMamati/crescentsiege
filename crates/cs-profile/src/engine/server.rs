@@ -27,6 +27,8 @@ pub const START_MONEY: &str = "characters.start_money";
 pub const DAMAGE_LEVEL_MAX: &str = "check.damage_level_max";
 /// NQS-110: the world clock's first date and hour.
 pub const TIME_START: &str = "time.start";
+/// SES-011 (Q-2066): the realm's last war winner, a nation ID or 0 for none, while the world has no finished war.
+pub const WAR_START_LAST_WINNER: &str = "war.start_last_winner";
 /// NQS-070 (Q-1667, Q-1669): `[{ bit, quest, status }]`, a player's entity state bit held while the player's
 /// record of `quest` has `status`, a quest status name as `quests.offer_requires.status` takes it (`available`,
 /// `active`, `ready`, `done`).
@@ -784,6 +786,12 @@ fn register_world_profile(schema: &mut ProfileSchema) -> Result<(), RegisterErro
             ValueType::int(0, 100),
             3,
             "Return to the wander origin every N wanders, or zero to disable periodic returns.",
+        ),
+        Entry::constant(
+            WAR_START_LAST_WINNER,
+            ValueType::int(0, i64::from(u8::MAX)),
+            0,
+            "Last war winner (nation ID, 0 = none) when no war has finished in the world (SES-011, Q-2066).",
         ),
     ] {
         schema.register(entry)?;

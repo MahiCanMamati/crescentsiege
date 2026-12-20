@@ -5,7 +5,11 @@ use std::{f32::consts::PI, sync::Arc, time::Duration};
 use cs_engine::{
     assets::{Assets, LOAD_TIMEOUT, ReleaseProfile, Result, ScriptedWeaponVisuals, read_kind},
     capture::model::{ClipRef, Play},
-    scene::{Character, Object, Preview, SceneRenderer, View, camera::Camera, character::AnimationSource},
+    scene::{
+        Character, Object, Preview, SceneRenderer, View,
+        camera::Camera,
+        character::{AnimationSource, PoseRequest},
+    },
 };
 use cs_formats::{
     character::{
@@ -244,9 +248,10 @@ impl IdleClock {
         self.seconds
     }
 
-    /// How a model last drawn at `shown` (see [`Actor::shown`]) reaches the clock: `Ok(seconds)` advances it by that
-    /// many seconds, as its own playback does; `Err(seconds)` sets it to the clip at that time (a restart, a pin, a model
-    /// not drawn yet, or a clock behind it).
+    /// How a model last drawn at `shown` (see [`Actor::shown`]) reaches the clock: `Ok(seconds)`, the time the clock
+    /// added since, which its texture, pulse and plug clocks advance by; `Err(seconds)`, the clock's time, for a model
+    /// whose other clocks do not advance (a restart, a pin, a model not drawn yet, or a clock behind it). Either way the
+    /// draw shows the clip at the clock's time ([`follow_clock`]).
     pub(crate) fn reach(&self, shown: Option<(u64, f64)>) -> std::result::Result<f64, f64> {
         match shown {
             Some((epoch, seconds)) if epoch == self.epoch && self.seconds >= seconds => {
@@ -366,40 +371,51 @@ impl IdleBinding {
     }
 }
 
-/// Sets `object`'s character to its `idle` clip (clip `idle`, see [`IdleBinding::idle`]) at `seconds` ([`idle_frame`]),
-/// playing on from there in a loop with no blend; nothing for a model with no `idle` clip.
-fn show_idle_at(object: &mut Object, idle: Option<usize>, seconds: f64) -> Result<()> {
+/// Poses `object`'s character at its `idle` clip (clip `idle`, see [`IdleBinding::idle`]) at `seconds`
+/// ([`idle_frame`]) with no blend, after stepping its skeletal plugs' own clocks (CHR-035) by `step` seconds as a
+/// draw that advances it would. Returns the request that draws that pose as it is, with no advance of its own; `None`
+/// (drawn as it plays) for a model with no `idle` clip.
+fn show_idle_at(
+    object: &mut Object,
+    idle: Option<usize>,
+    seconds: f64,
+    step: f64,
+) -> Result<Option<PoseRequest>> {
     let Preview::Character(character) = &mut object.preview else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(idle) = idle else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(clip) = character.clips().get(idle) else {
-        return Ok(());
+        return Ok(None);
     };
     let frame = idle_frame(clip, seconds);
-    character.capture_pose(Some(&ClipRef::Index(idle)), Some(frame), 0.0, Some(Play::Loop))?;
-    Ok(())
+    if step > 0.0 {
+        character.step_capture(step as f32)?;
+    }
+    Ok(Some(character.capture_pose(
+        Some(&ClipRef::Index(idle)),
+        Some(frame),
+        0.0,
+        Some(Play::Loop),
+    )?))
 }
 
-/// IWN-023 (Q-2040): readies `object`, last drawn at `shown`, to show `clock`'s time: a model drawn at the clock's
-/// last restart or pin advances by what the clock added since, as its own playback; any other (a new look, a restart,
-/// a pin) is set to its `idle` clip (clip `idle`) at the clock's time and drawn with no advance. Its texture and pulse
-/// clocks go with it.
+/// IWN-023 (Q-2040): readies `object`, last drawn at `shown`, to show `clock`'s time: every draw poses its `idle` clip
+/// (clip `idle`) at the clock's frame ([`idle_frame`]) and draws that pose with no advance of its own, so the clip's
+/// loop mode, blend, speed factor and the length of a frame never move it off the clock. Its texture and pulse clocks
+/// (and its skeletal plugs') advance by what the clock added since a draw at the clock's last restart or pin, and not
+/// at all on any other draw (a new look, a restart, a pin).
 pub(crate) fn follow_clock(
     clock: &IdleClock,
     object: &mut Object,
     idle: Option<usize>,
     shown: &mut Option<(u64, f64)>,
 ) -> Result<()> {
-    object.time = Some(match clock.reach(*shown) {
-        Ok(seconds) => Duration::from_secs_f64(seconds),
-        Err(seconds) => {
-            show_idle_at(object, idle, seconds)?;
-            Duration::ZERO
-        }
-    });
+    let step = clock.reach(*shown).unwrap_or(0.0);
+    object.pose = show_idle_at(object, idle, clock.seconds, step)?;
+    object.time = Some(Duration::from_secs_f64(step));
     *shown = Some(clock.shown());
     Ok(())
 }
@@ -1417,6 +1433,113 @@ mod tests {
                     );
                 }
             }
+        }
+
+        /// IWN-023 (Q-2040): every frame the inventory preview draws shows its `idle` clip at the clock's frame
+        /// ([`idle_frame`]), over a session that opens the window for 3.5 s, closes it for 38 s and opens it again
+        /// for 3.3 s, each opening with a long first frame. The synthetic idle clip lasts 30 frames at 18 frames a
+        /// second (1.667 s), so the clock wraps it several times; it is drawn looping by `pause_blend` (held at its
+        /// end, then blended back to its start), at a speed factor other than 1 (`anim.speed_min` above 1), and with
+        /// an opening frame longer than the whole clip. None of these changes the frame the clock shows.
+        #[test]
+        fn iwn_023_the_preview_draws_its_idle_clocks_frame_on_every_frame() {
+            use cs_formats::character::clips::{self, LoopMode};
+
+            let cases: [(&str, LoopMode, &[&str], f64); 4] = [
+                ("wrap", LoopMode::Wrap, &[], 0.3),
+                ("pause_blend", LoopMode::PauseBlend, &[], 0.3),
+                ("speed factor 1.25", LoopMode::Wrap, &["anim.speed_min=1.25"], 0.3),
+                ("an opening frame longer than the clip", LoopMode::Wrap, &[], 3.9),
+            ];
+            let mut drifts = Vec::new();
+            for (case, loop_mode, overrides, reopening) in cases {
+                let folder = tempfile::tempdir().unwrap();
+                cs_testdata::generate(folder.path()).unwrap();
+                let path = folder.path().join("characters/hero/hero.csclips");
+                let table = clips::parse(&std::fs::read(&path).unwrap()).unwrap();
+                let mut list = table.clips().to_vec();
+                let idle = table.index_of("idle").unwrap();
+                list[idle].start = 0.0;
+                list[idle].end = 30.0;
+                list[idle].rate = 18.0;
+                list[idle].blend_time = 0.15;
+                list[idle].loop_mode = loop_mode;
+                let clip = list[idle].clone();
+                std::fs::write(&path, ClipTable::new(list).unwrap().to_toml()).unwrap();
+
+                let resolver = Content::open(folder.path()).unwrap().resolver().unwrap();
+                let overrides: Vec<String> = overrides.iter().map(|&line| line.to_owned()).collect();
+                let profile = RuntimeProfile::load(&resolver, &overrides).unwrap();
+                let config = Registry::<Player>::new(config_keys())
+                    .unwrap()
+                    .load_with_env(Default::default(), &Default::default(), &[])
+                    .unwrap();
+                let render = RenderSettings::from_config(&config).unwrap();
+                let options = render.render_options(profile.render);
+                let mut assets =
+                    Assets::new(GpuDevice::headless().unwrap(), resolver, profile, &render).unwrap();
+                let character =
+                    Character::load(&mut assets, &"characters/hero/hero.cschr".parse().unwrap()).unwrap();
+                assert_eq!(character.clips().get(idle), Some(&clip), "{case}");
+                let mut object = Object::from(Preview::Character(Box::new(character)));
+                let camera = Camera {
+                    target: Vec3::new(0.0, 1.0, 0.0),
+                    distance: 4.0,
+                    far: 10.0,
+                    yaw: PI,
+                    orthographic_height: Some(2.5),
+                    ..Camera::default()
+                };
+                let lamp = preview_settings().light;
+                let view = View::area_model(
+                    &camera,
+                    SIZE,
+                    Duration::ZERO,
+                    [0.0; 3],
+                    lamp,
+                    PreviewFilter::Point,
+                );
+                let mut scene = SceneRenderer::new(&assets.gpu, options).unwrap();
+
+                // World entry, then: open 3.5 s, closed 38 s, open 3.3 s, at 60 frames a second after each long
+                // first frame.
+                let frame = 1.0 / 60.0;
+                let mut frames = vec![(false, frame)];
+                frames.push((true, 0.25));
+                frames.extend(std::iter::repeat_n((true, frame), 195));
+                frames.extend(std::iter::repeat_n((false, frame), 2280));
+                frames.push((true, reopening));
+                frames.extend(std::iter::repeat_n((true, frame), 198));
+
+                let mut clock = IdleClock::default();
+                let mut shown = None;
+                // The first frame of the case drawn off the clock, if any.
+                let mut drift = None;
+                for (index, (open, dt)) in frames.into_iter().enumerate() {
+                    clock.tick(KEY, open, dt);
+                    if !open {
+                        continue;
+                    }
+                    follow_clock(&clock, &mut object, Some(idle), &mut shown).unwrap();
+                    scene
+                        .prepare_lit(SIZE, &assets, std::slice::from_mut(&mut object), &view)
+                        .unwrap();
+                    let Preview::Character(character) = &object.preview else {
+                        unreachable!("the preview is a character");
+                    };
+                    let expected = idle_frame(&clip, clock.seconds());
+                    let (drawn, _) = character.main_frame();
+                    if drift.is_none() && (character.main() != idle || (drawn - expected).abs() >= 1e-3) {
+                        drift = Some(format!(
+                            "{case}: frame {index} at {:.4} s drew clip {} frame {drawn}, the clock's is {expected}",
+                            clock.seconds(),
+                            character.main()
+                        ));
+                    }
+                }
+                drifts.extend(drift);
+            }
+            assert!(drifts.is_empty(), "{drifts:#?}");
         }
     }
 }

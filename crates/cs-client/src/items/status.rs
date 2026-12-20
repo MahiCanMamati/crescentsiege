@@ -188,6 +188,15 @@ impl<'a> PlayerValues<'a> {
     }
 
     fn format(&self, text: Text<'_>, id: &str) -> String {
+        self.format_with(text, id, false)
+    }
+
+    /// A status line's text (IWN-031): as [Self::format], with `{weight}` and `{capacity}` scaled as IWN-008 (Q-2057).
+    fn format_line(&self, text: Text<'_>, id: &str) -> String {
+        self.format_with(text, id, true)
+    }
+
+    fn format_with(&self, text: Text<'_>, id: &str, scaled_weight: bool) -> String {
         if id.is_empty() {
             return String::new();
         }
@@ -201,9 +210,19 @@ impl<'a> PlayerValues<'a> {
         let Some(resolved) = text.optional_string(id) else {
             return String::new();
         };
-        Formatter::new(resolved.language).format(&resolved.text, |field| {
-            if field == "class" {
-                return Some(Argument::Text(class.as_deref().unwrap_or_default()));
+        let (divisor, decimals) = super::core::weight_scale(self.profile);
+        let formatter = Formatter::new(resolved.language);
+        let formatter = if scaled_weight {
+            formatter.with_default_float_precision(decimals)
+        } else {
+            formatter
+        };
+        formatter.format(&resolved.text, |field| {
+            match (field, scaled_weight) {
+                ("class", _) => return Some(Argument::Text(class.as_deref().unwrap_or_default())),
+                ("weight", true) => return Some(Argument::Float(f64::from(self.weight) / divisor)),
+                ("capacity", true) => return Some(Argument::Float(f64::from(self.capacity) / divisor)),
+                _ => {}
             }
             self.argument(field)
         })
@@ -364,6 +383,8 @@ impl Status {
         self.m11_page = Some(page);
         if let Some(frame) = windows.id(FRAME) {
             ui.follow_anchor(page, frame);
+            // UIS-020 (Q-2059): the clan tab's page is asked for the mouse as a child of the frame.
+            ui.set_mouse_parent(page, Some(frame));
         }
         ui.show(page, true);
     }
@@ -425,6 +446,9 @@ impl Status {
         if let Some(id) = id.filter(|&id| ui.window(id).is_some_and(|window| window.tree.root().is_some())) {
             if let Some(frame) = frame {
                 ui.follow_anchor(id, frame);
+                // UIS-020 (Q-2059): a tab's page is asked for the mouse as a child of the frame, so the tab row
+                // still works where a page as large as the frame covers it.
+                ui.set_mouse_parent(id, Some(frame));
             }
             ui.show(id, true);
         }
@@ -571,12 +595,22 @@ impl Status {
                 .find(|rule| holds(text.profile, &rule.when, player))
                 .map(|rule| rule.colour);
             if let Some(node) = text_node(windows, ui, &row.control, colour) {
-                node.text = Some(player.format(text, id));
+                node.text = Some(player.format_line(text, id));
             }
         }
         for row in &rows.status_titles {
-            let colour = holds(text.profile, &row.when, player).then_some(row.colour);
-            text_node(windows, ui, &row.control, colour);
+            let holds = holds(text.profile, &row.when, player);
+            if row.show {
+                // IWN-032 (Q-2056): shown only while `when` holds, never recoloured.
+                if let Some(node) = windows
+                    .control(ui, PAGE, &row.control)
+                    .and_then(|node| ui.window_mut(id)?.tree.node_mut(node))
+                {
+                    node.hidden = !holds;
+                }
+            } else {
+                text_node(windows, ui, &row.control, row.colour.filter(|_| holds));
+            }
         }
         let points = Self::points(player, text.profile);
         for row in &rows.status_raise {
@@ -609,8 +643,10 @@ impl Status {
         let window = ui.window(id)?;
         rows.status_titles.iter().find_map(|row| {
             let node = windows.control(ui, PAGE, &row.control)?;
-            (window.tree.is_visible(node) && window.tree.node(node)?.icon_hit_test(point))
-                .then_some(row.tooltip.as_str())
+            (!row.tooltip.is_empty()
+                && window.tree.is_visible(node)
+                && window.tree.node(node)?.icon_hit_test(point))
+            .then_some(row.tooltip.as_str())
         })
     }
 }
@@ -645,4 +681,90 @@ fn text_node<'a>(
         spec.colour = colour;
     }
     Some(node)
+}
+
+#[cfg(test)]
+mod tests {
+    use cs_formats::strings::{self, Catalog};
+    use cs_profile::{
+        MANIFEST_ID, MemorySource,
+        engine::{engine_tables, profile_schema},
+    };
+
+    use super::*;
+    use crate::front::messages::CharacterSummary;
+
+    /// IWN-031 (Q-2057): a status line's `{weight}` and `{capacity}` are divided by `iwn.weight_divisor` and shown with
+    /// `iwn.weight_decimals` decimals, as IWN-008's weight text; the other placeholders and a warning's text (IWN-033)
+    /// keep the raw values.
+    #[test]
+    fn iwn_031_status_lines_scale_weight_and_capacity_as_iwn_008() {
+        let source = "fx.load = '{weight}/{capacity}'\nfx.hp = '{hp} / {hp_max}'";
+        let table = strings::parse_source("en", "fx", source.as_bytes()).unwrap();
+        let mut catalog = Catalog::new("en").unwrap();
+        catalog
+            .insert("strings/en/fx.csstr", strings::write(&table).unwrap())
+            .unwrap();
+        let profile = |items: &str| {
+            let source = MemorySource::new()
+                .with(
+                    MANIFEST_ID,
+                    "name='status-fixture'\nversion='1.0.0'\nprofile_api='3.0'",
+                )
+                .with("profile/ui/items.toml", items)
+                .with(
+                    "strings/en/items.toml",
+                    "items.cannot_equip = 'Cannot equip'\nitems.destroy_confirm = 'Destroy?'\n\
+                     [items.count]\nquantity = 'Quantity'",
+                );
+            Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()
+        };
+        let character = CharacterState {
+            summary: CharacterSummary {
+                id: 1,
+                name: "Fixture".into(),
+                nation: 1,
+                race: 1,
+                class: 1,
+                level: 1,
+                zone: 1,
+                appearance: vec![],
+                equipment: vec![],
+            },
+            hp: 10,
+            hp_max: 20,
+            mp: 0,
+            mp_max: 0,
+            stats: vec![],
+            experience: 0,
+            experience_next: 0,
+            flags: 0,
+            social: None,
+        };
+        let status = Status::default();
+        let tables = BTreeMap::new();
+        let lines = |items: &str| {
+            let profile = profile(items);
+            let text = Text {
+                profile: &profile,
+                catalog: &catalog,
+                language: "en",
+            };
+            let values = status.values(&character, &tables, &profile, 0, 1_234, 5_000);
+            [
+                values.format_line(text, "fx.load"),
+                values.format_line(text, "fx.hp"),
+                values.format(text, "fx.load"),
+            ]
+        };
+        assert_eq!(
+            lines("[iwn]\nweight_divisor = 10\nweight_decimals = 1"),
+            ["123.4/500.0", "10 / 20", "1234/5000"]
+        );
+        assert_eq!(
+            lines("[iwn]\nweight_divisor = 1000\nweight_decimals = 2"),
+            ["1.23/5.00", "10 / 20", "1234/5000"]
+        );
+        assert_eq!(lines(""), ["1234/5000", "10 / 20", "1234/5000"], "the defaults");
+    }
 }

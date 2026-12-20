@@ -523,6 +523,55 @@ async fn isv_074_a_character_in_a_dialogue_is_busy_for_trade() {
     talk.end().await;
 }
 
+/// ISV-074: an open NPC quest list is an NPC session, so a trade ask to its character answers
+/// `busy`. NQS-010: a dialogue sent while the list is open replaces it, so a choice from the
+/// replaced list is ignored (NQS-006).
+#[tokio::test]
+async fn isv_074_nqs_010_an_open_quest_list_is_busy_and_a_dialogue_replaces_it() {
+    use cs_bot::proto::{TradePhase, TradeReason};
+
+    let _timed = Timed::start("isv_074_quest_list");
+    let events = format!("{TALK}\n[[event]]\nid=9\ndo=[{{op='say',text='test.answer'}}]");
+    let mut talk = Talk::start_as(talk_content(&events, "return {}", "", ""), GmLevel::GameMaster).await;
+    let partner_id = talk.world.player(Seed::new("StoryPartner").at(4.5, 4.0)).await;
+    let (mut partner, _, _) = talk.world.join("StoryPartner", partner_id).await;
+    talk.talk(4);
+    let list = talk
+        .receive(|message| match message {
+            ServerMessage::NpcQuestList(list) => Some(list.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        list.quests.iter().map(|quest| quest.quest).collect::<Vec<_>>(),
+        [41]
+    );
+    partner.ask_trade(talk.id).unwrap();
+    let state = message(&mut partner, |message| match message {
+        ServerMessage::TradeState(state) => Some((state.state, state.reason)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(state, (TradePhase::None, Some(TradeReason::Busy)));
+
+    // A dialogue tied to no NPC replaces the list; the list's choice is then ignored.
+    let (result, mut seen) = talk.gm("event 9").await;
+    assert!(result.ok, "{result:?}");
+    if !seen.iter().any(dialogue_response) {
+        seen.push(ServerMessage::NpcDialog(talk.dialogue().await));
+    }
+    assert!(
+        seen.iter().any(
+            |message| matches!(message, ServerMessage::NpcDialog(dialogue) if dialogue.text == "test.answer")
+        ),
+        "{seen:?}"
+    );
+    talk.choose(4, 41);
+    talk.no_dialogue().await;
+    drop(partner);
+    talk.end().await;
+}
+
 /// NQS-003: the 1 s session check closes a dialogue whose NPC is out of range with `too_far`, and
 /// an open shop window with `NpcWindowClose`; death closes the session at once with `dead`, and a
 /// dead character's talk opens nothing.
@@ -586,6 +635,59 @@ async fn nqs_003_session_check_closes_too_far_and_death_closes_at_once() {
     talk.talk(1);
     let seen = session_barrier(&mut talk.bot).await;
     assert!(!seen.iter().any(dialogue_response), "{seen:?}");
+    talk.end().await;
+}
+
+/// NQS-003: an open quest list is a window of the NPC session: the failed range check closes it
+/// with `NpcWindowClose { quests, too_far }`, and death closes it at once with `dead`.
+#[tokio::test]
+async fn nqs_003_a_quest_list_closes_too_far_and_on_death() {
+    use cs_bot::proto::{ItemCode, NpcWindow, NpcWindowClose};
+
+    let _timed = Timed::start("nqs_003_list");
+    let mut talk = Talk::start(talk_content(TALK, "return {}", "", "")).await;
+    let npc = talk.npcs[&4];
+    let list_closed = async |talk: &mut Talk| {
+        talk.receive(|message| match message {
+            ServerMessage::NpcWindowClose(close) => Some(close.clone()),
+            _ => None,
+        })
+        .await
+    };
+    talk.talk(4);
+    talk.receive(|message| matches!(message, ServerMessage::NpcQuestList(_)).then_some(()))
+        .await;
+    talk.world
+        .zone(CombatTestCommand::MoveNpc(npc, [16.0, 0.0, 4.0]))
+        .await;
+    talk.second().await;
+    talk.world.tick(1).await.unwrap();
+    assert_eq!(
+        list_closed(&mut talk).await,
+        NpcWindowClose {
+            npc,
+            window: NpcWindow::Quests,
+            code: Some(ItemCode::TooFar),
+            detail: None
+        }
+    );
+
+    talk.world
+        .zone(CombatTestCommand::MoveNpc(npc, [4.0, 0.0, 4.0]))
+        .await;
+    talk.talk(4);
+    talk.receive(|message| matches!(message, ServerMessage::NpcQuestList(_)).then_some(()))
+        .await;
+    talk.world.zone(CombatTestCommand::Kill(talk.id)).await;
+    assert_eq!(
+        list_closed(&mut talk).await,
+        NpcWindowClose {
+            npc,
+            window: NpcWindow::Quests,
+            code: Some(ItemCode::Dead),
+            detail: None
+        }
+    );
     talk.end().await;
 }
 
@@ -988,6 +1090,75 @@ async fn nqs_011_012_tokens_once_replaced_out_of_range_closed_and_timed_out() {
     );
     talk.answer(token, 0);
     talk.no_dialogue().await;
+    talk.end().await;
+}
+
+/// NQS-010: at most `dialogue.max_popups` (2) popup tokens are live; one more closes the oldest
+/// live one (`closed`), whose answer is then ignored. A popup the client closed no longer counts,
+/// so the next eviction takes the oldest still open. NQS-012: the client's close kills the token.
+#[tokio::test]
+async fn nqs_010_012_the_popup_limit_evicts_the_oldest_live_popup() {
+    let events = "
+[[event]]
+id=1
+do=[{op='menu',style='popup',text='test.popup',choices=[{label='test.pick',event=21}]}]
+[[event]]
+id=21
+do=[{op='say',text='test.answer'}]
+";
+    let _timed = Timed::start("nqs_010_popups");
+    let mut talk = Talk::start(talk_content(
+        events,
+        "return {}",
+        "[dialogue]\nmax_runs=20\nmax_popups=2",
+        "",
+    ))
+    .await;
+    let popup = async |talk: &mut Talk| {
+        talk.talk(1);
+        let shown = talk.dialogue().await;
+        assert_eq!(shown.style, DialogStyle::Popup);
+        shown.token
+    };
+    let first = popup(&mut talk).await;
+    let second = popup(&mut talk).await;
+    talk.bot
+        .npc_dialog_close(NpcDialogClose {
+            token: first,
+            reason: DialogCloseReason::Closed,
+        })
+        .unwrap();
+    // Two live again: the closed one is not counted, so nothing is evicted.
+    let third = popup(&mut talk).await;
+    let seen = talk.no_dialogue().await;
+    assert!(
+        !seen
+            .iter()
+            .any(|message| matches!(message, ServerMessage::NpcDialogClose(_))),
+        "{seen:?}"
+    );
+    // A third live one evicts the oldest open popup.
+    talk.talk(1);
+    let evicted = talk
+        .receive(|message| match message {
+            ServerMessage::NpcDialogClose(close) => Some(close.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        evicted,
+        NpcDialogClose {
+            token: second,
+            reason: DialogCloseReason::Closed
+        }
+    );
+    let fourth = talk.dialogue().await.token;
+    talk.answer(second, 0);
+    talk.no_dialogue().await;
+    for token in [third, fourth] {
+        talk.answer(token, 0);
+        assert_eq!(talk.dialogue().await.text, "test.answer");
+    }
     talk.end().await;
 }
 

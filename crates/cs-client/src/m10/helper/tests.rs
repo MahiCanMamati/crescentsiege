@@ -1042,3 +1042,156 @@ fn hlp_020_party_terms_follow_party_changes() {
     receive(&mut front, &state(0));
     assert_eq!(shown(&mut front), (false, false), "after a disband");
 }
+
+/// HLP-020 (Q-2057): `running` and `walking` follow the gait, and `party_invite_shown` (in no party, or leading one
+/// with a player selected who is not in it) and its negation `party_button_shown` follow party and selection changes.
+/// Each frame's HUD pass shows or hides the buttons with no entry, posture or helper change in between.
+#[test]
+fn hlp_020_gait_and_party_button_terms_follow_gait_party_and_selection() {
+    use cs_profile::engine::hud::{Action, WindowRole};
+
+    use crate::{
+        session::{
+            messages::state_bits::{IN_PARTY, PARTY_LEADER},
+            npc::{Member, PartyLootMode},
+        },
+        world::controls::{Entry, WorldControls},
+    };
+    let button = |id: &str, x: u32| {
+        format!(
+            "[[root.children]]\nid='{id}'\nkind='button'\nrect=[{x},0,{},20]\n",
+            x + 20
+        )
+    };
+    let ids = ["btn_run", "btn_walk", "btn_invite", "btn_disband"];
+    let layout: String = ids
+        .iter()
+        .zip([0, 20, 40, 60])
+        .map(|(id, x)| button(id, x))
+        .collect();
+    let (mut front, _) = front_parts(
+        "",
+        "",
+        &[(
+            "hud",
+            "profile/hud.toml",
+            "taskbar.buttons=[{control='btn_run',action='gait',show_when='running'},\
+             {control='btn_walk',action='gait',show_when='walking'},\
+             {control='btn_invite',action='server',arg='party_invite_quiet',show_when='party_invite_shown'},\
+             {control='btn_disband',action='server',arg='party_button',show_when='party_button_shown'}]",
+        )],
+        &[],
+        &[("task_bar", &layout)],
+        "",
+    );
+    front.enter_hud();
+    // (run, walk, invite, disband) shown after one frame's HUD pass.
+    let shown = |front: &mut FrontRuntime| {
+        front.hud_before_input();
+        let hud = front.hud.as_ref().unwrap();
+        let tree = hud.windows.tree(&front.ui.windows, WindowRole::TaskBar).unwrap();
+        ids.map(|id| !tree.node(tree.find([id]).unwrap()).unwrap().hidden)
+    };
+    assert_eq!(
+        shown(&mut front),
+        [false, false, true, false],
+        "no gait before the controls"
+    );
+    let entry = Entry {
+        zone: 14,
+        position: [0.0; 3],
+        heading: 0.0,
+        tick: 0,
+        tick_rate: 20,
+        nation: 1,
+    };
+    front.world_controls = Some(WorldControls::new(&front.content.profile, entry, 0.0, None));
+    let running = front.world_controls.as_ref().unwrap().mover.running;
+    let gait = |running: bool| [running, !running];
+    assert_eq!(shown(&mut front)[..2], gait(running), "the entry gait");
+    front.hud_action(Action::Gait, None);
+    assert_eq!(shown(&mut front)[..2], gait(!running), "after the gait button");
+    front.hud_action(Action::Gait, None);
+    assert_eq!(shown(&mut front)[..2], gait(running), "and back");
+
+    let party = |front: &FrontRuntime| -> [bool; 2] {
+        let tree = front
+            .hud
+            .as_ref()
+            .unwrap()
+            .windows
+            .tree(&front.ui.windows, WindowRole::TaskBar)
+            .unwrap();
+        ["btn_invite", "btn_disband"].map(|id| !tree.node(tree.find([id]).unwrap()).unwrap().hidden)
+    };
+    let invite = [true, false];
+    let disband = [false, true];
+    let member = |id: u64, entity: Option<u32>, leader: bool| ServerMessage::PartyMember {
+        member: Member {
+            id,
+            entity,
+            name: format!("Member {id}"),
+            leader,
+            level: 1,
+            class: 1,
+            race: 1,
+            nation: 1,
+            hp: 10,
+            hp_max: 10,
+            mp: 0,
+            mp_max: 0,
+            zone: 14,
+            online: true,
+        },
+    };
+    let state = |state| ServerMessage::EntityState {
+        id: OWN,
+        hp_pct: 100,
+        state,
+    };
+    let frame = |front: &mut FrontRuntime| {
+        front.hud_before_input();
+        party(front)
+    };
+    spawn(&mut front, 5, EntityKind::Player);
+    spawn(&mut front, 6, EntityKind::Player);
+    spawn(&mut front, 7, EntityKind::Monster);
+    let select =
+        |front: &mut FrontRuntime, id: Option<u32>| front.world_entities.as_mut().unwrap().selected = id;
+    select(&mut front, Some(5));
+    assert_eq!(frame(&mut front), invite, "solo, a player selected");
+    select(&mut front, None);
+    assert_eq!(frame(&mut front), invite, "solo");
+
+    // A member: the disband button, whatever the selection.
+    receive(
+        &mut front,
+        &ServerMessage::PartyInfo {
+            party: 4,
+            leader: 2,
+            loot: PartyLootMode::Taker,
+            max_size: 8,
+        },
+    );
+    receive(&mut front, &member(2, Some(6), true));
+    receive(&mut front, &member(1, Some(OWN), false));
+    receive(&mut front, &state(IN_PARTY));
+    assert_eq!(frame(&mut front), disband, "a member");
+    select(&mut front, Some(5));
+    assert_eq!(frame(&mut front), disband, "a member, an outsider selected");
+
+    // The leader: the invite button while a player outside the party is selected.
+    receive(&mut front, &ServerMessage::PartyLeader { member: 1 });
+    receive(&mut front, &state(IN_PARTY | PARTY_LEADER));
+    assert_eq!(frame(&mut front), invite, "the leader, an outsider selected");
+    select(&mut front, Some(6));
+    assert_eq!(frame(&mut front), disband, "the leader, a member selected");
+    select(&mut front, Some(OWN));
+    assert_eq!(frame(&mut front), disband, "the leader, self selected");
+    select(&mut front, Some(7));
+    assert_eq!(frame(&mut front), disband, "the leader, a monster selected");
+    select(&mut front, None);
+    assert_eq!(frame(&mut front), disband, "the leader, nothing selected");
+    select(&mut front, Some(5));
+    assert_eq!(frame(&mut front), invite, "the leader, the outsider again");
+}

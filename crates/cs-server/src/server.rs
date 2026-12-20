@@ -44,7 +44,7 @@ mod replay_state;
 #[cfg(feature = "test-hooks")]
 pub use harness::{Harness, HarnessError};
 #[cfg(feature = "test-hooks")]
-pub use replay::{ReplayHookError, ReplayHookErrorKind};
+pub use replay::{ReplayHookError, ReplayHookErrorKind, ReplayLoot};
 #[cfg(feature = "test-hooks")]
 mod wire_script;
 #[cfg(feature = "test-hooks")]

@@ -902,7 +902,10 @@ async fn t_msg_04_30_43_53_55_62_63_world_loading_delivers_items_skills_m10_war_
             Some(Event::Message(Request::Ticket(_)))
         ));
         outbound
-            .try_send(Reply::CharacterList(proto::CharacterList { slots: vec![] }))
+            .try_send(Reply::CharacterList(proto::CharacterList {
+                slots: vec![],
+                last_winner: 0,
+            }))
             .unwrap();
         assert!(matches!(
             inbound.recv().await,

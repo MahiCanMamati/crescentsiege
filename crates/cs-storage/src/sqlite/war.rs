@@ -170,6 +170,15 @@ impl SqliteStorage {
                 wars.last_winners.insert(war, winner);
             }
         }
+        wars.realm_last_winner = tx
+            .query_row(
+                "SELECT winner FROM war_results WHERE world = ?1 ORDER BY closed DESC, id DESC LIMIT 1",
+                [world],
+                |row| row.get::<_, Option<u8>>(0),
+            )
+            .optional()
+            .map_err(map_sqlite_err)?
+            .map(|winner| winner.unwrap_or(0));
         wars.board_results = board_results(&tx, world)?;
         tx.commit().map_err(map_sqlite_err)?;
         Ok(wars)

@@ -543,14 +543,52 @@ impl Zone {
         self.report_drop(victim, template, bundle);
     }
 
+    /// Q-2054 (REF-020A placement `loot`): `(no drop, chest)` for a replay NPC; play has neither.
+    pub(in crate::zone) fn replay_loot(&self, victim: EntityId) -> (bool, bool) {
+        #[cfg(feature = "test-hooks")]
+        if let Some(npc) = self.npcs.entities.get(&victim) {
+            use crate::server::ReplayLoot;
+            return (
+                npc.replay_loot == ReplayLoot::None,
+                npc.replay_loot == ReplayLoot::Chest,
+            );
+        }
+        let _ = victim;
+        (false, false)
+    }
+
     fn roll_npc_loot(&mut self, victim: EntityId, snapshot: &DeathSnapshot) -> Option<EntityId> {
+        let (no_drop, chest) = self.replay_loot(victim);
+        if no_drop {
+            return None;
+        }
         self.refresh_party_claims();
         let npc = self.npcs.entities.get(&victim)?;
         let position = npc.position;
         let template = npc.template;
         let args = snapshot.experience.args();
-        let (owner_view, owner) = self.select_loot_owner(victim, snapshot, &args)?;
+        // Q-2054: a chest drops even when no one earned the loot: unowned, with the money alone.
+        let (owner_view, owner) = match self.select_loot_owner(victim, snapshot, &args) {
+            Some((view, owner)) => (Some(view), Some(owner)),
+            None if chest => (None, None),
+            None => return None,
+        };
         let definition = self.simulation.data.npc(template)?;
+        // Q-2054: a chest's fallback, the template's own money.
+        let template_money = || {
+            snapshot
+                .experience
+                .victim
+                .value()
+                .field("template")
+                .and_then(|row| row.field("money_max"))
+                .and_then(|value| u64::try_from(value.as_int()?).ok())
+                .unwrap_or_default()
+        };
+        let Some(owner_view) = owner_view else {
+            let money = template_money();
+            return self.place_npc_loot(victim, position, template, None, BTreeMap::new(), money);
+        };
         let nation = owner_view
             .field("nation")
             .and_then(|value| u8::try_from(value.as_int()?).ok());
@@ -608,20 +646,40 @@ impl Zone {
                 self.simulation.rule_source.drops.warn_unresolved(number);
             }
         }
-        if entries.is_empty() && money == 0 {
+        let money = if chest && entries.is_empty() && money == 0 {
+            template_money()
+        } else {
+            money
+        };
+        if !chest && entries.is_empty() && money == 0 {
             return None;
         }
+        self.place_npc_loot(victim, position, template, owner, entries, money)
+    }
+
+    /// The bundle a dead NPC's loot makes on its corpse.
+    fn place_npc_loot(
+        &mut self,
+        victim: EntityId,
+        position: [f32; 3],
+        template: u32,
+        owner: Option<Owner>,
+        entries: BTreeMap<u8, ItemInstance>,
+        money: u64,
+    ) -> Option<EntityId> {
         let Some(id) = self.population.allocate_other(1).and_then(|mut ids| ids.next()) else {
             warn!(victim, "could not allocate a loot bundle entity");
             return None;
         };
         let settings = &self.simulation.ground;
+        let owned = owner.is_some();
         let bundle = Bundle {
             id,
             position,
             corpse: Some(victim),
-            owner: Some(owner),
-            claim_until: (settings.owner_time != 0).then(|| self.bundle_deadline(settings.owner_time)),
+            owner,
+            claim_until: (owned && settings.owner_time != 0)
+                .then(|| self.bundle_deadline(settings.owner_time)),
             expires: self.bundle_deadline(settings.lifetime),
             entries,
             familiar: None,

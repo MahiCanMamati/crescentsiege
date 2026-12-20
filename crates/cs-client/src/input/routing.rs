@@ -201,6 +201,8 @@ pub struct ClientInput {
     right_press: Option<CursorPosition>,
     middle_released: bool,
     cursor_hold: Option<CursorPosition>,
+    /// Actions pressed without a key (HUD-118's `input`, Q-2057), routed with the next frame's key presses.
+    presses: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -278,6 +280,7 @@ impl ClientInput {
             right_press: None,
             middle_released: false,
             cursor_hold: None,
+            presses: Vec::new(),
         }
     }
 
@@ -295,6 +298,7 @@ impl ClientInput {
 
     pub(crate) fn leave_world(&mut self) {
         self.hidden_hud = None;
+        self.presses.clear();
         // The GM level is the account's (`LoginOk`), not the world's: a zone change leaves and re-enters the world
         // without a new login, and HUD-117's GM lines must still go out after it.
         self.world = WorldInput {
@@ -548,6 +552,11 @@ impl ClientInput {
             developer: self.developer,
         };
         let mut actions = self.bindings.actions(&self.keys, context);
+        for action in std::mem::take(&mut self.presses) {
+            if !actions.contains(&action) && self.bindings.press_allowed(&action, context) {
+                actions.push(action);
+            }
+        }
         // A focus loss releases the keys (above), which is a release, not a gate.
         let mut movement = self.bindings.movement_keys(
             &self.keys,
@@ -592,6 +601,11 @@ impl ClientInput {
             movement: Some(movement),
         };
         self.frame.mouse.middle.release &= self.focused && self.middle_released;
+    }
+
+    /// HUD-118's `input` (Q-2057): the next frame routes `action` as one press of its key, behind its own gate.
+    pub(crate) fn press(&mut self, action: String) {
+        self.presses.push(action);
     }
 
     pub(crate) fn exit_menu_action(&self, windows: &WindowManager, open: &mut bool) -> Option<ScreenAction> {
@@ -961,6 +975,57 @@ mod tests {
             mouse.retain_camera_wheel(declined);
             assert_eq!(mouse.wheel, expected);
         }
+    }
+
+    /// HUD-118 (Q-2057): an action pressed without a key is routed with the next frame's key presses, once, behind
+    /// its own gate: a guarded action waits for no text entry, an `always` one does not, a GM action needs the GM
+    /// level, and nothing is routed out of the world.
+    #[test]
+    fn hud_118_a_keyless_press_routes_once_behind_its_gate() {
+        use cs_ui::input::InputSampler;
+
+        let source = MemorySource::new().with(
+            MANIFEST_ID,
+            "name = 'press-test'\nversion = '1.0.0'\nprofile_api = '3.0'",
+        );
+        let profile = Profile::load(
+            &source,
+            &engine::profile_schema().unwrap(),
+            &engine::engine_tables().unwrap(),
+        )
+        .unwrap();
+        let mut input = ClientInput::new(&profile, false);
+        let windows =
+            WindowManager::new(registry::read(b"").unwrap(), [800, 600], Default::default()).unwrap();
+        let mut ui = UiRuntime::new(windows, InputSampler::new(Duration::from_millis(500), 5));
+        let frame = |input: &mut ClientInput, ui: &mut UiRuntime, presses: &[&str], in_world: bool| {
+            for press in presses {
+                input.press((*press).to_owned());
+            }
+            input.finish_frame(ui, &UiFrame::default(), in_world, false);
+            input.frame.actions.clone()
+        };
+        let both = ["auto_attack", "next_view"];
+        assert_eq!(
+            frame(&mut input, &mut ui, &both, true),
+            both,
+            "the world, no text entry"
+        );
+        assert!(frame(&mut input, &mut ui, &[], true).is_empty(), "one press only");
+        assert!(
+            frame(&mut input, &mut ui, &["gm_turbo"], true).is_empty(),
+            "not a GM"
+        );
+        assert!(
+            frame(&mut input, &mut ui, &both, false).is_empty(),
+            "out of the world"
+        );
+        ui.chat_entry_focused = true;
+        assert_eq!(
+            frame(&mut input, &mut ui, &both, true),
+            ["next_view"],
+            "typing: only the action whose gate is always"
+        );
     }
 
     #[test]

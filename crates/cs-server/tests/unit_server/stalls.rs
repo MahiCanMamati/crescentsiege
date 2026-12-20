@@ -466,3 +466,86 @@ async fn isv_074_a_character_with_a_stall_is_busy_for_trade() {
     );
     world.end().await;
 }
+
+/// A stall release whose bag holds familiar items (kind 1, item 600; FMS-010) and whose GM
+/// accounts can hatch one.
+fn familiar_stall_content() -> Content {
+    Content::new()
+        .file(
+            "profile/profile.toml",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n\
+             [parts]\nvalues = ['looks', 'items', 'companions', 'stalls']\n",
+        )
+        .file("profile/items.toml", "[inventory]\nmoney_max = 1000\ncapacity = 8\n")
+        .file("profile/companions.toml", "[familiars]\nslot = 1\n")
+        .file("profile/stalls.toml", "[stall]\nplaces = 4\nprice_max = 100\n")
+        .rules(RULES)
+        .file(
+            "tables/companion_kinds.toml",
+            "[[row]]\nid = 1\nkey = 'hare'\nrole = 'familiar'\ntemplate = 1\nitem = 600\nlevel_max = 40\nhp = 100\n",
+        )
+        .file(
+            "tables/items.toml",
+            "[[row]]\nid = 600\nname = 'item.hare'\nslots = [1]\nfamiliar = 'familiar'\nfamiliar_kind = 1\n",
+        )
+        .file(
+            "tables/inventory_areas.toml",
+            "[[row]]\nid = 0\nkey = 'equipment'\nkind = 'worn'\n\
+             [[row]]\nid = 1\nkey = 'bag'\nkind = 'bag'\nsize = 8\n\
+             [[row]]\nid = 5\nkey = 'places'\nkind = 'companion'\nsize = 3\n",
+        )
+        .templates("[[row]]\nid = 1\nkind = 'npc'\nname = 'npc.hare'\n")
+        .combat("[[row]]\nid = 1\nhp_max = 100\naggression = 'peaceful'\n")
+}
+
+/// MCS-002 with FMS-011: a familiar item whose record the owner holds may be listed on a stall
+/// (its record follows the item when sold); one with no record is refused (`not_allowed`).
+#[tokio::test]
+async fn mcs_002_fms_011_a_familiar_item_is_listed_only_with_its_record() {
+    let _timed = Timed::start("mcs_002_familiar");
+    let world = World::start(familiar_stall_content()).await;
+    let seller = world
+        .player(
+            Seed::new("Seller")
+                .at(6.0, 4.0)
+                .gm(GmLevel::Administrator)
+                .items(vec![instance(1, 7, 701, 600, 1)]),
+        )
+        .await;
+    let (mut owner, _, _) = world.join("Seller", seller).await;
+    gm(&mut owner, "familiarmake hare Swift").await;
+    owner.request_inventory().unwrap();
+    let inventory = owner.inventory().await.unwrap();
+    let hatched = inventory
+        .slots
+        .iter()
+        .find(|slot| slot.inst.item == 600 && slot.inst.serial != 701)
+        .unwrap()
+        .clone();
+    owner.stall_open(StallOpen { seq: 1 }).unwrap();
+    through_result(&mut owner, 1).await;
+    let add = |seq: u16, place: u8, at: Pos, serial: u64| StallAdd {
+        seq,
+        place,
+        at,
+        serial,
+        count: 1,
+        price: 10,
+    };
+    owner
+        .stall_add(add(2, 0, hatched.pos.clone(), hatched.inst.serial))
+        .unwrap();
+    assert_eq!(
+        stall_kinds(&through_result(&mut owner, 2).await),
+        ["places SettingUp 1", "result 2 Ok"]
+    );
+    owner
+        .stall_add(add(3, 1, Pos { area: 1, index: 7 }, 701))
+        .unwrap();
+    assert_eq!(
+        stall_kinds(&through_result(&mut owner, 3).await),
+        ["result 3 NotAllowed"]
+    );
+    drop(owner);
+    world.end().await;
+}

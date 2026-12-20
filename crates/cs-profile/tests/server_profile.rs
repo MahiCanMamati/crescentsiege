@@ -598,6 +598,40 @@ fn wld_063_region_search_requires_activity_regions() {
     assert!(Profile::load(&source, &schema, &tables).is_ok());
 }
 
+/// SES-011 (Q-2066): `war.start_last_winner`, the realm's last war winner before any war has finished, is a
+/// nation ID or 0 (u8, default 0), set in `profile/war.toml`'s `[war]`.
+#[test]
+fn ses_011_q_2066_war_start_last_winner_default_value_and_bound() {
+    let with = |war: &str| {
+        MemorySource::new()
+            .with(MANIFEST_ID, manifest("3.0", &["war"], &[]))
+            .with("profile/war.toml", format!("[war]\n{war}"))
+    };
+    let defaults = load(&MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[]))).unwrap();
+    assert_eq!(defaults.int(server::WAR_START_LAST_WINNER), Some(0));
+    assert_eq!(
+        defaults.origin(server::WAR_START_LAST_WINNER),
+        Some(&Origin::Default)
+    );
+    for value in [2, 255] {
+        let profile = load(&with(&format!("start_last_winner = {value}"))).unwrap();
+        assert_eq!(profile.int(server::WAR_START_LAST_WINNER), Some(value));
+        assert_eq!(
+            profile.origin(server::WAR_START_LAST_WINNER),
+            Some(&Origin::File("profile/war.toml".into()))
+        );
+    }
+    for invalid in ["256", "-1", "'2'"] {
+        let error = load(&with(&format!("start_last_winner = {invalid}")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("profile/war.toml") && error.contains("start_last_winner"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn nqs_110_time_start_defaults_bounds_and_calendar_limits() {
     let schema = profile_schema().unwrap();

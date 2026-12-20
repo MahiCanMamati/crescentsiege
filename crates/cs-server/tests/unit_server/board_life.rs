@@ -335,6 +335,52 @@ async fn bls_004_045_registration_refusal_order_cut_texts_and_fees() {
     world.end().await;
 }
 
+/// BLS-004: a fee of exactly the money held registers the post and leaves nothing.
+#[tokio::test]
+async fn bls_004_a_fee_of_all_the_money_held_registers() {
+    let _timed = Timed::start("bls_004_exact_fee");
+    let world = World::start(board_content(&format!("{ANYWHERE}\nfees.sell = 50"))).await;
+    let ids = players(&world).await;
+    let (mut buyer, _, _) = enter(&world, &ids, "Buyer").await;
+    register(&buyer, 1, SELL, 0, "");
+    posted(&mut buyer, 1, SELL, 0).await;
+    assert_eq!(world.saved(ids["Buyer"]).await.money, 0);
+    drop(buyer);
+    world.end().await;
+}
+
+/// BLS-006: a remote trade whose `trade_fee` is exactly the money held asks the owner and takes
+/// all of it.
+#[tokio::test]
+async fn bls_006_a_trade_fee_of_all_the_money_held_asks_the_owner() {
+    let _timed = Timed::start("bls_006_exact_fee");
+    let world = World::start(board_content(&format!(
+        "{ANYWHERE}\nfees.sell = 1\ntrade_fee = 50"
+    )))
+    .await;
+    let ids = players(&world).await;
+    let (mut owner, _, _) = enter(&world, &ids, "Owner").await;
+    let (mut buyer, _, _) = enter(&world, &ids, "Buyer").await;
+    register(&owner, 1, SELL, 0, "");
+    let post = posted(&mut owner, 1, SELL, 99).await.posts[0].post;
+    buyer
+        .sale_board_trade(SaleBoardTrade {
+            seq: 1,
+            kind: SELL,
+            post,
+            fee: 50,
+        })
+        .unwrap();
+    result(&mut buyer, 1, ItemCode::Ok).await;
+    message(&mut owner, |message| {
+        matches!(message, ServerMessage::TradeAsked(_)).then_some(())
+    })
+    .await;
+    assert_eq!(world.saved(ids["Buyer"]).await.money, 0);
+    drop((owner, buyer));
+    world.end().await;
+}
+
 /// BLS-005: a post is removed by its owner or a GM of `gm_level` (`not_allowed` below), from
 /// the board it is on (`stale` elsewhere and once gone), then page 0 and `ok` with no
 /// inventory change: the fee is not refunded.

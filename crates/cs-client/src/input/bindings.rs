@@ -155,6 +155,29 @@ impl Bindings {
         actions
     }
 
+    /// Whether one press of `action` with no key (HUD-118's `input`, Q-2057) passes that action's own gate: the
+    /// profile binding's, else the INP-030 default. No key means the UI cannot have taken it. An unknown action never
+    /// passes.
+    pub fn press_allowed(&self, action: &str, context: ActionContext) -> bool {
+        let Some((kind, gate)) = self
+            .profile
+            .iter()
+            .find(|binding| binding.action == action)
+            .map(|binding| (binding.kind, binding.gate))
+            .or_else(|| controls::action(action).map(|action| (action.kind, action.gate)))
+        else {
+            return false;
+        };
+        let rule = Rule {
+            action: action.to_owned(),
+            modifiers: Vec::new(),
+            kind,
+            gate,
+            unless: Vec::new(),
+        };
+        eligible(&rule, false, context)
+    }
+
     /// The movement keys' down states and gate. A key counts while its chord's modifiers are down;
     /// the gate is the actions' own (INP-024), so a gate closing is not a release (Q-1591). The
     /// left button is the caller's to fill.

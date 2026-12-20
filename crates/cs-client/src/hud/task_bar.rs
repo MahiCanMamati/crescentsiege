@@ -208,6 +208,10 @@ pub(crate) struct Player {
     pub in_party: bool,
     pub party_leader: bool,
     pub recruiting: bool,
+    /// The gait (HLP-020's `running` and `walking`): `Some(true)` running, `None` before the world controls exist.
+    pub running: Option<bool>,
+    /// HLP-020's `party_invite_shown` (Q-2057): in no party, or leading one with a player selected who is not in it.
+    pub party_invite_shown: bool,
 }
 
 impl Player {
@@ -232,6 +236,10 @@ impl Player {
             "standing" => !self.sitting,
             "helper_locked" => !self.helper_ready,
             "helper_ready" => self.helper_ready,
+            "running" => self.running == Some(true),
+            "walking" => self.running == Some(false),
+            "party_invite_shown" => self.party_invite_shown,
+            "party_button_shown" => !self.party_invite_shown,
             _ => {
                 term.strip_prefix("nation:")
                     .and_then(|nation| nation.parse::<u8>().ok())

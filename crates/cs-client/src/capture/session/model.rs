@@ -12,9 +12,9 @@ use cs_engine::{
     capture::{
         front::{At, Loading, State},
         model::{
-            Capture, CloudPhase, FilePattern, MAX_CAPTURE_BYTES, MAX_TICKS, Milestone, PreviewPhase, Setup,
-            TextFace, Tolerance, unknown_cloud_phase, unknown_preview_phase, validate_cloud_phase,
-            validate_preview_phase,
+            Capture, ChaseStop, CloudPhase, FilePattern, MAX_CAPTURE_BYTES, MAX_TICKS, Milestone,
+            PreviewPhase, Setup, TextFace, Tolerance, unknown_cloud_phase, unknown_preview_phase,
+            validate_cloud_phase, validate_preview_phase,
         },
     },
 };
@@ -540,6 +540,8 @@ pub(super) struct Recording {
     /// Q-1994, Q-1996: the `NO_ARRIVE` warnings of a capture without `setup = "shared"`, from its files, with the kind
     /// of arrival each misses.
     pub arrivals: Vec<(ArrivalKind, String)>,
+    /// REF-014 (Q-2063): a sequence capture's `chase_stop`, its target a placement of the start.
+    pub chase_stop: Option<ChaseStop>,
 }
 
 impl Recording {
@@ -600,6 +602,7 @@ impl Recording {
             warnings: Vec::new(),
             shared,
             arrivals,
+            chase_stop: None,
         })
     }
 
@@ -615,6 +618,25 @@ impl Recording {
         let start: Start = start_fields(folder)?;
         let listed = capture.frames.unwrap_or_default();
         let single_screenshot = capture.sequence.is_none() && listed.is_empty();
+        let chase_stop = capture
+            .sequence
+            .as_ref()
+            .and_then(|sequence| sequence.chase_stop.clone());
+        if let Some(stop) = &chase_stop {
+            stop.validate()?;
+        }
+        if let Some(stop) = &chase_stop
+            && !start
+                .placements
+                .iter()
+                .any(|placement| placement.id == stop.target)
+        {
+            return Err(format!(
+                "sequence.chase_stop.target {:?} names no placement of the start (REF-014, Q-2063)",
+                stop.target
+            )
+            .into());
+        }
         let files = if let Some(sequence) = capture.sequence {
             let pattern = FilePattern::parse(&sequence.files)?;
             (0..sequence.count)
@@ -760,6 +782,7 @@ impl Recording {
             warnings,
             shared,
             arrivals,
+            chase_stop,
         })
     }
 
@@ -1790,6 +1813,7 @@ mod tests {
             warnings: vec![],
             shared: false,
             arrivals: vec![],
+            chase_stop: None,
         };
         // The still's row is at 14 s, at rest for the second before.
         let checkpoint = Checkpoint {
@@ -3075,6 +3099,65 @@ national_points = 1234
                 .unwrap_or_else(|| panic!("{root}{start} loaded"))
                 .to_string();
             assert!(error.contains(expected), "{root}{start}: {error}");
+        }
+    }
+
+    /// REF-014 (Q-2063): a setup capture's `[sequence] chase_stop` reaches the recording when its target is a
+    /// placement of the start; a target the start does not place, and a distance that is not above 0, are refused.
+    #[test]
+    fn q2063_setup_chase_stop_names_a_placement_of_the_start() {
+        let read = |stop: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let start = format!(
+                "[session.start]\n[session.start.character]\n{Q1726_CHARACTER}\
+                 [[session.start.placements]]\nid = 'prey'\nkind = 'monster'\ntemplate = 2\nahead = 3\n"
+            );
+            std::fs::write(folder.path().join("start.toml"), start).unwrap();
+            std::fs::write(
+                folder.path().join("steps.toml"),
+                "[[step]]\nt = 2.0\naction = 'mark'\nname = 'f0'\nkind = 'motion'\n\
+                 [[step]]\nt = 2.1\naction = 'mark'\nname = 'f1'\nkind = 'motion'\n",
+            )
+            .unwrap();
+            let capture = format!(
+                "kind = 'sequence'\nviewport = {{ width = 1024, height = 768 }}\n\
+                 [sequence]\nrate = 10\nstart = 0\ncount = 2\nfiles = 'f%d.png'\n{stop}"
+            );
+            let capture: Capture = toml::from_str(&capture).unwrap();
+            Recording::read_sidecars(folder.path(), capture, "setup".into(), None, vec![])
+                .map(|recording| recording.chase_stop)
+        };
+        assert_eq!(read("").unwrap(), None);
+        assert_eq!(
+            read("chase_stop = { target = 'prey', distance = 2.11 }").unwrap(),
+            Some(ChaseStop {
+                target: "prey".into(),
+                distance: 2.11,
+            })
+        );
+        for (stop, expected) in [
+            (
+                "chase_stop = { target = 'wolf', distance = 2.11 }",
+                "sequence.chase_stop.target \"wolf\" names no placement of the start",
+            ),
+            (
+                "chase_stop = { target = 'character', distance = 2.11 }",
+                "sequence.chase_stop.target \"character\" names no placement of the start",
+            ),
+            (
+                "chase_stop = { target = 'prey', distance = 0.0 }",
+                "sequence.chase_stop.distance",
+            ),
+            (
+                "chase_stop = { target = 'prey', distance = nan }",
+                "sequence.chase_stop.distance",
+            ),
+        ] {
+            let error = read(stop)
+                .err()
+                .unwrap_or_else(|| panic!("{stop} loaded"))
+                .to_string();
+            assert!(error.contains(expected), "{stop}: {error}");
         }
     }
 

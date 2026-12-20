@@ -386,6 +386,27 @@ impl Zone {
             (Flow::Fail, _) => "event unavailable",
             _ => "event completed",
         };
+        // A talk whose event shows the player nothing reads as an NPC that ignores them: say why,
+        // so an operator's log tells an unconverted event from a condition that failed.
+        if let Program::Event {
+            id,
+            trigger: Trigger::Talk,
+        } = invocation.program
+            && !run.effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    Effect::Dialogue(..) | Effect::Prompt(..) | Effect::Open(..) | Effect::Offer(..)
+                )
+            })
+        {
+            tracing::info!(
+                character = %player.character.id,
+                npc = ?invocation.npc,
+                event = id,
+                outcome,
+                "npc talk event showed no dialogue or window"
+            );
+        }
         if flow == Flow::Fail
             && matches!(
                 invocation.program,

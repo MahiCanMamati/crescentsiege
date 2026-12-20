@@ -2233,3 +2233,65 @@ styles = ['always_on_top', 'never_focus']",
     ui.windows.bring_to_front(&[other]);
     assert_eq!(visible(&ui), [overlay, other, first, second]);
 }
+
+// UIS-020 (Q-2059): a window asked as a child of another passes a frame in which nothing in it acts on to that window
+// (a press on its background included), and stays in front of it when the click raises it; its own controls still
+// act first. Without the link, the window in front takes the mouse as usual.
+#[test]
+fn t_uis_020_a_mouse_child_passes_what_it_does_not_act_on_to_its_parent() {
+    let mut ui = runtime(
+        "[frame]
+layout = 'ui/panel.cslayout'
+[page]
+layout = 'ui/box.cslayout'",
+    );
+    let frame = ui.windows.create("frame", 0).unwrap();
+    let page = ui.windows.create("page", 0).unwrap();
+    for id in [frame, page] {
+        ui.windows.move_to(id, [200, 200]);
+        assert!(ui.windows.show(id, true));
+    }
+    assert_eq!(visible(&ui), [page, frame]);
+    let mut controls = Controls::default();
+    let mut press = |ui: &mut UiRuntime, x, y| {
+        let hover = UiInput {
+            cursor: Some(point(x, y)),
+            ..UiInput::default()
+        };
+        run(ui, &mut controls, hover);
+        let frame = run(ui, &mut controls, pressed(x, y));
+        assert!(frame.mouse_used);
+        run(ui, &mut controls, released(x, y));
+        frame.events
+    };
+    // The frame's `front` button lies under the page's background.
+    let front = UiEvent::Click {
+        node: node(&ui, frame, "front"),
+    };
+    assert!(
+        !press(&mut ui, 212, 256).contains(&front),
+        "the page in front takes the mouse"
+    );
+
+    ui.windows.set_mouse_parent(page, Some(frame));
+    assert!(
+        press(&mut ui, 212, 256).contains(&front),
+        "the click goes on to the frame"
+    );
+    assert_eq!(
+        visible(&ui),
+        [page, frame],
+        "the page stays in front of the raised frame"
+    );
+    assert_eq!(ui.windows.focused(), Some(frame));
+    // The page's own button acts first and the frame gets nothing.
+    let events = press(&mut ui, 228, 265);
+    assert!(events.contains(&UiEvent::Click {
+        node: node(&ui, page, "ok")
+    }));
+    assert!(!events.contains(&front));
+    assert_eq!(visible(&ui), [page, frame]);
+    // With the frame hidden the page takes the mouse alone again.
+    ui.windows.hide(frame);
+    assert!(!press(&mut ui, 212, 256).contains(&front));
+}

@@ -2397,3 +2397,70 @@ async fn q_1819_a_respawn_restores_the_npcs_own_routing() {
     assert_eq!(interact_reply(&mut arena, zone_npc).await, ["talk"]);
     arena.stop().await;
 }
+
+/// REF-020A (Q-2054): a replay NPC's `hp_fraction` sets its HP as a share of its maximum, rounded
+/// down and at least 1, and refuses a share outside 0 to 1; `loot = "chest"` drops at the death
+/// although the template rolls nothing, with or without a killer, `"none"` drops nothing although
+/// the template rolls money, and the default table rolls as in play.
+#[tokio::test]
+async fn q_2054_replay_npc_hp_fraction_and_loot() {
+    use cs_server::server::ReplayLoot;
+
+    let _timed = Timed::start("q_2054_replay_npc");
+    let content = ai()
+        .templates(&rows(&[(1, "nation = 2"), (2, "nation = 2")]))
+        .combat(&rows(&[
+            (1, "hp_max = 9\naggression = 'peaceful'"),
+            (
+                2,
+                "hp_max = 9\naggression = 'peaceful'\nmoney_min = 5\nmoney_max = 5",
+            ),
+        ]))
+        .zone("");
+    let arena = Arena::start(content, &[player("Hunter", 4.0, 4.0)]).await;
+    let server = arena.harness.server();
+    let spawn = async |template| {
+        server
+            .spawn_npc_for_test(WORLD, 1, template, [5.0, 0.0, 4.0], 0.0, true)
+            .await
+            .unwrap()
+    };
+
+    let npc = spawn(1).await;
+    for (fraction, hp) in [(0.5, 4), (0.01, 1), (0.0, 1), (1.0, 9)] {
+        server
+            .set_npc_hp_fraction_for_test(WORLD, 1, npc, fraction)
+            .await
+            .unwrap();
+        assert_eq!(arena.vitals_of(npc).await.hp, hp, "{fraction}");
+    }
+    for fraction in [1.5, -0.1, f64::NAN] {
+        assert!(
+            server
+                .set_npc_hp_fraction_for_test(WORLD, 1, npc, fraction)
+                .await
+                .is_err()
+        );
+    }
+
+    let mut outcomes = server.subscribe_drop_outcomes().unwrap();
+    let hunter = Some(arena.chars[0]);
+    for (template, loot, killer, drops) in [
+        (1, ReplayLoot::Table, hunter, false),
+        (1, ReplayLoot::Chest, hunter, true),
+        (1, ReplayLoot::Chest, None, true),
+        (2, ReplayLoot::Table, hunter, true),
+        (2, ReplayLoot::None, hunter, false),
+    ] {
+        let npc = spawn(template).await;
+        server.set_npc_loot_for_test(WORLD, 1, npc, loot).await.unwrap();
+        server.kill_npc_for_test(WORLD, 1, npc, killer).await.unwrap();
+        let outcome = outcomes.try_recv();
+        let dropped = outcome.as_ref().is_ok_and(|outcome| outcome.bundle.is_some());
+        assert_eq!(
+            dropped, drops,
+            "template {template}, {loot:?}, killer {killer:?}: {outcome:?}"
+        );
+    }
+    arena.stop().await;
+}

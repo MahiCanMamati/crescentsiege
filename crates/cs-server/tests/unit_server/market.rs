@@ -552,9 +552,10 @@ fn move_item(bot: &Bot, seq: u16, serial: u64, from: (u8, u16), to: (u8, u16), c
 /// set-up and a browsing character; a disabled feature and a forbidden zone); MCS-002: the add
 /// checks (trading, state, place bound, a locked place, the area's and the item's and state's
 /// `no_trade`, the item rule, the count across two stall places of one serial, the price bound,
-/// a filled place); the place locks hold against moves, use, services and trade offers, and the
-/// owner cannot trade (MCS-006); MCS-003: remove and a stale remove; MCS-004: start refusals
-/// (empty, long title, a place changed meanwhile) and the cleaned title; MCS-100's
+/// a filled place); the place locks hold against moves, use, services and trade offers, a place
+/// the stall does not hold still moves, and the owner cannot trade (MCS-006); MCS-003: remove
+/// and a stale remove; MCS-004: start refusals (empty, long title, a place changed meanwhile)
+/// and the cleaned title, which may be exactly `stall.title_max` bytes; MCS-100's
 /// `stall_allowed`, `stall_item_allowed` with its code and detail.
 #[tokio::test]
 async fn mcs_001_to_004_setup_refusal_order_and_place_locks() {
@@ -628,6 +629,10 @@ async fn mcs_001_to_004_setup_refusal_order_and_place_locks() {
     let seq = seller.seq();
     move_item(&seller.bot, seq, 101, (1, 0), (1, 5), 1);
     seller.item_result(seq, Busy).await;
+    // MCS-006: a place the stall does not hold stays free to move.
+    let seq = seller.seq();
+    move_item(&seller.bot, seq, 102, (1, 1), (1, 6), 1);
+    seller.item_result(seq, ItemOk).await;
     let seq = seller.seq();
     seller
         .bot
@@ -692,8 +697,9 @@ async fn mcs_001_to_004_setup_refusal_order_and_place_locks() {
     seller.places(StallState::SettingUp, 0).await;
     seller.start("changed", Err(Stale)).await;
     seller.add((0, (1, 0), 101), 4, 1, Result::Ok(1)).await;
-    let sign = seller.start("e\u{301}\nShop", Result::Ok(1)).await.unwrap();
-    assert_eq!(sign.title, "éShop");
+    // Cleaned first: ten bytes sent, eight (`stall.title_max`, allowed) after STR-030.
+    let sign = seller.start("e\u{301}\nShop12", Result::Ok(1)).await.unwrap();
+    assert_eq!(sign.title, "éShop12");
     buyer.browse(seller.entity, ItemOk).await;
     // A browsing character cannot set up a stall.
     buyer.open(Busy).await;
@@ -1018,6 +1024,104 @@ async fn mcs_020_021_browse_checks_limits_and_session_end() {
     help.session_quiet(|message| matches!(message, ServerMessage::StallContents(_)))
         .await;
     drop((seller, peer, buyer, distant, dead, blocked, help));
+    market.world.end().await;
+}
+
+/// MCS-021: the session checks run every 1 s, the first one a second after the first browse: a
+/// browser that leaves the range at once is still browsing a tick later, and its session ends
+/// with `too_far` at the check.
+#[tokio::test]
+async fn mcs_021_the_first_browse_check_comes_a_second_after_the_browse() {
+    use ItemCode::{Ok as ItemOk, *};
+    let _timed = Timed::start("mcs_021_first_check");
+    let market = Market::launch(
+        stall_content(STALL_PROFILE, ""),
+        &[
+            player(SELLER, 6.0, 0, vec![stack(101, 5)]),
+            player(HELPER, 6.5, 40, vec![]),
+        ],
+    )
+    .await;
+    let mut seller = market.join(SELLER).await;
+    let mut help = market.join(HELPER).await;
+    seller.open(ItemOk).await;
+    seller.add((0, (1, 0), 101), 3, 10, Result::Ok(1)).await;
+    seller.start("Seller", Result::Ok(1)).await;
+    help.browse(seller.entity, ItemOk).await;
+    help.warp(22.0).await;
+    market.advance_ticks(1).await;
+    help.session_quiet(|message| matches!(message, ServerMessage::StallContents(_)))
+        .await;
+    market.second().await;
+    help.contents(seller.entity, TooFar).await;
+    drop((seller, help));
+    market.world.end().await;
+}
+
+/// MCS-021: a browser past `stall.range` but within `stall.range` × 1.5 (8 m × 1.5 = 12 m) keeps its
+/// session at a check, and the checks repeat each second: one that leaves the 12 m just after a
+/// check is still browsing a tick later and ends with `too_far` at the next check.
+#[tokio::test]
+async fn mcs_021_a_browser_within_half_again_the_range_keeps_browsing_until_the_next_check() {
+    use ItemCode::{Ok as ItemOk, *};
+    let _timed = Timed::start("mcs_021_range_and_repeat");
+    let market = Market::launch(
+        stall_content(STALL_PROFILE, ""),
+        &[
+            player(SELLER, 6.0, 0, vec![stack(101, 5)]),
+            player(HELPER, 6.5, 40, vec![]),
+        ],
+    )
+    .await;
+    let mut seller = market.join(SELLER).await;
+    let mut help = market.join(HELPER).await;
+    seller.open(ItemOk).await;
+    seller.add((0, (1, 0), 101), 3, 10, Result::Ok(1)).await;
+    seller.start("Seller", Result::Ok(1)).await;
+    help.browse(seller.entity, ItemOk).await;
+    // 11 m from the owner: beyond the 8 m range, within 12 m.
+    help.warp(17.0).await;
+    market.second().await;
+    market.advance_ticks(1).await;
+    help.session_quiet(|message| matches!(message, ServerMessage::StallContents(_)))
+        .await;
+    // 16 m: the check a tick after the last one does not run yet.
+    help.warp(22.0).await;
+    market.advance_ticks(1).await;
+    help.session_quiet(|message| matches!(message, ServerMessage::StallContents(_)))
+        .await;
+    market.second().await;
+    help.contents(seller.entity, TooFar).await;
+    drop((seller, help));
+    market.world.end().await;
+}
+
+/// MCS-111: a zone holds at most 4,096 open stalls. With 4,095 counted (a test hook), one more
+/// opens; the next `StallOpen` answers `busy`, and the place a close frees can be taken again.
+#[tokio::test]
+async fn mcs_111_a_stall_beyond_the_zone_cap_answers_busy() {
+    use ItemCode::{Busy, Ok as ItemOk};
+    let _timed = Timed::start("mcs_111");
+    let market = Market::launch(
+        stall_content(STALL_PROFILE, ""),
+        &[player(SELLER, 6.0, 0, vec![]), player(BUYER, 20.0, 0, vec![])],
+    )
+    .await;
+    let mut seller = market.join(SELLER).await;
+    let mut buyer = market.join(BUYER).await;
+    let fill = async |total| match market.world.zone(CombatTestCommand::FillStalls(total)).await {
+        CombatTestReply::Count(count) => count,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(fill(4_095).await, 4_095);
+    seller.open(ItemOk).await;
+    // Asking for more counts nothing: the zone is at its cap with the seller's stall.
+    assert_eq!(fill(usize::MAX).await, 4_096);
+    buyer.open(Busy).await;
+    seller.bot.stall_close().unwrap();
+    seller.places(StallState::None, 0).await;
+    buyer.open(ItemOk).await;
+    drop((seller, buyer));
     market.world.end().await;
 }
 

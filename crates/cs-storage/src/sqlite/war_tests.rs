@@ -159,6 +159,43 @@ fn war_015_results_are_kept_per_war_with_the_last_winner_and_each_nations_top_th
     assert!(db.stored_wars(2).unwrap().board_results.is_empty());
 }
 
+/// SES-011 (Q-2066): the realm's last winner is the winner of the world's result with the greatest
+/// `closed`, whatever its war; equal `closed` go to the later row; a latest war without a winner gives 0
+/// even when an older one had a winner; a world without results has none.
+#[test]
+fn ses_011_q_2066_realm_last_winner_is_the_latest_closed_result() {
+    let (db, _) = store();
+    let close = |war: u16, opened: i64, closed: i64, winner: Option<u8>| {
+        let mut ended = instance(war, WarPhase::Closed, opened);
+        ended.winner = winner;
+        let mut write = commit(ended);
+        write.result = Some(WarResult {
+            closed,
+            cleared: false,
+            scores: BTreeMap::new(),
+            top_three: BTreeMap::new(),
+        });
+        db.commit_war(&write).unwrap();
+    };
+    let realm = |world| db.stored_wars(world).unwrap().realm_last_winner;
+    // No result row: none.
+    assert_eq!(realm(WORLD), None);
+    // The greatest `closed` wins, not the latest row.
+    close(3, NOW, NOW + 500, Some(1));
+    close(5, NOW, NOW + 100, Some(2));
+    assert_eq!(realm(WORLD), Some(1));
+    // A tie on `closed` goes to the greater id (the later row), whatever the war's id.
+    close(2, NOW, NOW + 500, Some(2));
+    assert_eq!(realm(WORLD), Some(2));
+    // A latest war without a winner gives 0, with no fall-back to an older winner.
+    close(3, NOW + 600, NOW + 900, None);
+    let stored = db.stored_wars(WORLD).unwrap();
+    assert_eq!(stored.realm_last_winner, Some(0));
+    assert_eq!(stored.last_winners[&5], Some(2));
+    // Another world's results are its own.
+    assert_eq!(realm(2), None);
+}
+
 fn reward(character: CharId) -> WarReward {
     WarReward {
         character,

@@ -101,4 +101,5 @@ notice_kind = "war"
 objective_kind = "war_chat"
 objective_notice_kinds = ["war"]
 results_kept = 100
+start_last_winner = 0
 switch_refused = "war.refused"

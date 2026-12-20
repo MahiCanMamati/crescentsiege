@@ -335,6 +335,8 @@ fn inp_063_approaches_a_moving_target_and_stops_in_reach() {
     );
 }
 
+// TST-044, INP-084 (Q-2055): after a correction mid-approach the chase arrives within reach and swings; every
+// step is the frame's whole step, the last one not cut to the reach boundary, so it stops at most one step inside.
 #[test]
 fn t_tst_044_fast_approach_stops_at_reach_after_a_correction() {
     let mut spawn = target_spawn(OTHER, EntityKind::Monster, 7.0, 0.0, 2, 0);
@@ -355,7 +357,7 @@ fn t_tst_044_fast_approach_stops_at_reach_after_a_correction() {
     );
     let source = fixture::source(false, false).unwrap().with(
         CONTROLS_FILE,
-        "[camera]\nstart_view='orbit'\n[move]\nrun_speed=90.0\nsmooth_turn_rate=100.0",
+        "[camera]\nstart_view='orbit'\n[move]\nrun_speed=7.0\nsmooth_turn_rate=100.0\nblock_factor=0.0",
     );
     let (mut front, mut clock, recording) = movement_session_from(script, &source, npc_templates);
     let mut picks = PickFixture::default();
@@ -363,18 +365,32 @@ fn t_tst_044_fast_approach_stops_at_reach_after_a_correction() {
     // Press without stepping the release frame so the correction applies during the approach.
     key(&mut front, KeyCode::KeyR, true);
     target_step(&mut front, &mut clock, &mut picks);
-    assert_close(front.world_controls().unwrap().mover.position.x, 4.5);
+    // One whole step: 7 m/s over the test clock's 0.05 s frame. The target does not block (INP-090), which would
+    // otherwise hold the player about 1.1 m off, outside this fixture's 0.5 m attack distance.
+    let full = 0.35;
+    assert_close(front.world_controls().unwrap().mover.position.x, full);
     front.send_world(ClientMessage::Emote { action: 1 }).unwrap();
     key(&mut front, KeyCode::KeyR, false);
-    for _ in 0..20 {
+    let mut last_travel = 0.0;
+    for _ in 0..40 {
+        let before = front.world_controls().unwrap().mover.position;
         target_step(&mut front, &mut clock, &mut picks);
+        let travel = (front.world_controls().unwrap().mover.position - before).length();
+        if travel > 0.0 {
+            last_travel = travel;
+        }
     }
 
     let mover = &front.world_controls().unwrap().mover;
     assert_eq!(mover.mode, Mode::Stopped);
     assert!(
-        (6.5..6.51).contains(&mover.position.x),
-        "approach stopped at {:?}",
+        (last_travel - full).abs() < 0.0001,
+        "the last step was cut to {last_travel} m, not the whole {full} m"
+    );
+    // Reach ends 0.5 m short of the target at x = 7; the stop lies past that boundary by less than one step.
+    assert!(
+        (6.5..6.5 + full).contains(&mover.position.x),
+        "approach stopped at {:?} with {full} m steps",
         mover.position
     );
     assert!(front.world_auto_attack());
@@ -392,7 +408,7 @@ fn t_tst_044_fast_approach_stops_at_reach_after_a_correction() {
     assert!(messages[..attack].iter().any(|message| matches!(
         message,
         ClientMessage::MoveInput { mode: MoveMode::Stop, position, .. }
-            if (6.5..6.51).contains(&position[0])
+            if (6.5..6.5 + full).contains(&position[0])
     )));
     assert!(!messages[attack + 1..].iter().any(|message| matches!(
         message,
@@ -930,9 +946,10 @@ fn t_inp_08_distant_ctrl_press_and_double_click_follow_before_attacking() {
         }
         let mover = &front.world_controls().unwrap().mover;
         assert_eq!(mover.mode, Mode::Stopped);
-        // The 2.5 m reach is measured across: it stops 2.5 m short of the column.
+        // The 2.5 m reach is measured across: it stops 2.5 m short of the column, or up to one whole
+        // run step (4.5 m/s over a 0.05 s frame) further in (Q-2055).
         assert!(
-            (7.5..7.51).contains(&mover.position.x),
+            (7.5..7.5 + 4.5 * 0.05).contains(&mover.position.x),
             "stopped at {}",
             mover.position.x
         );

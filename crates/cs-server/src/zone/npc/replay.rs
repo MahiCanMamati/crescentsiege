@@ -121,6 +121,17 @@ impl Zone {
             NpcAction::Feature(feature) => npc.replay_feature = Some(feature),
             // Q-1940: as the feature; `Zone::replay_service` applies it.
             NpcAction::Service(service) => npc.replay_service = Some(service),
+            NpcAction::Loot(loot) => npc.replay_loot = loot,
+            NpcAction::HpFraction(fraction) => {
+                if !(0.0..=1.0).contains(&fraction) {
+                    return Err(ZoneError::Placement);
+                }
+                // As the client rounds a placed player's bars (Q-1906), and alive at 1 or more.
+                let mut vitals = npc.vitals;
+                let hp = (f64::from(vitals.hp_max) * fraction + 1e-9).floor() as u32;
+                vitals.hp = hp.clamp(1, vitals.hp_max.max(1));
+                super::combat::set_npc_vitals(self, entity, vitals);
+            }
             NpcAction::Move { to, speed } => {
                 if !to.into_iter().all(f32::is_finite) || !self.map.contains(to) {
                     return Err(ZoneError::Placement);

@@ -5437,48 +5437,46 @@ fn q2002_a_held_quest_the_release_lacks_is_refused() {
     );
 }
 
-/// Q-2054 (REF-020A): a placed npc's or monster's `hp_fraction` below 1 and a monster's `loot` other than `table`
-/// are the replay server's to apply, so until it can, the placement is spawned without them and the capture's report
-/// warns by name; full HP and the table's roll need no warning.
+/// Q-2054 (REF-020A): a placed npc's or monster's `hp_fraction` is the replay server's to apply
+/// (`set_npc_hp_fraction_for_test`): the character's client sees the NPC at that share of its maximum (25 of 50 HP is
+/// 50%; 0.01 of 50 rounds down to at least 1 HP, 2%). A monster's `loot` (`set_npc_loot_for_test`) is taken at the
+/// spawn without a refusal (what it drops is the server's, tested there), and `table` and full HP call nothing.
 #[test]
-fn q2054_unapplied_hp_fraction_and_loot_are_warned_by_name() {
-    let monster = |hp_fraction, loot| Placement {
-        id: "worm".into(),
-        kind: PlacementKind::Monster,
-        template: Some(750),
-        ground: Some([1.0, 2.0]),
-        hp_fraction,
-        loot,
-        ..Placement::default()
-    };
-    for (hp_fraction, loot) in [
-        (None, None),
-        (Some(1.0), Some(Loot::Table)),
-        (None, Some(Loot::Table)),
+fn q2054_placed_hp_fraction_and_loot_go_to_the_replay_server() {
+    let temp = tempfile::tempdir().unwrap();
+    // A placement in the start makes the replay load the zone's terrain, which a spawn stands on.
+    let local = hook_replay(temp.path(), &placement_start(&near("hunter", "Hunter"), "")).unwrap();
+    let mut own = Own::enter(&local);
+    let mut placed = BTreeMap::new();
+    for (id, ground, hp_fraction, loot) in [
+        ("half", [6.0, 4.0], Some(0.5), None),
+        ("low", [4.0, 6.0], Some(0.01), Some(Loot::None)),
+        ("chest", [6.0, 6.0], None, Some(Loot::Chest)),
+        ("table", [6.0, 5.0], Some(1.0), Some(Loot::Table)),
     ] {
-        assert_eq!(
-            unapplied_npc_fields(&monster(hp_fraction, loot)),
-            None,
-            "{hp_fraction:?} {loot:?}"
-        );
+        let placement = Placement {
+            hp_fraction,
+            loot,
+            ..npc_at(id, PlacementKind::Monster, 2, ground)
+        };
+        let npc = local.spawn(&placement, [5.0, 0.0, 5.0], 0.0).unwrap();
+        placed.insert(npc.id, id);
     }
-    for (hp_fraction, loot, shown) in [
-        (None, Some(Loot::Chest), "loot \"chest\""),
-        (None, Some(Loot::None), "loot \"none\""),
-        (Some(0.5), None, "hp_fraction 0.5"),
-        (Some(0.0), Some(Loot::Chest), "hp_fraction 0 and loot \"chest\""),
-    ] {
-        let warning = unapplied_npc_fields(&monster(hp_fraction, loot)).unwrap();
-        assert!(
-            warning.starts_with(&format!("monster placement \"worm\": {shown} not applied")),
-            "{warning}"
-        );
+    // The last HP the character's client was told for each: its spawn, then any state change after it.
+    let mut seen = BTreeMap::new();
+    for message in own.during(&local, Duration::from_secs(2)) {
+        let (id, hp_pct) = match message {
+            ServerMessage::EntitySpawn(spawn) => (spawn.id, spawn.hp_pct),
+            ServerMessage::EntityState(state) => (state.id, state.hp_pct),
+            _ => continue,
+        };
+        if let Some(name) = placed.get(&id) {
+            seen.insert(*name, hp_pct);
+        }
     }
-    let player = Placement {
-        id: "friend".into(),
-        kind: PlacementKind::Player,
-        hp_fraction: Some(0.5),
-        ..Placement::default()
-    };
-    assert_eq!(unapplied_npc_fields(&player), None);
+    assert_eq!(
+        seen,
+        BTreeMap::from([("chest", 100), ("half", 50), ("low", 2), ("table", 100)])
+    );
+    local.shutdown().unwrap();
 }

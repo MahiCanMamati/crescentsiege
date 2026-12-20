@@ -1164,11 +1164,10 @@ impl Data<'_> {
     }
 
     pub fn weight(&self, weight: u32, capacity: u32) -> String {
-        let divisor = f64::from(self.integer("iwn.weight_divisor", 1).max(1));
-        let decimals = self.integer("iwn.weight_decimals", 0).min(3);
+        let (divisor, decimals) = weight_scale(self.profile);
         let template = weight_template(self.profile, self.catalog, self.language);
         Formatter::new(self.language)
-            .with_default_float_precision(decimals as usize)
+            .with_default_float_precision(decimals)
             .format(&template.text, |name| {
                 let value = match name {
                     "weight" => weight,
@@ -1444,6 +1443,21 @@ fn table_id(table: &Table, name: &str) -> Option<u16> {
 
 pub fn hit(rect: Rect, cursor: CursorPosition) -> bool {
     cs_ui::placement::contains_exclusive(rect, cursor)
+}
+
+/// IWN-008's weight scale, also used by IWN-031's `{weight}` and `{capacity}` (Q-2057): the divisor
+/// `iwn.weight_divisor` (at least 1) and the decimals `iwn.weight_decimals` (at most 3).
+pub(crate) fn weight_scale(profile: &Profile) -> (f64, usize) {
+    let int = |key: &str, default: u32| {
+        profile
+            .int(key)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(default)
+    };
+    (
+        f64::from(int("iwn.weight_divisor", 1).max(1)),
+        int("iwn.weight_decimals", 0).min(3) as usize,
+    )
 }
 
 #[cfg(test)]

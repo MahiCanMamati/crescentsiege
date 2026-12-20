@@ -284,6 +284,7 @@ cmd.list = [
  {word='party.fixture.invite_quiet', action='server', arg='party_invite_quiet'},
  {word='party.fixture.promote', action='server', arg='party_promote'},
  {word='party.fixture.leave', action='server', arg='party_leave'},
+ {word='party.fixture.button', action='server', arg='party_button'},
  {word='party.fixture.loot', action='server', arg='party_loot'},
  {word='party.fixture.board', action='server', arg='board'},"#,
     );
@@ -296,6 +297,7 @@ cmd.list = [
 "party.fixture.invite_quiet" = "invitequiet"
 "party.fixture.promote" = "promote"
 "party.fixture.leave" = "leaveparty"
+"party.fixture.button" = "partybutton"
 "party.fixture.loot" = "loot"
 "party.fixture.board" = "recruit"
 "party.fixture.open_board" = "Open party board"
@@ -1541,6 +1543,44 @@ fn t_nqp_party_07_leader_kick_disband_and_refusal_messages() {
     answer(&mut front, &mut clock, "party.confirm", BoxAnswer::Yes);
     assert!(m10_requests(&recording).contains(&M10::PartyDisband {}));
     assert!(!visible(&front, PARTY));
+}
+
+/// NQP-067 (Q-2057): the HUD command `server` `party_button` runs `btn_party`'s step: the leader is asked
+/// `party.confirm_disband` and a Yes sends `PartyDisband`; a member is asked `party.confirm_leave` and a Yes sends
+/// `PartyLeave`, never `PartyDisband`. Out of a party it asks nothing.
+#[test]
+fn t_nqp_party_q2057_party_button_command_runs_the_leave_step() {
+    let asked =
+        |front: &FrontRuntime, text: &str| front.state().boxes.iter().any(|posted| posted.text == text);
+    for leader in [OWN_ID, SCOUT] {
+        let script = push(
+            WorldScript::new(OWN),
+            84,
+            vec![
+                party_info(leader, 3),
+                member(OWN_ID, Some(OWN), "Local", leader == OWN_ID),
+                member(SCOUT, Some(11), "Scout", leader == SCOUT),
+            ],
+        );
+        let (mut front, mut clock, recording) = launch(script);
+        chat(&mut front, &mut clock, "/partybutton");
+        assert!(
+            !asked(&front, "Disband the party?") && !asked(&front, "Leave the party?"),
+            "no party yet"
+        );
+        trigger(&mut front, &mut clock, 84);
+        chat(&mut front, &mut clock, "/partybutton");
+        let (question, request, other) = if leader == OWN_ID {
+            ("Disband the party?", M10::PartyDisband {}, M10::PartyLeave {})
+        } else {
+            ("Leave the party?", M10::PartyLeave {}, M10::PartyDisband {})
+        };
+        assert!(asked(&front, question), "leader {leader}");
+        assert!(!m10_requests(&recording).contains(&request), "asks first");
+        answer(&mut front, &mut clock, "party.confirm", BoxAnswer::Yes);
+        assert!(m10_requests(&recording).contains(&request), "leader {leader}");
+        assert!(!m10_requests(&recording).contains(&other), "leader {leader}");
+    }
 }
 
 #[test]

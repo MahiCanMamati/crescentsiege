@@ -266,6 +266,8 @@ impl Zone {
             npc.combat.talk
         };
         if talk == NpcTalk::None {
+            // An NPC that ignores talk reads as a bug in play; the log names the template to check.
+            tracing::info!(%character, npc = id, template, routing, "npc talk is none: no reply");
             return;
         }
         // Q-1822: a routing feature a replay placement set (Q-1819) opens right after NQS-002's
@@ -350,6 +352,15 @@ impl Zone {
                 self.open_event_session(entity, id);
                 if explicit || arg != 0 {
                     self.start_event(entity, Some(id), arg, crate::zone::events::Trigger::Talk);
+                } else {
+                    // NQS-002 case 4: an empty quest list with no fallback event shows nothing.
+                    tracing::info!(
+                        %character,
+                        npc = id,
+                        template,
+                        routing,
+                        "npc quests talk has no quest to list and no fallback event: no reply"
+                    );
                 }
                 return;
             }
@@ -359,6 +370,15 @@ impl Zone {
                 return;
             }
             NpcTalk::Action => {}
+        }
+        if talk == NpcTalk::Auto {
+            tracing::info!(
+                %character,
+                npc = id,
+                template,
+                routing,
+                "npc auto talk has no menu, feature, shop, service or quest: talk emote only"
+            );
         }
         player.output.send(
             Role::World,

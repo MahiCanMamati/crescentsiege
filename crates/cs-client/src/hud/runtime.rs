@@ -748,6 +748,17 @@ impl FrontRuntime {
             .world_entities()
             .and_then(|store| store.own_entity())
             .map_or(0, |entity| entity.state);
+        let in_party = state & state_bits::IN_PARTY != 0;
+        let party_leader = state & state_bits::PARTY_LEADER != 0;
+        // HLP-020 (Q-2057): a selected player outside the leader's party shows the invite button.
+        let outsider = || {
+            let entities = self.world_entities.as_ref()?;
+            let entity = entities.store.get(entities.selected?)?;
+            (entity.kind == Kind::Player
+                && Some(entity.id) != entities.store.own()
+                && !self.party_has_entity(entity.id))
+            .then_some(())
+        };
         Player {
             zone: self.player.as_ref().map_or(0, |player| player.zone),
             nation: self.player.as_ref().map_or(0, |player| {
@@ -758,10 +769,12 @@ impl FrontRuntime {
             sitting: mover.is_some_and(|mover| mover.sitting),
             helper_ready: self.nqp_helper_allowed(),
             party: self.party_chat_enabled(),
-            in_party: state & state_bits::IN_PARTY != 0,
-            party_leader: state & state_bits::PARTY_LEADER != 0,
+            in_party,
+            party_leader,
             recruiting: state & state_bits::RECRUIT_MASK != 0,
             still: mover.is_none_or(|mover| mover.mode == cs_world::movement::Mode::Stopped),
+            running: mover.map(|mover| mover.running),
+            party_invite_shown: !in_party || (party_leader && outsider().is_some()),
         }
     }
 
@@ -991,6 +1004,12 @@ impl FrontRuntime {
             }
             (Companion, Some(ActionArgument::Text(argument))) => {
                 self.familiar_chat_command(&argument);
+                return;
+            }
+            // HUD-118 (Q-2057): the next frame routes the action as one press of its key, so its own gate and handlers
+            // apply as they do to the key.
+            (Input, Some(ActionArgument::Text(name))) => {
+                self.input.press(name);
                 return;
             }
             (Server | Social | Companion, _) => {
@@ -1466,6 +1485,28 @@ mod presentation_tests {
         );
         toggle_minimap(&mut front);
         assert_eq!(minimap_state(&front), (true, false), "the player opens it");
+    }
+
+    /// HUD-118 (Q-2057): a task-bar button with the action `input` runs its INP-030 action as one press of the
+    /// action's key: `hud.minimap` toggles the minimap through the key's path on the next frame, once.
+    #[test]
+    fn hud_118_input_button_presses_the_action_like_its_key() {
+        let mut front = minimap_front(
+            Some("taskbar.buttons=[{control='btn_map',action='input',arg='hud.minimap'}]"),
+            14,
+        );
+        let button = hud::taskbar_buttons(&front.content.profile)[0].clone();
+        assert_eq!(button.action, Action::Input);
+        assert_eq!(minimap_state(&front), (false, true), "hidden at entry");
+        let frame = |front: &mut FrontRuntime| {
+            front.run_ui(&mut crate::front::HeadlessPlatform);
+            minimap_state(front)
+        };
+        front.hud_button(button.clone());
+        assert_eq!(frame(&mut front), (true, false), "the press shows it");
+        assert_eq!(frame(&mut front), (true, false), "one press only");
+        front.hud_button(button);
+        assert_eq!(frame(&mut front), (false, true), "a second press hides it");
     }
 
     /// T-ENG-03 (ENG-100): the HUD made at `EnterWorld` draws its choices from the HUD stream (2⁶³ + 2) seeded with

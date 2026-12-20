@@ -14,7 +14,7 @@ use crate::{
     m10::{field, profile_str},
     session::{
         m10::ClientMessage as Request,
-        messages::{CharId, ServerMessage},
+        messages::{CharId, EntityId, ServerMessage},
         npc::{Member, PartyCode, PartyDisbandedReason, PartyLootMode, PartyRemovedReason},
     },
     world::pick::Selection,
@@ -133,6 +133,15 @@ impl FrontRuntime {
         self.party_own_id()
             .is_some_and(|own| self.nqp.party.leader == Some(own))
             && self.nqp.party.established()
+    }
+
+    /// Whether the entity is a member of the player's party copy (HLP-020's `party_invite_shown`, Q-2057).
+    pub(crate) fn party_has_entity(&self, id: EntityId) -> bool {
+        self.nqp
+            .party
+            .members
+            .iter()
+            .any(|row| row.member.entity == Some(id))
     }
 
     pub(crate) fn hud_party(&self) -> (usize, bool) {
@@ -818,6 +827,9 @@ impl FrontRuntime {
                     );
                 }
             }
+            "party_button" => {
+                self.party_button();
+            }
             "party_leave" => {
                 if !self.party_locked() {
                     self.nqp_send(Request::PartyLeave {});
@@ -1039,29 +1051,42 @@ impl FrontRuntime {
                 break;
             }
         }
-        if self.nqp.party.established() && self.nqp_clicked(frame, PARTY, "btn_party") {
-            if self.party_is_leader() {
-                if let Some((index, member)) = self.party_target_row()
-                    && index >= 1
-                    && Some(member.id) != self.party_own_id()
-                {
-                    self.confirm_party(
-                        Request::PartyKick { member: member.id },
-                        "party.confirm_kick",
-                        &member.name.clone(),
-                    );
-                    return;
-                }
-                if self.content.profile.str("nqp.party.leader_button") != Some("leave") {
-                    self.confirm_party(Request::PartyDisband {}, "party.confirm_disband", "");
-                    return;
-                }
-            }
-            if !self.party_locked() {
-                self.confirm_party(Request::PartyLeave {}, "party.confirm_leave", "");
-            }
+        if self.nqp.party.established() && self.nqp_clicked(frame, PARTY, "btn_party") && self.party_button()
+        {
+            return;
         }
         self.render_party(window);
+    }
+
+    /// NQP-067's leave step, shared by `btn_party` and the HUD command `server` `party_button` (Q-2057): as leader a
+    /// targeted member in display row 2 or later is kicked, else the party is disbanded (or left with
+    /// `nqp.party.leader_button = "leave"`); a member leaves. Each asks first. Out of a party it does nothing. True
+    /// when it asked the leader's question.
+    fn party_button(&mut self) -> bool {
+        if !self.nqp.party.established() {
+            return false;
+        }
+        if self.party_is_leader() {
+            if let Some((index, member)) = self.party_target_row()
+                && index >= 1
+                && Some(member.id) != self.party_own_id()
+            {
+                self.confirm_party(
+                    Request::PartyKick { member: member.id },
+                    "party.confirm_kick",
+                    &member.name.clone(),
+                );
+                return true;
+            }
+            if self.content.profile.str("nqp.party.leader_button") != Some("leave") {
+                self.confirm_party(Request::PartyDisband {}, "party.confirm_disband", "");
+                return true;
+            }
+        }
+        if !self.party_locked() {
+            self.confirm_party(Request::PartyLeave {}, "party.confirm_leave", "");
+        }
+        false
     }
 
     fn render_party(&mut self, window: WindowId) {

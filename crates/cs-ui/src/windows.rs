@@ -114,6 +114,8 @@ pub struct UiWindow {
     restore_eligible: bool,
     slide: Option<Sliding>,
     attached_popup: Option<WindowId>,
+    /// UIS-020 (Q-2059): the window this one is asked as a child of ([WindowManager::set_mouse_parent]).
+    mouse_parent: Option<WindowId>,
     stacked_below: Option<WindowId>,
     /// The window this one belongs to, and when it was attached ([WindowManager::set_owner]).
     owner: Option<(WindowId, u64)>,
@@ -510,6 +512,7 @@ impl WindowManager {
             keep_entry_focus: false,
             hidden_by_hide_all: false,
             restore_eligible: true,
+            mouse_parent: None,
             slide: None,
             attached_popup: None,
             stacked_below: None,
@@ -1095,11 +1098,54 @@ impl WindowManager {
         self.order_by_style();
     }
 
-    /// UIS-022: a click on an owned window raises its owner, which keeps the owned windows in front of it.
+    /// UIS-022: a click on an owned window raises its owner, which keeps the owned windows in front of it. A click on
+    /// a window with mouse children ([Self::set_mouse_parent]), or on one of them, raises the parent and then its shown
+    /// children, which stay in front of it as children of one window would. Focus goes where it would without them.
     fn click(&mut self, id: WindowId) {
         self.clear_priority_entries_except(id);
-        self.raise(self.owner(id).unwrap_or(id));
-        self.focus = self.front_focus(UiWindow::can_focus);
+        let top = self.owner(id).unwrap_or(id);
+        let parent = self
+            .window(top)
+            .and_then(|window| window.mouse_parent)
+            .unwrap_or(top);
+        self.raise(parent);
+        if parent == top {
+            self.focus = self.front_focus(UiWindow::can_focus);
+        }
+        let children: Vec<_> = self
+            .order
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&child| {
+                self.window(child)
+                    .is_some_and(|window| window.mouse_parent == Some(parent) && window.showing())
+            })
+            .collect();
+        for child in children {
+            self.raise(child);
+        }
+        if parent != top {
+            self.focus = self.front_focus(UiWindow::can_focus);
+        }
+    }
+
+    /// UIS-020 (Q-2059): asks `id` for the mouse as a child of `parent`, or of no window with `None`. While both are
+    /// shown and `parent` takes input, a mouse frame in which nothing in `id` acts goes on to `parent`, and a press
+    /// on `id`'s background is `parent`'s; the walk still ends there. Used for the `status` frame's pages, which in
+    /// some versions are as large as the frame and cover its tab row.
+    pub fn set_mouse_parent(&mut self, id: WindowId, parent: Option<WindowId>) {
+        if let Some(window) = self.window_mut(id) {
+            window.mouse_parent = parent.filter(|&parent| parent != id);
+        }
+    }
+
+    /// The window `id` is asked as a child of, while it is shown and takes input.
+    fn active_mouse_parent(&self, id: WindowId) -> Option<WindowId> {
+        self.window(id)?.mouse_parent.filter(|&parent| {
+            self.window(parent)
+                .is_some_and(|window| window.accepts_input() && !window.tree.pointer_suspended)
+        })
     }
 
     /// The window `id` belongs to ([Self::set_owner]).
@@ -1737,15 +1783,26 @@ impl WindowManager {
         let mut offered = HashSet::new();
         for id in ids {
             let target = self.input_target(id);
-            if (offered.insert(target) && self.mouse_in_window(target, input, behaviour, events))
-                || self.cursor_windows.contains(&target)
+            let acted = offered.insert(target) && self.mouse_in_window(target, input, behaviour, events);
+            let holds = self.cursor_windows.contains(&target)
                 || (previous.contains(&target)
                     && self.window(target).is_some_and(|window| {
                         window.pointer.hit.is_none()
                             && window.pointer.pass_through.is_empty()
                             && window.pointer.drag_handles.is_none()
-                    }))
+                    }));
+            // UIS-020 (Q-2059): a page asked as a child of its frame passes a frame in which nothing in it acted on to
+            // the frame, and the walk ends there.
+            if !acted
+                && holds
+                && let Some(parent) = self.active_mouse_parent(target)
             {
+                if offered.insert(parent) {
+                    self.mouse_in_window(parent, input, behaviour, events);
+                }
+                return true;
+            }
+            if acted || holds {
                 return true;
             }
             if target != id && (self.cursor_windows.contains(&id) || previous.contains(&id)) {
@@ -1781,6 +1838,8 @@ impl WindowManager {
         }
         let cursors = [input.cursor, self.previous_cursor];
         let capture = behaviour.pointer_capture();
+        // UIS-020 (Q-2059): a press on a child window's background is its parent's, asked next.
+        let child = self.active_mouse_parent(id).is_some();
         let Some(window) = self.window_mut(id) else {
             return false;
         };
@@ -1827,6 +1886,7 @@ impl WindowManager {
         }
         if input.left.press
             && let Some(point) = input.cursor
+            && (handle.is_some() || !child)
         {
             if handle.is_some()
                 || !window.locked

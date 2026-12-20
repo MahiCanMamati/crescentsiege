@@ -1377,6 +1377,14 @@ pub(in crate::zone) fn finish_skill_hit(
     }
 }
 
+/// Q-2054: a replay placement's starting HP, published as a regen would.
+#[cfg(feature = "test-hooks")]
+pub(in crate::zone) fn set_npc_vitals(ctx: &mut Zone, id: EntityId, vitals: crate::zone::entity::Vitals) {
+    if set_vitals(ctx, id, vitals, None) {
+        publish_vitals(ctx, id);
+    }
+}
+
 fn publish_vitals(ctx: &Zone, id: EntityId) {
     if let Some(entity) = ctx.entity_ref(id) {
         ctx.publish_state_at(id, entity.position());

@@ -138,7 +138,10 @@ fn zon_091_return_to_character_select_goes_out_in_zone_loading_and_its_list_is_a
         assert!(!state.admits(&logout(), false), "{phase:?}");
     }
 
-    let list = ServerMessage::CharacterList(CharacterList { slots: Vec::new() });
+    let list = ServerMessage::CharacterList(CharacterList {
+        slots: Vec::new(),
+        last_winner: 0,
+    });
     // The list moves the connection to `character_select` before it is checked (SES-030).
     state.phase = SessionState::CharacterSelect;
     for (previous, valid) in [

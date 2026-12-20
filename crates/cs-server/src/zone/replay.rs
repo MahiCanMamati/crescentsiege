@@ -56,6 +56,10 @@ pub(crate) enum NpcAction {
     Feature(Option<crate::data::NpcFeature>),
     /// Q-1940 (REF-020A placement `service`): the `item_services` id the NPC's talk opens.
     Service(u16),
+    /// Q-2054 (REF-020A placement `hp_fraction`): the NPC's HP as a share of its maximum.
+    HpFraction(f64),
+    /// Q-2054 (REF-020A placement `loot`): what the monster drops at its death.
+    Loot(crate::server::ReplayLoot),
 }
 
 impl ZoneHandle {

@@ -75,8 +75,29 @@ enumeration!(ConfirmAt { Screen = "screen", Window = "window" });
 row!(AreaKind {
     kind: cs_formats::layout::AreaKind, role: CellRole, #[serde(default, deserialize_with = "area_id")] area: String, #[serde(default)] offset: i32,
     #[serde(default)] window: String, #[serde(default)] slots: BTreeMap<String, u8>,
-    #[serde(default)] cells: Option<Vec<u16>>, #[serde(default)] count_offset: i32,
+    #[serde(default)] cells: Option<Vec<u16>>,
+    #[serde(default = "count_offset_zero", deserialize_with = "count_offset")] count_offset: Option<i32>,
 });
+fn count_offset_zero() -> Option<i32> {
+    Some(0)
+}
+// IWN-002 (Q-2059): `count_offset = "none"` gives the row's cells no count string (`None` here).
+fn count_offset<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i32>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum CountOffset {
+        Offset(i32),
+        Name(String),
+    }
+
+    match CountOffset::deserialize(deserializer)? {
+        CountOffset::Offset(offset) => Ok(Some(offset)),
+        CountOffset::Name(name) if name == "none" => Ok(None),
+        CountOffset::Name(name) => Err(serde::de::Error::custom(format!(
+            "count_offset must be an integer or \"none\", not \"{name}\""
+        ))),
+    }
+}
 fn area_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -184,9 +205,13 @@ row!(ColourRule {
 });
 row!(Title {
     control: String,
+    #[serde(default)]
     tooltip: String,
-    colour: u32,
-    when: String
+    colour: Option<u32>,
+    when: String,
+    /// IWN-032 (Q-2056): the control is drawn only while `when` holds, and nothing is recoloured.
+    #[serde(default)]
+    show: bool
 });
 row!(Raise {
     control: String,
@@ -323,7 +348,7 @@ fn area_kind() -> V {
             ("window", V::string(64)),
             ("slots", map(V::string(5), V::int(0, 31), 32)),
             ("cells", array(U16, 1024)),
-            ("count_offset", I32),
+            ("count_offset", V::OneOf(vec![I32, V::enumeration(&["none"])])),
         ],
     )
 }
@@ -492,7 +517,7 @@ rows! {
         array(record(&[("control", CONTROL), ("window", symbol(64))], &[("active", CONTROL)]), 8), EMPTY, Vec::new();
     status_lines: Vec<StatusLine>, "iwn.status.lines", status_lines(), EMPTY, Vec::new();
     status_titles: Vec<Title>, "iwn.status.titles",
-        array(record(&[("control", CONTROL), ("tooltip", V::StringId), ("colour", U32), ("when", CONDITION)], &[]), 16),
+        array(record(&[("control", CONTROL), ("when", CONDITION)], &[("tooltip", V::StringId), ("colour", U32), ("show", V::Bool)]), 16),
         EMPTY, Vec::new();
     status_raise: Vec<Raise>, "iwn.status.raise",
         array(record(&[("control", CONTROL), ("stat", symbol(64))], &[]), 16), EMPTY, Vec::new();

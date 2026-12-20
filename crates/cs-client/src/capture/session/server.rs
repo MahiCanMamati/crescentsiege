@@ -26,7 +26,10 @@ use cs_server::{
     config::{LimitsConfig, ServerConfig},
     content::{self, ContentBundle, ContentCheckReport},
     data::skills::SkillTables,
-    server::{CombatTestCommand, CombatTestReply, DropOutcome, ReplayHookError, ReplayHookErrorKind, Server},
+    server::{
+        CombatTestCommand, CombatTestReply, DropOutcome, ReplayHookError, ReplayHookErrorKind, ReplayLoot,
+        Server,
+    },
 };
 use cs_storage::{
     CharId, CharacterState, Clock, GmLevel, InventorySlot, ItemInstance, ItemPlace, NewCharacter,
@@ -680,12 +683,43 @@ impl Embedded {
         })?;
         self.runtime.block_on(self.set_feature(placement, zone, id))?;
         self.runtime.block_on(self.set_service(placement, zone, id))?;
+        self.runtime.block_on(self.set_hp_and_loot(placement, zone, id))?;
         Ok(Placed {
             id,
             position,
             heading,
             seq: 0,
         })
+    }
+
+    /// REF-020A (Q-2054): gives the placed NPC `id` its placement's `hp_fraction` (`set_npc_hp_fraction_for_test`) and,
+    /// for a monster, its `loot` (`set_npc_loot_for_test`). Full HP and the table's roll are the spawn's own, so they
+    /// call nothing.
+    async fn set_hp_and_loot(&self, placement: &Placement, zone: u16, id: EntityId) -> Result<()> {
+        if let Some(fraction) = placement.npc_hp_fraction().filter(|&fraction| fraction != 1.0) {
+            self.server
+                .set_npc_hp_fraction_for_test(self.world, zone, id, fraction)
+                .await
+                .map_err(|error| {
+                    let what = format!("placement {:?}: the hp_fraction {fraction}", placement.id);
+                    hook_refusal(&what, &error, "the NPC is not alive in the replay zone")
+                })?;
+        }
+        if let Some(loot) = placement.loot.filter(|&loot| loot != Loot::Table) {
+            let replay = match loot {
+                Loot::Table => ReplayLoot::Table,
+                Loot::None => ReplayLoot::None,
+                Loot::Chest => ReplayLoot::Chest,
+            };
+            self.server
+                .set_npc_loot_for_test(self.world, zone, id, replay)
+                .await
+                .map_err(|error| {
+                    let what = format!("placement {:?}: the loot {:?}", placement.id, loot.name());
+                    hook_refusal(&what, &error, "the NPC is not alive in the replay zone")
+                })?;
+        }
+        Ok(())
     }
 
     /// REF-020A (Q-1819): gives the placed NPC `id` its placement's `feature`, after its `type`'s routing
@@ -753,6 +787,7 @@ impl Embedded {
         })?;
         self.set_feature(placement, zone, id).await?;
         self.set_service(placement, zone, id).await?;
+        self.set_hp_and_loot(placement, zone, id).await?;
         let heading = match placement.heading {
             Some(degrees) => {
                 let heading = radians(degrees);
@@ -4097,28 +4132,6 @@ fn link_path(from: &Path, to: &Path, folder: bool) -> std::io::Result<()> {
     } else {
         fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(drop))
     }
-}
-
-/// Q-2054 (REF-020A): an npc's or monster's `hp_fraction` below 1 and a monster's `loot` other than `table` are the
-/// replay server's to apply, which has no hook for either yet: the placement is spawned without them, and this is
-/// the warning the capture's report records for it; `None` when the placement gives neither.
-pub(super) fn unapplied_npc_fields(placement: &Placement) -> Option<String> {
-    let mut fields = Vec::new();
-    if let Some(fraction) = placement.npc_hp_fraction().filter(|&fraction| fraction != 1.0) {
-        fields.push(format!("hp_fraction {fraction}"));
-    }
-    if let Some(loot) = placement.loot.filter(|&loot| loot != Loot::Table) {
-        fields.push(format!("loot {:?}", loot.name()));
-    }
-    (!fields.is_empty()).then(|| {
-        format!(
-            "{} placement {:?}: {} not applied, as the replay server cannot yet set a placed NPC's starting HP or \
-             drop (Q-2054)",
-            placement.kind.name(),
-            placement.id,
-            fields.join(" and ")
-        )
-    })
 }
 
 #[path = "server/clock.rs"]

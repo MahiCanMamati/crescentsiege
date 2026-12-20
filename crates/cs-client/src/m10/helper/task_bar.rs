@@ -229,6 +229,8 @@ mod tests {
             in_party: false,
             party_leader: false,
             recruiting: false,
+            running: None,
+            party_invite_shown: false,
         }
     }
 

@@ -135,6 +135,10 @@ pub(super) struct Npc {
     /// no template (`Zone::replay_service`). A respawn clears it, as it does the feature.
     #[cfg(feature = "test-hooks")]
     replay_service: Option<u16>,
+    /// Q-2054 (REF-020A): what a replay placement's `loot` says the NPC drops at its death. A
+    /// respawn restores the table.
+    #[cfg(feature = "test-hooks")]
+    pub(in crate::zone) replay_loot: crate::server::ReplayLoot,
 }
 
 #[derive(Default)]
@@ -249,6 +253,8 @@ impl Npc {
             replay_feature: None,
             #[cfg(feature = "test-hooks")]
             replay_service: None,
+            #[cfg(feature = "test-hooks")]
+            replay_loot: crate::server::ReplayLoot::Table,
             npc_type: origin.npc_type.filter(|npc_type| *npc_type != template.r#type),
             delay: idle_ticks,
             last_action: tick,

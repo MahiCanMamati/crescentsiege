@@ -56,6 +56,10 @@ pub struct WorldControls {
     facing: Option<f32>,
     approach_facing: Option<f32>,
     stop_for_target: bool,
+    /// REF-014 (Q-2063): a capture replay's `chase_stop`: a chase or follow of this entity ends at this horizontal
+    /// distance from it, its last step cut to land there.
+    #[cfg(feature = "dev")]
+    chase_stop: Option<(EntityId, f32)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -64,6 +68,8 @@ struct Follow {
     distance: f32,
     start: bool,
     chase: bool,
+    /// INP-063 (Q-1753): a stall's step-in moves exactly the margin, so its last step is cut to the distance.
+    exact: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -144,6 +150,8 @@ impl WorldControls {
             facing: None,
             approach_facing: None,
             stop_for_target: false,
+            #[cfg(feature = "dev")]
+            chase_stop: None,
         }
     }
 
@@ -305,8 +313,31 @@ impl WorldControls {
                 distance,
                 start: true,
                 chase: false,
+                exact: false,
             });
         }
+    }
+
+    /// REF-014 (Q-2063): a capture replay ends a chase or follow of `target` at `distance` metres from it, on the same
+    /// line: the steps are the usual ones until the next would pass that point, and the last is cut to land on it.
+    /// `None`, or a distance that is not a finite number above 0, leaves every follow its own reach.
+    #[cfg(feature = "dev")]
+    pub(crate) fn set_chase_stop(&mut self, stop: Option<(EntityId, f32)>) {
+        self.chase_stop = stop.filter(|&(_, distance)| distance.is_finite() && distance > 0.0);
+    }
+
+    /// The horizontal distance at which `follow` ends, and whether its last step is cut to land there: its own reach,
+    /// cut only for a stall's step-in (INP-063, Q-1753), or a capture replay's `chase_stop` for its target (REF-014,
+    /// Q-2063). A step-in keeps its own distance, as it moves by exactly its margin.
+    fn stop_distance(&self, follow: &Follow) -> (f32, bool) {
+        #[cfg(feature = "dev")]
+        if !follow.exact
+            && let Some((target, distance)) = self.chase_stop
+            && target == follow.target
+        {
+            return (distance, true);
+        }
+        (follow.distance, follow.exact)
     }
 
     pub(crate) fn refresh_follow_distance(&mut self, distance: impl FnOnce(EntityId) -> Option<f32>) {
@@ -323,6 +354,7 @@ impl WorldControls {
         if let Some(follow) = &mut self.follow {
             if follow.chase && follow.target == target {
                 follow.distance = distance;
+                follow.exact = false;
             }
         } else if self.mover.destination.is_none()
             && self
@@ -345,6 +377,12 @@ impl WorldControls {
         if let Some(position) = self.follow_positions.get(&target) {
             let distance = xz(*position - self.mover.position).length();
             self.chase(target, (distance - margin).max(0.0));
+            if let Some(follow) = &mut self.follow
+                && follow.chase
+                && follow.target == target
+            {
+                follow.exact = true;
+            }
         }
     }
 
@@ -649,7 +687,7 @@ impl WorldControls {
             && let Some(position) = self.follow_positions.get(&follow.target)
         {
             let delta = xz(*position - self.mover.position);
-            if delta.length() <= follow.distance {
+            if delta.length() <= self.stop_distance(&follow).0 {
                 result.reached_follow_target = Some(follow.target);
                 self.mover.stop();
                 self.follow = None;
@@ -854,17 +892,20 @@ impl WorldControls {
                 self.mover
                     .turn(delta.x.atan2(delta.y), world, &self.settings, *step);
             }
-            if distance <= follow.distance {
+            let (reach, exact) = self.stop_distance(&follow);
+            if distance <= reach {
                 self.follow = None;
                 result.reached_follow_target = Some(follow.target);
                 return self
                     .mover
                     .command(Command::Stop, world, &self.settings, *step, false);
             }
-            if moving {
-                // The whole step goes along the new heading, limited only so that it lands just
-                // inside reach and rounding cannot leave the approach short.
-                step.travel_limit = Some(distance - follow.distance + 0.001);
+            // INP-084 (Q-2055): the whole step goes along the new heading and is never cut to the reach
+            // boundary; reach is checked again next frame, so a chase ends up to one step inside it. Only a
+            // stall's step-in (INP-063) is cut, as it moves by exactly the margin, and a capture replay's
+            // `chase_stop` (REF-014, Q-2063), which ends the chase on the same line at its distance.
+            if moving && exact {
+                step.travel_limit = Some(distance - reach + 0.001);
             }
             if follow.start || follow.chase {
                 if let Some(follow) = &mut self.follow {
@@ -1793,9 +1834,84 @@ mod tests {
                 }
                 assert!(reached, "the chase never arrived");
                 assert_eq!(controls.mover.mode, Mode::Stopped);
+                // INP-084 (Q-2055): within reach, at most one whole run step inside it.
                 let across = xz(target - controls.mover.position).length();
-                assert!(across <= 0.5 && across > 0.49, "stopped {across} m away across");
+                assert!(
+                    across <= 0.5 && across > 0.5 - 4.5 * FRAME_DT,
+                    "stopped {across} m away across"
+                );
             });
+        }
+    }
+
+    /// REF-014 (Q-2063): with a capture replay's `chase_stop`, a chase or follow of its target takes whole run steps
+    /// along the line until the next would pass the stop distance, and the last is cut to land on it, whether the
+    /// distance lies inside the reach or beyond it. A follow of another entity, and one without the override, ends
+    /// where INP-084 ends it: on the whole step that brings it within reach (Q-2055).
+    #[cfg(feature = "dev")]
+    #[test]
+    fn q2063_chase_stop_cuts_the_last_step_to_the_capture_distance() {
+        const STOP: f32 = 2.11;
+        const AWAY: f32 = 8.0;
+        let full = 4.5 * FRAME_DT;
+        for chase in [true, false] {
+            for (reach, stop) in [
+                (0.5, Some(APPROACH_TARGET)),
+                (3.0, Some(APPROACH_TARGET)),
+                (0.5, None),
+                (3.0, None),
+                (3.0, Some(APPROACH_TARGET + 1)),
+            ] {
+                let case = format!("chase {chase}, reach {reach}, stop for {stop:?}");
+                with_approach_world(|controls, world, profile| {
+                    let idle = RoutedInput::default();
+                    controls.set_chase_stop(stop.map(|id| (id, STOP)));
+                    let start = controls.mover.position;
+                    let target = start + facing(controls.mover.heading) * AWAY;
+                    if !chase {
+                        controls.follow(APPROACH_TARGET, reach);
+                    }
+                    let mut whole = 0;
+                    let mut last = None;
+                    for frame in 1..=60 {
+                        if chase {
+                            approach(controls, target, reach);
+                        }
+                        let before = controls.mover.position;
+                        let result = step(controls, world, profile, &idle, frame_time(frame));
+                        let travel = xz(controls.mover.position - before).length();
+                        if result.reached_follow_target.is_some() {
+                            last = Some(travel);
+                            break;
+                        }
+                        assert!(
+                            (travel - full).abs() < 0.0001,
+                            "{case}: frame {frame} travelled {travel} m, not the whole {full} m step"
+                        );
+                        whole += 1;
+                    }
+                    let last = last.unwrap_or_else(|| panic!("{case}: the chase never ended"));
+                    assert_eq!(controls.mover.mode, Mode::Stopped, "{case}");
+                    assert!(controls.follow.is_none(), "{case}");
+                    let line = xz(target - start) / AWAY;
+                    let along = xz(controls.mover.position - start);
+                    let off = (along.x * line.y - along.y * line.x).abs();
+                    assert!(off < 0.0001, "{case}: ended {off} m off the line");
+                    let left = xz(target - controls.mover.position).length();
+                    if stop == Some(APPROACH_TARGET) {
+                        assert!((left - STOP).abs() <= 0.002, "{case}: ended {left} m away");
+                        // 5.89 m to close at 0.225 m a step: 26 whole steps, then a cut one of 0.04 m.
+                        assert_eq!(whole, ((AWAY - STOP) / full) as u32, "{case}");
+                        assert!(last > 0.0 && last < full - 0.1, "{case}: last step {last} m");
+                    } else {
+                        assert!(
+                            left <= reach && left > reach - full,
+                            "{case}: ended {left} m away"
+                        );
+                        assert!((last - full).abs() < 0.0001, "{case}: last step {last} m");
+                    }
+                });
+            }
         }
     }
 

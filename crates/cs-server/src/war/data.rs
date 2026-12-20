@@ -133,6 +133,8 @@ pub(super) struct Data {
     pub waves: BTreeMap<u16, Vec<Wave>>,
     pub wave_budget: super::waves::Budget,
     pub results_kept: u16,
+    /// SES-011 (Q-2066): the realm's last winner while the world has no war result.
+    pub start_last_winner: u8,
     pub homes_closed: bool,
     pub notice_kind: String,
     pub objective_notice_kinds: Vec<String>,
@@ -322,6 +324,10 @@ impl Data {
                 .int("war.results_kept")
                 .and_then(|value| u16::try_from(value).ok())
                 .unwrap_or(100),
+            start_last_winner: profile
+                .int(cs_profile::engine::server::WAR_START_LAST_WINNER)
+                .and_then(|value| u8::try_from(value).ok())
+                .unwrap_or(0),
             homes_closed: profile.bool("war.homes_closed").unwrap_or(false),
             notice_kind: profile.str("war.notice_kind").unwrap_or("war").to_owned(),
             objective_notice_kinds: profile.list("war.objective_notice_kinds").map_or_else(

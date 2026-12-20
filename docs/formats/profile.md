@@ -238,6 +238,7 @@ WLD-120 gives these inclusive ranges (settled by Q-374, spec#96).
 | `respawn.sources` | 1–4 distinct entries | At least one attempt, each source name at most once (Q-374). |
 | `stats.hp_floor` | 1–4,294,967,295 HP | WLD-099's lower bound with the upper bound of the HP type. |
 | `time.start` (NQS-110) | `year` 0–4,294,967,295; `month`, `day` 0–65,535 and at most `time.month_max`, `time.day_max`; `hour` 0–23 | ENV-002 wraps a month and a day to 0 and bounds them by those keys; a day has 24 hours. Default `{ year = 1, month = 1, day = 1, hour = 0 }`. |
+| `war.start_last_winner` (SES-011) | 0–255 | A nation ID, or 0 for none: the realm's last war winner while no war has finished in the world (Q-2066). Default 0. |
 
 ### M8 item settings (ISV-150)
 

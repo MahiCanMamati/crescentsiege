@@ -1696,7 +1696,7 @@ async fn nqs_080_085_board_lifecycle_recruit_bits_join_asks_and_adverts() {
     let _timed = Timed::start("nqs_080");
     let world = party_world(party_content(
         "[party]\nmax_size=3\n[board]\nclass_lines=[[1],[2]]\nmessage_max=12",
-        "[party]\nsame_zone=true\n[board]\nquery_interval=0.0\njoin_timeout=5.0\nentry_lifetime=0\nadvert_interval=1",
+        "[party]\nsame_zone=true\n[board]\nquery_interval=0.0\njoin_timeout=20.0\nentry_lifetime=0\nadvert_interval=1",
     ))
     .await;
     let players = [
@@ -1782,7 +1782,9 @@ async fn nqs_080_085_board_lifecycle_recruit_bits_join_asks_and_adverts() {
         .unwrap();
     board_declined(&mut seeker, PartyCode::Declined).await;
 
-    // The ask's 5 s and the 1 s adverts on Tokio's clock.
+    // The ask's 20 s and the 1 s adverts on Tokio's clock. The asks before the pause run on the real clock,
+    // so the timeout is long enough that a slow runner's decline still arrives before it; each jump of the
+    // paused clock stays under the transport's 30 s idle timeout.
     tokio::time::pause();
     asked(&mut chief, &slow, ids[5]).await;
     for _ in 0..2 {
@@ -1810,7 +1812,7 @@ async fn nqs_080_085_board_lifecycle_recruit_bits_join_asks_and_adverts() {
             .any(|message| matches!(message, ServerMessage::Notice(notice) if notice.kind == "party_advert")),
         "{quiet:?}"
     );
-    tokio::time::advance(Duration::from_secs(3)).await;
+    tokio::time::advance(Duration::from_millis(17_800)).await;
     board_declined(&mut slow, PartyCode::Timeout).await;
     tokio::time::resume();
 

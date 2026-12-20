@@ -175,6 +175,10 @@ pub struct StoredWars {
     pub board_results: BTreeMap<u16, Vec<WarBoardResult>>,
     pub instances: Vec<WarInstance>,
     pub last_winners: BTreeMap<u16, Option<u8>>,
+    /// SES-011 (Q-2066): the winner of the world's most recently finished war, of any definition: the result
+    /// with the greatest `closed`, ties going to the greater row id. `Some(0)` when that war ended with no
+    /// winner (an older war's winner does not stand in for it); `None` when the world has no result yet.
+    pub realm_last_winner: Option<u8>,
 }
 
 #[cfg(test)]

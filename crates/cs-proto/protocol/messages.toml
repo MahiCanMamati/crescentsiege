@@ -2262,6 +2262,7 @@ class = "other"
 since = 0
 fields = [
     { name = "slots", type = "list<option<CharSummary>, 16>", since = 0 },
+    { name = "last_winner", type = "u8", since = 0 },
 ]
 
 [[messages]]

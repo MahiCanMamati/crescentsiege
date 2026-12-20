@@ -734,6 +734,34 @@ pub struct Sequence {
     pub files: String,
     #[serde(default = "default_sequence_step")]
     pub step: f64,
+    /// REF-014 (Q-2063): where the watcher's chase (INP-084) of a placement ends, for a capture that ends one in view.
+    pub chase_stop: Option<ChaseStop>,
+}
+
+/// REF-014 (Q-2063): `chase_stop = { target, distance }`: the replay ends the watcher's chase of the placement `target`
+/// on the same line at `distance` metres from it, cutting only the last step to land there.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChaseStop {
+    /// A placement `id` of the capture's start.
+    pub target: String,
+    /// Metres, horizontal, from the target at which the chase ends.
+    pub distance: f64,
+}
+
+impl ChaseStop {
+    /// Checks the entry on its own: a nonempty target and a finite, positive distance. Whether the target names a
+    /// placement is the reader's check, which knows the start.
+    pub fn validate(&self) -> Result<(), String> {
+        nonempty(&self.target, "sequence.chase_stop.target")?;
+        if !self.distance.is_finite() || self.distance <= 0.0 {
+            return Err(format!(
+                "sequence.chase_stop.distance must be a finite number of metres above 0, got {} (Q-2063)",
+                self.distance
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn default_sequence_step() -> f64 {
@@ -1033,6 +1061,9 @@ impl Capture {
                 }
                 sequence.tick_at(sequence.start)?;
                 sequence.tick_at(sequence.time(sequence.count - 1))?;
+                if let Some(stop) = &sequence.chase_stop {
+                    stop.validate()?;
+                }
                 let pattern = FilePattern::parse(&sequence.files)?;
                 if let Some(frames) = frames {
                     let mut files = BTreeSet::new();
@@ -1854,6 +1885,64 @@ columns = ["t", "event", "frame_before", "frame_after"]
         .unwrap();
         assert_eq!(timing.file, "events.csv");
         assert_eq!(timing.tolerance, 0.01);
+    }
+
+    /// REF-014 (Q-2063): `[sequence] chase_stop = { target, distance }` parses; a missing or empty target and a
+    /// distance that is not a finite number above 0 are refused, naming the key.
+    #[test]
+    fn ref_014_chase_stop_parses_and_refuses_bad_entries() {
+        let capture = |stop: &str| {
+            format!(
+                "kind = 'sequence'\n{VIEW}\n[sequence]\nrate = 30\nstart = 0\ncount = 2\nfiles = 'f%d.png'\n{stop}"
+            )
+        };
+        let (parsed, warnings) =
+            parse(capture("chase_stop = { target = 'prey', distance = 2.11 }").as_bytes()).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            parsed.sequence.unwrap().chase_stop,
+            Some(ChaseStop {
+                target: "prey".into(),
+                distance: 2.11,
+            })
+        );
+        assert_eq!(
+            parse(capture("").as_bytes())
+                .unwrap()
+                .0
+                .sequence
+                .unwrap()
+                .chase_stop,
+            None
+        );
+        for (stop, error) in [
+            (
+                "{ target = 'prey', distance = 0 }",
+                "sequence.chase_stop.distance",
+            ),
+            (
+                "{ target = 'prey', distance = -1.5 }",
+                "sequence.chase_stop.distance",
+            ),
+            (
+                "{ target = 'prey', distance = nan }",
+                "sequence.chase_stop.distance",
+            ),
+            (
+                "{ target = 'prey', distance = inf }",
+                "sequence.chase_stop.distance",
+            ),
+            ("{ target = ' ', distance = 2.0 }", "sequence.chase_stop.target"),
+            ("{ distance = 2.0 }", "missing field `target`"),
+            ("{ target = 'prey' }", "missing field `distance`"),
+            (
+                "{ target = 'prey', distance = 2.0, at = 1 }",
+                "unknown field `at`",
+            ),
+        ] {
+            let refused = parse(capture(&format!("chase_stop = {stop}")).as_bytes()).unwrap_err();
+            assert!(refused.contains(error), "{stop}: {refused}");
+        }
     }
 
     #[test]

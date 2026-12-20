@@ -558,6 +558,8 @@ pub enum Action {
     WindowOpen,
     WindowKeep,
     Gm,
+    /// HUD-118 (Q-2057): one press of the INP-030 action `arg` names.
+    Input,
     Server,
     Print,
     Social,
@@ -650,6 +652,7 @@ const CHAT_ACTIONS: &[&str] = &[
     "window_open",
     "window_keep",
     "gm",
+    "input",
     "server",
     "print",
     "social",
@@ -1023,11 +1026,22 @@ fn condition_term(term: &str) -> bool {
             .is_some_and(|nation| nation.parse::<u8>().is_ok())
 }
 
-/// HLP-020's `show_when` terms (`in_party` and `party_leader` since Q-1840).
+/// HLP-020's `show_when` terms (`in_party` and `party_leader` since Q-1840; the gait and the party button terms
+/// since Q-2057).
 fn visible_when(term: &str) -> bool {
     matches!(
         term,
-        "sitting" | "standing" | "helper_ready" | "helper_locked" | "in_party" | "party_leader" | "never"
+        "sitting"
+            | "standing"
+            | "helper_ready"
+            | "helper_locked"
+            | "in_party"
+            | "party_leader"
+            | "never"
+            | "running"
+            | "walking"
+            | "party_invite_shown"
+            | "party_button_shown"
     ) || term
         .strip_prefix("nation:")
         .is_some_and(|nation| nation.parse::<u8>().is_ok())
@@ -1042,6 +1056,7 @@ fn valid_argument(action: Action, arg: Option<&ActionArgument>) -> bool {
             ids::is_valid_symbol(window)
         }
         (Action::Server | Action::Social | Action::Companion, Some(Text(name))) => !name.is_empty(),
+        (Action::Input, Some(Text(name))) => crate::engine::controls::action(name).is_some(),
         (Action::FreeFactor, Some(Text(name))) => matches!(name.as_str(), "move" | "turn" | "zoom"),
         (Action::GmTemplate, Some(Text(template))) => !template.is_empty(),
         (
@@ -1053,6 +1068,7 @@ fn valid_argument(action: Action, arg: Option<&ActionArgument>) -> bool {
             | Action::WindowOpen
             | Action::WindowKeep
             | Action::Server
+            | Action::Input
             | Action::Social
             | Action::Companion
             | Action::FreeFactor
@@ -1230,6 +1246,42 @@ mod tests {
         }
         let unknown = load("{control='btn_00',action='none',show_when=['party_member']}").unwrap_err();
         assert!(unknown.contains("unknown button condition"), "{unknown}");
+    }
+
+    // HLP-020 (Q-2057): the gait terms and the party button terms are task-bar button conditions.
+    #[test]
+    fn hlp_020_show_when_accepts_the_gait_and_party_button_terms() {
+        for term in ["running", "walking", "party_invite_shown", "party_button_shown"] {
+            let loaded = load(&format!(
+                "{{control='btn_00',action='none',show_when=['{term}','standing']}}"
+            ));
+            assert!(loaded.is_ok(), "{term}: {:?}", loaded.err());
+        }
+        let unknown = load("{control='btn_00',action='none',show_when='party_disband_shown'}").unwrap_err();
+        assert!(unknown.contains("unknown button condition"), "{unknown}");
+    }
+
+    // HUD-118 (Q-2057): `input` takes the name of an INP-030 action, in the task bar and the command list; a missing,
+    // unknown or malformed name is refused when the profile loads.
+    #[test]
+    fn hud_118_input_names_an_inp_030_action() {
+        for arg in [
+            "auto_attack",
+            "next_view",
+            "window:inventory",
+            "hotkey:3",
+            "hud.minimap",
+        ] {
+            let loaded = load(&format!("{{control='btn_00',action='input',arg='{arg}'}}"));
+            assert!(loaded.is_ok(), "{arg}: {:?}", loaded.err());
+        }
+        assert!(load_hud("cmd.list=[{word='fx.attack',action='input',arg='auto_attack'}]").is_ok());
+        for arg in [",arg='attack_now'", ",arg='hotkey:99'", ",arg=7", ""] {
+            let error = load(&format!("{{control='btn_00',action='input'{arg}}}")).unwrap_err();
+            assert!(error.contains("invalid or missing argument"), "{arg}: {error}");
+        }
+        let error = load_hud("cmd.list=[{word='fx.attack',action='input',arg='attack_now'}]").unwrap_err();
+        assert!(error.contains("invalid or missing argument"), "{error}");
     }
 
     fn load_hud(values: &str) -> Result<Profile, String> {

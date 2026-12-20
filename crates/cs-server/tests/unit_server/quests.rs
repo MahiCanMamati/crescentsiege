@@ -650,6 +650,55 @@ async fn nqs_045_kill_credit_reaches_damagers_and_party_members_in_range() {
     world.end().await;
 }
 
+/// NQS-045: a damager that logged out before the death is still credited: the kill's counters
+/// are written to its stored record, which turns `ready` when the needs are met, and its next
+/// login lists the record so.
+#[tokio::test]
+async fn nqs_045_a_damager_that_logged_out_keeps_its_kill_credit() {
+    let _timed = Timed::start("nqs_045_logged_out");
+    let world = quest_world(quest_content(false, "")).await;
+    let record = QuestRecord {
+        variant: 1,
+        counters: [1, 0, 0, 0],
+        ..stored(StoredStatus::Active, 1, 0, None)
+    };
+    let departed = seed_player(&world, "QuestDeparted", 11, BTreeMap::from([(41, record)])).await;
+    let finisher = seed_player(&world, "QuestFinisher", 11, BTreeMap::new()).await;
+    let (mut gone, gone_entity, entry) = world.join("QuestDeparted", departed).await;
+    let monster = entry.npcs().find(|npc| npc.template == 18).unwrap().id;
+    let (mut closer, _, _) = world.join("QuestFinisher", finisher).await;
+    gm(&mut gone, "give 501 2").await;
+    world
+        .zone(CombatTestCommand::Strike {
+            attacker: gone_entity,
+            target: monster,
+        })
+        .await;
+    // Combat updates already on the wire can come before the logout's end.
+    gone.send(ClientMessage::Logout(cs_bot::proto::Logout {}))
+        .unwrap();
+    assert_eq!(closed(&mut gone).await, cs_bot::proto::DisconnectReason::Other);
+    drop(gone);
+    closer
+        .send(ClientMessage::Target(cs_bot::proto::Target {
+            target: Some(monster),
+        }))
+        .unwrap();
+    gm(&mut closer, "kill").await;
+    // The offline credit's write was queued before this read.
+    world.storage().list_accounts().unwrap().await.unwrap();
+    let saved = records(&world, departed).await[&41];
+    assert_eq!(
+        (saved.counters, saved.status),
+        ([2, 1, 0, 0], StoredStatus::Ready)
+    );
+    let (_back, _, entry) = world.join("QuestDeparted", departed).await;
+    let listed = &entry.quest_lists[0].records[0];
+    assert_eq!((listed.quest, listed.status), (41, QuestStatus::Ready));
+    assert_eq!(listed.counters, [2, 1, 0, 0]);
+    world.end().await;
+}
+
 /// NQS-046, NQS-047, NQS-048, NQS-052: an inventory change that meets the needs makes the step
 /// `ready`, one that unmeets them `unready`; the ready step's dialogue is a `viewer_pick` with the
 /// ready text; a completion checks the pick (`choose`), the free places (`no_space`), the weight
@@ -994,6 +1043,178 @@ async fn nqs_041_050_051_hooks_abandon_and_automatic_offers() {
             .any(|message| matches!(message, ServerMessage::NpcDialog(_))),
         "{seen:?}"
     );
+    world.end().await;
+}
+
+/// The phase of the next `TradeState`.
+async fn trade_state(bot: &mut Bot) -> cs_bot::proto::TradePhase {
+    recv(bot, |message| match message {
+        ServerMessage::TradeState(state) => Some(state.state),
+        _ => None,
+    })
+    .await
+}
+
+/// NQS-051 (Q-1140): while `quests.offer_requires` is unmet (no record, or one of another status)
+/// only the gate quest itself is offered, even below a quest of higher `offer_priority`; once the
+/// gate quest has that status the others are offered. A trigger while the character is in a
+/// trade makes no offer and leaves the quest unoffered, so the next trigger after the trade
+/// offers it.
+#[tokio::test]
+async fn nqs_051_offer_requires_gates_other_offers_and_a_trade_holds_them_back() {
+    let _timed = Timed::start("nqs_051_gate");
+    let quests = "
+[[row]]
+id=90
+title='test.quest'
+auto_offer='popup'
+offer_priority=255
+[[row]]
+id=91
+title='test.quest'
+auto_offer='popup'
+offer_priority=1
+[[row]]
+id=92
+title='test.quest'
+auto_offer='popup'
+level_min=2
+";
+    let steps = "[[row]]\nquest=90\nstep=1\nvariant=0\n[[row]]\nquest=91\nstep=1\nvariant=0\n[[row]]\nquest=92\nstep=1\nvariant=0";
+    let content = small_content("", "[quests]\noffer_requires={quest=91,status='done'}", quests, steps).file(
+        "tables/levels.toml",
+        "[[row]]\nlevel=1\nexperience=50\n[[row]]\nlevel=2\nexperience=100\n[[row]]\nlevel=3\nexperience=1000",
+    );
+    let world = quest_world(content).await;
+    let gated = seed_player(&world, "QuestGated", 1, BTreeMap::new()).await;
+    let trader = seed_player(
+        &world,
+        "QuestTrader",
+        1,
+        BTreeMap::from([(91, stored(StoredStatus::Active, 1, 0, None))]),
+    )
+    .await;
+
+    // No record of the gate quest: only the gate quest is offered.
+    let (mut bot, entity, _) = world.join("QuestGated", gated).await;
+    let first = dialog(&mut bot, None).await;
+    assert_eq!(first.quest.unwrap().quest, 91);
+    accept(&bot, first.token, 0, None);
+    assert_eq!(update(&mut bot, 91).await.reason, QuestUpdateReason::Start);
+    // The gate quest done: the completion offers the other quest.
+    // The offer can come before the GM reply.
+    bot.gm_command("quest 91 done 1").unwrap();
+    assert_eq!(dialog(&mut bot, None).await.quest.unwrap().quest, 90);
+
+    // A gate record of another status: nothing but the gate quest, which is under way.
+    let (mut other, other_entity, _) = world.join("QuestTrader", trader).await;
+    let seen = zone_barrier(&mut other, other_entity).await;
+    assert!(
+        !seen
+            .iter()
+            .any(|message| matches!(message, ServerMessage::NpcDialog(_))),
+        "{seen:?}"
+    );
+    other.gm_command("quest 91 done 1").unwrap();
+    let unlocked = dialog(&mut other, None).await;
+    assert_eq!(unlocked.quest.unwrap().quest, 90);
+    accept(&other, unlocked.token, 1, None);
+
+    // A level-up in a trade offers nothing; the next one after the trade offers quest 92.
+    other.ask_trade(entity).unwrap();
+    assert_eq!(trade_state(&mut other).await, cs_bot::proto::TradePhase::Waiting);
+    assert_eq!(trade_state(&mut bot).await, cs_bot::proto::TradePhase::Asked);
+    bot.answer_trade(true).unwrap();
+    assert_eq!(trade_state(&mut other).await, cs_bot::proto::TradePhase::Open);
+    other.gm_command("level 2").unwrap();
+    let mut seen = until(&mut other, |message| {
+        matches!(message, ServerMessage::GmResult(_))
+    })
+    .await;
+    seen.extend(zone_barrier(&mut other, other_entity).await);
+    assert!(
+        !seen
+            .iter()
+            .any(|message| matches!(message, ServerMessage::NpcDialog(_))),
+        "{seen:?}"
+    );
+    other.cancel_trade().unwrap();
+    assert_eq!(trade_state(&mut other).await, cs_bot::proto::TradePhase::None);
+    other.gm_command("level 3").unwrap();
+    assert_eq!(dialog(&mut other, None).await.quest.unwrap().quest, 92);
+    drop((bot, other));
+    world.end().await;
+}
+
+/// NQS-051: with `quests.offer_below` 1, a level 3 character is offered only quests whose
+/// `level_min` is at least 2: one at 2 wins over one at 1 of higher `offer_priority`.
+#[tokio::test]
+async fn nqs_051_offer_below_skips_quests_too_far_below_the_level() {
+    let _timed = Timed::start("nqs_051_below");
+    let quests = "
+[[row]]
+id=70
+title='test.quest'
+auto_offer='popup'
+offer_priority=9
+level_min=1
+[[row]]
+id=71
+title='test.quest'
+auto_offer='popup'
+offer_priority=1
+level_min=2
+";
+    let steps = "[[row]]\nquest=70\nstep=1\nvariant=0\n[[row]]\nquest=71\nstep=1\nvariant=0";
+    let content = small_content("", "[quests]\noffer_below=1", quests, steps).file(
+        "tables/levels.toml",
+        "[[row]]\nlevel=1\nexperience=50\n[[row]]\nlevel=2\nexperience=100\n[[row]]\nlevel=3\nexperience=1000",
+    );
+    let world = quest_world(content).await;
+    let id = seed_player(&world, "QuestVeteran", 1, BTreeMap::new()).await;
+    let mut state = world.saved(id).await;
+    state.level = 3;
+    world
+        .storage()
+        .save_character_state(id, state)
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut bot, _, _) = world.join("QuestVeteran", id).await;
+    assert_eq!(dialog(&mut bot, None).await.quest.unwrap().quest, 71);
+    drop(bot);
+    world.end().await;
+}
+
+/// NQS-048: a quest dialogue's portrait is its step's `portrait`, and the quest's `portrait`
+/// when the step's is 0.
+#[tokio::test]
+async fn nqs_048_a_quest_dialogue_shows_the_step_portrait_else_the_quest_portrait() {
+    let _timed = Timed::start("nqs_048_portrait");
+    let quests = "
+[[row]]
+id=41
+title='test.quest'
+giver=[{template=4}]
+portrait=5
+[[row]]
+id=42
+title='test.quest'
+giver=[{template=4}]
+portrait=5
+";
+    let steps = "[[row]]\nquest=41\nstep=1\nvariant=0\n[[row]]\nquest=42\nstep=1\nvariant=0\nportrait=8";
+    let world = quest_world(small_content("", "", quests, steps)).await;
+    let id = seed_player(&world, "QuestPainter", 1, BTreeMap::new()).await;
+    let (mut bot, _, entry) = world.join("QuestPainter", id).await;
+    let npc = entry.npcs().find(|npc| npc.template == 4).unwrap().id;
+    for (quest, portrait) in [(41, 5), (42, 8)] {
+        npc_quest_list(&mut bot, npc).await;
+        bot.npc_quest_choose(NpcQuestChoose { npc, quest }).unwrap();
+        let shown = dialog(&mut bot, None).await;
+        assert_eq!((shown.quest.unwrap().quest, shown.portrait), (quest, portrait));
+    }
+    drop(bot);
     world.end().await;
 }
 

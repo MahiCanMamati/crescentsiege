@@ -215,10 +215,12 @@ impl WorldContext<'_> {
     }
 
     pub(crate) async fn list(&self) -> Result<bool, CharacterError> {
+        let world = self.world.config.id;
+        let last_winner = self.data.simulation.wars.realm_last_winner(world);
         let list = self
             .data
             .characters
-            .list(self.storage, self.account, self.world.config.id)
+            .list(self.storage, self.account, world, last_winner)
             .await?;
         Ok(self.send(ServerMessage::CharacterList(list)))
     }

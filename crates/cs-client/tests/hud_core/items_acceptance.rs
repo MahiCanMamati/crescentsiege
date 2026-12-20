@@ -104,6 +104,8 @@ fn fixture_source(with_items: bool, config: &str) -> MemorySource {
             ("missing", [0, 80, 60, 100], LABEL),
             ("title", [75, 40, 130, 60], LABEL),
             ("raise", [135, 40, 170, 60], BUTTON),
+            ("shown_title", [75, 80, 130, 100], LABEL),
+            ("hidden_title", [75, 100, 130, 120], LABEL),
         ],
     );
     win(&mut source, "other_page", [400, 460, 620, 650], &[]);
@@ -412,6 +414,34 @@ warnings=[{when='stat.free_stat_points > 0',text='items.stat_warning'}]
     session.button("status", &["btn_close"]);
     assert!(!session.window("status").visible());
     assert!(!session.window("status_page").visible());
+}
+
+// IWN-032 (Q-2056): a `show` row draws its control only while `when` holds, never recolours it, and with no
+// tooltip shows none on hover.
+#[test]
+fn q2056_show_titles_draw_only_while_their_test_holds_without_recolour_or_tooltip() {
+    let source = fixture_source(
+        false,
+        r#"
+[iwn.status]
+tabs=[{control='tab_stats',active='tab_stats_active',window='status_page'},{control='tab_other',window='other_page'}]
+titles=[
+  {control='shown_title',when='class = 9',show=true},
+  {control='hidden_title',when='class = 8',show=true},
+  {control='title',tooltip='items.stat_title',when='class = 8',colour=0xFFFF9900},
+]
+"#,
+    );
+    let mut session = Session::new(&source, WorldScript::new(OWN).at(0, stats(&[(1, 12)])));
+    session.key(KeyCode::KeyH);
+    assert!(session.window("status_page").visible());
+    assert!(!session.node("status_page", &["shown_title"]).hidden);
+    assert!(session.node("status_page", &["hidden_title"]).hidden);
+    // Neither a shown row nor a recolouring row whose test fails changes the layout's colour.
+    assert_eq!(colour(&session, "status_page", "shown_title"), 0xffb0_b0b0);
+    assert_eq!(colour(&session, "status_page", "title"), 0xffb0_b0b0);
+    hover(&mut session, "status_page", "shown_title");
+    assert!(!session.window("item_info").visible());
 }
 
 const POINTS_BOX: &str = "No points left";
@@ -952,4 +982,100 @@ parts=[
     assert!(session.window("durability").visible());
     session.trigger(75);
     assert!(!session.window("durability").visible());
+}
+
+// UIS-020 (Q-2059): pages as large as the `status` frame, placed on its origin, cover the tab row (the 1.298 pages).
+// A page is asked for the mouse as a child of the frame, so a click on a tab under it still reaches the frame, for
+// the ordinary tabs and the clan tab alike, while the page's own controls still take the clicks they act on.
+#[test]
+fn q2059_frame_sized_pages_pass_clicks_they_do_not_act_on_to_the_frame_tabs() {
+    const FRAME: Rect = [0, 0, 220, 300];
+    let mut source = fixture_source(
+        false,
+        "[iwn.status]\ntabs=[{control='tab_stats',window='status_page'},{control='tab_friends',window='friends'}]\n",
+    );
+    win(
+        &mut source,
+        "status",
+        FRAME,
+        &[
+            ("tab_stats", [10, 28, 60, 53], BUTTON),
+            ("tab_friends", [60, 28, 110, 53], BUTTON),
+            ("btn_clan", [110, 28, 160, 53], BUTTON),
+        ],
+    );
+    for page in ["status_page", "friends", "clan"] {
+        win(
+            &mut source,
+            page,
+            FRAME,
+            &[
+                ("line", [10, 10, 70, 30], LABEL),
+                ("page_button", [10, 200, 60, 225], BUTTON),
+            ],
+        );
+    }
+    let registry_id = cs_formats::layout::registry::ASSET_ID;
+    let mut registry =
+        String::from_utf8(source.read(registry_id, cs_profile::MAX_FILE_BYTES).unwrap()).unwrap();
+    register(
+        &mut registry,
+        "status",
+        "layout='ui/hud/status.cslayout'\nplace={anchor={edge='top-left',offset=[0,90]}}\n",
+    );
+    for page in ["status_page", "friends", "clan"] {
+        register(
+            &mut registry,
+            page,
+            &format!(
+                "layout='ui/hud/{page}.cslayout'\nplace={{anchor={{edge='bottom-left',offset=[0,{}],after='status'}}}}",
+                -FRAME[3]
+            ),
+        );
+    }
+    source.insert(registry_id, registry);
+    let bindings_id = "profile/controls/bindings.toml";
+    let mut bindings =
+        String::from_utf8(source.read(bindings_id, cs_profile::MAX_FILE_BYTES).unwrap()).unwrap();
+    bindings += "\n[[bind]]\naction='window:clan'\nkeys=['KeyK']\n";
+    source.insert(bindings_id, bindings);
+    let mut session = Session::new(&source, WorldScript::new(OWN));
+
+    session.key(KeyCode::KeyH);
+    assert!(session.window("status_page").visible());
+    let tab = session.node("status", &["tab_friends"]).rect;
+    let page = session.window("status_page").rect();
+    assert!(
+        page[0] <= tab[0] && page[1] <= tab[1] && tab[2] <= page[2] && tab[3] <= page[3],
+        "the page {page:?} covers the tab {tab:?}"
+    );
+
+    hover(&mut session, "status", "tab_friends");
+    session.button("status", &["tab_friends"]);
+    assert!(
+        session.window("friends").visible(),
+        "the Friend tab under the page was clicked"
+    );
+    assert!(!session.window("status_page").visible());
+    // CSC-020: the clan tab's page goes through `select_m11_tab`.
+    hover(&mut session, "status", "btn_clan");
+    session.button("status", &["btn_clan"]);
+    assert!(session.window("clan").visible());
+    assert!(!session.window("friends").visible());
+    hover(&mut session, "status", "tab_stats");
+    session.button("status", &["tab_stats"]);
+    assert!(session.window("status_page").visible());
+    assert!(!session.window("clan").visible());
+    // The selected tab again: the page stays shown, and in front of the frame, so its own button still acts.
+    session.button("status", &["tab_stats"]);
+    assert!(session.window("status_page").visible());
+    let [l, t, r, b] = session.node("status_page", &["page_button"]).rect;
+    let point = [(l + r) / 2, (t + b) / 2];
+    session.mouse(point, ButtonState::Pressed);
+    assert_eq!(
+        session.node("status_page", &["page_button"]).button_visual,
+        ButtonVisual::Pressed,
+        "the page's own button takes the press"
+    );
+    session.mouse(point, ButtonState::Released);
 }

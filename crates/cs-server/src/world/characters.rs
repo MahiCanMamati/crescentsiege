@@ -92,6 +92,7 @@ impl Characters {
         storage: &StorageHandle,
         account: AccountId,
         world: WorldId,
+        last_winner: u8,
     ) -> Result<CharacterList, CharacterError> {
         let characters = storage.list_characters(account, world)?.await?;
         let mut slots = vec![None; usize::from(self.slots)];
@@ -103,7 +104,8 @@ impl Characters {
                 *slot = Some(summary(character, equipment));
             }
         }
-        Ok(CharacterList { slots })
+        // SES-011 (Q-2066): every list carries the realm's current last war winner.
+        Ok(CharacterList { slots, last_winner })
     }
 
     /// ITM-032 and specs/32 "Which slots are sent": a `CharSummary` goes to the character's own player and carries

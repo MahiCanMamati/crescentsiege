@@ -77,10 +77,12 @@ impl Wars {
         self.restore_rulers(ctx, world).await?;
         Self::restore_detentions(ctx, world).await?;
         Self::restore_mutes(ctx, world).await?;
+        let mut stored = ctx.storage.stored_wars(ctx.world)?.await?;
         if self.data.definitions.is_empty() {
+            // SES-011 (Q-2066): the realm's last winner stands even when the content defines no war.
+            world.state().wars.realm_last_winner = stored.realm_last_winner;
             return self.advance(ctx, world, &mut clock, self.wall_time()).await;
         }
-        let mut stored = ctx.storage.stored_wars(ctx.world)?.await?;
         self.war_board_history(ctx, world, std::mem::take(&mut stored.board_results));
         let time = self.wall_time();
         for instance in &mut stored.instances {
@@ -843,6 +845,8 @@ impl Wars {
             state.wave_removals.remove(&instance.war);
             state.wave_zones.remove(&instance.war);
             state.wars.last_winners.insert(instance.war, instance.winner);
+            // SES-011 (Q-2066): the war just ended is the realm's latest; without a winner it gives 0.
+            state.wars.realm_last_winner = Some(instance.winner.unwrap_or(0));
         }
         state.set_instance(instance.clone());
         Ok(())
@@ -892,6 +896,16 @@ impl Wars {
                 row.progress.scores.clone()
             }
         })
+    }
+
+    /// SES-011 (Q-2066): the realm's last war winner for `CharacterList`: the winner of the world's most
+    /// recently finished war as stored and kept up to date when a war ends, 0 when that war had none, and
+    /// `war.start_last_winner` while the world has no war result.
+    pub(crate) fn realm_last_winner(&self, world: WorldId) -> u8 {
+        self.worlds
+            .get(&world)
+            .and_then(|world| world.state().wars.realm_last_winner)
+            .unwrap_or(self.data.start_last_winner)
     }
 
     pub(crate) fn info(&self, world: WorldId, reader: cs_storage::CharId, war: u16) -> [ServerMessage; 2] {

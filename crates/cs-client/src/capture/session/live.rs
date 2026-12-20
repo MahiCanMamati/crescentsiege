@@ -12,7 +12,7 @@ use cs_engine::{
     assets::{PrerequisiteMissing, Result},
     capture::{
         front::{Loading, State},
-        model::CaptureDate,
+        model::{CaptureDate, ChaseStop},
     },
     clock::{FrameClock, FrameTime},
     frame::{FrameHost, FrameLoop, FrameStep},
@@ -590,7 +590,13 @@ impl<'a> Live<'a> {
                 .select_camera()
                 .is_none_or(|camera| camera.in_view() == Some(slot) && !camera.playing())
         })?;
-        if model::starts_at_select(start, &recording.steps, &recording.traffic) {
+        let at_select = model::starts_at_select(start, &recording.steps, &recording.traffic);
+        // Q-2064, Q-2066 (REF-035): the shared setup's server names El Morad as the last war winner at character
+        // select; the network path does not carry it yet, so the replay gives it to the client before Start.
+        if let Some(winner) = replay_last_winner(recording.shared, at_select) {
+            self.front.set_last_winner_for_capture(winner);
+        }
+        if at_select {
             // A character-select recording drives the transition through its first input steps.
             // Setup on entry uses the same commands as a session that starts in the world.
             return Ok(());
@@ -928,11 +934,6 @@ impl<'a> Live<'a> {
                     .iter()
                     .filter(|placement| placement.kind != PlacementKind::Player)
                 {
-                    // Q-2054: a value the replay server cannot apply yet is left out, with a warning.
-                    if let Some(warning) = super::server::unapplied_npc_fields(placement) {
-                        self.notes.push(warning.clone());
-                        self.warnings.push(warning);
-                    }
                     let npc = server
                         .spawn(placement, position, heading)
                         .map_err(|error| format!("placement {:?}: {error}", placement.id))?;
@@ -943,6 +944,16 @@ impl<'a> Live<'a> {
                             None => self.kill_corpse(server, &placement.id)?,
                         }
                     }
+                }
+                // REF-014 (Q-2063): the watcher's chase of the capture's `chase_stop` target ends at its distance.
+                if let Some(stop) = chase_stop_entity(recording.chase_stop.as_ref(), |id| {
+                    self.placed.get(id).map(|placed| placed.id)
+                })? {
+                    self.front
+                        .world_controls
+                        .as_mut()
+                        .ok_or("chase_stop needs world controls")?
+                        .set_chase_stop(Some(stop));
                 }
             }
             Target::External(_)
@@ -2450,6 +2461,32 @@ fn still_holds(in_world: bool, timed_still: bool, arrival: impl FnOnce() -> Arri
     in_world && timed_still && arrival() == Arrival::Entering
 }
 
+/// REF-014 (Q-2063): the capture's `chase_stop` as the client's controls take it: the entity the replay placed for its
+/// target, found by `placed`, and the distance in metres. `None` without one; an error when the target was not placed.
+fn chase_stop_entity(
+    stop: Option<&ChaseStop>,
+    placed: impl Fn(&str) -> Option<EntityId>,
+) -> Result<Option<(EntityId, f32)>> {
+    let Some(stop) = stop else {
+        return Ok(None);
+    };
+    let id = placed(&stop.target).ok_or_else(|| {
+        format!(
+            "sequence.chase_stop.target {:?} was not placed (REF-014, Q-2063)",
+            stop.target
+        )
+    })?;
+    Ok(Some((id, stop.distance as f32)))
+}
+
+/// Q-2064, Q-2066 (REF-035): the last war winner the replay gives the client before Start: El Morad (2), the winner
+/// the shared setup's server reports at character select, for a shared-setup recording whose steps enter the world from
+/// the character list; none otherwise (a session starting in the world loads before any step, and other recordings'
+/// servers are not known to report one).
+fn replay_last_winner(shared: bool, at_select: bool) -> Option<u8> {
+    (shared && at_select).then_some(2)
+}
+
 /// REF-020A (Q-1764): the recorded time at which the replay kills the `dead` placement `id`, set up at recorded time
 /// `setup`: `remain` (the client's `entities.corpse.remain`) / 2 seconds before the first step that names it. None,
 /// a kill at setup, when no step names it or that time is not after setup.
@@ -3075,6 +3112,44 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    /// REF-014 (Q-2063): the replay gives the client's controls the entity it placed for `chase_stop`'s target, with
+    /// its distance; a capture without one gives none, and a target the replay did not place is an error.
+    #[test]
+    fn q2063_chase_stop_takes_the_placed_targets_entity() {
+        let placed = |id: &str| match id {
+            "prey" => Some(41),
+            "guard" => Some(7),
+            _ => None,
+        };
+        let stop = |target: &str| ChaseStop {
+            target: target.into(),
+            distance: 2.11,
+        };
+        assert_eq!(chase_stop_entity(None, placed).unwrap(), None);
+        assert_eq!(
+            chase_stop_entity(Some(&stop("prey")), placed).unwrap(),
+            Some((41, 2.11))
+        );
+        assert_eq!(
+            chase_stop_entity(Some(&stop("guard")), placed).unwrap(),
+            Some((7, 2.11))
+        );
+        let error = chase_stop_entity(Some(&stop("wolf")), placed)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("\"wolf\" was not placed"), "{error}");
+    }
+
+    /// Q-2064, Q-2066 (REF-035): only a shared-setup recording entering from the character list gets the shared
+    /// server's last war winner, El Morad (2).
+    #[test]
+    fn q2066_shared_select_recordings_get_the_shared_servers_last_winner() {
+        assert_eq!(replay_last_winner(true, true), Some(2));
+        assert_eq!(replay_last_winner(true, false), None);
+        assert_eq!(replay_last_winner(false, true), None);
+        assert_eq!(replay_last_winner(false, false), None);
     }
 
     /// REF-020A (Q-1764): with no step naming the placement, it is killed at setup.

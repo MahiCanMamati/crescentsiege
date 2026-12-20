@@ -12,6 +12,19 @@ use crate::zone::{
     replay::{CharacterAction, NpcAction, Spawn},
 };
 
+/// Q-2054 (REF-020A placement `loot`): what a replay monster drops at its death.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReplayLoot {
+    /// Its template's drop table rolls as in play.
+    #[default]
+    Table,
+    /// No drop.
+    None,
+    /// A drop always appears at its death: the drop table's roll, or the template's `money_max`
+    /// alone when the roll gives nothing (or no one earned the loot).
+    Chest,
+}
+
 /// A capture replay command could not be applied. [`ReplayHookError::kind`] says why.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
@@ -284,6 +297,35 @@ impl Server {
     ) -> Result<(), ReplayHookError> {
         self.replay_npc(world, zone, npc, NpcAction::Service(service))
             .await
+    }
+
+    /// REF-020A (Q-2054): sets the live replay NPC `npc`'s HP to `fraction` (0 to 1) of its maximum,
+    /// rounded down and at least 1, as its placement's `hp_fraction` says. A respawn restores full
+    /// HP. Fails with [`ReplayHookErrorKind::Refused`] for a fraction outside 0 to 1, and as the
+    /// NPC remotes do: with [`ReplayHookErrorKind::NoEntity`] for a dead, unknown or non-replay NPC.
+    pub async fn set_npc_hp_fraction_for_test(
+        &self,
+        world: WorldId,
+        zone: ZoneId,
+        npc: EntityId,
+        fraction: f64,
+    ) -> Result<(), ReplayHookError> {
+        self.replay_npc(world, zone, npc, NpcAction::HpFraction(fraction))
+            .await
+    }
+
+    /// REF-020A (Q-2054): what the live replay NPC `npc` drops at its death, as its placement's
+    /// `loot` says ([`ReplayLoot`]). It holds until the NPC's death; a respawn restores the
+    /// table. Fails as the NPC remotes do: with [`ReplayHookErrorKind::NoEntity`] for a dead,
+    /// unknown or non-replay NPC.
+    pub async fn set_npc_loot_for_test(
+        &self,
+        world: WorldId,
+        zone: ZoneId,
+        npc: EntityId,
+        loot: ReplayLoot,
+    ) -> Result<(), ReplayHookError> {
+        self.replay_npc(world, zone, npc, NpcAction::Loot(loot)).await
     }
 
     /// Enables autonomous behavior on a surviving replay NPC. On the corpse of a held NPC that

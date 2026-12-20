@@ -338,7 +338,10 @@ fn gst_195_login_world_handoff_and_quit_use_encoded_messages() {
         Some((World, Request::Ticket(ticket))) if ticket.ticket == [0x2b; 32]));
     deliver(
         World,
-        Reply::CharacterList(wire::CharacterList { slots: vec![None; 3] }),
+        Reply::CharacterList(wire::CharacterList {
+            slots: vec![None; 3],
+            last_winner: 0,
+        }),
     );
     frames.run(&mut front);
     assert_eq!(front.screen(), Screen::Login);

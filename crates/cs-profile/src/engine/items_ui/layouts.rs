@@ -672,15 +672,6 @@ impl Layouts {
                 result.record(name, name, Kind::Area, Requirement::Required, None);
                 continue;
             };
-            let count_number = offset(number, cell.count_offset);
-            // IWN-002 (Q-1838): a text sharing the area's ID is its count only with count_offset 0; a non-zero
-            // offset always names the text numerically, so two grids that share area IDs keep their own counts.
-            let count = path.split_last().and_then(|(_, parent)| {
-                (cell.count_offset == 0)
-                    .then(|| find_child(root, parent, actual, is_text))
-                    .flatten()
-                    .or_else(|| counts.get(parent, count_number?, cell.role == CellRole::Copy))
-            });
             result.record(
                 name,
                 name,
@@ -688,14 +679,28 @@ impl Layouts {
                 Requirement::Optional { rule: "IWN-001" },
                 Some(path.clone()),
             );
-            let count_id = cell.count_id(count_number.unwrap_or(number));
-            result.record(
-                &count_id,
-                &count_id,
-                Kind::Text,
-                Requirement::Required,
-                count.clone(),
-            );
+            // IWN-002 (Q-2059): a row with `count_offset = "none"` has no count string, so its cells neither draw
+            // nor write a count, and no count text is looked up or required for them.
+            let count = cell.count_offset.and_then(|count_offset| {
+                let count_number = offset(number, count_offset);
+                // IWN-002 (Q-1838): a text sharing the area's ID is its count only with count_offset 0; a non-zero
+                // offset always names the text numerically, so two grids that share area IDs keep their own counts.
+                let count = path.split_last().and_then(|(_, parent)| {
+                    (count_offset == 0)
+                        .then(|| find_child(root, parent, actual, is_text))
+                        .flatten()
+                        .or_else(|| counts.get(parent, count_number?, cell.role == CellRole::Copy))
+                });
+                let count_id = cell.count_id(count_number.unwrap_or(number));
+                result.record(
+                    &count_id,
+                    &count_id,
+                    Kind::Text,
+                    Requirement::Required,
+                    count.clone(),
+                );
+                count
+            });
             result.cells.push(Cell {
                 role: cell.role,
                 area: cell.area.into(),
@@ -841,7 +846,8 @@ struct CellSpec<'a> {
     area: &'a str,
     offset: i32,
     slots: Option<&'a BTreeMap<String, u8>>,
-    count_offset: i32,
+    /// `None` for IWN-002's `count_offset = "none"` (Q-2059): the cells have no count string.
+    count_offset: Option<i32>,
 }
 
 impl<'a> CellSpec<'a> {
@@ -901,7 +907,7 @@ fn fallback(name: &str, service: bool) -> Option<CellSpec<'_>> {
         area,
         offset: 0,
         slots: None,
-        count_offset: 0,
+        count_offset: Some(0),
     })
 }
 
@@ -1161,6 +1167,67 @@ mod tests {
                 (CellRole::Inv, 1, vec![1], Some(vec![5])),
                 (CellRole::Shop, 0, vec![2], Some(vec![6])),
                 (CellRole::Shop, 1, vec![3], Some(vec![7])),
+            ]
+        );
+    }
+
+    // IWN-002 (Q-2059): counts are drawn on bag cells only. With the worn row's `count_offset = "none"`, worn
+    // cell N and bag cell N beside count text N (the 1.298 inventory) leave text N to the bag cell alone.
+    #[test]
+    fn iwn_002_count_offset_none_gives_a_row_no_count_text() {
+        let profile = |count_offset: &str| {
+            let source = MemorySource::new()
+                .with(MANIFEST_ID, "name='layout-test'\nversion='1.0.0'\nprofile_api='3.0'")
+                .with(
+                    FILE,
+                    format!(
+                        "[iwn]\narea_kinds = [\n\
+                         {{kind=1, role='inv', area='worn', window='inventory', count_offset={count_offset}}},\n\
+                         {{kind=2, role='inv', area='bag', window='inventory'}},\n]"
+                    ),
+                )
+                .with(
+                    "strings/en/items.toml",
+                    "items.cannot_equip='Cannot equip'\nitems.destroy_confirm='Destroy?'\n[items.count]\nquantity='Quantity'",
+                );
+            Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap())
+        };
+        assert!(profile("'some'").is_err(), "only the string \"none\" is accepted");
+        let profile = profile("'none'").unwrap();
+        let mut text =
+            "format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[0,0,100,100]\n".to_owned();
+        for (id, kind) in [
+            ("0", "kind='area'\narea_kind=2"),
+            ("1", "kind='area'\narea_kind=2"),
+            ("0", "kind='text'\nfont={role='default',size=10}"),
+            ("1", "kind='text'\nfont={role='default',size=10}"),
+            ("0", "kind='area'\narea_kind=1"),
+            ("1", "kind='area'\narea_kind=1"),
+        ] {
+            text += &format!("[[root.children]]\nid='{id}'\nrect=[0,0,20,20]\n{kind}\n");
+        }
+        let layout = layout::read(text.as_bytes()).unwrap();
+        let bindings = Layouts::new(&profile, |_| None).resolve("inventory", &layout.root);
+        let mut cells: Vec<_> = bindings
+            .cells
+            .iter()
+            .map(|cell| {
+                (
+                    cell.area.clone(),
+                    cell.index,
+                    cell.control.clone(),
+                    cell.count.clone(),
+                )
+            })
+            .collect();
+        cells.sort_by_key(|(_, _, control, _)| control.clone());
+        assert_eq!(
+            cells,
+            [
+                ("bag".into(), 0, vec![0], Some(vec![2])),
+                ("bag".into(), 1, vec![1], Some(vec![3])),
+                ("worn".into(), 0, vec![4], None),
+                ("worn".into(), 1, vec![5], None),
             ]
         );
     }

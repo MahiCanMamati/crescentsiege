@@ -953,3 +953,69 @@ async fn war_015_016_restart_resumes_open_and_finishes_closing_silently() {
     drop(bot);
     world.end().await;
 }
+
+/// War 7 for nations 1 and 2 that stays open once a winner is set, in a profile whose
+/// `war.start_last_winner` is `seed`.
+fn last_winner_content(seed: u8) -> Content {
+    war_content(&format!(
+        "[war]\nstart_last_winner = {seed}\ndefinitions = [{{ id = 7, name = \"war.example\", zones = [2], nations = [1, 2], close_on_victory = false }}]\n"
+    ))
+}
+
+/// SES-011 (Q-2066): a world with no finished war sends `war.start_last_winner` as `CharacterList`'s
+/// `last_winner`: the default 0, and a value the profile sets.
+#[tokio::test]
+async fn ses_011_q_2066_a_fresh_world_lists_the_profiles_start_last_winner() {
+    let _timed = Timed::start("ses_011_start_last_winner");
+    let world = World::start(war_content(WARS)).await;
+    world.player(Seed::new("Fresh").at(5.0, 5.0)).await;
+    let (bot, list) = world.world_session("Fresh").await;
+    assert_eq!(list.last_winner, 0);
+    drop(bot);
+    world.end().await;
+    let world = World::start(last_winner_content(3)).await;
+    world.player(Seed::new("Fresh").at(5.0, 5.0)).await;
+    let (bot, list) = world.world_session("Fresh").await;
+    assert_eq!(list.last_winner, 3);
+    drop(bot);
+    world.end().await;
+}
+
+/// SES-011 (Q-2066): once a war ends with winner 2, every `CharacterList` carries 2 in place of the
+/// profile's start value: the next one of a player who waited at character select while it ended (after
+/// entering and returning), a new session's, and, after a restart, the one loaded from storage.
+#[tokio::test]
+async fn ses_011_q_2066_a_war_won_by_nation_2_is_listed_and_survives_a_restart() {
+    let _timed = Timed::start("ses_011_war_winner");
+    let world = World::start_restartable(last_winner_content(3), |_| ()).await;
+    let admin_id = world.player(admin("Admin")).await;
+    let waiting_id = world.player(Seed::new("Waiting").at(5.0, 5.0)).await;
+    let (mut waiting, list) = world.world_session("Waiting").await;
+    assert_eq!(list.last_winner, 3);
+    let (mut gm, gm_entity, _) = world.join("Admin", admin_id).await;
+    for line in ["war open 7", "war winner 7 2", "war end 7"] {
+        let (reply, _) = gm_seen(&mut gm, gm_entity, line).await;
+        assert!(reply.ok, "{line}: {reply:?}");
+    }
+    let row = stored(&world, 7).await;
+    assert_eq!((row.state, row.winner), (WarPhase::Closed, Some(2)));
+    let entered = waiting.select_character(waiting_id.0).await.unwrap();
+    waiting.zone_ready(entered.zone).await.unwrap();
+    waiting
+        .send(C::ReturnToCharacterSelect(p::ReturnToCharacterSelect {}))
+        .unwrap();
+    let S::CharacterList(list) = next(&mut waiting, |m| matches!(m, S::CharacterList(_))).await else {
+        unreachable!()
+    };
+    assert_eq!(list.last_winner, 2);
+    drop(waiting);
+    world.released("Waiting").await;
+    let (bot, list) = world.world_session("Waiting").await;
+    assert_eq!(list.last_winner, 2);
+    drop((bot, gm));
+    let world = world.restart().await;
+    let (bot, list) = world.world_session("Waiting").await;
+    assert_eq!(list.last_winner, 2);
+    drop(bot);
+    world.end().await;
+}

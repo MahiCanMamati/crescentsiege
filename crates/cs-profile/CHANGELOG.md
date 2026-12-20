@@ -4,6 +4,21 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Profile API 3.0: `war.start_last_winner` (u8, 0–255, default 0; `profile/war.toml` `[war]`), the realm's last war
+  winner, a nation ID or 0 for none, while no war has finished in the world (SES-011, Q-2066).
+  `server::WAR_START_LAST_WINNER` names it.
+- Profile API 3.0: HUD command actions (`hud.cmd.list`, `hud.taskbar.buttons`, `hlp.subbar.buttons`) gain `input`,
+  whose `arg` names an INP-030 action (for example `auto_attack`, `next_view`); the client runs it as one press of
+  that action's key, behind the action's own gate. A missing or unknown action name is refused when the profile
+  loads (HUD-118, Q-2057). New `hud::Action::Input`. Task-bar `show_when` accepts `running`, `walking`,
+  `party_invite_shown` and `party_button_shown` (HLP-020, Q-2057).
+- Profile API 3.0: an `iwn.area_kinds` row's `count_offset` also takes the string `"none"`: the row's cells have no
+  count string, never draw or write a count, and need no count text (IWN-002, Q-2059). `items_ui::AreaKind::count_offset`
+  is now `Option<i32>` (`None` for `"none"`; an absent field is still `Some(0)`).
+- Profile API 3.0: `iwn.status.titles` rows gain `show` (bool, default false), and their `tooltip` and `colour`
+  become optional. A `show` row recolours nothing: its control is drawn only while `when` holds and is hidden
+  otherwise, tooltip included; a row without `tooltip` shows none (IWN-032, Q-2056). `items_ui::Title::colour` is
+  now `Option<u32>`.
 - Profile API 3.0: the engine columns of `items` gain `server_durability` (u32, nullable, no default; ITM-010,
   Q-2024), after `durability_max`: the durability the server gives a new instance, which may exceed the maximum;
   null gives `durability_max`. An instance's durability may reach the larger of the two (ISV-012); `durability_max`

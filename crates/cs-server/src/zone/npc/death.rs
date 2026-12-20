@@ -137,6 +137,7 @@ fn respawn(id: EntityId, ctx: &mut Zone) {
         npc.replay_feature = None;
         // Q-1940: and its own service.
         npc.replay_service = None;
+        npc.replay_loot = crate::server::ReplayLoot::Table;
     }
     // SKS-084: statuses that outlived the death (no `death` in `ends_on`) end at the respawn.
     let refresh_statuses = !npc.skill_timers.is_empty();
@@ -314,6 +315,9 @@ async fn finish_death(
         if let Some(snapshot) = death_snapshot(victim, ctx) {
             if snapshot.experience.total_damage != 0 {
                 award_experience(victim, &snapshot, ctx).await;
+                ctx.drop_npc_loot(victim, &snapshot);
+            } else if ctx.replay_loot(victim).1 {
+                // Q-2054: a replay chest drops at its death, whoever (if anyone) dealt it.
                 ctx.drop_npc_loot(victim, &snapshot);
             }
             event.experience_input = Some(snapshot.experience);
