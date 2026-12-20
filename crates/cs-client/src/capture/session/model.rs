@@ -12,8 +12,9 @@ use cs_engine::{
     capture::{
         front::{At, Loading, State},
         model::{
-            Capture, CloudPhase, FilePattern, MAX_CAPTURE_BYTES, MAX_TICKS, Milestone, Setup, TextFace,
-            Tolerance, unknown_cloud_phase, validate_cloud_phase,
+            Capture, CloudPhase, FilePattern, MAX_CAPTURE_BYTES, MAX_TICKS, Milestone, PreviewPhase, Setup,
+            TextFace, Tolerance, unknown_cloud_phase, unknown_preview_phase, validate_cloud_phase,
+            validate_preview_phase,
         },
     },
 };
@@ -62,6 +63,10 @@ pub(super) struct Manifest {
     /// Q-2037 (REF-033): `[[cloud_phase]]`, the cloud offsets the replay draws at a checkpoint's compared frame.
     #[serde(default)]
     pub cloud_phase: Vec<CloudPhase>,
+    /// Q-2040 (REF-033): `[[preview_phase]]`, the inventory preview's `idle` clip time the replay draws at a
+    /// checkpoint's compared frame (IWN-023).
+    #[serde(default)]
+    pub preview_phase: Vec<PreviewPhase>,
 }
 
 #[derive(Deserialize)]
@@ -562,6 +567,7 @@ impl Recording {
             }
         }
         known_cloud_phase(&manifest, &checkpoints)?;
+        known_preview_phase(&manifest, &checkpoints)?;
         let frames = if record {
             vec![]
         } else {
@@ -663,6 +669,7 @@ impl Recording {
             milestone: capture.milestone,
             setup: capture.setup,
             cloud_phase: capture.cloud_phase,
+            preview_phase: capture.preview_phase,
         };
         let mut manifest = manifest;
         let start = &mut manifest.session.start;
@@ -742,6 +749,7 @@ impl Recording {
         }
         checkpoints.sort_by(|a, b| a.t.total_cmp(&b.t));
         known_cloud_phase(&manifest, &checkpoints)?;
+        known_preview_phase(&manifest, &checkpoints)?;
         Ok(Self {
             folder: folder.into(),
             manifest,
@@ -849,8 +857,17 @@ impl Manifest {
             validate_align(frame.align.as_ref())?;
         }
         validate_cloud_phase(&self.cloud_phase)?;
+        validate_preview_phase(&self.preview_phase)?;
         Ok(())
     }
+}
+
+/// Q-2040: each `[[preview_phase]]` entry of `manifest` names one of the capture's `checkpoints`.
+fn known_preview_phase(manifest: &Manifest, checkpoints: &[Checkpoint]) -> Result<()> {
+    unknown_preview_phase(&manifest.preview_phase, |name| {
+        checkpoints.iter().any(|checkpoint| checkpoint.name == name)
+    })?;
+    Ok(())
 }
 
 /// Q-2037: each `[[cloud_phase]]` entry of `manifest` names one of the capture's `checkpoints`.
@@ -3092,6 +3109,136 @@ national_points = 1234
             "{error}"
         );
         let error = read("[[cloud_phase]]\ncheckpoint = 'image'\nseconds = -0.5\n")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("needs a finite, nonnegative `seconds`"), "{error}");
+    }
+
+    /// Q-2040 (REF-033): a session capture lists `[[preview_phase]]` at the top level of capture.toml beside
+    /// `[[cloud_phase]]`, each naming one of its checkpoints with a finite, nonnegative `seconds`; an entry naming
+    /// another checkpoint, a bad `seconds`, a second entry for a checkpoint, or the table under `[session.start]` is
+    /// refused.
+    #[test]
+    fn q2040_session_preview_phase_is_top_level_and_names_a_checkpoint() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let capture = |root: &str, start: &str| {
+            format!(
+                "id = \"synthetic\"\nkind = \"session\"\n{root}\n[session]\nrate = 20\nsteps = \"steps.toml\"\n\
+                 video = \"frames/frame-%05d.png\"\n\n[session.start]\n\
+                 character = {{ race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }}\n{start}"
+            )
+        };
+        std::fs::write(
+            dir.join("checkpoints.csv"),
+            "name,t,frame,kind,settle,draw_rate\ninventory,0.2,4,still,0.1,20\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("steps.toml"),
+            "[session]\nrate = 20\n[[step]]\nt = 0.2\naction = 'mark'\nname = 'inventory'\nkind = 'still'\nsettle = 0.1\n",
+        )
+        .unwrap();
+        let read = |root: &str, start: &str| {
+            std::fs::write(dir.join("capture.toml"), capture(root, start)).unwrap();
+            Recording::read(dir, true)
+        };
+        assert!(read("", "").unwrap().manifest.preview_phase.is_empty());
+        let recording = read(
+            "[[preview_phase]]\ncheckpoint = 'inventory'\nseconds = 1.6\nnotes = 'fitted'\n\
+             [[cloud_phase]]\ncheckpoint = 'inventory'\nseconds = 3\n",
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            recording.manifest.preview_phase,
+            [PreviewPhase {
+                checkpoint: "inventory".into(),
+                seconds: 1.6,
+                // Prose keys of a session manifest are dropped as it is read (Q-1728).
+                notes: None,
+            }]
+        );
+        assert_eq!(recording.manifest.cloud_phase.len(), 1);
+        for (root, start, expected) in [
+            (
+                "[[preview_phase]]\ncheckpoint = 'other'\nseconds = 1\n",
+                "",
+                "preview_phase names unknown checkpoint \"other\" (Q-2040)",
+            ),
+            (
+                "[[preview_phase]]\ncheckpoint = 'inventory'\nseconds = -1\n",
+                "",
+                "preview_phase entry 1 (checkpoint \"inventory\") needs a finite, nonnegative `seconds`, not -1 (Q-2040)",
+            ),
+            (
+                "[[preview_phase]]\ncheckpoint = 'inventory'\nseconds = 1\n\
+                 [[preview_phase]]\ncheckpoint = 'inventory'\nseconds = 2\n",
+                "",
+                "duplicate preview_phase entry for checkpoint \"inventory\" (Q-2040)",
+            ),
+            (
+                "[[preview_phase]]\ncheckpoint = 'inventory'\nseconds = 1\nframe = 3\n",
+                "",
+                "unknown field `frame`",
+            ),
+            (
+                "",
+                "[[session.start.preview_phase]]\ncheckpoint = 'inventory'\nseconds = 1\n",
+                "unknown field `preview_phase`",
+            ),
+        ] {
+            let error = read(root, start)
+                .err()
+                .unwrap_or_else(|| panic!("{root}{start} loaded"))
+                .to_string();
+            assert!(error.contains(expected), "{root}{start}: {error}");
+        }
+    }
+
+    /// Q-2040 (REF-033): a setup capture (REF-020A) lists `[[preview_phase]]` at the top level of its capture.toml
+    /// too; its checkpoints are its images' marks.
+    #[test]
+    fn q2040_setup_preview_phase_names_one_of_its_marks() {
+        let read = |entries: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let start = format!("[session.start]\n[session.start.character]\n{Q1726_CHARACTER}");
+            std::fs::write(folder.path().join("start.toml"), start).unwrap();
+            std::fs::write(
+                folder.path().join("steps.toml"),
+                "[[step]]\nt = 2.0\naction = 'mark'\nname = 'image'\n",
+            )
+            .unwrap();
+            let capture =
+                format!("kind = 'screenshot'\nviewport = {{ width = 1024, height = 768 }}\n{entries}");
+            let capture: Capture = toml::from_str(&capture).unwrap();
+            Recording::read_sidecars(
+                folder.path(),
+                capture,
+                "setup".into(),
+                Some("image.png".into()),
+                vec![],
+            )
+            .map(|recording| recording.manifest.preview_phase)
+        };
+        assert_eq!(
+            read("[[preview_phase]]\ncheckpoint = 'image'\nseconds = 0.75\n").unwrap(),
+            [PreviewPhase {
+                checkpoint: "image".into(),
+                seconds: 0.75,
+                notes: None,
+            }]
+        );
+        let error = read("[[preview_phase]]\ncheckpoint = 'login'\nseconds = 0.5\n")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("preview_phase names unknown checkpoint \"login\" (Q-2040)"),
+            "{error}"
+        );
+        let error = read("[[preview_phase]]\ncheckpoint = 'image'\nseconds = -0.5\n")
             .err()
             .unwrap()
             .to_string();

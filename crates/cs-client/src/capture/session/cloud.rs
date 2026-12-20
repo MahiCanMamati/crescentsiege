@@ -253,8 +253,8 @@ impl CloudRanking {
     }
 }
 
-/// The decimal places that print every multiple of `step` (at least 2, at most 9).
-fn places(step: f64) -> usize {
+/// The decimal places that print every multiple of `step` (at least 2, at most 9); the preview phase fit's too.
+pub(super) fn places(step: f64) -> usize {
     (2..=9)
         .find(|places| {
             let scale = 10_f64.powi(*places as i32);
@@ -450,7 +450,7 @@ pub(super) fn run_fit(live: &mut Live<'_>, fit: &Fit, time: f64, frame: &Path) -
         time,
         frame,
         pinned: live.cloud_pins().seconds(&fit.checkpoint),
-        step: fit.request().cloud_step,
+        step: fit.request().phase_step,
         out: fit.out(),
     };
     let front = &mut live.front;

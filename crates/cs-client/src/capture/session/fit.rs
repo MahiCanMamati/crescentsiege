@@ -1,6 +1,7 @@
 //! Developer facing fit (REF-035, Q-1993): the heading, in 5° steps or those of `--fit-step`, at which the replay
-//! draws an NPC most like the recorded frame of a checkpoint, for a start's `[[npc_facing]]`. The pose fit (Q-2029)
-//! and the cloud phase fit (Q-2037, [`super::cloud`]) run from here too.
+//! draws an NPC most like the recorded frame of a checkpoint, for a start's `[[npc_facing]]`. The pose fit (Q-2029),
+//! the cloud phase fit (Q-2037, [`super::cloud`]) and the preview phase fit (Q-2040, [`super::preview_phase`]) run from
+//! here too.
 //!
 //! Headings are CS radians (ARCH-111, MAP-203): about +Y, heading 0 facing +Z, positive headings turning
 //! counter-clockwise seen from above; the convention of a spawn's `heading` and of `[[npc_facing]]`'s.
@@ -38,11 +39,13 @@ pub(in crate::capture) enum FitKind {
     Pose,
     /// The time of scroll the sky's clouds are drawn at (Q-2037, `--fit-cloud-phase`).
     CloudPhase,
+    /// The time the inventory preview's `idle` clip is drawn at (Q-2040, `--fit-preview-phase`).
+    PreviewPhase,
 }
 
 /// `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`,
-/// `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`, or `--fit-cloud-phase` with `--fit-checkpoint
-/// <name>` and `--fit-step <seconds>`.
+/// `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`, or `--fit-cloud-phase` or `--fit-preview-phase`
+/// with `--fit-checkpoint <name>` and `--fit-step <seconds>`.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::capture) struct Request {
     pub kind: FitKind,
@@ -53,9 +56,9 @@ pub(in crate::capture) struct Request {
     pub checkpoint: Option<String>,
     /// The step between the headings tried, in degrees ([`STEP_DEGREES`] without `--fit-step`).
     pub step: u32,
-    /// Q-2037: the cloud phase fit's step between the times tried, in seconds, from `--fit-step`; the sky's
-    /// `cloud_scroll_step` when absent.
-    pub cloud_step: Option<f64>,
+    /// Q-2037, Q-2040: the cloud or preview phase fit's step between the times tried, in seconds, from `--fit-step`;
+    /// when absent, the sky's `cloud_scroll_step` or one frame of the preview's `idle` clip.
+    pub phase_step: Option<f64>,
 }
 
 impl Request {
@@ -98,33 +101,56 @@ impl Request {
             near,
             checkpoint,
             step: STEP_DEGREES,
-            cloud_step: None,
+            phase_step: None,
         })
     }
 
     /// Q-2037: `--fit-cloud-phase`, at `checkpoint` or the first.
     pub fn cloud(checkpoint: Option<String>) -> std::result::Result<Self, String> {
+        Self::phase(FitKind::CloudPhase, checkpoint)
+    }
+
+    /// Q-2040: `--fit-preview-phase`, at `checkpoint` or the first.
+    pub fn preview(checkpoint: Option<String>) -> std::result::Result<Self, String> {
+        Self::phase(FitKind::PreviewPhase, checkpoint)
+    }
+
+    /// A phase fit (`kind`), at `checkpoint` or the first.
+    fn phase(kind: FitKind, checkpoint: Option<String>) -> std::result::Result<Self, String> {
         if checkpoint.as_deref().is_some_and(str::is_empty) {
             return Err("--fit-checkpoint needs a checkpoint name".into());
         }
         Ok(Self {
-            kind: FitKind::CloudPhase,
+            kind,
             template: 0,
             near: None,
             checkpoint,
             step: STEP_DEGREES,
-            cloud_step: None,
+            phase_step: None,
         })
     }
 
     /// Q-2037: `--fit-step <seconds>` of the cloud phase fit: a finite, positive number of seconds.
     pub fn cloud_step(text: &str) -> std::result::Result<f64, String> {
+        Self::seconds_step(FitKind::CloudPhase, text)
+    }
+
+    /// Q-2040: `--fit-step <seconds>` of the preview phase fit: a finite, positive number of seconds.
+    pub fn preview_step(text: &str) -> std::result::Result<f64, String> {
+        Self::seconds_step(FitKind::PreviewPhase, text)
+    }
+
+    /// Q-2037, Q-2040: `--fit-step <seconds>` of the phase fit `kind`: a finite, positive number of seconds.
+    fn seconds_step(kind: FitKind, text: &str) -> std::result::Result<f64, String> {
         text.trim()
             .parse::<f64>()
             .ok()
             .filter(|step| step.is_finite() && *step > 0.0)
             .ok_or_else(|| {
-                format!("--fit-step with --fit-cloud-phase needs a positive number of seconds, not {text:?}")
+                format!(
+                    "--fit-step with {} needs a positive number of seconds, not {text:?}",
+                    kind.flag()
+                )
             })
     }
 
@@ -150,6 +176,7 @@ impl FitKind {
             Self::Facing => "--fit-npc-facing",
             Self::Pose => "--fit-npc-pose",
             Self::CloudPhase => "--fit-cloud-phase",
+            Self::PreviewPhase => "--fit-preview-phase",
         }
     }
 
@@ -159,6 +186,7 @@ impl FitKind {
             Self::Facing => "facing fit",
             Self::Pose => "pose fit",
             Self::CloudPhase => "cloud phase fit",
+            Self::PreviewPhase => "preview phase fit",
         }
     }
 }
@@ -552,12 +580,14 @@ pub(in crate::capture) fn sweep(
 }
 
 /// Runs `fit` on the frame `live` stands at, drawn at `time` and compared with the recorded `frame`. The facing fit
-/// ([`run_facing`]), the pose fit ([`super::pose::run_fit`]) or the cloud phase fit ([`super::cloud::run_fit`]).
+/// ([`run_facing`]), the pose fit ([`super::pose::run_fit`]), the cloud phase fit ([`super::cloud::run_fit`]) or the
+/// preview phase fit ([`super::preview_phase::run_fit`]).
 pub(super) fn run(live: &mut Live<'_>, fit: &Fit, time: f64, frame: &Path) -> Result<()> {
     match fit.request.kind {
         FitKind::Facing => run_facing(live, fit, time, frame),
         FitKind::Pose => super::pose::run_fit(live, fit, time, frame),
         FitKind::CloudPhase => super::cloud::run_fit(live, fit, time, frame),
+        FitKind::PreviewPhase => super::preview_phase::run_fit(live, fit, time, frame),
     }
 }
 
@@ -711,7 +741,7 @@ mod tests {
                 near: None,
                 checkpoint: None,
                 step: STEP_DEGREES,
-                cloud_step: None,
+                phase_step: None,
             }
         );
         assert_eq!(
@@ -722,7 +752,7 @@ mod tests {
                 near: Some([-10.5, 30.0]),
                 checkpoint: Some("arrival".into()),
                 step: STEP_DEGREES,
-                cloud_step: None,
+                phase_step: None,
             }
         );
         for bad in ["", "x", "7@", "7@1", "7@1,z", "7@1,inf", "-1", "7@1,2,3"] {
@@ -743,7 +773,7 @@ mod tests {
                 near: Some([-10.5, 30.0]),
                 checkpoint: Some("shop".into()),
                 step: STEP_DEGREES,
-                cloud_step: None,
+                phase_step: None,
             }
         );
         assert_eq!(
@@ -768,7 +798,7 @@ mod tests {
                 near: None,
                 checkpoint: Some("select".into()),
                 step: STEP_DEGREES,
-                cloud_step: None,
+                phase_step: None,
             }
         );
         assert_eq!(Request::cloud(None).unwrap().flag(), "--fit-cloud-phase");
@@ -781,6 +811,36 @@ mod tests {
                 Request::cloud_step(bad),
                 Err(format!(
                     "--fit-step with --fit-cloud-phase needs a positive number of seconds, not {bad:?}"
+                )),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// Q-2040: `--fit-preview-phase` takes `--fit-checkpoint` as the other fits do; its `--fit-step` is a positive
+    /// number of seconds, as the cloud phase fit's.
+    #[test]
+    fn q2040_parses_the_preview_phase_fits_checkpoint_and_step() {
+        assert_eq!(
+            Request::preview(Some("inventory".into())).unwrap(),
+            Request {
+                kind: FitKind::PreviewPhase,
+                template: 0,
+                near: None,
+                checkpoint: Some("inventory".into()),
+                step: STEP_DEGREES,
+                phase_step: None,
+            }
+        );
+        assert_eq!(Request::preview(None).unwrap().flag(), "--fit-preview-phase");
+        assert_eq!(FitKind::PreviewPhase.name(), "preview phase fit");
+        assert!(Request::preview(Some(String::new())).is_err());
+        assert_eq!(Request::preview_step("0.025"), Ok(0.025));
+        for bad in ["0", "-1", "inf", "x"] {
+            assert_eq!(
+                Request::preview_step(bad),
+                Err(format!(
+                    "--fit-step with --fit-preview-phase needs a positive number of seconds, not {bad:?}"
                 )),
                 "{bad:?}"
             );

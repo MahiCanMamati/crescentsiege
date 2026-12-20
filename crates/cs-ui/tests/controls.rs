@@ -11,6 +11,7 @@ use cs_ui::{
     controls::{ControlSettings, ControlState, Controls, image, list::Row},
     draw::{GlyphAtlasId, GlyphAtlasUpdate, UiDrawList, UiTexture},
     input::{CursorPosition, InputSampler, MouseButtonState, UiInput},
+    message_box::{BoxControls, BoxRequest, BoxStyle},
     placement::UiScale,
     text::TextEngine,
     tree::{ButtonVisual, RuntimeDraw, UiTree},
@@ -51,12 +52,28 @@ impl Fixture {
     }
 
     fn with_copy_order(children: &str, reverse: bool) -> Self {
+        Self::build(children, reverse, None)
+    }
+
+    /// A panel and a registered message box layout (UIS-051).
+    fn with_box(children: &str, message_box: &str) -> Self {
+        Self::build(children, false, Some(message_box))
+    }
+
+    fn build(children: &str, reverse: bool, message_box: Option<&str>) -> Self {
         let layout = layout::read(format!("{HEADER}{children}").as_bytes()).unwrap();
-        let registry = registry::read(b"[panel]\nlayout = 'ui/panel.cslayout'").unwrap();
+        let mut entries = "[panel]\nlayout = 'ui/panel.cslayout'\n".to_owned();
+        if message_box.is_some() {
+            entries.push_str("[message_box]\nlayout = 'ui/box.cslayout'\nplace = 'file'\n");
+        }
+        let registry = registry::read(entries.as_bytes()).unwrap();
         let mut windows = WindowManager::new(registry, [200, 120], UiScale::default())
             .unwrap()
             .with_copy_reverses_children(reverse);
         windows.insert_layout("ui/panel.cslayout".into(), layout);
+        if let Some(source) = message_box {
+            windows.insert_layout("ui/box.cslayout".into(), layout::read(source.as_bytes()).unwrap());
+        }
         let id = windows.create("panel", 0).unwrap();
         assert!(windows.show(id, true));
 
@@ -3061,4 +3078,208 @@ fn str_030_grapheme_limit_and_select_all_on_open() {
     }
     fixture.keys(&mut ime, [typed("new")]);
     assert_eq!(fixture.value(id), "new");
+}
+
+/// UIS-030 (Q-2041): a push button `create` at [10, 10, 30, 30] (normal red, pressed green, hover blue) and a button
+/// `front` at [60, 10, 80, 30] after it in drawing order, so the walk (UIS-021) asks `front` first.
+fn uis_030_panel(extra: &str) -> String {
+    let mut source = r#"
+[[root.children]]
+kind = "button"
+id = "create"
+rect = [10, 10, 30, 30]
+sounds = { hover = "sound/hover.ogg" }
+"#
+    .to_owned();
+    for (role, asset) in ["red", "green", "blue", "grey"].into_iter().enumerate() {
+        source.push_str(&image_node(
+            "root.children.children",
+            asset,
+            [0, 0, 8, 8],
+            role as u32,
+            asset,
+        ));
+    }
+    source.push_str(
+        r#"
+[[root.children]]
+kind = "button"
+id = "front"
+rect = [60, 10, 80, 30]
+"#,
+    );
+    source.push_str(extra);
+    source
+}
+
+impl Fixture {
+    /// The colour `create` draws and its visual.
+    fn create_image(&mut self) -> (u32, ButtonVisual) {
+        let id = self.find("create");
+        let visual = self.tree().node(id).unwrap().button_visual;
+        let list = self.draw();
+        (self.canvas.pixel(&list, [12, 12]), visual)
+    }
+}
+
+const CREATE_HOVER: (u32, ButtonVisual) = (BLUE, ButtonVisual::Hover);
+const CREATE_NORMAL: (u32, ButtonVisual) = (RED, ButtonVisual::Normal);
+
+/// Hovers `create`, then moves the cursor onto `front` and clicks it there in the same frame: `front` acts, so the
+/// walk ends before `create` on the frame the cursor left it.
+fn q2041_missed_leave() -> Fixture {
+    let mut ui = Fixture::new(&uis_030_panel(""));
+    let front = ui.find("front");
+    assert_eq!(ui.create_image(), CREATE_NORMAL);
+    assert!(
+        ui.step([20.0, 20.0], 0.0, Default::default())
+            .contains(&sound("sound/hover.ogg"))
+    );
+    assert_eq!(ui.create_image(), CREATE_HOVER);
+    assert!(
+        ui.step([70.0, 20.0], 0.0, press())
+            .contains(&UiEvent::Down { node: front })
+    );
+    assert!(
+        ui.step([70.0, 20.0], 0.0, release())
+            .contains(&UiEvent::Click { node: front })
+    );
+    ui
+}
+
+#[test] // UIS-030: the leave seen by a pass that reaches the button gives the normal image.
+fn uis_030_a_pass_that_reaches_the_button_as_the_cursor_crosses_out_gives_normal() {
+    let mut ui = Fixture::new(&uis_030_panel(""));
+    ui.step([20.0, 20.0], 0.0, Default::default());
+    assert_eq!(ui.create_image(), CREATE_HOVER);
+    // Nothing acts, so the walk reaches `create` with the previous cursor inside and this one outside.
+    ui.step([100.0, 90.0], 0.0, Default::default());
+    assert_eq!(ui.create_image(), CREATE_NORMAL);
+}
+
+#[test] // UIS-030 (Q-2041): a pass that ends at an earlier control misses the leave; the hover image stays.
+fn q2041_a_pass_ending_at_an_earlier_control_misses_the_leave() {
+    let mut ui = q2041_missed_leave();
+    assert_eq!(ui.create_image(), CREATE_HOVER);
+}
+
+#[test] // UIS-030 (Q-2041): with the leave missed, passes that reach the button while the cursor stays outside keep it.
+fn q2041_the_hover_stays_while_the_cursor_moves_around_outside() {
+    let mut ui = q2041_missed_leave();
+    for point in [
+        [100.0, 90.0],
+        [150.0, 40.0],
+        [5.0, 100.0],
+        [30.0, 30.0],
+        [9.0, 20.0],
+    ] {
+        assert!(ui.step(point, 0.0, Default::default()).is_empty());
+        assert_eq!(ui.create_image(), CREATE_HOVER, "{point:?}");
+    }
+}
+
+#[test] // UIS-030 (Q-2041): the missed hover ends once the cursor crosses back in and out on reaching passes.
+fn q2041_the_hover_resets_after_the_cursor_crosses_in_and_out_again() {
+    let mut ui = q2041_missed_leave();
+    ui.step([100.0, 90.0], 0.0, Default::default());
+    // Back in: still the hover image, and no second hover sound (the button never left its hover).
+    assert!(ui.step([20.0, 20.0], 0.0, Default::default()).is_empty());
+    assert_eq!(ui.create_image(), CREATE_HOVER);
+    ui.step([100.0, 90.0], 0.0, Default::default());
+    assert_eq!(ui.create_image(), CREATE_NORMAL);
+    // The next entry is a fresh one.
+    assert!(
+        ui.step([20.0, 20.0], 0.0, Default::default())
+            .contains(&sound("sound/hover.ogg"))
+    );
+}
+
+#[test] // UIS-030 (Q-2041), UIS-052: a message box that uses the mouse gives the windows no pass, so a leave then is missed.
+fn q2041_a_box_that_uses_the_mouse_keeps_the_hover_beneath_it() {
+    const BOX: &str = r#"
+format = 1
+design_size = [200, 120]
+[root]
+kind = "window"
+id = "box"
+rect = [0, 0, 60, 40]
+[[root.children]]
+kind = "button"
+id = "ok"
+rect = [20, 10, 40, 30]
+"#;
+    let mut ui = Fixture::with_box(&uis_030_panel(""), BOX);
+    ui.step([20.0, 20.0], 0.0, Default::default());
+    assert_eq!(ui.create_image(), CREATE_HOVER);
+    ui.ui.messages.post(
+        &ui.ui.windows,
+        0,
+        BoxRequest {
+            role: "points_left".into(),
+            text: "points left".into(),
+            style: BoxStyle::Ok,
+            ..BoxRequest::default()
+        },
+        BoxControls::default(),
+    );
+    let message = &ui.ui.messages.focused().unwrap().tree;
+    let box_rect = message.node(message.root().unwrap()).unwrap().rect;
+    // The box is centred: its `ok` button is at [90, 50, 110, 70]. The cursor reaches it and presses in one frame.
+    assert_eq!(box_rect, [70, 40, 130, 80]);
+    ui.step([100.0, 60.0], 0.0, press());
+    assert_eq!(ui.create_image(), CREATE_HOVER);
+    ui.step([100.0, 60.0], 0.0, release());
+    assert!(ui.ui.messages.focused().is_none());
+    for point in [[100.0, 60.0], [150.0, 40.0], [100.0, 90.0]] {
+        ui.step(point, 0.0, Default::default());
+        assert_eq!(ui.create_image(), CREATE_HOVER, "{point:?}");
+    }
+}
+
+#[test] // UIS-039: a tree's row button keeps its hover rule: it is hovered only on frames the tree finds it under the cursor.
+fn uis_030_a_tree_row_buttons_hover_is_unchanged() {
+    let mut source = r#"
+[[root.children]]
+kind = "tree"
+id = "tree"
+rect = [5, 10, 150, 115]
+[[root.children.children]]
+kind = "tree_node"
+id = "head"
+rect = [0, 0, 0, 0]
+[[root.children.children.children]]
+kind = "tree_node"
+id = "leaf"
+rect = [0, 0, 0, 0]
+"#
+    .to_owned();
+    for role in [0, 1] {
+        source.push_str(&format!(
+            "\n[[root.children.children.children]]\nkind='button'\nid='row_{role}'\nrole={role}\nrect=[0,0,23,23]\n"
+        ));
+    }
+    source.push_str("\n[[root.children]]\nkind = 'button'\nid = 'front'\nrect = [160, 10, 190, 30]\n");
+    let mut ui = Fixture::new(&source);
+    let [head, leaf, row, front] =
+        ["tree/head", "tree/head/leaf", "tree/head/row_1", "front"].map(|path| ui.find(path));
+    for node in [head, leaf] {
+        ui.tree().node_mut(node).unwrap().text = Some("AA".into());
+    }
+    if let ControlState::TreeNode(state) = &mut ui.tree().node_mut(head).unwrap().control {
+        state.expanded = true;
+    }
+    let tree = ui.find("tree");
+    let window = ui.ui.windows.window(ui.id).unwrap();
+    let rows = ui.controls.tree_rows(&window.tree, tree);
+    let (button, [l, t, r, b]) = rows[0].button.unwrap();
+    assert_eq!(button, row);
+    let inside = [f64::from(l + r) / 2.0, f64::from(t + b) / 2.0];
+    ui.step(inside, 0.0, Default::default());
+    assert_eq!(ui.tree().node(row).unwrap().button_visual, ButtonVisual::Hover);
+    // The cursor leaves on a frame whose pass ends at `front`, before the tree: the row button is normal all the same.
+    assert!(
+        ui.step([170.0, 20.0], 0.0, press())
+            .contains(&UiEvent::Down { node: front })
+    );
+    assert_eq!(ui.tree().node(row).unwrap().button_visual, ButtonVisual::Normal);
 }

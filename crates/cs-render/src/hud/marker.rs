@@ -426,7 +426,8 @@ mod tests {
     // HUD-059 with MESH-040 and MESH-042: under the marker's scale and translation, a `face_camera_y` part stays at
     // its pivot's world position (position + scale × pivot) and turns about world Y so its local +z points
     // horizontally at the camera, whatever the camera's yaw; its vertical axis keeps the marker's y scale. A plain
-    // part does not turn.
+    // part does not turn. At yaw 0 the camera is exactly in line with the pivot on x, so the local +z points directly
+    // away from the camera instead (Q-2038).
     #[test]
     fn t_hud_059_marker_part_faces_camera_y() {
         let facing = PartBehavior {
@@ -450,7 +451,8 @@ mod tests {
             let models = part_models(&shape, placement, Duration::ZERO, camera).unwrap();
             let (model, _) = models[0];
             close(model.transform_point3(Vec3::ZERO), world_pivot);
-            close(model.transform_vector3(Vec3::Z).normalize(), toward);
+            let facing = if yaw == 0.0 { -toward } else { toward };
+            close(model.transform_vector3(Vec3::Z).normalize(), facing);
             close(model.transform_vector3(Vec3::Y), Vec3::Y * placement.scale.y);
             assert!(models[1].0.abs_diff_eq(plain, 1e-5), "{}", models[1].0);
         }
@@ -619,7 +621,8 @@ mod tests {
     }
 
     // HUD-059 with MESH-042 and REN-021: a `minus_z` camera-facing part under a root turned 180° turns its local -z,
-    // and with it a -z normal, horizontally toward the camera, whichever side the camera is on.
+    // and with it a -z normal, horizontally toward the camera, whichever side the camera is on. At yaw 0 the camera
+    // is exactly in line with the pivot on x, so the normal points directly away from the camera instead (Q-2038).
     #[test]
     fn t_hud_059_marker_minus_z_part_normal_faces_camera() {
         let shape = ShapeAsset::from_slice(&converted_marker([0.0, 0.0, -1.0]).glb()).unwrap();
@@ -636,7 +639,8 @@ mod tests {
             let normal = crate::shading::normal_matrix(model)
                 .transform_vector3(Vec3::NEG_Z)
                 .normalize();
-            assert!(normal.abs_diff_eq(toward, 1e-4), "{normal} != {toward}");
+            let facing = if yaw == 0.0 { -toward } else { toward };
+            assert!(normal.abs_diff_eq(facing, 1e-4), "{normal} != {facing}");
         }
     }
 
@@ -653,9 +657,10 @@ mod tests {
             ring_ground: RingGround::Vertex,
         };
         // Part 0 spans y 0.03 to 0.63 around its pivot (0, 0.327, 0.5); pixel (8, 5) is at y 0.31 on screen. The
-        // camera stands on either side of the part, with the sun above and behind the part as seen from it.
+        // camera stands on either side of the part, with the sun above and behind the part as seen from it. The eye
+        // is 0.01 off the pivot's line on x: exactly in line, the part would face away from it (MESH-042, Q-2038).
         for side in [-1.0, 1.0] {
-            let eye = Vec3::new(0.0, 0.327, 5.0 * side);
+            let eye = Vec3::new(0.01, 0.327, 5.0 * side);
             let behind_above = sun(Vec3::new(0.0, -1.0, side).normalize(), 1.0);
             for normalize in [true, false] {
                 let colour = render(

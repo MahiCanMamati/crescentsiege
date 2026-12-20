@@ -11,6 +11,7 @@ pub(super) mod input;
 mod live;
 mod model;
 pub(super) mod pose;
+pub(super) mod preview_phase;
 mod rankings;
 mod report;
 mod server;

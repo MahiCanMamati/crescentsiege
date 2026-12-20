@@ -130,6 +130,10 @@ impl ShapeAsset {
                 };
                 let yaw = if dx == 0.0 && dz == 0.0 {
                     0.0
+                } else if dx == 0.0 {
+                    // MESH-042 (Q-2038): with the camera exactly in line on x, the face axis points directly away
+                    // from the camera, so a one-sided part is culled.
+                    0.0_f64.atan2(-dz * sign)
                 } else {
                     (dx * sign).atan2(dz * sign)
                 };

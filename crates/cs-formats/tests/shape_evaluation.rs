@@ -75,6 +75,54 @@ fn t_mesh_042_selected_local_axis_faces_camera_and_sway_preserves_signs() {
     );
 }
 
+// MESH-042 (Q-2038): when the horizontal direction from a `face_camera_y` part's pivot to the camera has an x of
+// exactly 0, the part's face axis points directly away from the camera; one step off that line it faces the camera.
+#[test]
+fn mesh_042_q2038_face_camera_y_faces_away_when_the_camera_is_in_line_on_x() {
+    for face_axis in [FaceAxis::PlusZ, FaceAxis::MinusZ] {
+        let mut builder = fixture::builder(false);
+        builder.document_mut().nodes[2].extensions.insert(
+            cs_formats::gltf::CS_PART.into(),
+            PartBehavior {
+                face_camera_y: true,
+                sway: None,
+            }
+            .to_json_with_face_axis(face_axis),
+        );
+        let shape = ShapeAsset::from_slice(&shape::finish_glb(builder).unwrap()).unwrap();
+        assert_eq!(shape.parts()[1].face_axis, face_axis);
+        let axis = match face_axis {
+            FaceAxis::PlusZ => [0., 0., 1.],
+            FaceAxis::MinusZ => [0., 0., -1.],
+        };
+        let [px, _, pz] = shape
+            .evaluate(0., Transform::default(), [0.; 3], |_| 0.)
+            .unwrap()
+            .parts()[1]
+            .matrix
+            .transform_point([0.; 3]);
+        let x = px as f32;
+        assert_eq!(f64::from(x), px, "the pivot's x is an f32");
+        let next_up = f32::from_bits(x.to_bits() + 1);
+        let next_down = f32::from_bits(x.to_bits() - 1);
+        for side in [1.0_f32, -1.0] {
+            let toward = [0., 0., f64::from(side)];
+            let away = [0., 0., -f64::from(side)];
+            for (camera_x, expected) in [(x, away), (next_up, toward), (next_down, toward)] {
+                let camera = [camera_x, 2., pz as f32 + 5. * side];
+                let matrix = shape
+                    .evaluate(0., Transform::default(), camera, |_| 0.)
+                    .unwrap()
+                    .parts()[1]
+                    .matrix;
+                let pivot = matrix.transform_point([0.; 3]);
+                point(pivot, [px, 0., pz]);
+                point(subtract(matrix.transform_point(axis), pivot), expected);
+            }
+        }
+    }
+}
+
 #[test]
 fn mesh_045_distance_follows_keyed_root_under_identity_placement() {
     let shape = shape();

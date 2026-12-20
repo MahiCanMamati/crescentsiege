@@ -72,6 +72,11 @@ Options:
                                  time of scroll over one period of their pattern with the recording, at
                                  --fit-checkpoint <name> or the first checkpoint, in --fit-step <seconds>
                                  steps from 0 (default the sky's cloud_scroll_step)]
+                                [--fit-preview-phase with --filter: print the match of the inventory
+                                 preview's idle clip at each time over one length of the clip with the
+                                 recording, over the preview's area, at --fit-checkpoint <name> or the
+                                 first checkpoint, in --fit-step <seconds> steps from 0 (default one
+                                 frame of the clip)]
   --dev --capture <file>        render one front capture with --content and --report <dir>
   --report <path>               capture report directory or UI test JSON file
   --set <section.key=value>     override a configuration value (repeatable)

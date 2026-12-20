@@ -118,6 +118,8 @@ pub(super) struct Live<'a> {
     poses: Option<super::pose::Poses>,
     /// Q-2037 (REF-033): the capture's `[[cloud_phase]]` pins, each drawn in its checkpoint's first compared frame.
     clouds: super::cloud::CloudPins,
+    /// Q-2040 (REF-033): the capture's `[[preview_phase]]` pins, each drawn in its checkpoint's first compared frame.
+    previews: super::preview_phase::PreviewPins,
     /// The client steps played so far; the next one's time on the replay's clock is this many fixed steps.
     frames: u64,
     /// The steps played while the client loaded a zone's assets, which run in real time: the embedded server's clock
@@ -268,6 +270,9 @@ impl<'a> Live<'a> {
             .transpose()?
             .flatten();
         let clouds = recording.map(super::cloud::CloudPins::of).unwrap_or_default();
+        let previews = recording
+            .map(super::preview_phase::PreviewPins::of)
+            .unwrap_or_default();
         let start = recording.map(|recording| &recording.manifest.session.start);
         let hour = start_hour(start, &mut notes);
         let start_clouds = start_clouds(start, &mut notes);
@@ -292,6 +297,7 @@ impl<'a> Live<'a> {
             fit: None,
             poses,
             clouds,
+            previews,
             frames: 0,
             held_frames: 0,
             frame_step,
@@ -355,6 +361,33 @@ impl<'a> Live<'a> {
     /// Q-2037 (REF-035): the capture's cloud phase pins, for the developer cloud phase fit.
     pub(super) fn cloud_pins(&self) -> &super::cloud::CloudPins {
         &self.clouds
+    }
+
+    /// Q-2040 (REF-035): the capture's preview phase pins, for the developer preview phase fit.
+    pub(super) fn preview_pins(&self) -> &super::preview_phase::PreviewPins {
+        &self.previews
+    }
+
+    /// Q-2040 (REF-033): before the frame the report compares at this tick is drawn: for each pin whose checkpoint is
+    /// compared in it, for the first time, the inventory preview shows its `idle` clip at the pin's `seconds` (IWN-023,
+    /// wrapped by the clip's length), whatever its clock had added up; the clock goes on from there, so a later frame of
+    /// the checkpoint plays on. A pin whose frame draws no inventory preview (the window closed) is a setup error.
+    fn show_preview_phase(&mut self, report: &Report<'_>) -> Result<()> {
+        for (checkpoint, seconds) in self.previews.due(|name| report.compared_frame(name).is_some()) {
+            self.renderer
+                .scene
+                .session_preview_phase(&self.front, seconds)
+                .ok_or_else(|| {
+                    format!(
+                        "preview_phase for checkpoint {checkpoint:?}: the frame the report compares draws no \
+                         inventory preview (the inventory window or its area_char is not shown) (Q-2040)"
+                    )
+                })?;
+            self.notes.push(format!(
+                "preview phase (Q-2040): checkpoint {checkpoint:?} draws the inventory preview's idle clip at {seconds} s"
+            ));
+        }
+        Ok(())
     }
 
     /// Q-2037 (REF-033): before the frame the report compares at this tick is drawn: the drawn sky of each pin whose
@@ -1838,6 +1871,8 @@ impl<'a> Live<'a> {
             if compare && let Some(report) = report.as_mut() {
                 // Q-2037: a cloud phase pin whose checkpoint is compared at this tick draws its clouds in this frame.
                 self.show_cloud_phase(report)?;
+                // Q-2040: a preview phase pin whose checkpoint is compared at this tick draws the preview in this frame.
+                self.show_preview_phase(report)?;
                 // REF-035 (Q-1993, Q-2029): the recorded frame the developer fit is run on, when its checkpoint is
                 // compared at this tick.
                 let fit_frame = self

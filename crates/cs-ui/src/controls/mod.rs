@@ -98,6 +98,15 @@ impl Default for ControlSettings {
     }
 }
 
+/// How a pass decides a button's hover.
+#[derive(Debug, Clone, Copy)]
+enum HoverRule {
+    /// UIS-030: the button's own rectangle; the hover ends on the pass that sees the cursor cross out of it.
+    Edge,
+    /// A tree's row button (UIS-039): over its row as the tree found it, and not hovered on any other frame.
+    Level(bool),
+}
+
 type StringLookup = dyn FnMut(&StringId) -> Option<String> + Send;
 
 /// A drawn line's pen bounds and control clip before capture margins (TST-012).
@@ -116,6 +125,8 @@ pub struct Controls {
     tooltip: tooltip::Tooltip,
     textures: residency::TextureHolds,
     input: UiInput,
+    /// The cursor of the frame before `input`'s, for UIS-030's leave.
+    previous_cursor: Option<crate::input::CursorPosition>,
     dt: f64,
     capture: Option<NodeId>,
     entry_focus: entry::Focus,
@@ -172,6 +183,7 @@ impl Controls {
             tooltip: tooltip::Tooltip::default(),
             textures: residency::TextureHolds::default(),
             input: UiInput::default(),
+            previous_cursor: None,
             dt: 0.0,
             capture: None,
             entry_focus: entry::Focus::default(),
@@ -341,11 +353,22 @@ impl Controls {
         tree: &mut UiTree,
         id: NodeId,
         input: &UiInput,
-        over: bool,
+        rule: HoverRule,
         events: &mut Vec<UiEvent>,
     ) -> bool {
         let Some(node) = tree.node_mut(id) else {
             return false;
+        };
+        // UIS-030: the hover ends only on a pass that sees the cursor cross out of the rectangle, the previous
+        // frame's cursor inside and this frame's outside; a pass that never reaches the button changes nothing.
+        let (inside, crossed_out) = match rule {
+            HoverRule::Edge => {
+                let hit =
+                    |point: Option<crate::input::CursorPosition>| point.is_some_and(|p| node.hit_test(p));
+                let inside = hit(input.cursor);
+                (inside, !inside && hit(self.previous_cursor))
+            }
+            HoverRule::Level(over) => (over, !over),
         };
         let (NodeKind::Button { mode, .. }, ControlState::Button(state)) = (&node.kind, &mut node.control)
         else {
@@ -356,7 +379,8 @@ impl Controls {
             state.hovered = false;
             return false;
         }
-        let over = over && self.hovered.is_none_or(|other| other == id);
+        state.level_hover = matches!(rule, HoverRule::Level(_));
+        let over = inside && self.hovered.is_none_or(|other| other == id);
         if over {
             self.hovered = Some(id);
         }
@@ -364,6 +388,7 @@ impl Controls {
             id,
             mode: *mode,
             over,
+            leaves: crossed_out || (inside && !over),
             input,
             dt: self.dt,
             repeat_delay: seconds(self.settings.repeat_delay, 0.5),
@@ -371,7 +396,7 @@ impl Controls {
         };
         let used = state.mouse(mouse, events);
         if node.button_visual != ButtonVisual::Blinking {
-            node.button_visual = match (state.held.is_some() || state.checked(), over) {
+            node.button_visual = match (state.held.is_some() || state.checked(), state.hovered) {
                 (true, _) => ButtonVisual::Pressed,
                 (false, true) => ButtonVisual::Hover,
                 _ => ButtonVisual::Normal,
@@ -402,7 +427,8 @@ impl Controls {
         });
         if let Some((row, button)) = active.or(button_under) {
             let old_event_count = events.len();
-            let used = self.mouse_button(tree, button, input, button_under == Some((row, button)), events);
+            let over = button_under == Some((row, button));
+            let used = self.mouse_button(tree, button, input, HoverRule::Level(over), events);
             let held = tree.node(button).is_some_and(
                 |node| matches!(&node.control, ControlState::Button(button) if button.held.is_some()),
             );
@@ -546,6 +572,7 @@ impl Controls {
 
 impl UiBehaviour for Controls {
     fn begin_frame(&mut self, input: &UiInput, dt: f64) {
+        self.previous_cursor = self.input.cursor;
         self.input = input.pointer_only();
         self.dt = seconds(dt, 0.0);
         self.hovered = None;
@@ -608,7 +635,7 @@ impl UiBehaviour for Controls {
         match node.kind {
             NodeKind::Button { .. } => {
                 let from = events.len();
-                let used = self.mouse_button(tree, id, input, over, events);
+                let used = self.mouse_button(tree, id, input, HoverRule::Edge, events);
                 let held = tree.node(id).is_some_and(
                     |node| matches!(&node.control, ControlState::Button(button) if button.held.is_some()),
                 );
@@ -769,7 +796,9 @@ impl UiBehaviour for Controls {
                     state.tick(dt)
                 }
                 ControlState::Button(state) => {
-                    if !pointer_suspended && self.hovered != Some(id) {
+                    // A tree's row button follows the cursor every frame; every other button keeps its hover until a
+                    // pass reaches it as the cursor crosses out (UIS-030, `mouse_button`).
+                    if state.level_hover && !pointer_suspended && self.hovered != Some(id) {
                         state.hovered = false;
                         if node.button_visual == ButtonVisual::Hover {
                             node.button_visual = ButtonVisual::Normal;

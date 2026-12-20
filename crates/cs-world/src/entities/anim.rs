@@ -141,6 +141,41 @@ impl Bindings {
         .is_some()
     }
 
+    /// ENT-055: the weapon kind of a character dressed with `right` and `left` in its hands, as the binding lookup
+    /// (ENT-056) reads it.
+    pub fn dressed_weapon_kind(
+        &self,
+        right: crate::items::outfit::OutfitHand,
+        left: crate::items::outfit::OutfitHand,
+    ) -> &str {
+        super::looks::weapon_kind_with_weight(&self.weapons, right.kind, left.kind, right.weight)
+    }
+
+    /// IWN-023 (Q-2040): the clip that variant `variant` of `action` plays for `model` drawn as `kind`, by ENT-056's
+    /// lookup as a base action resolves it: the clip at `variant` in the first binding row that applies (the look's
+    /// rows with its weapon, then with `none`, then rows naming no looks likewise), else a clip named
+    /// `<action>_<weapon>`, then one named `<action>`, else, for another action, `idle`'s, else clip 0. A row's choice
+    /// draws nothing here. `None` for a rigid model (no clips).
+    pub fn variant_clip(
+        &mut self,
+        model: &Model,
+        kind: AnimationKind,
+        action: &str,
+        variant: u16,
+    ) -> Option<usize> {
+        let mut request = Request::named(action);
+        request.variant = Some(variant);
+        self.lookup_model(
+            model,
+            &model.weapon,
+            &mut BTreeMap::new(),
+            kind,
+            &request,
+            Fallback::Base,
+        )
+        .map(|choice| choice.clip)
+    }
+
     /// Q-2029 (REF-033): the clips of the binding row that a request for one of `action`'s variants reads for
     /// `model` drawn as `kind` (ENT-056): the first row, in the lookup's order, that applies and lists clips. Each is
     /// its index in the model's clip table, `None` where the table lacks it. `None` when no row applies.

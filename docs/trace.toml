@@ -1440,7 +1440,7 @@ tested = ["cs-formats/tests/shape_evaluation.rs::mesh_041_unpivoted_collision_ch
 [id."MESH-042"]
 file = "14-meshes.md"
 implemented = ["crates/cs-formats/src/shape/mod.rs", "crates/cs-formats/src/shape/evaluation.rs", "crates/cs-formats/src/shape/sway.rs", "crates/cs-render/src/world/objects/shape.rs", "crates/cs-pack/src/meshes.rs"]
-tested = ["cs-formats/tests/shape_evaluation.rs::t_mesh_05_sway_clock", "cs-formats/tests/shape_evaluation.rs::t_mesh_042_selected_local_axis_faces_camera_and_sway_preserves_signs", "cs-pack/tests/cli/meshes.rs::t_mesh_004_quantisation_preserves_shape_pivots_and_animated_nodes"]
+tested = ["cs-formats/tests/shape_evaluation.rs::t_mesh_05_sway_clock", "cs-formats/tests/shape_evaluation.rs::t_mesh_042_selected_local_axis_faces_camera_and_sway_preserves_signs", "cs-formats/tests/shape_evaluation.rs::mesh_042_q2038_face_camera_y_faces_away_when_the_camera_is_in_line_on_x", "cs-pack/tests/cli/meshes.rs::t_mesh_004_quantisation_preserves_shape_pivots_and_animated_nodes"]
 
 [id."MESH-043"]
 file = "14-meshes.md"
@@ -8199,8 +8199,16 @@ tested = ["cs-ui/tests/controls.rs::copied_button_text_draw_and_hit_order", "cs-
 
 [id."UIS-030"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/controls/button.rs"]
-tested = ["cs-ui/tests/controls.rs::t_uis_011_button_edges_and_visuals"]
+implemented = ["crates/cs-ui/src/controls/button.rs", "crates/cs-ui/src/controls/mod.rs"]
+tested = [
+    "cs-ui/tests/controls.rs::t_uis_011_button_edges_and_visuals",
+    "cs-ui/tests/controls.rs::uis_030_a_pass_that_reaches_the_button_as_the_cursor_crosses_out_gives_normal",
+    "cs-ui/tests/controls.rs::q2041_a_pass_ending_at_an_earlier_control_misses_the_leave",
+    "cs-ui/tests/controls.rs::q2041_the_hover_stays_while_the_cursor_moves_around_outside",
+    "cs-ui/tests/controls.rs::q2041_the_hover_resets_after_the_cursor_crosses_in_and_out_again",
+    "cs-ui/tests/controls.rs::q2041_a_box_that_uses_the_mouse_keeps_the_hover_beneath_it",
+    "cs-ui/tests/controls.rs::uis_030_a_tree_row_buttons_hover_is_unchanged",
+]
 
 [id."UIS-031"]
 file = "26-ui-system.md"
@@ -12912,6 +12920,21 @@ implemented = [
     "crates/cs-render/src/passes/gpu.rs::blend_state", # Q-2033: opaque and blended draws into a premultiplied target
     "crates/cs-render/src/ui/mod.rs::quad_pipeline", # Q-2033: premultiplied images composite ONE/INVSRCALPHA
     "crates/cs-client/src/items/preview.rs::area_model_ui_view", # Q-2033: every area model's target is premultiplied
+    # Q-2040: the `idle` clip's clock: restarts at world entry, a zone change and a change of form, adds the frame time
+    # only on frames when the inventory window is open, and is not restarted by opening it or by an equipment change.
+    "crates/cs-client/src/items/preview.rs::IdleClock", # Q-2040: run in the frame's update, not the draw
+    "crates/cs-client/src/items/preview.rs::RestartKey", # Q-2040: world entries and zone changes counted, and the form
+    "crates/cs-client/src/items/preview.rs::tick_idle_clock", # Q-2040: open = the inventory window and area_char shown in the world
+    "crates/cs-client/src/items/preview.rs::follow_clock", # Q-2040: a model dressed again goes on at the clock's time
+    "crates/cs-client/src/items/preview.rs::idle_frame", # Q-2040: start + rate × the time wrapped by the clip's length
+    "crates/cs-client/src/items/preview.rs::show_idle_at", # Q-2040
+    # Q-2040: the `idle` clip is ENT-056's lookup of action `idle` for the model's kind (player, or form per ENT-054),
+    # look and weapon kind (ENT-055), not a clip named `idle`; a row listing several clips gives its first. The area
+    # models of IXC-025 and WKC-110 load through the same code and play the same clip.
+    "crates/cs-client/src/items/preview.rs::IdleBinding",
+    "crates/cs-world/src/entities/anim.rs::variant_clip", # Q-2040: the world's lookup, steps 1 to 7, for one variant
+    "crates/cs-client/src/front/screens/world.rs::preview_restarts", # Q-2040: EnterWorld and each accepted ZoneChange
+    "crates/cs-client/src/capture/scene.rs::tick_frame", # Q-2040: the clock ticks once a frame, drawn or not
 ]
 tested = [
     "cs-client/tests/hud_core/fidelity.rs::t_iwn_04_f06_inventory_preview_draws_without_a_backing",
@@ -12926,6 +12949,16 @@ tested = [
     "cs-engine::scene::draw::tests::gpu::iwn_023_point_preview_samples_the_top_level_unblended_and_linear_as_the_world", # Q-2030
     "cs-engine::scene::draw::tests::gpu::iwn_023_a_shiny_preview_model_shows_no_highlight", # Q-2030
     "cs-client::items::preview::tests::gpu::iwn_023_the_area_model_composites_as_its_direct_draw_over_the_window", # Q-2033
+    "cs-client::items::preview::tests::iwn_023_the_idle_clock_advances_only_while_the_window_is_open", # Q-2040
+    "cs-client::items::preview::tests::iwn_023_the_idle_clock_restarts_at_world_entry_zone_change_and_form_change", # Q-2040
+    "cs-client::items::preview::tests::iwn_023_a_model_dressed_again_goes_on_at_the_clocks_time", # Q-2040
+    "cs-client::items::preview::tests::iwn_023_idle_frame_wraps_by_the_clips_length", # Q-2040
+    "cs-client::items::preview::tests::iwn_023_world_entry_zone_change_and_form_change_the_restart_key", # Q-2040
+    "cs-client::items::preview::tests::iwn_023_the_preview_idle_clip_is_the_binding_rows_clip", # Q-2040: ENT-056 steps 1 to 4
+    "cs-client::items::preview::tests::iwn_023_with_no_binding_row_a_clip_named_idle_is_the_preview_idle_clip", # Q-2040: step 5
+    "cs-client::items::preview::tests::iwn_023_with_neither_row_nor_named_clip_the_preview_idle_clip_is_clip_zero", # Q-2040: step 7
+    "cs-client::items::preview::tests::iwn_023_the_preview_binds_a_form_as_the_world_does", # Q-2040: ENT-054
+    "cs-client::capture::session::preview_phase::tests::q2040_preview_fit_finds_the_pinned_phase_of_a_drawn_model", # Q-2040: GPU; the clock's advance, a closed window and a restart drawn
 ]
 
 [id."IWN-024"]
@@ -23350,6 +23383,19 @@ implemented = [
     "crates/cs-client/src/capture/session/cloud.rs::front_pins", # Q-2037: each compared image's pin; a name that is no image refused
     "crates/cs-client/src/capture/runner.rs::front_cloud_pins", # Q-2037: front captures (select and create screens), checked in run_one and validate_manifest
     "crates/cs-client/src/capture/runner.rs::Draws", # Q-2037: the pin set before each draw of its image in the front trial
+    # Q-2040: a capture's `[[preview_phase]]` entries (top level of capture.toml; session, setup and front captures): at
+    # each one's checkpoint, the frame the report compares draws the inventory preview's `idle` clip at `seconds`,
+    # wrapped by the clip's length (IWN-023); the clock goes on from there.
+    "crates/cs-engine/src/capture/model.rs::PreviewPhase", # Q-2040: checkpoint, seconds
+    "crates/cs-engine/src/capture/model.rs::validate_preview_phase", # Q-2040: as cloud_phase's checks
+    "crates/cs-engine/src/capture/model.rs::unknown_preview_phase", # Q-2040: the checkpoint is one of the capture's
+    "crates/cs-client/src/capture/session/model.rs::known_preview_phase", # Q-2040: session and setup checkpoints
+    "crates/cs-client/src/capture/session/preview_phase.rs::PreviewPins", # Q-2040: each pin due once, at its checkpoint's first compared frame
+    "crates/cs-client/src/capture/session/live.rs::show_preview_phase", # Q-2040: before the compared frame is drawn; no preview is a setup error
+    "crates/cs-client/src/capture/scene.rs::session_preview_phase", # Q-2040: only where the frame draws the inventory preview
+    "crates/cs-client/src/items/preview.rs::pin_idle_clock", # Q-2040
+    "crates/cs-client/src/capture/session/preview_phase.rs::front_pins", # Q-2040: a front capture's compared image, by file stem
+    "crates/cs-client/src/capture/runner.rs::front_preview_pins", # Q-2040: checked in run_one and validate_manifest
 ]
 tested = [
     "cs-client::front::screens::world::entity_point_tests::ref_033_a_tall_entity_is_pressed_on_its_visible_part",
@@ -23406,6 +23452,13 @@ tested = [
     "cs-world::environment::sky::tests::q2037_env_043_cloud_phase_offsets_are_scroll_times_seconds_wrapped", # Q-2037
     "cs-world::environment::sky::tests::q2037_env_043_a_cloud_phase_replaces_what_the_accumulator_held", # Q-2037
     "cs-client::capture::runner::tests::q2037_front_cloud_phase_pins_the_compared_image_it_names", # Q-2037: front captures
+    "cs-engine::capture::model::tests::q2040_preview_phase_entries_parse_and_refuse_bad_seconds_and_repeats", # Q-2040
+    "cs-client::capture::session::model::tests::q2040_session_preview_phase_is_top_level_and_names_a_checkpoint", # Q-2040
+    "cs-client::capture::session::model::tests::q2040_setup_preview_phase_names_one_of_its_marks", # Q-2040
+    "cs-client::capture::session::preview_phase::tests::q2040_preview_pins_are_due_once_at_their_checkpoints_compared_frame", # Q-2040
+    "cs-client::capture::session::preview_phase::tests::q2040_front_preview_pins_name_compared_images_by_stem", # Q-2040
+    "cs-client::capture::runner::tests::q2040_front_preview_phase_pins_the_compared_image_it_names", # Q-2040: front captures
+    "cs-client::items::preview::tests::q2040_a_pin_shows_the_clip_at_its_seconds_and_the_clock_goes_on", # Q-2040
 ]
 
 [id."REF-034"]
@@ -23452,7 +23505,7 @@ tested = [
 [id."REF-035"]
 file = "61-reference-captures.md"
 status = "n/a" # Q-1978, Q-1979
-reason = "How a reference is recorded: from the shared synthetic setup and input script. The engine's side, replaying the same start state and steps and scoring every pixel, is REF-020A, REF-033 and REF-032. Q-1993's measuring of a start's `[[npc_facing]]` from a recording is the developer facing fit below, Q-2029's of an `[[npc_pose]]` the developer pose fit, and Q-2037's of a `[[cloud_phase]]` the developer cloud phase fit."
+reason = "How a reference is recorded: from the shared synthetic setup and input script. The engine's side, replaying the same start state and steps and scoring every pixel, is REF-020A, REF-033 and REF-032. Q-1993's measuring of a start's `[[npc_facing]]` from a recording is the developer facing fit below, Q-2029's of an `[[npc_pose]]` the developer pose fit, Q-2037's of a `[[cloud_phase]]` the developer cloud phase fit, and Q-2040's of a `[[preview_phase]]` the developer preview phase fit."
 implemented = [
     # Q-1993: `--run-captures --filter <capture> --fit-npc-facing <template>[@x,z] [--fit-checkpoint <name>]` draws the
     # NPC at each heading in 5° steps on the checkpoint's frame, turning only its drawn placement, and prints each
@@ -23501,6 +23554,18 @@ implemented = [
     "crates/cs-client/src/capture/session/fit.rs::cloud_step", # Q-2037: --fit-step in seconds
     "crates/cs-client/src/capture/session/cloud.rs::fit_frame", # Q-2037: the fit on a session frame or a front capture's image
     "crates/cs-client/src/capture/runner.rs::FrontFit", # Q-2037: a front capture's fit image, named by file stem or the first
+    # Q-2040: `--run-captures --filter <capture> --fit-preview-phase [--fit-checkpoint <name>] [--fit-step <seconds>]`
+    # draws the checkpoint's frame with the inventory preview's `idle` clip at 0, the step, twice the step, … over one
+    # length of the clip, scores each over the inventory's area_char, and prints each time's score, the best, the
+    # second best, the best that is not a neighbour and the spread.
+    "crates/cs-client/src/capture/session/preview_phase.rs::run_fit", # Q-2040
+    "crates/cs-client/src/capture/session/preview_phase.rs::fit_frame", # Q-2040: a session frame or a front capture's image
+    "crates/cs-client/src/capture/session/preview_phase.rs::sweep", # Q-2040: the whole frame redrawn, the clock pinned
+    "crates/cs-client/src/capture/session/preview_phase.rs::candidates", # Q-2040: one clip length
+    "crates/cs-client/src/capture/session/preview_phase.rs::default_step", # Q-2040: one frame of the clip, its keys
+    "crates/cs-client/src/capture/session/preview_phase.rs::area_region", # Q-2040: the score's region
+    "crates/cs-client/src/capture/session/preview_phase.rs::Spread", # Q-2040
+    "crates/cs-client/src/capture/session/fit.rs::preview_step", # Q-2040: --fit-step in seconds
 ]
 tested = [
     "cs-client::capture::session::fit::tests::q1993_headings_are_72_five_degree_steps_in_radians", # Q-1993
@@ -23535,6 +23600,12 @@ tested = [
     "cs-client::capture::session::fit::tests::q2037_parses_the_cloud_phase_fits_checkpoint_and_step", # Q-2037
     "cs-client::capture::runner::tests::q2037_cloud_phase_fit_options_need_run_captures_with_a_filter", # Q-2037
     "cs-client::capture::runner::tests::q2037_front_cloud_fit_runs_on_the_named_or_first_compared_image", # Q-2037
+    "cs-client::capture::session::preview_phase::tests::q2040_preview_fit_candidates_cover_one_clip_length_in_frames", # Q-2040
+    "cs-client::capture::session::preview_phase::tests::q2040_preview_fit_region_is_the_area_on_the_frame", # Q-2040
+    "cs-client::capture::session::preview_phase::tests::q2040_preview_fit_finds_a_known_phase_on_a_synthetic_recording", # Q-2040
+    "cs-client::capture::session::preview_phase::tests::q2040_preview_fit_spread_gives_the_range_and_the_clear_margin", # Q-2040
+    "cs-client::capture::session::fit::tests::q2040_parses_the_preview_phase_fits_checkpoint_and_step", # Q-2040
+    "cs-client::capture::runner::tests::q2040_preview_phase_fit_options_need_run_captures_with_a_filter", # Q-2040
 ]
 
 [file."70-hosting.md"]

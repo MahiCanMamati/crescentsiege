@@ -737,7 +737,7 @@ impl EntityStore {
         right: crate::items::outfit::OutfitHand,
         left: crate::items::outfit::OutfitHand,
     ) -> &str {
-        looks::weapon_kind_with_weight(&self.bindings.weapons, right.kind, left.kind, right.weight)
+        self.bindings.dressed_weapon_kind(right, left)
     }
 
     pub fn set_form_animations(&mut self, id: EntityId, form: bool) {

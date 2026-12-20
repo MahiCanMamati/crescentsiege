@@ -85,8 +85,8 @@ pub(super) struct Command {
     /// the reference root.
     filter: Option<String>,
     /// REF-035 (Q-1993): `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`;
-    /// Q-2029: or `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`; Q-2037: or `--fit-cloud-phase` with
-    /// `--fit-checkpoint <name>` and `--fit-step <seconds>`.
+    /// Q-2029: or `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`; Q-2037, Q-2040: or
+    /// `--fit-cloud-phase` or `--fit-preview-phase` with `--fit-checkpoint <name>` and `--fit-step <seconds>`.
     fit: Option<session::fit::Request>,
 }
 
@@ -97,7 +97,7 @@ impl Command {
         let mut walk_routes = None;
         let (mut filter, mut fit, mut fit_checkpoint, mut fit_step) = (None, None, None, None);
         let mut fit_pose = None;
-        let (mut dev, mut record, mut fit_cloud) = (false, false, false);
+        let (mut dev, mut record, mut fit_cloud, mut fit_preview) = (false, false, false, false);
         let mut args = args.iter().peekable();
         while let Some(arg) = args.next() {
             let name = arg.to_str().ok_or("expected a capture option")?;
@@ -112,6 +112,10 @@ impl Command {
                 }
                 "--fit-cloud-phase" if !fit_cloud => {
                     fit_cloud = true;
+                    continue;
+                }
+                "--fit-preview-phase" if !fit_preview => {
+                    fit_preview = true;
                     continue;
                 }
                 "--run-captures" | "--capture" | "--run-session" | "--smoke" => {
@@ -193,35 +197,45 @@ impl Command {
         let fit_step = text(fit_step, "--fit-step")?;
         let facing = text(fit, "--fit-npc-facing")?;
         let pose = text(fit_pose, "--fit-npc-pose")?;
-        let mut fit = match (facing, pose, fit_cloud) {
-            (Some(target), None, false) => {
+        let mut fit = match (facing, pose, fit_cloud, fit_preview) {
+            (Some(target), None, false, false) => {
                 Some(session::fit::Request::parse(&target, fit_checkpoint.clone())?)
             }
-            (None, Some(target), false) => Some(session::fit::Request::parse_kind(
+            (None, Some(target), false, false) => Some(session::fit::Request::parse_kind(
                 session::fit::FitKind::Pose,
                 &target,
                 fit_checkpoint.clone(),
             )?),
-            (None, None, true) => Some(session::fit::Request::cloud(fit_checkpoint.clone())?),
-            (None, None, false) => None,
-            _ => return Err("choose one of --fit-npc-facing, --fit-npc-pose and --fit-cloud-phase".into()),
+            (None, None, true, false) => Some(session::fit::Request::cloud(fit_checkpoint.clone())?),
+            (None, None, false, true) => Some(session::fit::Request::preview(fit_checkpoint.clone())?),
+            (None, None, false, false) => None,
+            _ => {
+                return Err(
+                    "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase and --fit-preview-phase"
+                        .into(),
+                );
+            }
         };
         if filter.is_some() && mode != Mode::Captures {
             return Err("--filter needs --run-captures".into());
         }
         if fit_checkpoint.is_some() && fit.is_none() {
             return Err(
-                "--fit-checkpoint needs --fit-npc-facing, --fit-npc-pose or --fit-cloud-phase".into(),
+                "--fit-checkpoint needs --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase or --fit-preview-phase"
+                    .into(),
             );
         }
         if let Some(step) = &fit_step {
             let fit = fit
                 .as_mut()
                 .filter(|fit| fit.kind != session::fit::FitKind::Pose)
-                .ok_or("--fit-step needs --fit-npc-facing or --fit-cloud-phase")?;
+                .ok_or("--fit-step needs --fit-npc-facing, --fit-cloud-phase or --fit-preview-phase")?;
             match fit.kind {
                 session::fit::FitKind::CloudPhase => {
-                    fit.cloud_step = Some(session::fit::Request::cloud_step(step)?);
+                    fit.phase_step = Some(session::fit::Request::cloud_step(step)?);
+                }
+                session::fit::FitKind::PreviewPhase => {
+                    fit.phase_step = Some(session::fit::Request::preview_step(step)?);
                 }
                 _ => fit.step = session::fit::Request::step(step)?,
             }
@@ -349,8 +363,9 @@ pub fn validate_manifest(file: &Path) -> Result<bool> {
     if let Some(front) = &capture.front {
         StubConfig::from_table(front.stub.clone())?;
         replay::script(&front.actions)?;
-        // Q-2037: each `[[cloud_phase]]` entry names a compared image; a screenshot's is the folder's reference PNG.
-        if !capture.cloud_phase.is_empty() {
+        // Q-2037, Q-2040: each `[[cloud_phase]]` and `[[preview_phase]]` entry names a compared image; a screenshot's
+        // is the folder's reference PNG.
+        if !capture.cloud_phase.is_empty() || !capture.preview_phase.is_empty() {
             let mut samples = timeline::samples(&capture, front, false)?;
             if capture.kind() == model::Kind::Screenshot
                 && let (Some(sample), Some(folder)) = (samples.first_mut(), file.parent())
@@ -359,6 +374,7 @@ pub fn validate_manifest(file: &Path) -> Result<bool> {
                 sample.file = image;
             }
             front_cloud_pins(&capture, &samples)?;
+            front_preview_pins(&capture, &samples)?;
         }
         return Ok(true);
     }
@@ -592,9 +608,13 @@ fn run_captures(
                     selection.fit,
                 );
             }
-            // Q-2037: a front capture fits its clouds; the NPC fits need a session or setup capture's world.
+            // Q-2037, Q-2040: a front capture fits its clouds or its inventory preview; the NPC fits need a session or
+            // setup capture's world.
             if let Some(fit) = selection.fit
-                && fit.kind != session::fit::FitKind::CloudPhase
+                && !matches!(
+                    fit.kind,
+                    session::fit::FitKind::CloudPhase | session::fit::FitKind::PreviewPhase
+                )
             {
                 return Err(format!("{} needs a session capture or a setup capture", fit.flag()).into());
             }
@@ -930,8 +950,8 @@ fn folder_milestone(root: &Path, file: &Path) -> Milestone {
         .unwrap_or(Milestone(4))
 }
 
-/// The developer cloud phase fit a front capture runs (Q-2037, REF-035): the request, the compared image it runs on
-/// (an index into the samples) and the folder its images are written to.
+/// The developer cloud or preview phase fit a front capture runs (Q-2037, Q-2040, REF-035): the request, the compared
+/// image it runs on (an index into the samples) and the folder its images are written to.
 struct FrontFit<'a> {
     request: &'a session::fit::Request,
     sample: usize,
@@ -965,7 +985,7 @@ impl<'a> FrontFit<'a> {
                 })?,
             None => compared()
                 .next()
-                .ok_or("the capture compares no image for the cloud phase fit")?,
+                .ok_or_else(|| format!("the capture compares no image for the {}", request.kind.name()))?,
         }
         .0;
         Ok(Self { request, sample, out })
@@ -977,6 +997,16 @@ impl<'a> FrontFit<'a> {
 fn front_cloud_pins(capture: &Capture, samples: &[Sample]) -> Result<Vec<Option<f64>>> {
     let files: Vec<&str> = samples.iter().map(|sample| sample.file.as_str()).collect();
     Ok(session::cloud::front_pins(&capture.cloud_phase, &files)?)
+}
+
+/// Q-2040: a front capture's `[[preview_phase]]` seconds for each of `samples` (its compared images, named by file
+/// stem); an entry naming no image is refused.
+fn front_preview_pins(capture: &Capture, samples: &[Sample]) -> Result<Vec<Option<f64>>> {
+    let files: Vec<&str> = samples.iter().map(|sample| sample.file.as_str()).collect();
+    Ok(session::preview_phase::front_pins(
+        &capture.preview_phase,
+        &files,
+    )?)
 }
 
 fn run_one(
@@ -1101,8 +1131,10 @@ fn run_one(
     {
         sample.file = screenshot_file(folder)?;
     }
-    // Q-2037: the `[[cloud_phase]]` pins, by compared image, and the cloud phase fit's image.
+    // Q-2037, Q-2040: the `[[cloud_phase]]` and `[[preview_phase]]` pins, by compared image, and the phase fit's
+    // image.
     let clouds = front_cloud_pins(&capture, &samples)?;
+    let previews = front_preview_pins(&capture, &samples)?;
     let front_fit = fit
         .map(|request| FrontFit::new(request, &samples, out))
         .transpose()?;
@@ -1122,6 +1154,7 @@ fn run_one(
     let draws = Draws {
         render_only: render_only || placement_only,
         clouds: &clouds,
+        previews: &previews,
         fit: None,
     };
     if front_fit.is_none() || !choices.is_empty() {
@@ -1133,7 +1166,7 @@ fn run_one(
             Ok(())
         })?;
     }
-    // Q-2037 (REF-035): the cloud phase fit runs on its image as the best appearance draws it, and ends the capture.
+    // Q-2037, Q-2040 (REF-035): the phase fit runs on its image as the best appearance draws it, and ends the capture.
     if let Some(front_fit) = &front_fit {
         let appearance = best.map(|(appearance, _)| appearance).unwrap_or_default();
         let draws = Draws {
@@ -1144,7 +1177,11 @@ fn run_one(
         return if trial.fitted {
             Ok(())
         } else {
-            Err("the cloud phase fit's image was never drawn, so nothing was fitted".into())
+            Err(format!(
+                "the {}'s image was never drawn, so nothing was fitted",
+                front_fit.request.kind.name()
+            )
+            .into())
         };
     }
     let Some((appearance, trial)) = best else {
@@ -1232,7 +1269,7 @@ fn enumerate(
 struct Trial {
     frames: Vec<FrameResult>,
     loading_window: Option<String>,
-    /// Q-2037: the trial ran the cloud phase fit and stopped there.
+    /// Q-2037, Q-2040: the trial ran the phase fit and stopped there.
     fitted: bool,
 }
 
@@ -1242,7 +1279,10 @@ struct Draws<'a> {
     render_only: bool,
     /// Q-2037: each sample's `[[cloud_phase]]` seconds, set on the drawn sky before each draw of the sample.
     clouds: &'a [Option<f64>],
-    /// Q-2037: the cloud phase fit, run at its image's first draw.
+    /// Q-2040: each sample's `[[preview_phase]]` seconds, set on the inventory preview's clock before each draw of the
+    /// sample.
+    previews: &'a [Option<f64>],
+    /// Q-2037, Q-2040: the cloud or preview phase fit, run at its image's first draw.
     fit: Option<&'a FrontFit<'a>>,
 }
 
@@ -1413,23 +1453,60 @@ impl Trial {
                         )
                     })?;
                 }
-                // Q-2037 (REF-035): the cloud phase fit runs on its image's first draw, and ends the trial.
+                // Q-2040 (REF-033): a pinned image draws the inventory preview's idle clip at the pin's seconds,
+                // whatever its clock had added up, in each frame drawn for it.
+                let pinned_preview = draws.previews.get(index).copied().flatten();
+                if let Some(seconds) = pinned_preview {
+                    renderer
+                        .scene
+                        .session_preview_phase(&session.front, seconds)
+                        .ok_or_else(|| {
+                            format!(
+                                "preview_phase for checkpoint {:?}: the frame the report compares draws no inventory \
+                                 preview (the inventory window or its area_char is not shown) (Q-2040)",
+                                session::cloud::frame_name(&sample.file)
+                            )
+                        })?;
+                }
+                // Q-2037, Q-2040 (REF-035): the phase fit runs on its image's first draw, and ends the trial.
                 if let Some(fit) = draws.fit.filter(|fit| fit.sample == index) {
+                    let checkpoint = session::cloud::frame_name(&sample.file);
+                    let frame = folder.join(&sample.file);
+                    let area = session.front.inventory_preview().map(|(rect, _)| rect);
                     let front = &mut session.front;
                     let mut draw = |renderer: &mut Renderer| -> Result<cs_render::RgbaImage> {
                         Ok(renderer
                             .frame(front, sample.state, elapsed, clock, world_bounds)?
                             .image)
                     };
-                    let at = session::cloud::FitFrame {
-                        checkpoint: session::cloud::frame_name(&sample.file),
-                        time: clock,
-                        frame: &folder.join(&sample.file),
-                        pinned: draws.clouds.get(index).copied().flatten(),
-                        step: fit.request.cloud_step,
-                        out: fit.out,
-                    };
-                    session::cloud::fit_frame(&mut renderer, &mut draw, &at)?;
+                    if fit.request.kind == session::fit::FitKind::PreviewPhase {
+                        let area = area.ok_or_else(|| {
+                            format!(
+                                "checkpoint {checkpoint:?} ({clock} s) draws no inventory preview to fit (the \
+                                 inventory window is closed)"
+                            )
+                        })?;
+                        let at = session::preview_phase::FitFrame {
+                            checkpoint,
+                            time: clock,
+                            frame: &frame,
+                            area,
+                            pinned: pinned_preview,
+                            step: fit.request.phase_step,
+                            out: fit.out,
+                        };
+                        session::preview_phase::fit_frame(&mut renderer, &mut draw, &at)?;
+                    } else {
+                        let at = session::cloud::FitFrame {
+                            checkpoint,
+                            time: clock,
+                            frame: &frame,
+                            pinned: draws.clouds.get(index).copied().flatten(),
+                            step: fit.request.phase_step,
+                            out: fit.out,
+                        };
+                        session::cloud::fit_frame(&mut renderer, &mut draw, &at)?;
+                    }
                     return Ok(Self {
                         frames: Vec::new(),
                         loading_window,
@@ -1645,7 +1722,7 @@ mod tests {
                 near: Some([-3.0, 4.5]),
                 checkpoint: Some("arrival".into()),
                 step: session::fit::STEP_DEGREES,
-                cloud_step: None,
+                phase_step: None,
             })
         );
         // `--fit-step <degrees>` sets the step between the headings tried.
@@ -1667,7 +1744,7 @@ mod tests {
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-checkpoint arrival",
-                "--fit-checkpoint needs --fit-npc-facing, --fit-npc-pose or --fit-cloud-phase",
+                "--fit-checkpoint needs --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase or --fit-preview-phase",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-npc-facing seven",
@@ -1675,7 +1752,7 @@ mod tests {
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-step 1",
-                "--fit-step needs --fit-npc-facing or --fit-cloud-phase",
+                "--fit-step needs --fit-npc-facing, --fit-cloud-phase or --fit-preview-phase",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-npc-facing 7 --fit-step 7",
@@ -1717,7 +1794,7 @@ mod tests {
                 near: Some([-3.0, 4.5]),
                 checkpoint: Some("bought".into()),
                 step: session::fit::STEP_DEGREES,
-                cloud_step: None,
+                phase_step: None,
             })
         );
         for (args, error) in [
@@ -1731,12 +1808,12 @@ mod tests {
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter shop --fit-npc-pose 7 --fit-step 5",
-                "--fit-step needs --fit-npc-facing or --fit-cloud-phase",
+                "--fit-step needs --fit-npc-facing, --fit-cloud-phase or --fit-preview-phase",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter shop --fit-npc-pose 7 \
                  --fit-npc-facing 7",
-                "choose one of --fit-npc-facing, --fit-npc-pose and --fit-cloud-phase",
+                "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase and --fit-preview-phase",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter shop --fit-npc-pose 7 \
@@ -1767,14 +1844,14 @@ mod tests {
                 near: None,
                 checkpoint: Some("select".into()),
                 step: session::fit::STEP_DEGREES,
-                cloud_step: None,
+                phase_step: None,
             })
         );
         let stepped = parse(
             "--dev --run-captures root --content pkg --report out --filter select --fit-step 0.025 --fit-cloud-phase",
         )
         .unwrap();
-        assert_eq!(stepped.fit.and_then(|fit| fit.cloud_step), Some(0.025));
+        assert_eq!(stepped.fit.and_then(|fit| fit.phase_step), Some(0.025));
         for (args, error) in [
             (
                 "--dev --run-captures root --content pkg --report out --fit-cloud-phase",
@@ -1787,7 +1864,7 @@ mod tests {
             (
                 "--dev --run-captures root --content pkg --report out --filter select --fit-cloud-phase \
                  --fit-npc-facing 7",
-                "choose one of --fit-npc-facing, --fit-npc-pose and --fit-cloud-phase",
+                "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase and --fit-preview-phase",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter select --fit-cloud-phase \
@@ -1881,6 +1958,100 @@ mod tests {
         );
         let (_, samples) = q2037_front(Q2037_FRONT_SHOT, "");
         assert_eq!(FrontFit::new(&first, &samples, out).unwrap().sample, 0);
+    }
+
+    /// Q-2040 (REF-035): the developer preview phase fit, `--fit-preview-phase` with an optional `--fit-checkpoint`
+    /// and `--fit-step <seconds>`, runs on the capture `--filter` picks, as the other fits do; one run fits one thing.
+    #[test]
+    fn q2040_preview_phase_fit_options_need_run_captures_with_a_filter() {
+        let parse = |args: &str| Command::parse(&args.split(' ').map(OsString::from).collect::<Vec<_>>());
+        let fit = parse(
+            "--dev --run-captures root --content pkg --report out --filter items/inventory --fit-preview-phase \
+             --fit-checkpoint inventory",
+        )
+        .unwrap();
+        assert_eq!(fit.filter.as_deref(), Some("items/inventory"));
+        assert_eq!(
+            fit.fit,
+            Some(session::fit::Request {
+                kind: session::fit::FitKind::PreviewPhase,
+                template: 0,
+                near: None,
+                checkpoint: Some("inventory".into()),
+                step: session::fit::STEP_DEGREES,
+                phase_step: None,
+            })
+        );
+        let stepped = parse(
+            "--dev --run-captures root --content pkg --report out --filter inventory --fit-step 0.01 \
+             --fit-preview-phase",
+        )
+        .unwrap();
+        assert_eq!(stepped.fit.and_then(|fit| fit.phase_step), Some(0.01));
+        for (args, error) in [
+            (
+                "--dev --run-captures root --content pkg --report out --fit-preview-phase",
+                "--fit-preview-phase needs --run-captures with --filter <capture>",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter inventory --fit-preview-phase \
+                 --fit-step -1",
+                "--fit-step with --fit-preview-phase needs a positive number of seconds, not \"-1\"",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter inventory --fit-preview-phase \
+                 --fit-cloud-phase",
+                "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase and --fit-preview-phase",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter inventory --fit-preview-phase \
+                 --fit-preview-phase",
+                "unknown or repeated capture option --fit-preview-phase",
+            ),
+        ] {
+            assert_eq!(parse(args).err().as_deref(), Some(error), "{args}");
+        }
+    }
+
+    /// Q-2040 (REF-033): a front capture lists `[[preview_phase]]` at the top level of its capture.toml, naming a
+    /// compared image by its file's stem, as `[[cloud_phase]]` does: that image's draws are pinned, and no other's; a
+    /// name that is no compared image is refused, and so is a bad `seconds`. The preview phase fit runs on the image
+    /// `--fit-checkpoint` names, else the first.
+    #[test]
+    fn q2040_front_preview_phase_pins_the_compared_image_it_names() {
+        let (capture, samples) = q2037_front(Q2037_FRONT_FRAMES, "");
+        assert_eq!(front_preview_pins(&capture, &samples).unwrap(), [None, None]);
+        let (capture, samples) = q2037_front(
+            Q2037_FRONT_FRAMES,
+            "[[preview_phase]]\ncheckpoint = 'frame-0036'\nseconds = 0.85\n\
+             [[cloud_phase]]\ncheckpoint = 'frame-0035'\nseconds = 3\n",
+        );
+        assert_eq!(
+            front_preview_pins(&capture, &samples).unwrap(),
+            [None, Some(0.85)]
+        );
+        assert_eq!(front_cloud_pins(&capture, &samples).unwrap(), [Some(3.0), None]);
+        let (capture, samples) = q2037_front(
+            Q2037_FRONT_SHOT,
+            "[[preview_phase]]\ncheckpoint = 'login'\nseconds = 1\n",
+        );
+        assert_eq!(
+            front_preview_pins(&capture, &samples).unwrap_err().to_string(),
+            "preview_phase names unknown checkpoint \"login\" (Q-2040): a front capture's checkpoints are its \
+             compared images, by file stem (image)"
+        );
+        let error = model::parse(
+            format!("{Q2037_FRONT_SHOT}[[preview_phase]]\ncheckpoint = 'image'\nseconds = -1\n").as_bytes(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("needs a finite, nonnegative `seconds`"), "{error}");
+        let out = Path::new("out");
+        let (_, samples) = q2037_front(Q2037_FRONT_FRAMES, "");
+        let first = session::fit::Request::preview(None).unwrap();
+        assert_eq!(FrontFit::new(&first, &samples, out).unwrap().sample, 0);
+        let named = session::fit::Request::preview(Some("frame-0036".into())).unwrap();
+        assert_eq!(FrontFit::new(&named, &samples, out).unwrap().sample, 1);
     }
 
     #[test]

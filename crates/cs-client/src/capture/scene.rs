@@ -147,7 +147,7 @@ impl Scene {
             zones: ZoneSets::default(),
             world_store: false,
             world_set: WorldSet::default(),
-            inventory_preview: Default::default(),
+            inventory_preview: crate::items::preview::Renderer::inventory(),
             symbol_preview: Default::default(),
             cloak_preview: Default::default(),
             cloak_character: None,
@@ -375,6 +375,36 @@ impl Scene {
             .is_some()
     }
 
+    /// Q-2040 (REF-033): the inventory preview's `idle` clock set to `seconds` (IWN-023), whatever it had added up, so
+    /// that the next draw shows the clip there; `None`, changing nothing, when the frame draws no inventory preview
+    /// (not in the world, or the inventory window or its `area_char` not shown).
+    #[cfg(feature = "dev")]
+    pub(super) fn session_preview_phase(&mut self, front: &FrontRuntime, seconds: f64) -> Option<()> {
+        if self.screen != Screen::World || front.inventory_preview().is_none() {
+            return None;
+        }
+        self.session_pin_preview(seconds).then_some(())
+    }
+
+    /// Q-2040: [`Self::session_preview_phase`] without the check that the frame draws the preview, for the fit,
+    /// which has made it; `false` for a preview with no clock.
+    #[cfg(feature = "dev")]
+    pub(super) fn session_pin_preview(&mut self, seconds: f64) -> bool {
+        self.inventory_preview.pin_idle_clock(seconds)
+    }
+
+    /// Q-2040: the inventory preview's clock time.
+    #[cfg(feature = "dev")]
+    pub(super) fn session_preview_seconds(&self) -> Option<f64> {
+        self.inventory_preview.idle_seconds()
+    }
+
+    /// Q-2040: the loaded inventory preview model's `idle` clip.
+    #[cfg(feature = "dev")]
+    pub(super) fn session_preview_clip(&self) -> Option<crate::items::preview::IdleClip> {
+        self.inventory_preview.idle_clip()
+    }
+
     #[cfg(feature = "dev")]
     pub fn release_folder_scene(&mut self, front: &mut FrontRuntime) {
         if let Some(world) = self.zones.entered_mut() {
@@ -498,6 +528,8 @@ impl Scene {
     fn tick_frame(&mut self, front: &mut FrontRuntime) -> Result<()> {
         self.apply_video_settings(front)?;
         self.screen = front.screen();
+        // IWN-023 (Q-2040): the inventory preview's `idle` clock runs in the frame's update, whether or not it is drawn.
+        self.inventory_preview.tick_idle_clock(front);
         if self.screen != Screen::CharacterSelect {
             self.release_select(front);
         }

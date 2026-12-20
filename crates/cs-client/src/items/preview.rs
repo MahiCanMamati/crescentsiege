@@ -1,23 +1,29 @@
 //! Shared UI render targets for dressed characters.
 
-use std::{f32::consts::PI, time::Duration};
+use std::{f32::consts::PI, sync::Arc, time::Duration};
 
 use cs_engine::{
     assets::{Assets, LOAD_TIMEOUT, ReleaseProfile, Result, ScriptedWeaponVisuals, read_kind},
+    capture::model::{ClipRef, Play},
     scene::{Character, Object, Preview, SceneRenderer, View, camera::Camera, character::AnimationSource},
 };
 use cs_formats::{
-    character::{descriptor, skeleton::Skeleton},
+    character::{
+        clips::{Clip, ClipTable},
+        descriptor,
+        skeleton::Skeleton,
+    },
     table::Value,
 };
 use cs_pack_core::AssetKind;
 use cs_platform::window::PixelSize;
 use cs_profile::{
     Profile, ProfileSource,
-    engine::{items_ui::InventoryPreview, merchant_profile::PreviewLight},
+    engine::{entities::AnimationKind, items_ui::InventoryPreview, merchant_profile::PreviewLight},
 };
 use cs_render::{RenderOptions, ui::UiTextureView, wgpu};
 use cs_world::{
+    entities::anim::{Bindings, Model},
     items::{
         ItemAudience, ItemCatalog,
         outfit::{BackOverride, Outfit, WornWear},
@@ -155,6 +161,11 @@ pub(crate) struct Renderer {
     catalog: Option<Catalog>,
     scene: Option<SceneRenderer>,
     actor: Option<Actor>,
+    /// IWN-023 (Q-2040): the inventory preview's `idle` clock; `None` for the other area models (IXC-025, WKC-110),
+    /// whose clip advances by the frame time as they draw.
+    clock: Option<IdleClock>,
+    /// The world's animation bindings (ENT-056), read for an area model's `idle` clip; made at the first load.
+    bindings: Option<Bindings>,
 }
 
 #[derive(Debug)]
@@ -162,9 +173,284 @@ struct Actor {
     dressing: Dressing,
     object: Object,
     dimensions: LookDimensions,
+    /// IWN-023 (Q-2040): the model's `idle` clip by the world's binding lookup ([`IdleBinding`]); `None` for a model
+    /// with no clips.
+    idle: Option<usize>,
+    /// IWN-023 (Q-2040): the [`IdleClock`] restart or pin and clip time the model was last drawn at; `None` for a model
+    /// not drawn yet (a new look), which is set to the clock's time rather than started at the clip's first frame.
+    shown: Option<(u64, f64)>,
+}
+
+/// IWN-023 (Q-2040): what restarts the inventory preview's `idle` clip at its first frame: world entry and a zone change
+/// (counted by [`FrontRuntime::preview_restarts`]) and a change of the own character's form. An equipment change is
+/// not in it: the model dressed again goes on at the clock's time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RestartKey {
+    pub entries: u64,
+    pub form: Option<u32>,
+}
+
+impl RestartKey {
+    pub(crate) fn of(front: &FrontRuntime) -> Self {
+        Self {
+            entries: front.preview_restarts(),
+            form: front
+                .world_entities()
+                .and_then(|store| store.own_entity())
+                .and_then(|own| own.outfit.form),
+        }
+    }
+}
+
+/// IWN-023 (Q-2040): the clock of the inventory preview's `idle` clip, run by the scene's update (one tick a frame):
+/// it restarts at 0 when its [`RestartKey`] changes, and adds the frame time only on frames when the inventory window
+/// is open; opening the window does not restart it. The draw shows the clip at the clock's time, wrapped by the clip's
+/// length ([`idle_frame`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct IdleClock {
+    /// The key at the last update; `None` before the first, which starts the clock.
+    key: Option<RestartKey>,
+    /// The clip time: seconds of open-window frames since the last restart, or since a pin.
+    seconds: f64,
+    /// Counts restarts and pins: a model last drawn at another count is set to the clock's time, not advanced to it.
+    epoch: u64,
+}
+
+impl IdleClock {
+    /// One frame's update: a changed `key` restarts the clip at its first frame; then the clock adds `dt` seconds when
+    /// the window is `open`.
+    pub(crate) fn tick(&mut self, key: RestartKey, open: bool, dt: f64) {
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.seconds = 0.0;
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+        if open && dt.is_finite() && dt > 0.0 {
+            self.seconds += dt;
+        }
+    }
+
+    /// Q-2040 (REF-033): a capture's `[[preview_phase]]`: the clock set to `seconds`, whatever it had added up; the next
+    /// draw shows the clip there, and the clock goes on from it.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn pin(&mut self, seconds: f64) {
+        self.seconds = seconds;
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// The clip time, in seconds since the clip's first frame (not wrapped).
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn seconds(&self) -> f64 {
+        self.seconds
+    }
+
+    /// How a model last drawn at `shown` (see [`Actor::shown`]) reaches the clock: `Ok(seconds)` advances it by that
+    /// many seconds, as its own playback does; `Err(seconds)` sets it to the clip at that time (a restart, a pin, a model
+    /// not drawn yet, or a clock behind it).
+    pub(crate) fn reach(&self, shown: Option<(u64, f64)>) -> std::result::Result<f64, f64> {
+        match shown {
+            Some((epoch, seconds)) if epoch == self.epoch && self.seconds >= seconds => {
+                Ok(self.seconds - seconds)
+            }
+            _ => Err(self.seconds),
+        }
+    }
+
+    /// What [`Self::reach`] compares a model's draw with: the clock's restart or pin and its time.
+    fn shown(&self) -> (u64, f64) {
+        (self.epoch, self.seconds)
+    }
+}
+
+/// IWN-023 (Q-2040): the frame `clip` shows `seconds` after its first frame, wrapped by its length ((`end` − `start`) ÷
+/// `rate` seconds), as the looping clip plays (ANI-004's wrap); its first frame for a clip that does not advance.
+pub(crate) fn idle_frame(clip: &Clip, seconds: f64) -> f32 {
+    let (start, end, rate) = (f64::from(clip.start), f64::from(clip.end), f64::from(clip.rate));
+    if !(rate > 0.0 && end > start && seconds.is_finite()) {
+        return clip.start;
+    }
+    let length = (end - start) / rate;
+    let frame = start + seconds.rem_euclid(length) * rate;
+    (frame as f32).clamp(clip.start, clip.end)
+}
+
+/// IWN-023 (Q-2040): the inventory preview's `idle` clip as loaded: its frames and rate, for the replay's preview phase
+/// fit.
+#[cfg(feature = "dev")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct IdleClip {
+    pub start: f32,
+    pub end: f32,
+    pub rate: f32,
+}
+
+#[cfg(feature = "dev")]
+impl IdleClip {
+    /// The clip's length in seconds: (`end` − `start`) ÷ `rate`; 0 for a clip that does not advance.
+    pub(crate) fn seconds(self) -> f64 {
+        let (start, end, rate) = (f64::from(self.start), f64::from(self.end), f64::from(self.rate));
+        if rate > 0.0 && end > start {
+            (end - start) / rate
+        } else {
+            0.0
+        }
+    }
+}
+
+/// IWN-023 (Q-2040): what the world's binding lookup (ENT-056) reads for an area model: the kind it is drawn as, its
+/// look and the weapon kind its hands hold. Its `idle` clip is that lookup's, not a clip named `idle`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct IdleBinding {
+    pub kind: AnimationKind,
+    pub look: Option<u32>,
+    pub weapon: String,
+}
+
+impl IdleBinding {
+    /// As the world binds a character of `source` dressed as `outfit` (whose look the world reads unless a form keeps
+    /// its base look's animations), with the weapon kind of its hands (ENT-055).
+    pub(crate) fn of(bindings: &Bindings, looks: &LooksTable, source: LookSource, outfit: &Outfit) -> Self {
+        let base = match source {
+            LookSource::Player {
+                race_class_look,
+                appearance,
+                form: Some(_),
+            } => looks
+                .select(LookSource::Player {
+                    race_class_look,
+                    appearance,
+                    form: None,
+                })
+                .map(|row| row.id),
+            _ => None,
+        };
+        let (kind, look) = Self::kind_and_look(source, outfit.looks_id, base);
+        Self {
+            kind,
+            look,
+            weapon: bindings.dressed_weapon_kind(outfit.right, outfit.left).to_owned(),
+        }
+    }
+
+    /// The kind and look a character of `source` is bound as, dressed in look `look`, whose look with no form is
+    /// `base`: a player in a form that does not keep its animations is drawn as `form` (ENT-054) in the form's look; one
+    /// in a form that keeps them as a player in its base look; any other player as a player, and an NPC as an NPC, in
+    /// its look.
+    fn kind_and_look(source: LookSource, look: u32, base: Option<u32>) -> (AnimationKind, Option<u32>) {
+        match source {
+            LookSource::Player { form: Some(form), .. } if !form.keep_animations => {
+                (AnimationKind::Form, Some(look))
+            }
+            LookSource::Player { form: Some(_), .. } => (AnimationKind::Player, base.or(Some(look))),
+            LookSource::Player { .. } => (AnimationKind::Player, Some(look)),
+            LookSource::Npc { .. } => (AnimationKind::Npc, Some(look)),
+        }
+    }
+
+    /// The `idle` clip of a model of `asset` whose clip table is `clips`: the world's lookup of action `idle`
+    /// (ENT-056's steps 1 to 7). A row listing several clips gives its first: IWN-023 names no variant, so no draw
+    /// among them is made. `None` for a model with no clips.
+    pub(crate) fn idle(&self, bindings: &mut Bindings, asset: &str, clips: &ClipTable) -> Option<usize> {
+        let model = Model {
+            asset: Arc::from(asset),
+            clips: Arc::new(clips.clone()),
+            look: self.look,
+            weapon: Arc::from(self.weapon.as_str()),
+            upper: false,
+            placeholder: false,
+            turns: true,
+            scale: 1.0,
+            remove_on_death: false,
+        };
+        bindings.variant_clip(&model, self.kind, "idle", 0)
+    }
+}
+
+/// Sets `object`'s character to its `idle` clip (clip `idle`, see [`IdleBinding::idle`]) at `seconds` ([`idle_frame`]),
+/// playing on from there in a loop with no blend; nothing for a model with no `idle` clip.
+fn show_idle_at(object: &mut Object, idle: Option<usize>, seconds: f64) -> Result<()> {
+    let Preview::Character(character) = &mut object.preview else {
+        return Ok(());
+    };
+    let Some(idle) = idle else {
+        return Ok(());
+    };
+    let Some(clip) = character.clips().get(idle) else {
+        return Ok(());
+    };
+    let frame = idle_frame(clip, seconds);
+    character.capture_pose(Some(&ClipRef::Index(idle)), Some(frame), 0.0, Some(Play::Loop))?;
+    Ok(())
+}
+
+/// IWN-023 (Q-2040): readies `object`, last drawn at `shown`, to show `clock`'s time: a model drawn at the clock's
+/// last restart or pin advances by what the clock added since, as its own playback; any other (a new look, a restart,
+/// a pin) is set to its `idle` clip (clip `idle`) at the clock's time and drawn with no advance. Its texture and pulse
+/// clocks go with it.
+pub(crate) fn follow_clock(
+    clock: &IdleClock,
+    object: &mut Object,
+    idle: Option<usize>,
+    shown: &mut Option<(u64, f64)>,
+) -> Result<()> {
+    object.time = Some(match clock.reach(*shown) {
+        Ok(seconds) => Duration::from_secs_f64(seconds),
+        Err(seconds) => {
+            show_idle_at(object, idle, seconds)?;
+            Duration::ZERO
+        }
+    });
+    *shown = Some(clock.shown());
+    Ok(())
 }
 
 impl Renderer {
+    /// IWN-023 (Q-2040): the inventory preview's renderer, which draws its `idle` clip by an [`IdleClock`].
+    pub(crate) fn inventory() -> Self {
+        Self {
+            clock: Some(IdleClock::default()),
+            ..Self::default()
+        }
+    }
+
+    /// IWN-023 (Q-2040): one frame's update of the inventory preview's clock: restarts at world entry, a zone change
+    /// and a change of form; adds the frame time while the inventory window is open in the world. Nothing for the
+    /// other area models.
+    pub(crate) fn tick_idle_clock(&mut self, front: &FrontRuntime) {
+        if let Some(clock) = &mut self.clock {
+            let open = front.screen() == crate::front::Screen::World && front.inventory_preview().is_some();
+            clock.tick(RestartKey::of(front), open, f64::from(front.front_time().dt));
+        }
+    }
+
+    /// Q-2040 (REF-033): pins the inventory preview's clock at `seconds` (a capture's `[[preview_phase]]`); `false`,
+    /// changing nothing, for a renderer with no clock.
+    #[cfg(feature = "dev")]
+    pub(crate) fn pin_idle_clock(&mut self, seconds: f64) -> bool {
+        self.clock.as_mut().map(|clock| clock.pin(seconds)).is_some()
+    }
+
+    /// Q-2040: the inventory preview's clock time, if it has one.
+    #[cfg(feature = "dev")]
+    pub(crate) fn idle_seconds(&self) -> Option<f64> {
+        self.clock.as_ref().map(IdleClock::seconds)
+    }
+
+    /// Q-2040: the loaded model's `idle` clip ([`IdleBinding::idle`]), if a model with one is loaded.
+    #[cfg(feature = "dev")]
+    pub(crate) fn idle_clip(&self) -> Option<IdleClip> {
+        let actor = self.actor.as_ref()?;
+        let Preview::Character(character) = &actor.object.preview else {
+            return None;
+        };
+        let clip = character.clips().get(actor.idle?)?;
+        Some(IdleClip {
+            start: clip.start,
+            end: clip.end,
+            rate: clip.rate,
+        })
+    }
+
     pub(crate) fn prepare_preview(
         &mut self,
         front: &FrontRuntime,
@@ -223,6 +509,9 @@ impl Renderer {
                 return Ok(None);
             };
             let id = row.character.parse()?;
+            let bindings = self
+                .bindings
+                .get_or_insert_with(|| Bindings::new(Some(&front.content.profile), 0));
             self.actor = assets.with_texture_quality(assets.texture_groups.characters, |assets| {
                 let descriptor = Character::read_descriptor(assets, &id)?;
                 let animation = AnimationSource::load(&assets.resolver, &assets.profile, &descriptor)?;
@@ -271,10 +560,13 @@ impl Renderer {
                 } else {
                     dressing.form_scale()
                 };
+                // IWN-023, IXC-025, WKC-110 (Q-2040): the model's `idle` clip is the world's binding lookup's.
+                let binding = IdleBinding::of(bindings, &catalog.looks, dressing.source, &outfit);
                 let mut character = Character::load_outfit(assets, &id, descriptor, animation, outfit)?;
                 assets.textures.finish_pending(LOAD_TIMEOUT)?;
                 character.check()?;
-                if let Some(idle) = character.clips().index_of("idle")
+                let idle = binding.idle(bindings, id.as_str(), character.clips());
+                if let Some(idle) = idle
                     && character.main() != idle
                 {
                     character.locomotion(idle, false)?;
@@ -285,6 +577,8 @@ impl Renderer {
                     dressing,
                     dimensions,
                     object,
+                    idle,
+                    shown: None,
                 }))
             })?;
         }
@@ -292,6 +586,10 @@ impl Renderer {
             return Ok(None);
         };
         actor.object.placement.heading = angle;
+        // IWN-023 (Q-2040): the inventory preview shows its clock's time.
+        if let Some(clock) = &self.clock {
+            follow_clock(clock, &mut actor.object, actor.idle, &mut actor.shown)?;
+        }
         let camera = preview_camera(actor.dimensions, settings, non_siege_form);
         let elapsed = Duration::from_secs_f32(front.front_time().dt);
         // IXC-025 lights its model with its own light; every area model samples by `iwn.preview.filter` (Q-2030).
@@ -420,6 +718,29 @@ fn preview_camera(dimensions: LookDimensions, settings: InventoryPreview, non_si
         orthographic_height: Some(height),
         ..Camera::default()
     }
+}
+
+/// The world's animation bindings of a synthetic profile whose binding table (ENT-056) is `rows`.
+#[cfg(test)]
+pub(crate) fn bindings_with(rows: &str) -> Bindings {
+    use cs_profile::{
+        MemorySource,
+        engine::{engine_tables, profile_schema},
+    };
+    let source = MemorySource::new()
+        .with(
+            "profile/profile.toml",
+            "name='fixture'\nversion='1.0.0'\nprofile_api='3.0'\n",
+        )
+        .with("profile/entities/bindings.toml", rows)
+        // Profile files only: the rows' looks name no looks table.
+        .with_deferred_references();
+    let profile = Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap();
+    assert_eq!(
+        profile.animation_bindings().len(),
+        rows.matches("[[binding]]").count()
+    );
+    Bindings::new(Some(&profile), 0)
 }
 
 #[cfg(test)]
@@ -599,6 +920,290 @@ mod tests {
             slots: vec![],
         }));
         assert_eq!(wear(&fixture.front), WornWear::Chosen(Vec::new()));
+    }
+
+    const KEY: RestartKey = RestartKey {
+        entries: 1,
+        form: None,
+    };
+
+    /// IWN-023 (Q-2040): the preview's `idle` clock starts at the first update, adds the frame time only on frames when
+    /// the window is open, and keeps its time while the window is closed and when it opens again.
+    #[test]
+    fn iwn_023_the_idle_clock_advances_only_while_the_window_is_open() {
+        let mut clock = IdleClock::default();
+        clock.tick(KEY, false, 0.05);
+        assert_eq!(clock.seconds(), 0.0);
+        for _ in 0..4 {
+            clock.tick(KEY, true, 0.25);
+        }
+        assert_eq!(clock.seconds(), 1.0);
+        // Closed: ten seconds of frames add nothing.
+        for _ in 0..200 {
+            clock.tick(KEY, false, 0.05);
+        }
+        assert_eq!(clock.seconds(), 1.0);
+        // Opening again does not restart it; a long first frame counts whole.
+        clock.tick(KEY, true, 0.5);
+        assert_eq!(clock.seconds(), 1.5);
+        // A frame time that is no time adds nothing.
+        clock.tick(KEY, true, f64::NAN);
+        clock.tick(KEY, true, -1.0);
+        assert_eq!(clock.seconds(), 1.5);
+    }
+
+    /// IWN-023 (Q-2040): world entry and a zone change (each a new count of the front's restarts) and a change of form
+    /// restart the clock at the clip's first frame, open or closed; nothing else does.
+    #[test]
+    fn iwn_023_the_idle_clock_restarts_at_world_entry_zone_change_and_form_change() {
+        let mut clock = IdleClock::default();
+        let run = |clock: &mut IdleClock, key| {
+            clock.tick(key, true, 0.5);
+            clock.tick(key, true, 0.5);
+            clock.seconds()
+        };
+        assert_eq!(run(&mut clock, KEY), 1.0);
+        let zone = RestartKey { entries: 2, ..KEY };
+        // The restart frame's own time counts: a restart sets 0, then the open frame adds its time.
+        assert_eq!(run(&mut clock, zone), 1.0);
+        // Restarted while closed: the clip shows its first frame when the window opens.
+        clock.tick(KEY, false, 0.5);
+        assert_eq!(clock.seconds(), 0.0);
+        let form = RestartKey { form: Some(4), ..KEY };
+        assert_eq!(run(&mut clock, form), 1.0);
+        assert_eq!(run(&mut clock, form), 2.0);
+        let back = RestartKey { form: None, ..form };
+        assert_eq!(run(&mut clock, back), 1.0);
+    }
+
+    /// IWN-023 (Q-2040): a model drawn at the clock's last restart advances by what the clock added since; a new model
+    /// (dressed again for an equipment change) is set to the clock's time, not the clip's first frame; after a
+    /// restart, a model already drawn is set back to 0.
+    #[test]
+    fn iwn_023_a_model_dressed_again_goes_on_at_the_clocks_time() {
+        let mut clock = IdleClock::default();
+        clock.tick(KEY, true, 0.75);
+        let drawn = clock.shown();
+        assert_eq!(clock.reach(Some(drawn)), Ok(0.0));
+        clock.tick(KEY, true, 0.25);
+        assert_eq!(clock.reach(Some(drawn)), Ok(0.25));
+        // An equipment change loads a new model: it shows the clock's time.
+        assert_eq!(clock.reach(None), Err(1.0));
+        let drawn = clock.shown();
+        clock.tick(RestartKey { entries: 2, ..KEY }, true, 0.25);
+        assert_eq!(clock.reach(Some(drawn)), Err(0.25));
+    }
+
+    /// IWN-023 (Q-2040): the clip time shows the frame `start` + `rate` × the time wrapped by the clip's length; a clip
+    /// that does not advance shows its first frame.
+    #[test]
+    fn iwn_023_idle_frame_wraps_by_the_clips_length() {
+        let mut clip = Clip::new("idle", 10.0, 40.0);
+        clip.rate = 20.0;
+        for (seconds, frame) in [
+            (0.0, 10.0),
+            (0.5, 20.0),
+            (1.49, 39.8),
+            (1.5, 10.0),
+            (2.3, 26.0),
+            (31.5, 10.0),
+        ] {
+            assert!(
+                (idle_frame(&clip, seconds) - frame).abs() < 1e-3,
+                "{seconds}: {}",
+                idle_frame(&clip, seconds)
+            );
+        }
+        clip.rate = 0.0;
+        assert_eq!(idle_frame(&clip, 2.3), 10.0);
+        let one = Clip::new("idle", 5.0, 5.0);
+        assert_eq!(idle_frame(&one, 2.3), 5.0);
+    }
+
+    /// Q-2040 (REF-033): a `[[preview_phase]]` pin sets the clock to its seconds whatever it had added up: the drawn
+    /// model is set to the clip at that time (wrapped when drawn), and the clock goes on from it.
+    #[test]
+    fn q2040_a_pin_shows_the_clip_at_its_seconds_and_the_clock_goes_on() {
+        let mut clock = IdleClock::default();
+        clock.tick(KEY, true, 4.0);
+        let drawn = clock.shown();
+        clock.pin(2.3);
+        assert_eq!(clock.seconds(), 2.3);
+        assert_eq!(clock.reach(Some(drawn)), Err(2.3));
+        let mut clip = Clip::new("idle", 10.0, 40.0);
+        clip.rate = 20.0;
+        assert!((idle_frame(&clip, clock.seconds()) - 26.0).abs() < 1e-3);
+        let drawn = clock.shown();
+        clock.tick(KEY, true, 0.05);
+        assert!((clock.seconds() - 2.35).abs() < 1e-12);
+        assert!(
+            clock
+                .reach(Some(drawn))
+                .is_ok_and(|seconds| (seconds - 0.05).abs() < 1e-12)
+        );
+        // Pinning again at the same time still sets a model drawn since.
+        let drawn = clock.shown();
+        clock.pin(2.35);
+        assert!(clock.reach(Some(drawn)).is_err());
+        // The renderer with the clock pins it; the other area models have none.
+        #[cfg(feature = "dev")]
+        {
+            let mut inventory = Renderer::inventory();
+            assert!(inventory.pin_idle_clock(0.4));
+            assert_eq!(inventory.idle_seconds(), Some(0.4));
+            let mut other = Renderer::default();
+            assert!(!other.pin_idle_clock(0.4));
+            assert_eq!(other.idle_seconds(), None);
+        }
+    }
+
+    /// IWN-023 (Q-2040): the front counts world entry (`EnterWorld`) and each `ZoneChange` in the preview's restart
+    /// key, and the own character's form; a teleport within the zone and a look change keep the key.
+    #[test]
+    fn iwn_023_world_entry_zone_change_and_form_change_the_restart_key() {
+        use cs_proto as wire;
+        let mut fixture = crate::front::social_test::Fixture::new("", &[], |_| {});
+        let entered = RestartKey::of(&fixture.front);
+        assert_eq!(entered.entries, 1);
+        fixture.reply(wire::ServerMessage::Teleport(wire::Teleport {
+            position: [3.0, 0.0, 3.0],
+            heading: 0.0,
+        }));
+        let looks = |form: u32| {
+            wire::ServerMessage::EntityLooks(wire::EntityLooks {
+                id: 1,
+                appearance: vec![],
+                equipment: vec![wire::EquipmentEntry { slot: 1, item: 200 }],
+                form,
+                wear: None,
+            })
+        };
+        fixture.reply(looks(0));
+        assert_eq!(RestartKey::of(&fixture.front), entered);
+        fixture.reply(looks(3));
+        let formed = RestartKey::of(&fixture.front);
+        assert_eq!(formed.entries, 1);
+        assert_ne!(formed.form, entered.form);
+        fixture.reply(wire::ServerMessage::ZoneChange(wire::ZoneChange {
+            zone: 8,
+            position: [0.0; 3],
+            heading: 0.0,
+        }));
+        assert_eq!(RestartKey::of(&fixture.front).entries, 2);
+    }
+
+    /// A synthetic clip table whose clips are named `names`, each of 30 frames.
+    fn clip_table(names: &[&str]) -> ClipTable {
+        ClipTable::new(
+            names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let start = 30.0 * index as f32;
+                    Clip::new(*name, start, start + 30.0)
+                })
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    /// The binding context of an unarmed player in look `look`.
+    fn player(look: u32) -> IdleBinding {
+        IdleBinding {
+            kind: AnimationKind::Player,
+            look: Some(look),
+            weapon: "none".into(),
+        }
+    }
+
+    /// IWN-023, ENT-056 (Q-2040): a model whose clips are numbered, not named, takes its `idle` clip from the binding
+    /// row for `idle` (steps 1 to 4): the row for its look before the row for every look, and the kind it is drawn as.
+    /// A row listing several clips gives its first (no draw among them), however often it is read.
+    #[test]
+    fn iwn_023_the_preview_idle_clip_is_the_binding_rows_clip() {
+        let mut bindings = bindings_with(
+            "[[binding]]\nkind = ['player']\naction = 'idle'\nclips = [2]\n\n\
+             [[binding]]\nkind = ['player']\nlooks = [7]\naction = 'idle'\nclips = [3, 1]\nchoice = 'random'\n\n\
+             [[binding]]\nkind = ['form']\naction = 'idle'\nclips = [1]\n",
+        );
+        let clips = clip_table(&["0", "1", "2", "3"]);
+        assert_eq!(player(1).idle(&mut bindings, "synthetic", &clips), Some(2));
+        for _ in 0..8 {
+            assert_eq!(player(7).idle(&mut bindings, "synthetic", &clips), Some(3));
+        }
+        let form = IdleBinding {
+            kind: AnimationKind::Form,
+            ..player(1)
+        };
+        assert_eq!(form.idle(&mut bindings, "synthetic", &clips), Some(1));
+        // The row wins over a clip named `idle`.
+        let named = clip_table(&["idle", "1", "2", "3"]);
+        assert_eq!(player(1).idle(&mut bindings, "synthetic", &named), Some(2));
+    }
+
+    /// IWN-023, ENT-056 step 5 (Q-2040): with no row for the model, a clip named `idle` is its `idle` clip.
+    #[test]
+    fn iwn_023_with_no_binding_row_a_clip_named_idle_is_the_preview_idle_clip() {
+        let mut bindings = bindings_with(
+            "[[binding]]\nkind = ['npc']\naction = 'idle'\nclips = [0]\n\n\
+             [[binding]]\nkind = ['player']\naction = 'walk'\nclips = [0]\n",
+        );
+        let clips = clip_table(&["0", "walk", "idle"]);
+        assert_eq!(player(1).idle(&mut bindings, "synthetic", &clips), Some(2));
+    }
+
+    /// IWN-023, ENT-056 step 7 (Q-2040): with neither a row nor a clip named `idle`, the `idle` clip is clip 0; a model
+    /// with no clips has none.
+    #[test]
+    fn iwn_023_with_neither_row_nor_named_clip_the_preview_idle_clip_is_clip_zero() {
+        let mut bindings = bindings_with("[[binding]]\nkind = ['player']\naction = 'walk'\nclips = [2]\n");
+        let clips = clip_table(&["0", "1", "2"]);
+        assert_eq!(player(1).idle(&mut bindings, "synthetic", &clips), Some(0));
+        let rigid = ClipTable::new(Vec::new()).unwrap();
+        assert_eq!(player(1).idle(&mut bindings, "synthetic", &rigid), None);
+    }
+
+    /// IWN-023, ENT-054 (Q-2040): the preview binds as the world does: a player as a player in its look; in a form that
+    /// does not keep its animations as `form` in the form's look; in one that keeps them as a player in its base look
+    /// (its look when it has none); an NPC as an NPC.
+    #[test]
+    fn iwn_023_the_preview_binds_a_form_as_the_world_does() {
+        let form = |keep_animations| FormLook {
+            look: Some(40),
+            scale: 1.0,
+            keep_animations,
+            right_hand: None,
+            left_hand: None,
+        };
+        let player = |form| LookSource::Player {
+            race_class_look: Some(4),
+            appearance: Appearance::default(),
+            form,
+        };
+        assert_eq!(
+            IdleBinding::kind_and_look(player(None), 4, Some(4)),
+            (AnimationKind::Player, Some(4))
+        );
+        assert_eq!(
+            IdleBinding::kind_and_look(player(Some(form(false))), 40, Some(4)),
+            (AnimationKind::Form, Some(40))
+        );
+        assert_eq!(
+            IdleBinding::kind_and_look(player(Some(form(true))), 40, Some(4)),
+            (AnimationKind::Player, Some(4))
+        );
+        assert_eq!(
+            IdleBinding::kind_and_look(player(Some(form(true))), 40, None),
+            (AnimationKind::Player, Some(40))
+        );
+        let npc = LookSource::Npc {
+            template_look: Some(9),
+            scale: 1.0,
+        };
+        assert_eq!(
+            IdleBinding::kind_and_look(npc, 9, None),
+            (AnimationKind::Npc, Some(9))
+        );
     }
 
     /// IWN-023, Q-2033: headless area model draws composited over a window as the UI shows them.

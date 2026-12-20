@@ -116,6 +116,12 @@ impl FrontRuntime {
         self.player.as_ref()
     }
 
+    /// IWN-023 (Q-2040): the world entries and zone changes so far; the inventory preview's `idle` clip restarts at
+    /// each.
+    pub fn preview_restarts(&self) -> u64 {
+        self.preview_restarts
+    }
+
     /// The host stops advancing zone audio and simulation once ZoneChange arrives.
     pub fn changing_world_zone(&self) -> bool {
         self.pending_zone.is_some()
@@ -149,6 +155,8 @@ impl FrontRuntime {
             entities.change_zone(zone);
         }
         self.set_logout_countdown(0);
+        // IWN-023 (Q-2040): a zone change restarts the inventory preview's `idle` clip.
+        self.preview_restarts += 1;
         self.pending_zone = Some(ZoneChange {
             zone,
             position,
@@ -167,7 +175,10 @@ impl FrontRuntime {
         }
     }
 
+    /// World entry (`EnterWorld`): the own character's controls and entity store.
     pub(in crate::front) fn start_world_controls(&mut self) {
+        // IWN-023 (Q-2040): world entry restarts the inventory preview's `idle` clip.
+        self.preview_restarts += 1;
         if let Some(player) = self.player.as_ref() {
             let entry = Entry {
                 zone: player.zone,

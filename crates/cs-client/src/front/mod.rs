@@ -380,6 +380,9 @@ pub struct FrontRuntime {
     war: war_runtime::State,
     clan: clan_runtime::State,
     pending_zone: Option<ZoneChange>,
+    /// IWN-023 (Q-2040): world entries (`EnterWorld`) and zone changes so far, each of which restarts the inventory
+    /// preview's `idle` clip.
+    preview_restarts: u64,
     zone_loading: Option<ZoneLoading>,
     loading_override: Option<LoadingOverride>,
     completion_tx: SyncSender<(u64, LoadState)>,
@@ -602,6 +605,7 @@ impl FrontRuntime {
             war: Default::default(),
             clan: Default::default(),
             pending_zone: None,
+            preview_restarts: 0,
             zone_loading: None,
             loading_override: None,
             loading,

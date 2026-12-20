@@ -3172,6 +3172,11 @@ fn ref_020a_trade_events_are_the_placed_player_requests() {
     let trader = local.players.get("trader").unwrap();
     assert_eq!(trader.goods.len(), 1, "the offered stack is seeded in the bag");
     let mut own = Own::enter(&local);
+    // The placed player's entry starts the release's automatic quest offer (NQS-051), whose storage write holds its
+    // trades (`Busy`) until the zone's transfer pass, every 20 ms on the server's clock, takes the write's result. A
+    // replay's events come after steps that run that clock; here the server's clock runs on as a step's does, settling
+    // each millisecond, so the write is taken before the first request however slowly the harness runs.
+    local.runtime.advance_by(Duration::from_millis(100)).unwrap();
     let from = || "trader".to_owned();
     let refused = own.fire(&local, Event::TradeDecide { from: from() }).unwrap_err();
     assert_eq!(
@@ -3226,14 +3231,18 @@ fn ref_020a_trade_events_are_the_placed_player_requests() {
         ServerMessage::TradeState(state) => (state.state == cs_proto::TradePhase::Waiting).then_some(()),
         _ => None,
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while trader.trade_phase() != cs_proto::TradePhase::Asked {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the placed player was not asked"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // The placed player's own asked state, which the server sends it before the character's waiting state; its
+    // client records the state before passing the message on, so `trade_decide` then sees the request.
+    local
+        .runtime
+        .block_on(trader.answer(|message| match message {
+            ServerMessage::TradeState(state) => {
+                (state.state == cs_proto::TradePhase::Asked).then_some(Ok(()))
+            }
+            _ => None,
+        }))
+        .expect("the placed player was not asked");
+    assert_eq!(trader.trade_phase(), cs_proto::TradePhase::Asked);
     own.fire(&local, Event::TradeDecide { from: from() }).unwrap();
     own.receives(&local, "the open trade window", |message| match message {
         ServerMessage::TradeState(state) => (state.state == cs_proto::TradePhase::Open).then_some(()),
