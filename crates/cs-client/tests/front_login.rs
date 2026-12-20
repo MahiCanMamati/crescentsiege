@@ -1,6 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use std::{cell::Cell, fs, path::Path, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    fs,
+    path::Path,
+    rc::Rc,
+    time::Duration,
+};
 
 use cs_client::{
     front::{
@@ -534,6 +541,54 @@ fn gst_011_login_capture_widens_hit_area_without_moving_controls() {
             .tree
             .hit_root(origin)
     );
+}
+
+#[test] // UIS-052, GST-011 (Q-2047): on the login screen a click on a box's `ok` does not reach the login button beneath
+// it.
+fn uis_052_a_click_on_a_login_box_ok_does_not_reach_the_login_button_beneath() {
+    let source = fixture(false, false);
+    let mut driver = default_driver(&source, "", "");
+    driver.until(|front| front.screen() == Screen::Login);
+    use cs_formats::strings::format::Value;
+    assert!(driver.front.post_box(
+        "world.login_failed",
+        &[("code", Value::UInt(23)), ("server", Value::Text("Sample"))],
+    ));
+    driver.frame();
+    let tree = &driver.front.ui.messages.focused().unwrap().tree;
+    let ok = tree.node(tree.find(["ok"]).unwrap()).unwrap().rect;
+    let submit = driver.node_id("login", "panel_account/submit");
+    let login = driver.id("login");
+    driver
+        .front
+        .ui
+        .windows
+        .window_mut(login)
+        .unwrap()
+        .tree
+        .node_mut(submit)
+        .unwrap()
+        .hit = Some(ok);
+    let [l, t, r, b] = ok;
+    let position = CursorPosition {
+        x: f64::from(l + r) / 2.0,
+        y: f64::from(t + b) / 2.0,
+    };
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        driver.front.queue_input(InputEvent::MouseButton {
+            button: MouseButton::Left,
+            state,
+            position,
+            synthetic: false,
+        });
+        driver.frame();
+        assert_eq!(
+            driver.panel("panel_account/submit").button_visual,
+            cs_ui::tree::ButtonVisual::Normal,
+            "{state:?}"
+        );
+    }
+    assert!(driver.front.state().boxes.is_empty());
 }
 
 #[test]
@@ -1763,6 +1818,136 @@ fn gst_063_ticket_expiry_is_the_servers_and_its_kick_is_a_world_login_failure() 
     );
     assert_eq!(driver.front.state().boxes.len(), 1);
     assert_eq!(driver.front.screen(), Screen::Login);
+}
+
+/// Wraps the stub for GST-061 (1): events put in `inject` arrive first, on the next poll; `list` keeps the first world
+/// list read; `sent` records every message the client sends.
+struct ReentryPort {
+    inner: StubPort,
+    inject: Rc<RefCell<VecDeque<SessionEvent>>>,
+    list: Rc<RefCell<Option<ServerMessage>>>,
+    sent: Rc<RefCell<Vec<ClientMessage>>>,
+}
+
+impl SessionPort for ReentryPort {
+    fn advance(&mut self, now: f64) {
+        self.inner.advance(now);
+    }
+    fn connect(&mut self, role: SessionRole, host: &str, port: u16) -> Result<(), SessionError> {
+        self.inner.connect(role, host, port)
+    }
+    fn send(&mut self, role: SessionRole, message: ClientMessage) -> Result<(), SessionError> {
+        self.sent.borrow_mut().push(message.clone());
+        self.inner.send(role, message)
+    }
+    fn close(&mut self, role: SessionRole) {
+        self.inner.close(role);
+    }
+    fn poll(&mut self) -> Option<SessionEvent> {
+        if let Some(event) = self.inject.borrow_mut().pop_front() {
+            if let SessionEvent::Closed(role) = event {
+                self.inner.close(role);
+            }
+            return Some(event);
+        }
+        let event = self.inner.poll()?;
+        if let SessionEvent::Message {
+            message: message @ ServerMessage::ServerList { .. },
+            ..
+        } = &event
+            && self.list.borrow().is_none()
+        {
+            *self.list.borrow_mut() = Some(message.clone());
+        }
+        Some(event)
+    }
+}
+
+/// GST-061 (1), GST-170, GST-046: with the login connection lost while a group's entries are open, `connect`
+/// re-enters silently without asking for the world list again, so the open entries and their selection stay shown
+/// behind the wait box until the world login completes. A list that arrives with no world connection under way
+/// closes the open entries (GST-051).
+#[test]
+fn gst_061_silent_reentry_keeps_the_open_entries_and_selection() {
+    let source = fixture(true, false);
+    let inject = Rc::new(RefCell::new(VecDeque::new()));
+    let list = Rc::new(RefCell::new(None));
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    // The ticket waits a second, so the re-entry's answers are all read while the wait box shows.
+    let port = ReentryPort {
+        inner: stub_port(&data::stub("", "[answers.select_server]\ndelay = 1")),
+        inject: Rc::clone(&inject),
+        list: Rc::clone(&list),
+        sent: Rc::clone(&sent),
+    };
+    let mut driver = Driver::with_port(&source, Box::new(port), [1024, 768]);
+    driver.worlds();
+    let open_two = |driver: &mut Driver| {
+        driver.click("login", "world_list/group_1");
+        let [x, y, _, _] = driver.entries()[1].0;
+        driver.click_at(x + 95, y + 2);
+        assert_eq!(driver.selected_world().as_deref(), Some("two"));
+    };
+    open_two(&mut driver);
+
+    // GST-051: a list that arrives with no world connection under way closes the open entries.
+    inject.borrow_mut().push_back(SessionEvent::Message {
+        role: SessionRole::Login,
+        message: list.borrow().clone().unwrap(),
+    });
+    driver.frame();
+    assert!(driver.entries().is_empty());
+    assert_eq!(driver.selected_world(), None);
+    open_two(&mut driver);
+    let entries = driver.entries();
+    assert_eq!(entries.len(), 3);
+
+    // GST-170: the loss is silent and the entries stay.
+    inject
+        .borrow_mut()
+        .push_back(SessionEvent::Closed(SessionRole::Login));
+    driver.frame();
+    assert!(driver.front.state().boxes.is_empty());
+    assert_eq!(driver.entries(), entries);
+
+    // UIS-020: the world entry still takes the mouse on the frame the cursor leaves it.
+    let [l, t, r, b] = driver.panel("world_list/connect").rect;
+    driver.front.queue_input(InputEvent::CursorMoved(CursorPosition {
+        x: f64::from((l + r) / 2),
+        y: f64::from((t + b) / 2),
+    }));
+    driver.frame();
+    driver.click("login", "world_list/connect");
+    driver.role("world.connecting");
+    let count = |sent: &RefCell<Vec<ClientMessage>>, matches: fn(&ClientMessage) -> bool| {
+        sent.borrow().iter().filter(|message| matches(message)).count()
+    };
+    let select = |message: &ClientMessage| matches!(message, ClientMessage::SelectServer { .. });
+    let logins = |message: &ClientMessage| matches!(message, ClientMessage::Login { .. });
+    let lists = |message: &ClientMessage| matches!(message, ClientMessage::ServerListRequest);
+    for _ in 0..40 {
+        if count(&sent, select) == 1 {
+            break;
+        }
+        driver.frame();
+    }
+    driver.frame();
+    assert_eq!(driver.front.screen(), Screen::Login);
+    assert!(driver.panel("panel_account").hidden);
+    assert_eq!(driver.entries(), entries);
+    assert_eq!(driver.selected_world().as_deref(), Some("two"));
+    // The re-entry logged in again and asked for the ticket, not for the list.
+    assert_eq!((count(&sent, logins), count(&sent, select)), (2, 1));
+    assert_eq!(count(&sent, lists), 1);
+    let boxes = driver.front.state().boxes;
+    assert_eq!(
+        boxes
+            .iter()
+            .map(|posted| posted.role.as_str())
+            .collect::<Vec<_>>(),
+        ["world.connecting"]
+    );
+    driver.until(|front| front.screen() == Screen::NationSelect);
 }
 
 #[test]

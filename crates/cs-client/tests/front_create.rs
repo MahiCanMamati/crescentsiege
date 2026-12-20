@@ -28,9 +28,9 @@ use cs_profile::{
     engine::{engine_tables, profile_schema},
 };
 use cs_ui::{
-    BoxAnswer, NodeId,
+    BoxAnswer, CursorShape, ImePurpose, NodeId, UiEvent, UiPlatform,
     controls::ControlState,
-    tree::{UiNode, UiTree},
+    tree::{ButtonVisual, UiNode, UiTree},
 };
 
 const CREATE: &str = "character_create";
@@ -1375,4 +1375,166 @@ fn t_str_09_create_posts_name_blocked_and_sends_no_request() {
     });
     driver.act(ScreenAction::CreateSubmit);
     assert_eq!(driver.role(), "create.race_unset");
+}
+
+struct Platform;
+
+impl UiPlatform for Platform {
+    fn set_ime_allowed(&mut self, _: bool) {}
+    fn set_ime_purpose(&mut self, _: ImePurpose) {}
+    fn set_ime_cursor_area(&mut self, _: Rect) {}
+    fn clipboard_text(&mut self) -> Option<String> {
+        None
+    }
+    fn set_clipboard_text(&mut self, _: &str) {}
+    fn set_cursor_shape(&mut self, _: CursorShape) {}
+}
+
+impl Driver {
+    /// Create opened and slid in.
+    fn create_open() -> Self {
+        let mut driver = Self::new("", "ok", 30.0);
+        driver.act(ScreenAction::SelectCreate);
+        for _ in 0..90 {
+            driver.frame();
+        }
+        driver
+    }
+
+    /// Posts `create.name_empty` (an `ok` box) by submitting with no name (GST-121).
+    fn post_name_empty(&mut self) {
+        self.act(ScreenAction::CreateSubmit);
+        assert_eq!(self.role(), "create.name_empty");
+    }
+
+    fn box_ok(&self) -> Rect {
+        let tree = &self.front.ui.messages.focused().unwrap().tree;
+        tree.node(tree.find(["ok"]).unwrap()).unwrap().rect
+    }
+
+    fn box_ok_centre(&self) -> CursorPosition {
+        let [l, t, r, b] = self.box_ok();
+        CursorPosition {
+            x: f64::from(l + r) / 2.0,
+            y: f64::from(t + b) / 2.0,
+        }
+    }
+
+    fn create_node_mut(&mut self, path: &str) -> &mut UiNode {
+        let id = self.id(path);
+        let windows = &mut self.front.ui.windows;
+        let window = windows.named_window(CREATE).unwrap();
+        windows.window_mut(window).unwrap().tree.node_mut(id).unwrap()
+    }
+
+    /// Puts create control `path`'s click rectangle beneath the box's `ok`.
+    fn beneath_box_ok(&mut self, path: &str) {
+        let rect = self.box_ok();
+        self.beneath(path, rect);
+    }
+
+    /// Puts create control `path`'s click rectangle at `rect`, and widens its group's to the screen, so the group bound
+    /// (UIS-021, Q-2045) alone would not keep the cursor from it.
+    fn beneath(&mut self, path: &str, rect: Rect) {
+        self.create_node_mut(path).hit = Some(rect);
+        let group = path.split_once('/').unwrap().0;
+        self.create_node_mut(group).hit = Some([0, 0, 1024, 768]);
+    }
+
+    /// One left-button edge at `position` in a full frame.
+    fn edge(&mut self, state: ButtonState, position: CursorPosition) {
+        self.front.queue_input(InputEvent::MouseButton {
+            button: MouseButton::Left,
+            state,
+            position,
+            synthetic: false,
+        });
+        self.frame();
+    }
+
+    /// One left-button edge at `position` in a UI frame whose events are returned.
+    fn edge_events(&mut self, state: ButtonState, position: CursorPosition) -> Vec<UiEvent> {
+        self.front.queue_input(InputEvent::MouseButton {
+            button: MouseButton::Left,
+            state,
+            position,
+            synthetic: false,
+        });
+        self.front.run_ui(&mut Platform).events
+    }
+}
+
+fn count(events: &[UiEvent], event: &UiEvent) -> usize {
+    events.iter().filter(|seen| *seen == event).count()
+}
+
+#[test] // UIS-052, GST-011 (Q-2047): a press on the box's OK does not reach a create control beneath it: the box takes
+// the mouse, so the create window gets none, even with the control's group holding the cursor.
+fn uis_052_a_press_on_the_box_ok_does_not_reach_a_create_control_beneath() {
+    let mut driver = Driver::create_open();
+    assert!(driver.visible("classes/class_2"));
+    driver.post_name_empty();
+    driver.beneath_box_ok("races/species_7");
+    let race = driver.id("races/species_7");
+    let ok = driver.box_ok_centre();
+    let events = driver.edge_events(ButtonState::Pressed, ok);
+    assert_eq!(count(&events, &UiEvent::Down { node: race }), 0, "{events:?}");
+    assert_eq!(driver.node("races/species_7").button_visual, ButtonVisual::Normal);
+    driver.frame();
+    driver.edge(ButtonState::Released, ok);
+    assert!(driver.front.state().boxes.is_empty());
+    assert!(!driver.checked("races/species_7"));
+    assert!(driver.visible("classes/class_2"));
+}
+
+#[test] // GST-011 (Q-2047): while a box is posted, create acts on none of its controls: a click on a race button
+// outside the box chooses no race.
+fn gst_011_q2047_create_ignores_its_controls_while_a_box_is_posted() {
+    let mut driver = Driver::create_open();
+    driver.post_name_empty();
+    driver.click("races/species_7");
+    assert_eq!(driver.role(), "create.name_empty");
+    // Race 7 would hide `class_2` (GST-117).
+    assert!(driver.visible("classes/class_2"));
+}
+
+#[test] // GST-011 (Q-2047): a named create action waits while a box is posted, like every screen's.
+fn gst_011_q2047_a_create_action_waits_while_a_box_is_posted() {
+    let mut driver = Driver::create_open();
+    driver.post_name_empty();
+    driver.act(ScreenAction::CreateCancel);
+    assert_eq!(driver.role(), "create.name_empty");
+    assert!(driver.window_shown(CREATE));
+}
+
+#[test] // GST-011, UIS-052 (Q-2047), UIS-021 (Q-2045), UIS-030: the create-karus-spent sequence. A click on `create`
+// posts a box; the cursor rests on `create` for some frames, then moves to the box's OK and presses in the same frame,
+// and releases; nine clicks on a stat arrow in the classes group follow. The box takes the mouse on the OK frames, so
+// no pass reaches `create` as the cursor crosses out; after the box closes last frame's cursor (OK) lies outside the
+// races group, so the walk does not enter it: `create` keeps its hover throughout.
+fn gst_011_q2047_create_keeps_its_hover_from_its_box_to_the_end() {
+    let mut driver = Driver::create_open();
+    driver.hover("races/create");
+    driver.click("races/create");
+    assert_eq!(driver.role(), "create.name_empty");
+    let visual = |driver: &Driver| driver.node("races/create").button_visual;
+    assert_eq!(visual(&driver), ButtonVisual::Hover);
+    for frame in 0..10 {
+        driver.frame();
+        assert_eq!(visual(&driver), ButtonVisual::Hover, "frame {frame}");
+    }
+    let ok = driver.box_ok_centre();
+    assert!(!driver.node("races").hit_test(ok));
+    driver.edge(ButtonState::Pressed, ok);
+    assert_eq!(visual(&driver), ButtonVisual::Hover);
+    driver.edge(ButtonState::Released, ok);
+    assert!(driver.front.state().boxes.is_empty());
+    assert_eq!(visual(&driver), ButtonVisual::Hover);
+    let arrow = driver.centre("classes/stat_guard_up");
+    for click in 0..9 {
+        driver.edge(ButtonState::Pressed, arrow);
+        assert_eq!(visual(&driver), ButtonVisual::Hover, "press {click}");
+        driver.edge(ButtonState::Released, arrow);
+        assert_eq!(visual(&driver), ButtonVisual::Hover, "release {click}");
+    }
 }

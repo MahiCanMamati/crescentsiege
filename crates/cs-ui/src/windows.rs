@@ -17,7 +17,7 @@ use crate::{
         LayoutScale, UiScale, clamp_origin, contains_exclusive, place_root, select_layout, size, translate,
         viewport_rect, with_origin,
     },
-    tree::{NodeId, UiTree},
+    tree::{NodeId, UiNode, UiTree},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -300,6 +300,10 @@ pub struct WindowManager {
     drag: Option<Drag>,
     tooltip: Option<TooltipTarget>,
     cursor_windows: HashSet<WindowId>,
+    /// The cursor [`Self::sample_cursor`] was given this frame, and the one it was given the frame before: UIS-021's
+    /// group bound (Q-2045) holds a group open while either is inside it.
+    sampled_cursor: Option<CursorPosition>,
+    previous_cursor: Option<CursorPosition>,
     events: Vec<UiEvent>,
 }
 
@@ -325,6 +329,8 @@ impl WindowManager {
             drag: None,
             tooltip: None,
             cursor_windows: HashSet::new(),
+            sampled_cursor: None,
+            previous_cursor: None,
             events: Vec::new(),
         })
     }
@@ -1593,7 +1599,9 @@ impl WindowManager {
         true
     }
 
+    /// Notes the frame's cursor, once per frame before any mouse pass, and returns the windows that held the last one.
     pub(crate) fn sample_cursor(&mut self, cursor: Option<CursorPosition>) -> HashSet<WindowId> {
+        self.previous_cursor = std::mem::replace(&mut self.sampled_cursor, cursor);
         let current = self
             .visible()
             .filter_map(|(id, window)| {
@@ -1713,6 +1721,8 @@ impl WindowManager {
         if self.tooltip.is_none() {
             self.tooltip = tooltip;
         }
+        let cursors = [input.cursor, self.previous_cursor];
+        let capture = behaviour.pointer_capture();
         let Some(window) = self.window_mut(id) else {
             return false;
         };
@@ -1744,7 +1754,10 @@ impl WindowManager {
             moved: false,
         };
         for node in window.tree.child_ids_front_to_back() {
-            if window.tree.is_visible(node) && behaviour.mouse(&mut window.tree, node, input, events) {
+            if window.tree.is_visible(node)
+                && (Some(node) == capture || walk_reaches(&window.tree, node, cursors))
+                && behaviour.mouse(&mut window.tree, node, input, events)
+            {
                 if Some(node) == handle
                     && let Some(point) = point
                 {
@@ -1819,6 +1832,32 @@ impl WindowManager {
             .retain(|id| self.instances.get(id).is_some_and(UiWindow::visible));
         self.ensure_focus();
     }
+}
+
+/// UIS-021 (Q-2045): a group is a node whose children the walk asks as a container's: a child window, or a control
+/// that hands the pointer to its children ([`UiNode::pointer_children`]). Composite controls (lists, trees,
+/// scrollbars, entries) route the pointer to their own parts and are not groups.
+fn is_group(node: &UiNode) -> bool {
+    !node.children().is_empty()
+        && (node.pointer_children || matches!(node.kind, cs_formats::layout::NodeKind::Window { .. }))
+}
+
+/// UIS-021 (Q-2045): whether a window's walk reaches `node`. Every group from `node` itself up to, but not including,
+/// the window's root must hold one of `cursors` (this frame's and last frame's) in its hit area; otherwise neither the
+/// group nor anything inside it sees the frame. The root is the window itself, which the window walk has chosen.
+fn walk_reaches(tree: &UiTree, node: NodeId, cursors: [Option<CursorPosition>; 2]) -> bool {
+    let root = tree.root();
+    let mut current = Some(node);
+    while let Some(id) = current.filter(|&id| Some(id) != root) {
+        let Some(node) = tree.node(id) else {
+            return false;
+        };
+        if is_group(node) && !cursors.into_iter().flatten().any(|point| node.hit_test(point)) {
+            return false;
+        }
+        current = node.parent();
+    }
+    true
 }
 
 fn slide_axis([x, y, _, _]: Rect, edge: SlideEdge) -> f64 {

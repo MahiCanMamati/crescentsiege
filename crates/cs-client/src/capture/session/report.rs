@@ -23,6 +23,7 @@ use cs_render::{
 use serde::{Deserialize, Serialize};
 
 use super::model::{self, Checkpoint, Frame, Kind, Recording};
+use crate::capture::render::{DrawnWindow, DrawnWindows};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Window {
@@ -51,10 +52,18 @@ struct Score {
     #[serde(skip_serializing_if = "Option::is_none")]
     tolerance: Option<Tolerance>,
     /// Q-2035 (TST-010, as TST-012's "the rest of the frame"): for a frame of a capture with `tolerance.regions`,
-    /// the pixels outside the categories that have their own override, scored under the capture's tolerance; the
-    /// frame's `passed` is theirs, each overridden category passing or failing on its own.
+    /// the pixels outside the categories and window regions that have their own override, scored under the
+    /// capture's tolerance; the frame's `passed` is theirs, each overridden region passing or failing on its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     rest: Option<Box<Score>>,
+    /// Q-2044: for a window region, the frame pixels inside its window's rectangle; `pixels` are only those its
+    /// window drew and no window in front of it drew over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rect_pixels: Option<u64>,
+    /// Q-2044: for a window region whose window the run drew, the pixels of its rectangle no window drew, which are
+    /// the world's and scored with its categories.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    world_pixels: Option<u64>,
 }
 
 /// REF-034 (Q-1980): the failure of a window the recorded frame lists that the run does not have open, with or
@@ -96,14 +105,52 @@ impl Differences {
             failure: None,
             tolerance: None,
             rest: None,
+            rect_pixels: None,
+            world_pixels: None,
         }
     }
 }
 
 const WORLD_REGIONS: usize = WorldCategory::ALL.len();
 
-/// Each pixel of row `y`'s region: its world category, or the front window over it (Q-1978: every pixel has one).
-fn region_labels(y: usize, labels: &mut [usize], categories: Option<&[WorldCategory]>, windows: &[Window]) {
+/// The windows a frame is scored by, front to back, each with the pixels the run drew it with where it has them.
+struct Stack<'a> {
+    windows: &'a [Window],
+    /// Q-2044: for each of `windows`, the pixels the run drew it with: a window the run has open, drawn with the
+    /// report's window pass. A window without them (one the run does not have open, or one drawn outside the window
+    /// stack) holds its whole rectangle.
+    drawn: Vec<Option<&'a DrawnWindow>>,
+}
+
+impl<'a> Stack<'a> {
+    /// `windows`, of which the first `open` are the run's own, and `drawn`, the pixels the run drew them with.
+    fn new(windows: &'a [Window], open: usize, drawn: Option<&'a DrawnWindows>) -> Self {
+        let drawn = windows
+            .iter()
+            .enumerate()
+            .map(|(index, window)| {
+                drawn
+                    .filter(|_| index < open)
+                    .and_then(|drawn| drawn.window(&window.name, window.rect))
+            })
+            .collect();
+        Self { windows, drawn }
+    }
+
+    /// The frame columns of window `index`'s rectangle in row `y`, or `None` where the row misses it.
+    fn span(&self, index: usize, y: usize, width: usize) -> Option<std::ops::Range<usize>> {
+        let [left, top, right, bottom] = self.windows.get(index)?.rect;
+        let clip = |x: i32| (x.max(0) as usize).min(width);
+        (top..bottom)
+            .contains(&(y as i32))
+            .then(|| clip(left)..clip(right))
+    }
+}
+
+/// Each pixel of row `y`'s region: its world category, or the front window that drew it (Q-1978: every pixel has
+/// one). Q-2044: a window region holds only the pixels its window drew; where it drew nothing the pixel is the
+/// world's, or a window's behind it that drew there.
+fn region_labels(y: usize, labels: &mut [usize], categories: Option<&[WorldCategory]>, stack: &Stack<'_>) {
     labels.fill(WorldCategory::Unclassified as usize);
     if let Some(categories) = categories {
         for (label, &category) in labels.iter_mut().zip(categories) {
@@ -113,13 +160,22 @@ fn region_labels(y: usize, labels: &mut [usize], categories: Option<&[WorldCateg
 
     let width = labels.len();
     // The window stack is front to back. Paint the back windows first.
-    for (index, window) in windows.iter().enumerate().rev() {
-        let [left, top, right, bottom] = window.rect;
-        if (top..bottom).contains(&(y as i32)) {
-            let clip = |x: i32| (x.max(0) as usize).min(width);
-            if let Some(span) = labels.get_mut(clip(left)..clip(right)) {
-                span.fill(WORLD_REGIONS + index);
+    for index in (0..stack.windows.len()).rev() {
+        let Some(columns) = stack.span(index, y, width) else {
+            continue;
+        };
+        let Some(span) = labels.get_mut(columns.clone()) else {
+            continue;
+        };
+        match stack.drawn.get(index).copied().flatten() {
+            Some(drawn) => {
+                for (x, label) in columns.zip(span) {
+                    if drawn.drew(x, y) {
+                        *label = WORLD_REGIONS + index;
+                    }
+                }
             }
+            None => span.fill(WORLD_REGIONS + index),
         }
     }
 }
@@ -142,14 +198,17 @@ fn window_region(window: &Window) -> String {
 /// Scores every pixel of the frame (Q-1978), per world category and window. `windows` are the run's open windows,
 /// front to back, followed by the windows the recorded frame shows that the run does not have open, whose regions are
 /// reported as not open and fail as [`WINDOW_NOT_OPEN`] (REF-034, Q-1771, Q-1980); `open` is how many of them the
-/// run has open. A world category with its own `tolerance.regions` override is scored under it on its pixels alone,
-/// and the frame passes on the rest of its pixels (Q-2035).
+/// run has open. Q-2044: an open window's region holds the pixels it drew (`drawn`), the rest of its rectangle
+/// scored with the world's categories or the window behind. A world category or window region with its own
+/// `tolerance.regions` override is scored under it on its pixels alone, and the frame passes on the rest of its
+/// pixels (Q-2035, Q-2044).
 fn score(
     reference: &RgbaImage,
     actual: &RgbaImage,
     categories: Option<&CategoryImage>,
     windows: &[Window],
     open: usize,
+    drawn: Option<&DrawnWindows>,
     tolerance: &Tolerance,
 ) -> Result<(Score, BTreeMap<String, Score>)> {
     let (width, height) = (reference.width as usize, reference.height as usize);
@@ -166,13 +225,24 @@ fn score(
     }) {
         return Err("session category image has a different size from the comparison images".into());
     }
+    let stack = Stack::new(windows, open, drawn);
     let mut areas = vec![Differences::default(); WORLD_REGIONS + windows.len()];
-    // Q-2035: each world category's own override; windows and categories without one keep the capture's tolerance.
-    let overrides = WorldCategory::ALL.map(|category| tolerance.region(category.name()));
+    // Q-2044: each window's rectangle, and the part of it that is the world's.
+    let mut rects = vec![(0_u64, 0_u64); windows.len()];
+    // Q-2035, Q-2044: each world category's and window region's own override; regions without one keep the
+    // capture's tolerance.
+    let overrides: Vec<_> = WorldCategory::ALL
+        .iter()
+        .map(|category| tolerance.region(category.name()))
+        .chain(
+            windows
+                .iter()
+                .map(|window| tolerance.region(&window_region(window))),
+        )
+        .collect();
     let channels: Vec<_> = overrides
         .iter()
         .map(|region| region.as_ref().unwrap_or(tolerance).channel)
-        .chain(std::iter::repeat_n(tolerance.channel, windows.len()))
         .collect();
     let mut total = Differences::default();
     let mut rest = Differences::default();
@@ -183,7 +253,16 @@ fn score(
         .zip(actual.rgba.chunks_exact(width * 4))
         .enumerate()
     {
-        region_labels(y, &mut labels, category_row(categories, width, y), windows);
+        region_labels(y, &mut labels, category_row(categories, width, y), &stack);
+        for (index, (rect, world)) in rects.iter_mut().enumerate() {
+            if let Some(span) = stack
+                .span(index, y, width)
+                .and_then(|columns| labels.get(columns))
+            {
+                *rect += span.len() as u64;
+                *world += span.iter().filter(|&&label| label < WORLD_REGIONS).count() as u64;
+            }
+        }
         for ((&a, &b), &region) in reference
             .as_chunks::<4>()
             .0
@@ -208,41 +287,56 @@ fn score(
         total.passed = rest.passed;
         total.rest = Some(Box::new(rest));
     }
-    let mut regions = BTreeMap::<String, (Differences, Option<bool>, Option<Tolerance>)>::new();
+    let mut regions = BTreeMap::<String, Region>::new();
     let names = WorldCategory::ALL
-        .map(|category| (category.name().to_owned(), None))
+        .map(|category| (category.name().to_owned(), None, None))
         .into_iter()
-        .chain(
-            windows
-                .iter()
-                .enumerate()
-                .map(|(index, window)| (window_region(window), Some(index < open))),
-        );
-    let region_tolerances = overrides
-        .into_iter()
-        .chain(std::iter::repeat_n(None, windows.len()));
-    for (((name, open), area), own) in names.zip(areas).zip(region_tolerances) {
-        // A window the run does not have open keeps its region, even with no pixel in the frame.
-        if area.pixels == 0 && open != Some(false) {
+        .chain(windows.iter().enumerate().map(|(index, window)| {
+            let (rect, world) = rects.get(index).copied().unwrap_or_default();
+            let world = stack.drawn.get(index).copied().flatten().map(|_| world);
+            (window_region(window), Some(index < open), Some((rect, world)))
+        }));
+    for (((name, open, pixels), area), own) in names.zip(areas).zip(overrides) {
+        // A window the run does not have open keeps its region, even with no pixel in the frame; Q-2044: so does an
+        // open window the run drew whose rectangle is in the frame, though it drew none of its pixels.
+        let in_frame = pixels.is_some_and(|(rect, world)| rect > 0 && world.is_some());
+        if area.pixels == 0 && open != Some(false) && !in_frame {
             continue;
         }
-        let (region, _, _) = regions
-            .entry(name)
-            .or_insert_with(|| (Differences::default(), open, own));
-        region.pixels += area.pixels;
-        region.within += area.within;
-        for (sum, delta) in region.sums.iter_mut().zip(area.sums) {
+        let region = regions.entry(name).or_insert_with(|| Region {
+            open,
+            own,
+            ..Region::default()
+        });
+        region.differences.pixels += area.pixels;
+        region.differences.within += area.within;
+        for (sum, delta) in region.differences.sums.iter_mut().zip(area.sums) {
             *sum += delta;
+        }
+        if let Some((rect, world)) = pixels {
+            *region.rect.get_or_insert(0) += rect;
+            if let Some(world) = world {
+                *region.world.get_or_insert(0) += world;
+            }
         }
     }
     Ok((
         total,
         regions
             .into_iter()
-            .map(|(name, (diff, open, own))| {
-                let mut score = diff.score(own.as_ref().unwrap_or(tolerance));
+            .map(|(name, region)| {
+                let Region {
+                    differences,
+                    open,
+                    own,
+                    rect,
+                    world,
+                } = region;
+                let mut score = differences.score(own.as_ref().unwrap_or(tolerance));
                 score.open = open;
                 score.tolerance = own;
+                score.rect_pixels = rect;
+                score.world_pixels = world;
                 // Q-1980: a listed window the run does not have open fails, whatever its pixels.
                 if open == Some(false) {
                     score.passed = false;
@@ -254,18 +348,30 @@ fn score(
     ))
 }
 
+/// One region's pixels across the frame, by name: a world category, or the windows of that name.
+#[derive(Default)]
+struct Region {
+    differences: Differences,
+    open: Option<bool>,
+    own: Option<Tolerance>,
+    rect: Option<u64>,
+    world: Option<u64>,
+}
+
+/// Writes `categories.png`, each pixel coloured by its region as [`score`] counts it (Q-2044: a window's colour only
+/// where it drew).
 fn write_categories(
     out: &Path,
     image: &RgbaImage,
     categories: Option<&CategoryImage>,
-    windows: &[Window],
+    stack: &Stack<'_>,
 ) -> Result<()> {
     let width = image.width as usize;
     let palette = WorldCategory::ALL.map(WorldCategory::colour);
     let mut rgba = Vec::with_capacity(image.rgba.len());
     let mut labels = vec![0; width];
     for y in 0..image.height as usize {
-        region_labels(y, &mut labels, category_row(categories, width, y), windows);
+        region_labels(y, &mut labels, category_row(categories, width, y), stack);
         for &label in &labels {
             rgba.extend_from_slice(
                 &palette
@@ -306,12 +412,15 @@ pub(super) struct Run<'a> {
     pub image: &'a RgbaImage,
     pub categories: Option<&'a CategoryImage>,
     pub windows: &'a [Window],
+    /// Q-2044: the pixels each of `windows` drew.
+    pub drawn: Option<&'a DrawnWindows>,
 }
 
 struct Candidate {
     compared: Compared,
     image: RgbaImage,
     categories: Option<CategoryImage>,
+    drawn: Option<DrawnWindows>,
 }
 
 impl Candidate {
@@ -342,6 +451,7 @@ struct Held {
     image: RgbaImage,
     categories: Option<CategoryImage>,
     windows: Vec<Window>,
+    drawn: Option<DrawnWindows>,
 }
 
 /// REF-034 (Q-1746): the recorded frames of a motion checkpoint that show the wait for an arrival.
@@ -427,6 +537,17 @@ pub(super) struct Report<'a> {
     /// list. The list names windows only, so each rectangle is empty; a listed window the run does not have open
     /// fails as [`WINDOW_NOT_OPEN`] on its name alone, as a closed `recording.json` window does (Q-1980).
     capture_windows: Option<Vec<Window>>,
+}
+
+/// Q-2044 (specs/61 `tolerance`): a session capture's `tolerance.regions` key that is not a world category names a
+/// window region, so it must be a window `is_window` (the run's window registry) knows; refused before the run.
+pub(super) fn check_window_tolerances(recording: &Recording, is_window: impl Fn(&str) -> bool) -> Result<()> {
+    if let Some(tolerance) = &recording.manifest.tolerance {
+        tolerance
+            .validate_with_windows(is_window)
+            .map_err(|error| format!("invalid session tolerance: {error}"))?;
+    }
+    Ok(())
 }
 
 /// The per-frame window list a recording made by `--record` keeps beside its frames.
@@ -688,6 +809,7 @@ impl<'a> Report<'a> {
                             image: &held.image,
                             categories: held.categories.as_ref(),
                             windows: &held.windows,
+                            drawn: held.drawn.as_ref(),
                         },
                     )?;
                 }
@@ -831,6 +953,7 @@ impl<'a> Report<'a> {
             image,
             categories,
             windows,
+            drawn,
         } = run;
         if self.holding() {
             self.held = Some(Held {
@@ -838,6 +961,7 @@ impl<'a> Report<'a> {
                 image: image.clone(),
                 categories: categories.cloned(),
                 windows: windows.to_vec(),
+                drawn: drawn.cloned(),
             });
         }
         for (_, checkpoint) in self.motion.iter().filter(|(range, _)| range.contains(&tick)) {
@@ -867,6 +991,7 @@ impl<'a> Report<'a> {
             image,
             categories,
             windows,
+            drawn,
         } = run;
         let sample = self.samples.get_mut(id).ok_or("missing due report sample")?;
         // Q-1769, Q-1771: the windows the recorded frame shows: `recording.json`'s list for the frame, else
@@ -904,6 +1029,7 @@ impl<'a> Report<'a> {
             categories,
             &regions,
             windows.len(),
+            drawn,
             &self.tolerance,
         )?;
         let checkpoint = self
@@ -929,6 +1055,7 @@ impl<'a> Report<'a> {
             compared,
             image: actual,
             categories: None,
+            drawn: None,
         };
         if sample
             .best
@@ -936,6 +1063,7 @@ impl<'a> Report<'a> {
             .is_none_or(|best| candidate.rank() < best.rank())
         {
             candidate.categories = categories.cloned();
+            candidate.drawn = drawn.cloned();
             sample.best = Some(candidate);
         }
         if sample.range.as_ref().is_some_and(|range| *range.end() == tick) {
@@ -960,7 +1088,8 @@ impl<'a> Report<'a> {
                 .chain(&best.compared.closed)
                 .cloned()
                 .collect();
-            write_categories(&out, &best.image, best.categories.as_ref(), &windows)?;
+            let stack = Stack::new(&windows, best.compared.windows.len(), best.drawn.as_ref());
+            write_categories(&out, &best.image, best.categories.as_ref(), &stack)?;
             sample.reference = None;
             checkpoint.frames.push(best.compared);
             return Ok(true);
@@ -1161,7 +1290,8 @@ mod tests {
                 rect: [1, 0, 3, 2],
             },
         ];
-        let (total, scores) = score(&reference, &run, None, &windows, 2, &Tolerance::default()).unwrap();
+        let (total, scores) =
+            score(&reference, &run, None, &windows, 2, None, &Tolerance::default()).unwrap();
         assert_eq!(total.pixels, 8);
         assert_eq!(scores["front"].pixels, 4);
         assert_eq!(scores["back"].pixels, 2);
@@ -1228,7 +1358,7 @@ mod tests {
             run
         };
         let scored = |run: &RgbaImage, tolerance: &Tolerance| {
-            score(&reference, run, Some(&categories), &[], 0, tolerance).unwrap()
+            score(&reference, run, Some(&categories), &[], 0, None, tolerance).unwrap()
         };
 
         let (total, regions) = scored(&sway(10), &Tolerance::default());
@@ -1564,6 +1694,7 @@ mod tests {
                         image: &image,
                         categories: None,
                         windows: &[],
+                        drawn: None,
                     };
                     report.frame(tick, run).unwrap();
                 }
@@ -1643,6 +1774,17 @@ mod tests {
         image: &RgbaImage,
         windows: &[Window],
     ) -> Result<(bool, serde_json::Value)> {
+        replay_rest_drawn(recording, image, windows, None).map(|(passed, scores, _)| (passed, scores))
+    }
+
+    /// [`replay_rest`] with the pixels the run drew its windows with, also returning the checkpoint's
+    /// `categories.png`.
+    fn replay_rest_drawn(
+        recording: &Recording,
+        image: &RgbaImage,
+        windows: &[Window],
+        drawn: Option<&DrawnWindows>,
+    ) -> Result<(bool, serde_json::Value, RgbaImage)> {
         let out = tempfile::tempdir()?;
         let mut report = Report::new(recording, out.path())?;
         for tick in 0..12 {
@@ -1651,6 +1793,7 @@ mod tests {
                     image,
                     categories: None,
                     windows,
+                    drawn,
                 };
                 report.frame(tick, run)?;
             }
@@ -1659,7 +1802,377 @@ mod tests {
         Ok((
             passed,
             serde_json::from_slice(&fs::read(out.path().join("rest/scores.json"))?)?,
+            images::read_png(&out.path().join("rest/categories.png"))?.0,
         ))
+    }
+
+    /// A `width` by `height` frame of one colour.
+    fn q2044_frame(width: u32, height: u32) -> RgbaImage {
+        RgbaImage {
+            width,
+            height,
+            rgba: [40, 80, 120, 255].repeat(width as usize * height as usize),
+        }
+    }
+
+    /// `image` with the pixels `at` marks changed past TST-010's channel threshold.
+    fn q2044_changed(image: &RgbaImage, at: impl Fn(usize, usize) -> bool) -> RgbaImage {
+        let mut changed = image.clone();
+        let width = image.width as usize;
+        for (index, pixel) in changed.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if at(index % width, index / width) {
+                pixel[0] = 200;
+            }
+        }
+        changed
+    }
+
+    /// The inventory-like window of the Q-2044 tests: [2, 0, 8, 4] in a 10 by 4 frame (24 pixels), drawn everywhere
+    /// but a transparent hole of 4 pixels, [4, 1, 6, 3]; the world beneath is terrain left of x = 5 and sky from it.
+    fn q2044_window() -> (Vec<Window>, DrawnWindows, CategoryImage) {
+        let windows = vec![Window {
+            name: "inventory".into(),
+            rect: [2, 0, 8, 4],
+        }];
+        let hole = |x: usize, y: usize| (4..6).contains(&x) && (1..3).contains(&y);
+        let drawn = DrawnWindows {
+            windows: vec![DrawnWindow::from_mask(
+                "inventory",
+                [2, 0, 8, 4],
+                (10, 4),
+                |x, y| !hole(x, y),
+            )],
+        };
+        let categories = CategoryImage {
+            size: cs_platform::window::PixelSize::new(10, 4),
+            pixels: (0..40)
+                .map(|index| {
+                    if index % 10 < 5 {
+                        WorldCategory::Terrain
+                    } else {
+                        WorldCategory::Sky
+                    }
+                })
+                .collect(),
+        };
+        (windows, drawn, categories)
+    }
+
+    /// Q-2044 (specs/61 `tolerance`, REF-034): a window region counts only the pixels its window draws. The world
+    /// seen through the window's transparent hole is scored with the world's categories beneath (half terrain, half
+    /// sky), not masked: a world difference there fails those categories and leaves the window's region passing.
+    /// Every pixel still lands in exactly one region. Before Q-2044 (no drawn pixels: the whole rectangle) the window's
+    /// region held all 24 pixels and failed on the hole.
+    #[test]
+    fn q2044_window_hole_pixels_score_with_the_world_beneath() {
+        let (windows, drawn, categories) = q2044_window();
+        let reference = q2044_frame(10, 4);
+        let run = q2044_changed(&reference, |x, y| (4..6).contains(&x) && (1..3).contains(&y));
+        let tolerance = Tolerance::default();
+
+        let (total, regions) = score(
+            &reference,
+            &run,
+            Some(&categories),
+            &windows,
+            1,
+            Some(&drawn),
+            &tolerance,
+        )
+        .unwrap();
+        let inventory = &regions["inventory"];
+        assert_eq!(
+            (inventory.pixels, inventory.rect_pixels, inventory.world_pixels),
+            (20, Some(24), Some(4))
+        );
+        assert!(inventory.passed && inventory.within == 1.0);
+        // The hole's pixels: (4, 1) and (4, 2) are terrain, (5, 1) and (5, 2) sky.
+        assert_eq!((regions["terrain"].pixels, regions["sky"].pixels), (8 + 2, 8 + 2));
+        assert!(!regions["terrain"].passed && !regions["sky"].passed);
+        assert_eq!(total.pixels, 40);
+        assert_eq!(regions.values().map(|region| region.pixels).sum::<u64>(), 40);
+
+        let (_, before) = score(&reference, &run, Some(&categories), &windows, 1, None, &tolerance).unwrap();
+        let inventory = &before["inventory"];
+        assert_eq!(
+            (inventory.pixels, inventory.rect_pixels, inventory.world_pixels),
+            (24, Some(24), None)
+        );
+        assert!(!inventory.passed);
+        assert_eq!((before["terrain"].pixels, before["sky"].pixels), (8, 8));
+    }
+
+    /// Q-2044: where windows overlap, the frontmost window that drew a pixel owns it: a front window's transparent
+    /// part shows the window behind where that one drew, and the world where neither did.
+    #[test]
+    fn q2044_overlapping_windows_the_frontmost_that_drew_owns_the_pixel() {
+        // Front `bag` [0, 0, 6, 2] draws only x < 3; back `panel` [2, 0, 8, 2] draws only x >= 4.
+        let windows = vec![
+            Window {
+                name: "bag".into(),
+                rect: [0, 0, 6, 2],
+            },
+            Window {
+                name: "panel".into(),
+                rect: [2, 0, 8, 2],
+            },
+        ];
+        let drawn = DrawnWindows {
+            windows: vec![
+                DrawnWindow::from_mask("bag", [0, 0, 6, 2], (10, 2), |x, _| x < 3),
+                DrawnWindow::from_mask("panel", [2, 0, 8, 2], (10, 2), |x, _| x >= 4),
+            ],
+        };
+        let reference = q2044_frame(10, 2);
+        // A difference at x = 3, which neither window drew: the world's.
+        let run = q2044_changed(&reference, |x, _| x == 3);
+        let (_, regions) = score(
+            &reference,
+            &run,
+            None,
+            &windows,
+            2,
+            Some(&drawn),
+            &Tolerance::default(),
+        )
+        .unwrap();
+        let counts = |name: &str| {
+            let region = &regions[name];
+            (region.pixels, region.rect_pixels, region.world_pixels)
+        };
+        // bag: x 0..3; panel: x 4..8 (its 2..3 lies under bag's drawn pixel, 3 is the world's).
+        assert_eq!(counts("bag"), (6, Some(12), Some(2)));
+        assert_eq!(counts("panel"), (8, Some(12), Some(2)));
+        assert_eq!(regions["unclassified"].pixels, 2 + 4);
+        assert!(regions["bag"].passed && regions["panel"].passed);
+        assert!(!regions["unclassified"].passed);
+    }
+
+    /// Q-2044: `tolerance.regions` may name a window region: its pixels are scored under the override alone and
+    /// excluded from the rest of the frame, which decides the frame. Here 2 of the window's 20 drawn pixels are off
+    /// by 160 (0.9 within, a mean of 16): it fails under TST-010 and passes with
+    /// `inventory = { within = 0.9, mean = 20 }`.
+    #[test]
+    fn q2044_a_window_region_override_is_applied() {
+        let (windows, drawn, categories) = q2044_window();
+        let reference = q2044_frame(10, 4);
+        let run = q2044_changed(&reference, |x, y| y == 0 && (2..4).contains(&x));
+        let scored = |tolerance: &Tolerance| {
+            score(
+                &reference,
+                &run,
+                Some(&categories),
+                &windows,
+                1,
+                Some(&drawn),
+                tolerance,
+            )
+            .unwrap()
+        };
+        let (total, regions) = scored(&Tolerance::default());
+        assert_eq!(regions["inventory"].within, 0.9);
+        assert!(!regions["inventory"].passed && !total.passed);
+
+        let overridden: Tolerance = toml::from_str(
+            "regions = { inventory = { within = 0.9, mean = 20, reason = 'triage: synthetic preview flips, 9.5% off' } }",
+        )
+        .unwrap();
+        overridden
+            .validate_with_windows(|name| name == "inventory")
+            .unwrap();
+        let (total, regions) = scored(&overridden);
+        assert!(regions["inventory"].passed);
+        let rest = total.rest.as_ref().unwrap();
+        assert_eq!((rest.pixels, rest.within), (20, 1.0));
+        assert!(total.passed && total.within == 0.95);
+        let json = serde_json::to_value(&regions["inventory"]).unwrap();
+        assert_eq!(json["tolerance"]["within"], 0.9);
+        assert_eq!(json["rect_pixels"], 24);
+        assert_eq!(json["world_pixels"], 4);
+        assert!(
+            serde_json::to_value(&regions["terrain"])
+                .unwrap()
+                .get("rect_pixels")
+                .is_none()
+        );
+    }
+
+    /// Q-2044: a session capture's `tolerance.regions` may name a window region the run's registry has; another name
+    /// is refused before the run.
+    #[test]
+    fn q2044_an_unknown_window_override_is_refused() -> Result<()> {
+        let (_folder, recording) = q1771_session(
+            "tolerance = { regions = { inventory = { within = 0.98, reason = 'triage' } } }\n",
+            "",
+        )?;
+        check_window_tolerances(&recording, |name| name == "inventory")?;
+        let error = check_window_tolerances(&recording, |name| name == "bag")
+            .err()
+            .ok_or("an unknown window must be refused")?;
+        assert!(
+            error
+                .to_string()
+                .contains("unknown category or window `inventory`"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    /// Q-2044: a setup capture's own `capture.toml` (with `start.toml` and `steps.toml` beside it) may name a window
+    /// region in `tolerance.regions`. It passes the parse the capture runner uses, reaches the recording unchanged,
+    /// and the run's registry check accepts a window the registry has and refuses one it does not.
+    #[test]
+    fn q2044_a_capture_toml_window_override_reaches_the_registry_check() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let dir = folder.path();
+        fs::write(
+            dir.join("start.toml"),
+            "[session.start]\n[session.start.character]\n\
+             race = 1\nclass = 1\nlevel = 2\nzone = 1\nposition = [5, 0, 5]\nheading = 0\n",
+        )?;
+        fs::write(
+            dir.join("steps.toml"),
+            "[[step]]\nt = 2.0\naction = 'mark'\nname = 'image'\n",
+        )?;
+        let (capture, warnings) = cs_engine::capture::model::parse(
+            b"kind = 'screenshot'\nviewport = { width = 1024, height = 768 }\n\
+              tolerance = { regions = { object = { within = 0.979, reason = 'sway, two recordings' }, \
+              inventory = { within = 0.973, reason = 'triage: synthetic preview flips' } } }\n",
+        )?;
+        let recording = Recording::read_sidecars(
+            dir,
+            capture,
+            "synthetic-window".into(),
+            Some("image.png".into()),
+            warnings,
+        )?;
+        let tolerance = recording
+            .manifest
+            .tolerance
+            .as_ref()
+            .ok_or("the capture's tolerance reaches the recording")?;
+        assert_eq!(tolerance.region("inventory").map(|t| t.within), Some(0.973));
+        assert_eq!(tolerance.region("object").map(|t| t.within), Some(0.979));
+        check_window_tolerances(&recording, |name| name == "inventory")?;
+        let error = check_window_tolerances(&recording, |name| name == "bag")
+            .err()
+            .ok_or("a window the registry does not have must be refused")?;
+        assert!(
+            error
+                .to_string()
+                .contains("unknown category or window `inventory`"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    /// Q-2044: a fully opaque window, which draws every pixel of its rectangle, scores as before: the same regions,
+    /// pixels and scores as its whole rectangle, with none of it the world's.
+    #[test]
+    fn q2044_fully_opaque_windows_score_as_before() {
+        let (windows, _, categories) = q2044_window();
+        let opaque = DrawnWindows {
+            windows: vec![DrawnWindow::from_mask(
+                "inventory",
+                [2, 0, 8, 4],
+                (10, 4),
+                |_, _| true,
+            )],
+        };
+        let reference = q2044_frame(10, 4);
+        let run = q2044_changed(&reference, |x, y| (x + y) % 3 == 0);
+        let tolerance = Tolerance::default();
+        let (total, drawn) = score(
+            &reference,
+            &run,
+            Some(&categories),
+            &windows,
+            1,
+            Some(&opaque),
+            &tolerance,
+        )
+        .unwrap();
+        let (before_total, before) =
+            score(&reference, &run, Some(&categories), &windows, 1, None, &tolerance).unwrap();
+        let summary = |regions: &BTreeMap<String, Score>| {
+            regions
+                .iter()
+                .map(|(name, score)| (name.clone(), score.pixels, score.within, score.mean, score.passed))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(summary(&drawn), summary(&before));
+        assert_eq!(
+            (total.pixels, total.within, total.passed),
+            (before_total.pixels, before_total.within, before_total.passed)
+        );
+        assert_eq!(drawn["inventory"].world_pixels, Some(0));
+    }
+
+    /// Q-2044 (REF-034): through the report, a window's region in `scores.json` counts the pixels its window drew:
+    /// the run's world differs behind the window's transparent right half, which fails the world, not the window. A
+    /// window that drew none of its rectangle keeps its region, with no pixels.
+    #[test]
+    fn q2044_report_scores_follow_the_drawn_pixels() -> Result<()> {
+        let (_folder, recording) = q1767_session("")?;
+        let windows = q1767_window();
+        let run = q2044_changed(&q1767_black(), |x, _| x >= 2);
+        let drawn = DrawnWindows {
+            windows: vec![DrawnWindow::from_mask("panel", [0, 0, 4, 2], (4, 2), |x, _| {
+                x < 2
+            })],
+        };
+        let (passed, scores, _) = replay_rest_drawn(&recording, &run, &windows, Some(&drawn))?;
+        assert!(!passed);
+        let panel = &scores["frames"][0]["regions"]["panel"];
+        assert_eq!(panel["pixels"], 4);
+        assert_eq!(panel["rect_pixels"], 8);
+        assert_eq!(panel["world_pixels"], 4);
+        assert_eq!(panel["passed"], true);
+        let world = &scores["frames"][0]["regions"]["unclassified"];
+        assert_eq!(
+            (world["pixels"].as_u64(), world["passed"].as_bool()),
+            (Some(4), Some(false))
+        );
+        let none = DrawnWindows {
+            windows: vec![DrawnWindow::from_mask("panel", [0, 0, 4, 2], (4, 2), |_, _| {
+                false
+            })],
+        };
+        let (_, scores, _) = replay_rest_drawn(&recording, &run, &windows, Some(&none))?;
+        let panel = &scores["frames"][0]["regions"]["panel"];
+        assert_eq!(
+            (panel["pixels"].as_u64(), panel["world_pixels"].as_u64()),
+            (Some(0), Some(8))
+        );
+        Ok(())
+    }
+
+    /// Q-2044: `categories.png` follows the partition: inside the window's rectangle, its transparent hole shows the
+    /// world categories beneath, and its drawn pixels the window's colour.
+    #[test]
+    fn q2044_categories_image_shows_the_world_through_the_hole() -> Result<()> {
+        let (windows, drawn, categories) = q2044_window();
+        let image = q2044_frame(10, 4);
+        let out = tempfile::tempdir()?;
+        write_categories(
+            out.path(),
+            &image,
+            Some(&categories),
+            &Stack::new(&windows, 1, Some(&drawn)),
+        )?;
+        let (written, _) = images::read_png(&out.path().join("categories.png"))?;
+        let colour = |x: usize, y: usize| {
+            let at = (y * 10 + x) * 4;
+            <[u8; 4]>::try_from(&written.rgba[at..at + 4]).unwrap()
+        };
+        let window = WorldCategory::Unclassified.colour();
+        assert_eq!(colour(4, 1), WorldCategory::Terrain.colour());
+        assert_eq!(colour(5, 2), WorldCategory::Sky.colour());
+        assert_eq!(colour(3, 1), window);
+        assert_eq!(colour(6, 1), window);
+        assert_eq!(colour(0, 0), WorldCategory::Terrain.colour());
+        assert_eq!(colour(9, 3), WorldCategory::Sky.colour());
+        Ok(())
     }
 
     /// Q-1978 (REF-034): a window's pixels are all scored, the world seen through a translucent part of it included:
@@ -1763,6 +2276,7 @@ mod tests {
                         image: &image,
                         categories: None,
                         windows: &[],
+                        drawn: None,
                     };
                     report.frame(tick, run)?;
                 }

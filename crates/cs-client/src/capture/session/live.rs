@@ -1885,6 +1885,8 @@ impl<'a> Live<'a> {
                     report.held_loading(),
                     ReportPasses {
                         world_categories: report.wants_categories(),
+                        // Q-2044: the window regions hold only the pixels their windows drew.
+                        window_masks: report.wants_categories(),
                     },
                 )?;
                 report.frame(
@@ -1893,6 +1895,7 @@ impl<'a> Live<'a> {
                         image: &rendered.image,
                         categories: rendered.categories.as_ref(),
                         windows: &windows,
+                        drawn: rendered.windows.as_ref(),
                     },
                 )?;
                 // The fit runs after the comparison, on the same frame, and ends the replay.

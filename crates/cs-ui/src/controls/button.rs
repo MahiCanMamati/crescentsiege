@@ -12,7 +12,7 @@ pub struct Button {
     pub(super) hovered: bool,
     /// Hover follows the cursor every frame instead of UIS-030's edge (a tree's row button, UIS-039).
     pub(super) level_hover: bool,
-    pub(super) held: Option<f64>,
+    pub(crate) held: Option<f64>,
     blink_time: f64,
 }
 
@@ -99,10 +99,9 @@ impl Button {
 pub(super) struct ButtonInput<'a> {
     pub id: NodeId,
     pub mode: ButtonMode,
-    /// The cursor is over the button and it holds this frame's hover.
+    /// The cursor is over the button.
     pub over: bool,
-    /// This pass ends the hover: the cursor crossed out of the rectangle since the previous frame (UIS-030), or
-    /// the hover went to another control.
+    /// This pass ends the hover: the cursor crossed out of the rectangle since the previous frame (UIS-030).
     pub leaves: bool,
     pub input: &'a UiInput,
     pub dt: f64,

@@ -30,7 +30,7 @@ const REGION: Rect = [300, 100, 500, 400];
 
 /// A synthetic inventory whose extra panel (given in screen pixels) lies left of the window's region, or
 /// inside it. Child rectangles are written relative to their parent.
-fn layout_text(panel: Rect) -> String {
+fn layout_text(panel: Rect, extra: &str) -> String {
     let [x, y, _, _] = REGION;
     let [l, t, r, b] = panel;
     let panel = [l - x, t - y, r - x, b - y];
@@ -62,9 +62,32 @@ rect={panel:?}
 id='cos0'
 kind='static'
 rect={cos:?}
-"
+{extra}"
     )
 }
+
+/// Two bag buttons, authored as toggles, and one grid cell in the extra panel that they switch (IWN-021).
+const BAG_LAYOUT: &str = r"[[root.children.children]]
+id='btn_bag1'
+kind='button'
+mode='toggle'
+rect=[60,10,80,25]
+[[root.children.children]]
+id='btn_bag2'
+kind='button'
+mode='toggle'
+rect=[85,10,105,25]
+[[root.children.children]]
+id='grid0'
+kind='area'
+area_kind='bag_grid'
+rect=[60,30,100,70]
+";
+const BAG_PROFILE: &str = r"[iwn]
+area_kinds = [{kind='bag_grid', role='inv', area='bag_a', window='inventory'}]
+[iwn.inventory]
+bag_buttons = [{control='btn_bag1', area='bag_a'}, {control='btn_bag2', area='bag_b'}]
+";
 
 struct Platform;
 
@@ -126,6 +149,15 @@ impl Fixture {
 
     /// The fixture with `items` as `profile/ui/items.toml`.
     fn with_profile(panel: Rect, registry_extra: &str, items: &str) -> Self {
+        Self::build(panel, registry_extra, items, "")
+    }
+
+    /// The fixture with two bag buttons and a grid cell they switch (IWN-021).
+    fn with_bags() -> Self {
+        Self::build([150, 140, 290, 300], "", BAG_PROFILE, BAG_LAYOUT)
+    }
+
+    fn build(panel: Rect, registry_extra: &str, items: &str, layout_extra: &str) -> Self {
         let schema = profile_schema().unwrap();
         let definitions = engine_tables().unwrap();
         let source = MemorySource::new()
@@ -141,7 +173,7 @@ impl Fixture {
         )
         .unwrap();
         let mut manager = WindowManager::new(registry.clone(), [800, 600], UiScale::default()).unwrap();
-        let layout = layout::read(layout_text(panel).as_bytes()).unwrap();
+        let layout = layout::read(layout_text(panel, layout_extra).as_bytes()).unwrap();
         manager.insert_layout(
             ASSET.into(),
             layout::read(layout::write(&layout).unwrap().as_bytes()).unwrap(),
@@ -243,6 +275,68 @@ impl Fixture {
         let ui = &self.ui.windows;
         let node = self.windows.control(ui, NAME, role).unwrap();
         ui.window(self.id).unwrap().tree.is_visible(node)
+    }
+
+    /// Whether a button, not held, draws down: it is checked or keeps the pressed look (UIS-030).
+    fn checked(&self, role: &str) -> bool {
+        let ui = &self.ui.windows;
+        let node = self.windows.control(ui, NAME, role).unwrap();
+        let node = ui.window(self.id).unwrap().tree.node(node).unwrap();
+        match &node.control {
+            cs_ui::controls::ControlState::Button(button) => {
+                button.checked() || node.button_visual == cs_ui::tree::ButtonVisual::Pressed
+            }
+            other => panic!("{role} is not a button: {other:?}"),
+        }
+    }
+
+    /// Presses and releases the left button on a control through the UI's control walk (UIS-030) and
+    /// returns the events.
+    fn press(&mut self, role: &str) -> Vec<UiEvent> {
+        let [l, t, r, b] = self.shape().control(role);
+        let point = CursorPosition {
+            x: f64::from(l + r) / 2.0,
+            y: f64::from(t + b) / 2.0,
+        };
+        let text = cs_ui::text::TextEngine::new(Default::default(), |_| None).unwrap();
+        let mut controls = cs_ui::controls::Controls::new(text, Default::default());
+        let press = MouseButtonState {
+            press: true,
+            held: true,
+            ..MouseButtonState::default()
+        };
+        let release = MouseButtonState {
+            release: true,
+            ..MouseButtonState::default()
+        };
+        let mut events = Vec::new();
+        for left in [press, release] {
+            let input = UiInput {
+                cursor: Some(point),
+                left,
+                ..UiInput::default()
+            };
+            events.extend(
+                self.ui
+                    .frame_sampled(input, Duration::ZERO, &mut Platform, &mut controls)
+                    .events,
+            );
+        }
+        events
+    }
+
+    /// The pair (bag 1 down, bag 2 down).
+    fn bags(&self) -> (bool, bool) {
+        (self.checked("btn_bag1"), self.checked("btn_bag2"))
+    }
+
+    /// The area the extra panel's grid cell shows.
+    fn grid_area(&self) -> Option<String> {
+        let bindings = self.windows.bindings(NAME).unwrap();
+        let cell = bindings.cells.iter().find(|cell| cell.area == "bag_a").unwrap();
+        self.inventory
+            .cell_area(&self.ui.windows, &self.windows, cell)
+            .map(str::to_owned)
     }
 
     fn shape(&self) -> Shape {
@@ -565,4 +659,144 @@ fn iwn_064_q2025_repair_does_nothing_for_a_price_of_zero_or_below() {
     assert_eq!(repair_press(90, 5_000), RepairPress::Send(90));
     assert_eq!(repair_press(90, 90), RepairPress::Send(90));
     assert_eq!(repair_press(91, 90), RepairPress::NoMoney);
+}
+
+// IWN-021 (51m §2.3): the bag buttons are a radio group. Opening the inventory selects the first bag, and its
+// button shows down from the first frame of the open panel; the others show up.
+#[test]
+fn t_iwn_021_opening_shows_the_first_bag_down() {
+    let mut fixture = Fixture::with_bags();
+    fixture.open();
+    assert_eq!(fixture.bags(), (true, false), "bag 1 is down, bag 2 up");
+    assert_eq!(fixture.grid_area().as_deref(), Some("bag_a"));
+    fixture.frame(None);
+    assert_eq!(fixture.bags(), (true, false), "a later frame keeps them");
+}
+
+// A click on another bag moves the down state to it and the grid shows its area; a click on the selected
+// bag keeps it down.
+#[test]
+fn t_iwn_021_bag_click_moves_the_down_state() {
+    let mut fixture = Fixture::with_bags();
+    fixture.open();
+    fixture.frame(Some("btn_bag2"));
+    assert_eq!(fixture.bags(), (false, true), "bag 2 is down, bag 1 up");
+    assert_eq!(fixture.grid_area().as_deref(), Some("bag_b"));
+    for _ in 0..2 {
+        fixture.frame(Some("btn_bag2"));
+        assert_eq!(fixture.bags(), (false, true), "the selected bag stays down");
+        assert_eq!(fixture.grid_area().as_deref(), Some("bag_b"));
+    }
+    fixture.frame(Some("btn_bag1"));
+    assert_eq!(fixture.bags(), (true, false));
+    assert_eq!(fixture.grid_area().as_deref(), Some("bag_a"));
+}
+
+// A real press and release on the selected bag through the UI's button walk (UIS-030) does not flip it up,
+// though the layout authors it as a toggle.
+#[test]
+fn t_iwn_021_pressing_the_selected_bag_keeps_it_down() {
+    let mut fixture = Fixture::with_bags();
+    fixture.open();
+    assert_eq!(fixture.bags(), (true, false));
+    let bag1 = fixture
+        .windows
+        .control(&fixture.ui.windows, NAME, "btn_bag1")
+        .unwrap();
+    let events = fixture.press("btn_bag1");
+    assert!(
+        events.contains(&UiEvent::Click { node: bag1 }),
+        "the release clicks bag 1: {events:?}"
+    );
+    assert!(fixture.checked("btn_bag1"), "the release leaves bag 1 down");
+    fixture.frame(Some("btn_bag1"));
+    assert_eq!(fixture.bags(), (true, false));
+
+    // Pressing the other bag moves the down look: bag 1 keeps no pressed look from the earlier press.
+    let bag2 = fixture
+        .windows
+        .control(&fixture.ui.windows, NAME, "btn_bag2")
+        .unwrap();
+    assert!(fixture.press("btn_bag2").contains(&UiEvent::Click { node: bag2 }));
+    fixture.frame(Some("btn_bag2"));
+    assert_eq!(fixture.bags(), (false, true), "bag 2 is down, bag 1 up");
+}
+
+// Closing and opening the inventory again selects the first bag again (IWN-020's reset on opening).
+#[test]
+fn t_iwn_021_reopening_the_inventory_shows_the_first_bag_down() {
+    let mut fixture = Fixture::with_bags();
+    fixture.open();
+    fixture.frame(Some("btn_bag2"));
+    assert_eq!(fixture.bags(), (false, true));
+    fixture.ui.windows.hide(fixture.id);
+    fixture.frame(None);
+    assert!(fixture.ui.windows.show(fixture.id, true));
+    fixture.frame(None);
+    fixture.open();
+    assert_eq!(fixture.bags(), (true, false), "bag 1 is down again");
+    assert_eq!(fixture.grid_area().as_deref(), Some("bag_a"));
+}
+
+// IWN-021 (51m §2.3): opening the panel again while the window stays open selects the first bag again, and the
+// grid shows its area.
+#[test]
+fn t_iwn_021_reopening_the_panel_shows_the_first_bag_down() {
+    let mut fixture = Fixture::with_bags();
+    fixture.open();
+    fixture.frame(Some("btn_bag2"));
+    assert_eq!(fixture.bags(), (false, true));
+    assert_eq!(fixture.grid_area().as_deref(), Some("bag_b"));
+    fixture.close();
+    assert!(fixture.shown(fixture.id), "the window stays open");
+    fixture.open();
+    assert_eq!(fixture.bags(), (true, false), "bag 1 is down again");
+    assert_eq!(fixture.grid_area().as_deref(), Some("bag_a"));
+}
+
+// Opening the panel changes the bag only when another one was selected; only then does a hand taken from
+// this window go back, as on a bag button's switch.
+#[test]
+fn t_iwn_021_opening_the_panel_returns_a_hand_only_on_a_change_of_bag() {
+    let mut fixture = Fixture::with_bags();
+    let node = fixture
+        .windows
+        .control(&fixture.ui.windows, NAME, "btn_bag1")
+        .unwrap();
+    let hand = Hand {
+        cell: Cell {
+            window: fixture.id,
+            node,
+            count: None,
+            role: CellRole::Inv,
+            source: Source::Place((4, 0)),
+        },
+        item: ItemInst {
+            serial: 7,
+            item: 1,
+            count: 1,
+            durability: 1,
+            state: 0,
+            expires: None,
+            props: vec![],
+        },
+        size: [40, 40],
+    };
+
+    fixture.core.hand = Some(hand.clone());
+    fixture.open();
+    assert!(
+        fixture.core.hand.is_some(),
+        "bag 1 was already selected: the hand stays"
+    );
+
+    fixture.frame(Some("btn_bag2"));
+    fixture.close();
+    fixture.core.hand = Some(hand);
+    fixture.open();
+    assert_eq!(fixture.bags(), (true, false));
+    assert!(
+        fixture.core.hand.is_none(),
+        "the switch to bag 1 returns the hand"
+    );
 }

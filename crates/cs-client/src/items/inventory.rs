@@ -2,11 +2,16 @@
 
 use std::collections::BTreeSet;
 
-use cs_formats::{layout::Rect, strings::format::Value as Format};
+use cs_formats::{
+    layout::{ButtonMode, NodeKind, Rect},
+    strings::format::Value as Format,
+};
 use cs_profile::engine::items_ui::{CellRole, ClickAction, layouts::Cell as BoundCell};
 use cs_ui::{
     BoxAnswer, NodeId, UiEvent, UiFrame,
+    controls::ControlState,
     input::{ButtonState, CursorPosition, KeyboardEvent, LogicalKey, NamedKey},
+    tree::ButtonVisual,
     windows::{WindowId, WindowManager},
 };
 
@@ -371,6 +376,7 @@ impl Inventory {
         set_hidden(ui, windows, "base_cos", !self.extra);
         set_hidden(ui, windows, "btn_open_cos", self.extra);
         set_hidden(ui, windows, "btn_close_cos", !self.extra);
+        self.sync_bag_tabs(ui, windows, data);
         let covered = self.selected_area.as_ref().is_some_and(|name| {
             core.copy
                 .areas(data)
@@ -417,6 +423,21 @@ impl Inventory {
             core.refresh_cell(ui, data, &cell);
         }
         self.repair_tooltip(core, ui, windows, data);
+    }
+
+    /// IWN-021: the bag buttons are one radio group owned by `selected_area`. The button whose area is
+    /// selected shows down and the others up, so the bag chosen on opening shows down at once and a click on
+    /// the selected bag keeps it down.
+    fn sync_bag_tabs(&self, ui: &mut WindowManager, windows: &Windows, data: &Data<'_>) {
+        let Some(id) = windows.id(NAME) else { return };
+        for button in &data.rows.bag_buttons {
+            let selected = self.selected_area.as_ref() == Some(&button.area);
+            if let Some(node) = windows.control(ui, NAME, &button.control)
+                && let Some(window) = ui.window_mut(id)
+            {
+                radio(&mut window.tree, node, selected);
+            }
+        }
     }
 
     /// IWN-021 (Q-1557): nothing moves when the extra panel opens or closes. While it is open, the window's
@@ -626,6 +647,15 @@ impl Inventory {
         }
         if clicked("btn_open_cos") && windows.control(ui, NAME, "base_cos").is_some() {
             self.extra = true;
+            // IWN-021: opening the panel selects the first bag. A change of bag returns a hand taken from this
+            // window, as a bag button's does.
+            let first = data.rows.bag_buttons.first().map(|row| row.area.clone());
+            if first.is_some() && first != self.selected_area {
+                self.selected_area = first;
+                if core.hand.as_ref().is_some_and(|hand| hand.cell.window == id) {
+                    core.return_hand();
+                }
+            }
         }
         if clicked("btn_close_cos") {
             self.extra = false;
@@ -1252,6 +1282,22 @@ fn set_hidden(ui: &mut WindowManager, windows: &Windows, role: &str, hidden: boo
         && let Some(window) = windows.id(NAME).and_then(|id| ui.window_mut(id))
     {
         window.tree.set_hidden(node, hidden);
+    }
+}
+
+/// Sets one button of a radio group: the program owns its state even when the layout authors a toggle. A
+/// button let go keeps no pressed look from a mouse pass made while it was still selected; a held press
+/// still draws it down.
+fn radio(tree: &mut cs_ui::tree::UiTree, node: NodeId, selected: bool) {
+    if let Some(node) = tree.node_mut(node)
+        && let (NodeKind::Button { mode, .. }, ControlState::Button(button)) =
+            (&mut node.kind, &mut node.control)
+    {
+        *mode = ButtonMode::Push;
+        button.set_checked(selected);
+        if !selected && node.button_visual == ButtonVisual::Pressed {
+            node.button_visual = ButtonVisual::Normal;
+        }
     }
 }
 

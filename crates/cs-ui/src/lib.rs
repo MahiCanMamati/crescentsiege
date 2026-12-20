@@ -109,7 +109,7 @@ pub trait UiPlatform {
     }
 }
 
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 
 use cursor::UiCursor;
 use draw::UiDrawList;
@@ -183,6 +183,10 @@ pub trait UiBehaviour {
     fn tick(&mut self, _tree: &mut UiTree, _dt: f64, _events: &mut Vec<UiEvent>) {}
 
     fn draw_tree(&mut self, _tree: &UiTree, _list: &mut UiDrawList) {}
+
+    /// The draw list's quads `quads` are what painting window `window` of the stack added, its own output: a host
+    /// that needs each window's pixels (a capture's per-window regions) records them here.
+    fn window_drawn(&mut self, _window: WindowId, _quads: Range<usize>) {}
 
     fn draw_overlay(&mut self, _overlay: UiOverlay, _windows: &WindowManager, _list: &mut UiDrawList) {}
 }
@@ -416,8 +420,10 @@ impl UiRuntime {
     ) {
         behaviour.begin_draw();
         paint(behaviour, None, list);
-        for (_, window) in self.windows.visible().rev() {
+        for (id, window) in self.windows.visible().rev() {
+            let start = list.quads.len();
             paint(behaviour, Some(&window.tree), list);
+            behaviour.window_drawn(id, start..list.quads.len());
         }
         overlay(behaviour, list);
         for overlay in [
@@ -438,11 +444,13 @@ impl UiRuntime {
         list: &mut UiDrawList,
     ) {
         behaviour.begin_draw();
-        if let Some(window) = window
-            .and_then(|id| self.windows.window(id))
-            .filter(|window| window.visible())
+        if let Some((id, window)) = window
+            .and_then(|id| Some((id, self.windows.window(id)?)))
+            .filter(|(_, window)| window.visible())
         {
+            let start = list.quads.len();
             behaviour.draw_tree(&window.tree, list);
+            behaviour.window_drawn(id, start..list.quads.len());
         }
         self.draw_messages_and_cursor(behaviour, list);
     }

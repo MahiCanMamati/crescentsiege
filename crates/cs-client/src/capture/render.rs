@@ -19,7 +19,10 @@ use cs_render::{
     texture::LoadState,
     ui::{UiRenderer, UiTextureView},
 };
-use cs_ui::{controls::DrawnTextLine, draw::UiDrawList};
+use cs_ui::{
+    controls::DrawnTextLine,
+    draw::{UiDrawList, UiQuad},
+};
 
 use toml::Value;
 
@@ -47,6 +50,8 @@ pub(super) struct Rendered {
     pub categories: Option<CategoryImage>,
     pub text: Vec<Rect>,
     pub ui_only: Option<UiOnly>,
+    /// Q-2044: the pixels each window of the stack drew, when [`ReportPasses::window_masks`] asks for them.
+    pub windows: Option<DrawnWindows>,
 }
 
 /// The extra outputs a session report asks for beside the frame (REF-034).
@@ -54,6 +59,125 @@ pub(super) struct Rendered {
 pub(super) struct ReportPasses {
     /// Each world pixel's category.
     pub world_categories: bool,
+    /// Q-2044: the pixels each window of the stack drew ([`DrawnWindows`]).
+    pub window_masks: bool,
+}
+
+/// Q-2044 (specs/61 `tolerance`): the pixels each window of the stack drew, for a session report's window regions,
+/// back to front. A window absent here (one a screen paints outside the stack, or a frame drawn without the pass)
+/// has no mask.
+#[derive(Clone, Debug, Default)]
+pub(super) struct DrawnWindows {
+    pub windows: Vec<DrawnWindow>,
+}
+
+/// One window's own pixels: inside its rectangle, the pixels where its own draw-list quads, drawn alone over black
+/// and over white, are at least half opaque (Q-2046). A pixel's opacity is `1 - (over white - over black) / 255`
+/// in its least opaque channel; below 0.5 the world shows through more than the window, so the pixel stays the
+/// world's (a fully transparent texel, a quad colour with zero alpha, or a light tint).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DrawnWindow {
+    pub name: String,
+    /// The window's rectangle: left, top, right, bottom.
+    pub rect: [i32; 4],
+    /// The rectangle clipped to the frame: left, top, right, bottom.
+    clip: [usize; 4],
+    /// Row-major over `clip`: whether the window drew the pixel.
+    drawn: Vec<bool>,
+}
+
+impl DrawnWindow {
+    /// The window `name` at `rect` in a `width` by `height` frame, from its quads drawn alone over black and white;
+    /// with no renders it drew nothing.
+    pub fn from_renders(
+        name: String,
+        rect: [i32; 4],
+        (width, height): (u32, u32),
+        renders: Option<(&RgbaImage, &RgbaImage)>,
+    ) -> Self {
+        let clip_x = |x: i32| usize::try_from(x.max(0)).unwrap_or_default().min(width as usize);
+        let clip_y = |y: i32| usize::try_from(y.max(0)).unwrap_or_default().min(height as usize);
+        let [left, top, right, bottom] = rect;
+        let clip = [clip_x(left), clip_y(top), clip_x(right), clip_y(bottom)];
+        let [cl, ct, cr, cb] = clip;
+        let mut drawn = Vec::with_capacity(cr.saturating_sub(cl) * cb.saturating_sub(ct));
+        for y in ct..cb {
+            for x in cl..cr {
+                let at = (y * width as usize + x) * 4;
+                drawn.push(renders.is_some_and(|(black, white)| {
+                    rgb(black, at)
+                        .zip(rgb(white, at))
+                        .is_some_and(|(black, white)| half_opaque(black, white))
+                }));
+            }
+        }
+        Self {
+            name,
+            rect,
+            clip,
+            drawn,
+        }
+    }
+
+    /// Q-2044: a window drawn from a mask over its rectangle (for synthetic frames).
+    #[cfg(test)]
+    pub fn from_mask(
+        name: &str,
+        rect: [i32; 4],
+        (width, height): (u32, u32),
+        drew: impl Fn(usize, usize) -> bool,
+    ) -> Self {
+        let mut black = RgbaImage {
+            width,
+            height,
+            rgba: vec![0; width as usize * height as usize * 4],
+        };
+        for (index, pixel) in black.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if drew(index % width as usize, index / width as usize) {
+                pixel.fill(255);
+            }
+        }
+        let white = RgbaImage {
+            rgba: vec![255; black.rgba.len()],
+            ..black.clone()
+        };
+        Self::from_renders(name.into(), rect, (width, height), Some((&black, &white)))
+    }
+
+    /// Whether the window drew the frame pixel `(x, y)`; `false` outside its rectangle.
+    pub fn drew(&self, x: usize, y: usize) -> bool {
+        let [left, top, right, bottom] = self.clip;
+        (left..right).contains(&x)
+            && (top..bottom).contains(&y)
+            && self
+                .drawn
+                .get((y - top) * (right - left) + (x - left))
+                .copied()
+                .unwrap_or(false)
+    }
+}
+
+/// Q-2046 (specs/61 `tolerance`): whether a pixel drawn alone over black and over white is at least 0.5 opaque in
+/// its least opaque channel, where a channel's opacity is `1 - (over white - over black) / 255`.
+fn half_opaque(black: &[u8], white: &[u8]) -> bool {
+    black
+        .iter()
+        .zip(white)
+        .all(|(&black, &white)| 2 * (255 - i32::from(white) + i32::from(black)) >= 255)
+}
+
+/// The colour channels of the pixel at byte `at` of `image`.
+fn rgb(image: &RgbaImage, at: usize) -> Option<&[u8]> {
+    image.rgba.get(at..at + 3)
+}
+
+impl DrawnWindows {
+    /// The mask of the window `name` at `rect`, where the frame has one.
+    pub fn window(&self, name: &str, rect: [i32; 4]) -> Option<&DrawnWindow> {
+        self.windows
+            .iter()
+            .find(|window| window.name == name && window.rect == rect)
+    }
 }
 
 pub(super) struct UiOnly {
@@ -173,6 +297,7 @@ impl Renderer {
         let mut draw = UiDrawList::default();
         let mut clear = Color::BLACK;
         front.controls.record_text(true);
+        front.controls.record_windows(passes.window_masks);
         if front.screen() == Screen::Loading {
             self.finish_textures()?;
         }
@@ -199,7 +324,24 @@ impl Renderer {
             None => front.draw_ui_with_loading_textures(&mut draw, ready),
             Some(State::Splash { .. }) => return Err("invalid splash state".into()),
         }
+        // Q-2044: each window's own quads, taken before the dynamic textures that have nothing to show drop theirs.
+        let mut window_quads: Vec<_> = front
+            .controls
+            .drawn_windows()
+            .iter()
+            .filter_map(|(id, quads)| {
+                let window = front.ui.windows.window(*id)?;
+                Some((
+                    window.name().to_owned(),
+                    window.rect(),
+                    draw.quads.get(quads.clone())?.to_vec(),
+                ))
+            })
+            .collect();
         self.scene.prepare_dynamic_ui(front, &mut draw)?;
+        for (_, _, quads) in &mut window_quads {
+            quads.retain(|quad| self.scene.keeps_ui_quad(quad));
+        }
         let character_ranges = if front.screen() == Screen::World {
             self.scene.draw_world_text(front, &mut draw)
         } else {
@@ -218,15 +360,7 @@ impl Renderer {
         self.finish_textures()?;
         let preview = self.scene.inventory_preview(front)?;
         let mut ui = self.ui.prepare_with_textures(self.size, &draw, |id| {
-            if id == crate::items::preview::TEXTURE {
-                return crate::items::preview::area_model_ui_view(preview.clone())
-                    .unwrap_or(UiTextureView::Pending);
-            }
-            self.scene.dynamic_ui_view(id).unwrap_or_else(|| {
-                self.textures.get(id).map_or(UiTextureView::Pending, |asset| {
-                    UiTextureView::from_asset(asset, animation_time)
-                })
-            })
+            ui_texture(&self.scene, &self.textures, preview.as_ref(), animation_time, id)
         })?;
         ui.set_character_ranges(character_ranges);
         let scene = self
@@ -259,13 +393,87 @@ impl Renderer {
         } else {
             None
         };
+        let windows = if passes.window_masks {
+            Some(self.draw_windows(window_quads, preview.as_ref(), animation_time)?)
+        } else {
+            None
+        };
         Ok(Rendered {
             image,
             categories,
             text,
             ui_only,
+            windows,
         })
     }
+
+    /// Q-2044: each window's own quads drawn alone, over black and over white, and the pixels of its rectangle they
+    /// change: two UI-only renders and read-backs per window that drew anything.
+    fn draw_windows(
+        &mut self,
+        windows: Vec<(String, [i32; 4], Vec<UiQuad>)>,
+        preview: Option<&cs_render::wgpu::TextureView>,
+        animation_time: f64,
+    ) -> Result<DrawnWindows> {
+        let size = (self.size.width, self.size.height);
+        let mut drawn = Vec::with_capacity(windows.len());
+        for (name, rect, quads) in windows {
+            if quads.is_empty() {
+                drawn.push(DrawnWindow::from_renders(name, rect, size, None));
+                continue;
+            }
+            let (black, white) = draw_alone(&mut self.ui, &mut self.output, self.size, quads, |id| {
+                ui_texture(&self.scene, &self.textures, preview, animation_time, id)
+            })?;
+            drawn.push(DrawnWindow::from_renders(
+                name,
+                rect,
+                size,
+                Some((&black, &white)),
+            ));
+        }
+        Ok(DrawnWindows { windows: drawn })
+    }
+}
+
+/// Q-2044: `quads` drawn alone, over black and then over white, read back.
+fn draw_alone(
+    ui: &mut UiRenderer,
+    output: &mut OffscreenTarget,
+    size: PixelSize,
+    quads: Vec<UiQuad>,
+    resolve: impl FnMut(&str) -> UiTextureView,
+) -> Result<(RgbaImage, RgbaImage)> {
+    // The glyph pages are already current from the frame's own list: this one carries no updates.
+    let list = UiDrawList {
+        quads,
+        ..UiDrawList::default()
+    };
+    let prepared = ui.prepare_with_textures(size, &list, resolve)?;
+    output.render_with_ui(Color::BLACK, |_| {}, &prepared)?;
+    let black = output.read_back()?;
+    output.render_with_ui(Color::WHITE, |_| {}, &prepared)?;
+    let white = output.read_back()?;
+    Ok((black, white))
+}
+
+/// The view a UI quad's texture `id` draws with: the inventory preview's model, a dynamic UI texture, or a loaded
+/// asset at `animation_time`.
+fn ui_texture(
+    scene: &Scene,
+    textures: &BTreeMap<String, TextureAsset>,
+    preview: Option<&cs_render::wgpu::TextureView>,
+    animation_time: f64,
+    id: &str,
+) -> UiTextureView {
+    if id == crate::items::preview::TEXTURE {
+        return crate::items::preview::area_model_ui_view(preview.cloned()).unwrap_or(UiTextureView::Pending);
+    }
+    scene.dynamic_ui_view(id).unwrap_or_else(|| {
+        textures.get(id).map_or(UiTextureView::Pending, |asset| {
+            UiTextureView::from_asset(asset, animation_time)
+        })
+    })
 }
 
 fn text_rect(line: DrawnTextLine, size: PixelSize) -> Option<Rect> {
@@ -382,4 +590,87 @@ fn splash(
         quad.colour = u32::from_be_bytes([(f64::from(alpha) * opacity).round() as u8, r, g, b]);
     }
     Ok(clear)
+}
+
+#[cfg(test)]
+mod tests {
+    use cs_ui::draw::{UiFilter, UiTexture};
+
+    use super::*;
+
+    fn solid(rect: [f32; 4], colour: u32) -> UiQuad {
+        UiQuad {
+            texture: UiTexture::Solid,
+            rect,
+            uv: [0.0; 4],
+            colour,
+            filter: UiFilter::Point,
+        }
+    }
+
+    /// Q-2044 (specs/61 `tolerance`): a window's own quads, drawn alone over black and over white, mark the pixels of
+    /// its rectangle they cover at least half opaque (opaque, dark and light at alpha 0x80) and leave the pixels
+    /// they draw with zero alpha, and those outside the rectangle, to the world.
+    #[test]
+    fn q2044_a_windows_own_quads_mark_only_the_pixels_they_draw() {
+        let gpu = GpuDevice::headless().unwrap();
+        let size = PixelSize::new(10, 2);
+        let options = RenderOptions::default();
+        let mut ui = UiRenderer::new(&gpu, options).unwrap();
+        let mut output = OffscreenTarget::with_device(&gpu, size, options).unwrap();
+        let quads = vec![
+            solid([0.0, 0.0, 2.0, 2.0], 0xff_c0_20_20),
+            // Drawn, but with zero alpha: a transparent part of the window.
+            solid([2.0, 0.0, 4.0, 2.0], 0x00_ff_ff_ff),
+            solid([4.0, 0.0, 6.0, 2.0], 0x80_00_00_00),
+            solid([6.0, 0.0, 8.0, 2.0], 0x80_ff_ff_ff),
+            // Past the window's rectangle.
+            solid([8.0, 0.0, 10.0, 2.0], 0xff_ff_ff_ff),
+        ];
+        let (black, white) =
+            draw_alone(&mut ui, &mut output, size, quads, |_| UiTextureView::Pending).unwrap();
+        let window = DrawnWindow::from_renders("bag".into(), [0, 0, 8, 2], (10, 2), Some((&black, &white)));
+        let row: Vec<_> = (0..10).map(|x| window.drew(x, 1)).collect();
+        assert_eq!(
+            row,
+            [true, true, false, false, true, true, true, true, false, false]
+        );
+        let none = DrawnWindow::from_renders("bag".into(), [0, 0, 8, 2], (10, 2), None);
+        assert!((0..10).all(|x| !none.drew(x, 0)));
+    }
+
+    /// Q-2046 (specs/61 `tolerance`): a window owns a pixel only where it is at least 0.5 opaque; a light or dark
+    /// tint below that leaves the pixel to the world.
+    #[test]
+    fn q2046_a_window_owns_only_its_pixels_at_least_half_opaque() {
+        let gpu = GpuDevice::headless().unwrap();
+        let size = PixelSize::new(8, 2);
+        let options = RenderOptions::default();
+        let mut ui = UiRenderer::new(&gpu, options).unwrap();
+        let mut output = OffscreenTarget::with_device(&gpu, size, options).unwrap();
+        let quads = vec![
+            solid([0.0, 0.0, 2.0, 2.0], 0x40_ff_ff_ff),
+            solid([2.0, 0.0, 4.0, 2.0], 0x40_00_00_00),
+            solid([4.0, 0.0, 6.0, 2.0], 0xc0_ff_ff_ff),
+            solid([6.0, 0.0, 8.0, 2.0], 0xc0_20_40_60),
+        ];
+        let (black, white) =
+            draw_alone(&mut ui, &mut output, size, quads, |_| UiTextureView::Pending).unwrap();
+        let window = DrawnWindow::from_renders("bag".into(), [0, 0, 8, 2], (8, 2), Some((&black, &white)));
+        let row: Vec<_> = (0..8).map(|x| window.drew(x, 1)).collect();
+        assert_eq!(row, [false, false, false, false, true, true, true, true]);
+    }
+
+    /// Q-2046: the opacity is taken in the least opaque channel, and exactly 0.5 counts as the window's.
+    #[test]
+    fn q2046_opacity_is_the_least_opaque_channel_and_half_counts() {
+        // Opacity 1 - (white - black) / 255: 0.5 needs white - black <= 127.5.
+        assert!(half_opaque(&[0, 0, 0], &[127, 127, 127]));
+        assert!(!half_opaque(&[0, 0, 0], &[128, 128, 128]));
+        assert!(half_opaque(&[10, 10, 10], &[137, 137, 137]));
+        // One channel below half decides.
+        assert!(!half_opaque(&[0, 0, 0], &[0, 0, 200]));
+        assert!(half_opaque(&[255, 255, 255], &[255, 255, 255]));
+        assert!(!half_opaque(&[0, 0, 0], &[255, 255, 255]));
+    }
 }

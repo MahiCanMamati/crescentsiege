@@ -7,7 +7,7 @@ use cs_formats::{
     layout::{self, Rect, TextValue, registry},
 };
 use cs_ui::{
-    CursorShape, ImePurpose, NodeId, UiBehaviour, UiEvent, UiPlatform, UiRuntime,
+    BoxAnswer, CursorShape, ImePurpose, NodeId, UiBehaviour, UiEvent, UiPlatform, UiRuntime,
     controls::{ControlSettings, ControlState, Controls, image, list::Row},
     draw::{GlyphAtlasId, GlyphAtlasUpdate, UiDrawList, UiTexture},
     input::{CursorPosition, InputSampler, MouseButtonState, UiInput},
@@ -3282,4 +3282,416 @@ rect = [0, 0, 0, 0]
             .contains(&UiEvent::Down { node: front })
     );
     assert_eq!(ui.tree().node(row).unwrap().button_visual, ButtonVisual::Normal);
+}
+
+/// UIS-030 (Q-2043): `back` at [10, 10, 50, 50] and `front` at [30, 30, 70, 70], after it in drawing order so the
+/// walk (UIS-021) asks it first; each with a hover sound of its own.
+fn q2043_overlap() -> (Fixture, NodeId, NodeId) {
+    let mut ui = Fixture::new(
+        r#"
+[[root.children]]
+kind = "button"
+id = "back"
+rect = [10, 10, 50, 50]
+sounds = { hover = "sound/back.ogg" }
+[[root.children]]
+kind = "button"
+id = "front"
+rect = [30, 30, 70, 70]
+sounds = { hover = "sound/front.ogg" }
+"#,
+    );
+    let [back, front] = ["back", "front"].map(|path| ui.find(path));
+    (ui, back, front)
+}
+
+impl Fixture {
+    fn visual(&mut self, id: NodeId) -> ButtonVisual {
+        self.tree().node(id).unwrap().button_visual
+    }
+}
+
+#[test] // UIS-030 (Q-2043): each button keeps its own hover, so two overlapping buttons both show it.
+fn uis_030_q2043_two_overlapping_buttons_both_hover() {
+    let (mut ui, back, front) = q2043_overlap();
+    let events = ui.step([40.0, 40.0], 0.0, Default::default());
+    assert!(events.contains(&sound("sound/front.ogg")), "{events:?}");
+    assert!(events.contains(&sound("sound/back.ogg")), "{events:?}");
+    assert_eq!(ui.visual(front), ButtonVisual::Hover);
+    assert_eq!(ui.visual(back), ButtonVisual::Hover);
+    // Out of `front` only: `front` leaves, `back` keeps its hover and plays nothing again.
+    assert!(ui.step([20.0, 20.0], 0.0, Default::default()).is_empty());
+    assert_eq!(ui.visual(front), ButtonVisual::Normal);
+    assert_eq!(ui.visual(back), ButtonVisual::Hover);
+    // Back into the overlap: only `front` enters afresh.
+    assert_eq!(
+        ui.step([40.0, 40.0], 0.0, Default::default()),
+        [sound("sound/front.ogg")]
+    );
+    assert_eq!(ui.visual(front), ButtonVisual::Hover);
+    assert_eq!(ui.visual(back), ButtonVisual::Hover);
+}
+
+#[test] // UIS-021, UIS-030 (Q-2043): a hover does not end the walk; acting does.
+fn q2043_the_walk_continues_past_a_hover_and_stops_at_an_act() {
+    let (mut ui, back, front) = q2043_overlap();
+    // In the overlap: `front`, asked first, takes the hover without acting, so the walk goes on to `back`.
+    let events = ui.step([40.0, 40.0], 0.0, Default::default());
+    assert_eq!(events, [sound("sound/front.ogg"), sound("sound/back.ogg")]);
+    // Still there, `front` already hovered: the walk again reaches `back`, whose leave it then sees.
+    ui.step([45.0, 45.0], 0.0, Default::default());
+    ui.step([60.0, 60.0], 0.0, Default::default());
+    assert_eq!(ui.visual(front), ButtonVisual::Hover);
+    assert_eq!(ui.visual(back), ButtonVisual::Normal);
+    ui.step([40.0, 40.0], 0.0, Default::default());
+    // A press in the overlap: `front` acts, so the walk ends there; `back` gets no press.
+    let events = ui.step([40.0, 40.0], 0.0, press());
+    let downs: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(event, UiEvent::Down { .. }))
+        .collect();
+    assert_eq!(downs, [&UiEvent::Down { node: front }]);
+    assert_eq!(ui.visual(front), ButtonVisual::Pressed);
+    assert_eq!(ui.visual(back), ButtonVisual::Hover);
+    let events = ui.step([40.0, 40.0], 0.0, release());
+    assert!(events.contains(&UiEvent::Click { node: front }));
+    assert!(!events.contains(&UiEvent::Click { node: back }));
+}
+
+/// UIS-051: a box layout whose `ok` button (normal red, pressed green, hover blue) carries hover and click sounds,
+/// and whose `help` button, after it in drawing order, is asked first. Centred in the 200×120 viewport the box is
+/// at [70, 40, 130, 80], `ok` at [90, 50, 110, 70] and `help` at [112, 50, 128, 70].
+fn uis_051_box_layout() -> String {
+    let mut source = r#"
+format = 1
+design_size = [200, 120]
+[root]
+kind = "window"
+id = "box"
+rect = [0, 0, 60, 40]
+[[root.children]]
+kind = "button"
+id = "ok"
+rect = [20, 10, 40, 30]
+sounds = { hover = "sound/box-hover.ogg", click = "sound/click.ogg" }
+"#
+    .to_owned();
+    for (role, asset) in ["red", "green", "blue", "grey"].into_iter().enumerate() {
+        source.push_str(&image_node(
+            "root.children.children",
+            asset,
+            [0, 0, 20, 20],
+            role as u32,
+            asset,
+        ));
+    }
+    source.push_str(
+        r#"
+[[root.children]]
+kind = "button"
+id = "help"
+rect = [42, 10, 58, 30]
+"#,
+    );
+    source
+}
+
+/// A panel button `beneath` at [85, 45, 115, 75], under the box's `ok`, with the same click sound.
+const BENEATH: &str = r#"
+[[root.children]]
+kind = "button"
+id = "beneath"
+rect = [85, 45, 115, 75]
+sounds = { click = "sound/click.ogg" }
+"#;
+
+fn uis_051_fixture(style: BoxStyle) -> Fixture {
+    let mut ui = Fixture::with_box(BENEATH, &uis_051_box_layout());
+    ui.ui.messages.post(
+        &ui.ui.windows,
+        0,
+        BoxRequest {
+            role: "question".into(),
+            text: "a question".into(),
+            style,
+            ..BoxRequest::default()
+        },
+        BoxControls::default(),
+    );
+    // The first frame's texture holds, away from every control.
+    ui.step([5.0, 5.0], 0.0, Default::default());
+    ui
+}
+
+impl Fixture {
+    fn box_node(&self, path: &str) -> NodeId {
+        let tree = &self.ui.messages.focused().unwrap().tree;
+        tree.find(path.split('/')).unwrap()
+    }
+
+    /// The colour the box's `ok` draws and its visual.
+    fn ok_image(&mut self) -> (u32, ButtonVisual) {
+        let id = self.box_node("ok");
+        let visual = self
+            .ui
+            .messages
+            .focused()
+            .unwrap()
+            .tree
+            .node(id)
+            .unwrap()
+            .button_visual;
+        let list = self.draw();
+        (self.canvas.pixel(&list, [92, 52]), visual)
+    }
+}
+
+fn answered(answer: BoxAnswer) -> UiEvent {
+    UiEvent::BoxAnswered {
+        role: "question".into(),
+        answer,
+        text: None,
+    }
+}
+
+const OK_NORMAL: (u32, ButtonVisual) = (RED, ButtonVisual::Normal);
+const OK_HOVER: (u32, ButtonVisual) = (BLUE, ButtonVisual::Hover);
+const OK_PRESSED: (u32, ButtonVisual) = (GREEN, ButtonVisual::Pressed);
+
+#[test] // UIS-030, UIS-051 (Q-2043): a box's answer button is a push button with its layout's hover and pressed images
+// and its hover and click sounds; a release over it answers, and its own button events stay inside the box.
+fn uis_051_box_buttons_show_hover_and_pressed_images_and_play_their_sounds() {
+    let mut ui = uis_051_fixture(BoxStyle::Ok);
+    assert_eq!(ui.ok_image(), OK_NORMAL);
+    assert_eq!(
+        ui.step([100.0, 60.0], 0.0, Default::default()),
+        [sound("sound/box-hover.ogg")]
+    );
+    assert_eq!(ui.ok_image(), OK_HOVER);
+    assert_eq!(ui.step([100.0, 60.0], 0.0, press()), [sound("sound/click.ogg")]);
+    assert_eq!(ui.ok_image(), OK_PRESSED);
+    // Held outside the button: still pressed, and the box keeps the mouse.
+    assert!(ui.step([75.0, 45.0], 0.0, hold()).is_empty());
+    assert_eq!(ui.ok_image(), OK_PRESSED);
+    ui.step([100.0, 60.0], 0.0, hold());
+    // Back over it and released: the answer, and no button event (the closed box also lets its textures go).
+    let mut events = ui.step([100.0, 60.0], 0.0, release());
+    events.retain(|event| !matches!(event, UiEvent::TextureHold { .. }));
+    assert_eq!(events, [answered(BoxAnswer::Ok)]);
+    assert!(ui.ui.messages.focused().is_none());
+}
+
+#[test] // UIS-030, UIS-051 (Q-2043): a box button's leave is edge-triggered too: a box pass ending at an earlier
+// control misses it, and the hover image stays until a reaching pass sees the cursor cross out again.
+fn uis_051_box_button_leave_is_edge_triggered() {
+    let mut ui = uis_051_fixture(BoxStyle::Ok);
+    let help = ui.box_node("help");
+    ui.step([100.0, 60.0], 0.0, Default::default());
+    assert_eq!(ui.ok_image(), OK_HOVER);
+    // A reaching pass as the cursor crosses out gives the normal image.
+    ui.step([80.0, 75.0], 0.0, Default::default());
+    assert_eq!(ui.ok_image(), OK_NORMAL);
+    ui.step([100.0, 60.0], 0.0, Default::default());
+    assert_eq!(ui.ok_image(), OK_HOVER);
+    // Onto `help` with a press in one frame: `help` acts first, so the pass misses `ok`'s leave.
+    assert!(
+        ui.step([120.0, 60.0], 0.0, press())
+            .contains(&UiEvent::Down { node: help })
+    );
+    ui.step([120.0, 60.0], 0.0, release());
+    for point in [[120.0, 60.0], [80.0, 75.0], [125.0, 45.0]] {
+        ui.step(point, 0.0, Default::default());
+        assert_eq!(ui.ok_image(), OK_HOVER, "{point:?}");
+    }
+    // In and out again on reaching passes: normal.
+    assert!(ui.step([100.0, 60.0], 0.0, Default::default()).is_empty());
+    ui.step([80.0, 75.0], 0.0, Default::default());
+    assert_eq!(ui.ok_image(), OK_NORMAL);
+}
+
+#[test] // UIS-051 (Q-2043): Enter and Escape answer by style as before, whatever the buttons' hover or press.
+fn uis_051_box_keyboard_answers_are_unchanged() {
+    let key = |key| UiInput {
+        cursor: Some(CursorPosition { x: 100.0, y: 60.0 }),
+        keyboard: vec![named(key)],
+        left: hold(),
+        ..UiInput::default()
+    };
+    for (style, name, answer) in [
+        (BoxStyle::Ok, NamedKey::Enter, BoxAnswer::Ok),
+        (BoxStyle::Ok, NamedKey::Escape, BoxAnswer::Ok),
+        (BoxStyle::YesNo, NamedKey::Enter, BoxAnswer::Yes),
+        (BoxStyle::YesNo, NamedKey::Escape, BoxAnswer::No),
+    ] {
+        let mut ui = uis_051_fixture(style);
+        // `ok` hovered and held down (or, for yes/no, hidden) when the key comes.
+        ui.step([100.0, 60.0], 0.0, press());
+        let events = ui.input(key(name), 0.0);
+        assert!(
+            events.contains(&answered(answer)),
+            "{style:?} {name:?}: {events:?}"
+        );
+        assert!(ui.ui.messages.focused().is_none());
+    }
+}
+
+#[test] // UIS-052 (Q-2047): a click on a box's `ok` answers it and does not reach the window's control beneath: the box
+// takes the mouse, so the windows get none.
+fn uis_052_a_click_on_a_box_button_does_not_reach_the_window_beneath() {
+    let mut ui = uis_051_fixture(BoxStyle::Ok);
+    let beneath = ui.find("beneath");
+    let events = ui.step([100.0, 60.0], 0.0, press());
+    assert!(!events.contains(&UiEvent::Down { node: beneath }), "{events:?}");
+    assert_eq!(ui.ok_image(), OK_PRESSED);
+    assert_eq!(ui.visual(beneath), ButtonVisual::Normal);
+    let events = ui.step([100.0, 60.0], 0.0, release());
+    assert!(events.contains(&answered(BoxAnswer::Ok)), "{events:?}");
+    assert!(!events.contains(&UiEvent::Click { node: beneath }), "{events:?}");
+    assert_eq!(ui.visual(beneath), ButtonVisual::Normal);
+}
+
+/// Q-2045: two child windows apart, as a create window's groups are. `group_a` [0, 0, 60, 120] holds `go` at
+/// [10, 10, 40, 30] (normal red, pressed green, hover blue) and `stray`, drawn outside it at [70, 80, 100, 110];
+/// `group_b` [140, 0, 200, 120] holds `arrow` at [150, 10, 190, 30].
+fn q2045_groups() -> String {
+    let mut source = r#"
+[[root.children]]
+kind = "window"
+id = "group_a"
+rect = [0, 0, 60, 120]
+[[root.children.children]]
+kind = "button"
+id = "go"
+rect = [10, 10, 40, 30]
+"#
+    .to_owned();
+    for (role, asset) in ["red", "green", "blue", "grey"].into_iter().enumerate() {
+        source.push_str(&image_node(
+            "root.children.children.children",
+            asset,
+            [0, 0, 8, 8],
+            role as u32,
+            asset,
+        ));
+    }
+    source.push_str(
+        r#"
+[[root.children.children]]
+kind = "button"
+id = "stray"
+rect = [70, 80, 100, 110]
+sounds = { hover = "sound/stray.ogg" }
+[[root.children]]
+kind = "window"
+id = "group_b"
+rect = [140, 0, 200, 120]
+[[root.children.children]]
+kind = "button"
+id = "arrow"
+rect = [10, 10, 50, 30]
+"#,
+    );
+    source
+}
+
+#[test] // UIS-021, UIS-030 (Q-2045): on the frame the cursor leaves a group, last frame's cursor is still inside it, so
+// the walk enters the group and a button the cursor crossed out of gets its leave.
+fn uis_021_q2045_the_walk_enters_a_group_on_the_frame_the_cursor_leaves_it() {
+    let mut ui = Fixture::new(&q2045_groups());
+    let go = ui.find("group_a/go");
+    ui.step([20.0, 20.0], 0.0, Default::default());
+    assert_eq!(ui.visual(go), ButtonVisual::Hover);
+    // Out of `group_a` in one frame, onto nothing.
+    assert!(ui.step([100.0, 60.0], 0.0, Default::default()).is_empty());
+    assert_eq!(ui.visual(go), ButtonVisual::Normal);
+}
+
+#[test] // UIS-021 (Q-2045): once neither this frame's nor last frame's cursor is inside a group, nothing inside it is
+// asked: a button drawn outside the group keeps the hover it took on the leave frame, takes no press, and sees no leave.
+fn uis_021_q2045_a_group_neither_cursor_is_in_is_not_asked() {
+    let mut ui = Fixture::new(&q2045_groups());
+    let [go, stray] = ["group_a/go", "group_a/stray"].map(|path| ui.find(path));
+    ui.step([20.0, 20.0], 0.0, Default::default());
+    // The leave frame: `go` leaves and `stray`, under the cursor, enters.
+    assert_eq!(
+        ui.step([85.0, 95.0], 0.0, Default::default()),
+        [sound("sound/stray.ogg")]
+    );
+    assert_eq!(ui.visual(go), ButtonVisual::Normal);
+    assert_eq!(ui.visual(stray), ButtonVisual::Hover);
+    // Next frame: both cursors outside `group_a`.
+    assert!(ui.step([86.0, 96.0], 0.0, press()).is_empty());
+    assert_eq!(ui.visual(stray), ButtonVisual::Hover);
+    assert!(ui.step([86.0, 96.0], 0.0, release()).is_empty());
+    // Off `stray` and away: no pass reaches it, so it keeps the hover.
+    assert!(ui.step([130.0, 100.0], 0.0, Default::default()).is_empty());
+    assert!(ui.step([120.0, 10.0], 0.0, Default::default()).is_empty());
+    assert_eq!(ui.visual(stray), ButtonVisual::Hover);
+}
+
+#[test] // UIS-021 (Q-2045): a press on a control drawn outside its group, reached from outside the group, does not
+// reach it.
+fn uis_021_q2045_a_press_outside_a_group_does_not_reach_a_control_drawn_outside_it() {
+    let mut ui = Fixture::new(&q2045_groups());
+    let stray = ui.find("group_a/stray");
+    ui.step([130.0, 100.0], 0.0, Default::default());
+    assert!(ui.step([85.0, 95.0], 0.0, Default::default()).is_empty());
+    assert!(ui.step([85.0, 95.0], 0.0, press()).is_empty());
+    assert!(ui.step([85.0, 95.0], 0.0, release()).is_empty());
+    assert_eq!(ui.visual(stray), ButtonVisual::Normal);
+}
+
+#[test] // UIS-021 (Q-2045): a control holding the mouse is asked whatever its group: a slider dragged out of its group
+// follows the cursor on frames neither cursor is inside the group, and the drag ends on the release there.
+fn uis_021_q2045_a_held_control_follows_the_cursor_outside_its_group() {
+    let mut source = r#"
+[[root.children]]
+kind = "window"
+id = "pane"
+rect = [0, 0, 60, 30]
+[[root.children.children]]
+kind = "slider"
+id = "slider"
+rect = [10, 10, 50, 18]
+"#
+    .to_owned();
+    source.push_str(&image_node(
+        "root.children.children.children",
+        "track",
+        [0, 0, 40, 8],
+        0,
+        "grey",
+    ));
+    source.push_str(&image_node(
+        "root.children.children.children",
+        "thumb",
+        [0, 0, 8, 8],
+        1,
+        "green",
+    ));
+    let mut ui = Fixture::new(&source);
+    let slider = ui.find("pane/slider");
+    let ControlState::Slider(state) = &mut ui.tree().node_mut(slider).unwrap().control else {
+        unreachable!()
+    };
+    state.set(10, 30, 10);
+    let changed = |events: &[UiEvent]| -> Vec<i32> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                UiEvent::ValueChanged { node, value } if *node == slider => Some(*value),
+                _ => None,
+            })
+            .collect()
+    };
+    // Grab the thumb, then drag out of `pane` and below it.
+    assert!(changed(&ui.step([12.0, 12.0], 0.0, press())).is_empty());
+    assert_eq!(changed(&ui.step([90.0, 100.0], 0.0, hold())), [30]);
+    // Neither cursor inside `pane` now: the slider still follows.
+    let back = changed(&ui.step([30.0, 100.0], 0.0, hold()));
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert!(back[0] < 30, "{back:?}");
+    assert!(changed(&ui.step([30.0, 100.0], 0.0, release())).is_empty());
+    // The release ended the drag: moving on changes nothing.
+    assert!(changed(&ui.step([90.0, 100.0], 0.0, hold())).is_empty());
 }

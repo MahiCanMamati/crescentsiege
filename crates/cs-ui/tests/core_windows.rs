@@ -118,6 +118,7 @@ struct Controls {
     keys: Vec<NodeId>,
     wheels: Vec<(NodeId, [f32; 2])>,
     take_key: bool,
+    windows: Vec<(WindowId, std::ops::Range<usize>)>,
 }
 
 impl UiBehaviour for Controls {
@@ -163,6 +164,10 @@ impl UiBehaviour for Controls {
     fn draw_tree(&mut self, tree: &UiTree, list: &mut UiDrawList) {
         let root = tree.node(tree.root().unwrap()).unwrap();
         list.quads.push(drawn(&root.control_id));
+    }
+
+    fn window_drawn(&mut self, window: WindowId, quads: std::ops::Range<usize>) {
+        self.windows.push((window, quads));
     }
 
     fn draw_overlay(&mut self, overlay: UiOverlay, _: &WindowManager, list: &mut UiDrawList) {
@@ -1153,6 +1158,45 @@ uv = [1.0, 2.0, 8.0, 11.0]
     assert!(state.texture_times_vertex_colour && state.pixel_centres_match_texel_centres_at_scale_one);
     assert_eq!(state.source_blend, UiBlendFactor::SourceAlpha);
     assert_eq!(state.destination_blend, UiBlendFactor::InverseSourceAlpha);
+}
+
+/// Q-2044 (specs/61 `tolerance`): the host learns which draw-list quads each window of the stack painted, back to
+/// front, apart from the content beneath the windows and the overlays, boxes and cursor above them; a window drawn
+/// alone on a display-only screen is reported too.
+#[test]
+fn q2044_each_window_reports_the_quads_it_painted() {
+    let mut ui = runtime(BOX_REGISTRY);
+    let back = ui.windows.create("background", 0).unwrap();
+    let front = ui.windows.create("foreground", 0).unwrap();
+    ui.windows.show(back, true);
+    ui.windows.show(front, true);
+    for (id, name) in [(back, "back"), (front, "front")] {
+        let tree = &mut ui.windows.window_mut(id).unwrap().tree;
+        let root = tree.root().unwrap();
+        tree.node_mut(root).unwrap().control_id = name.into();
+    }
+    post(&mut ui, "box", "box", BoxStyle::None, false, false);
+    let mut controls = Controls::default();
+    let mut list = UiDrawList::default();
+    list.quads.push(drawn("world"));
+    ui.draw(&mut controls, &mut list);
+    let painted: Vec<_> = controls
+        .windows
+        .iter()
+        .map(|(id, quads)| {
+            let assets: Vec<_> = list.quads[quads.clone()]
+                .iter()
+                .map(|quad| quad.texture.asset_id().unwrap())
+                .collect();
+            (*id, assets)
+        })
+        .collect();
+    assert_eq!(painted, [(back, vec!["back"]), (front, vec!["front"])]);
+
+    controls.windows.clear();
+    let mut list = UiDrawList::default();
+    ui.draw_single_window(Some(front), &mut controls, &mut list);
+    assert_eq!(controls.windows, [(front, 0..1)]);
 }
 
 #[test] // LAY-030: direct lookups and one missing-control warning across instances.

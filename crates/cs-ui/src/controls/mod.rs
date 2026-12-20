@@ -26,8 +26,8 @@ use crate::{
     message_box::MessageBoxes,
     placement::size,
     text::{TextEngine, TextError, TextMetrics},
-    tree::{ButtonVisual, UiTree},
-    windows::WindowManager,
+    tree::{ButtonVisual, UiNode, UiTree},
+    windows::{WindowId, WindowManager},
 };
 
 /// Per-instance behaviour state. The authored properties are on the node's `kind`.
@@ -100,7 +100,7 @@ impl Default for ControlSettings {
 
 /// How a pass decides a button's hover.
 #[derive(Debug, Clone, Copy)]
-enum HoverRule {
+pub(crate) enum HoverRule {
     /// UIS-030: the button's own rectangle; the hover ends on the pass that sees the cursor cross out of it.
     Edge,
     /// A tree's row button (UIS-039): over its row as the tree found it, and not hovered on any other frame.
@@ -130,9 +130,12 @@ pub struct Controls {
     dt: f64,
     capture: Option<NodeId>,
     entry_focus: entry::Focus,
-    hovered: Option<NodeId>,
+    /// Tree-row buttons (UIS-039) found under the cursor this frame; the others lose their hover in the tick.
+    level_hovered: Vec<NodeId>,
     drawing: bool,
     text_lines: Option<Vec<DrawnTextLine>>,
+    /// Each window of the stack and the quads its paint added, when a host records them.
+    window_quads: Option<Vec<(WindowId, std::ops::Range<usize>)>>,
 }
 
 impl std::fmt::Debug for Controls {
@@ -187,9 +190,10 @@ impl Controls {
             dt: 0.0,
             capture: None,
             entry_focus: entry::Focus::default(),
-            hovered: None,
+            level_hovered: Vec::new(),
             drawing: false,
             text_lines: None,
+            window_quads: None,
         }
     }
 
@@ -218,6 +222,17 @@ impl Controls {
     #[must_use]
     pub fn drawn_text(&self) -> &[DrawnTextLine] {
         self.text_lines.as_deref().unwrap_or_default()
+    }
+
+    /// Enable recording, for subsequent draws, of the quads each window of the stack adds to the draw list.
+    pub fn record_windows(&mut self, enabled: bool) {
+        self.window_quads = enabled.then(Vec::new);
+    }
+
+    /// The last draw's windows, back to front, each with the range of draw-list quads its paint added.
+    #[must_use]
+    pub fn drawn_windows(&self) -> &[(WindowId, std::ops::Range<usize>)] {
+        self.window_quads.as_deref().unwrap_or_default()
     }
 
     /// Measure host-managed text with the same font raster settings as layout controls.
@@ -359,48 +374,16 @@ impl Controls {
         let Some(node) = tree.node_mut(id) else {
             return false;
         };
-        // UIS-030: the hover ends only on a pass that sees the cursor cross out of the rectangle, the previous
-        // frame's cursor inside and this frame's outside; a pass that never reaches the button changes nothing.
-        let (inside, crossed_out) = match rule {
-            HoverRule::Edge => {
-                let hit =
-                    |point: Option<crate::input::CursorPosition>| point.is_some_and(|p| node.hit_test(p));
-                let inside = hit(input.cursor);
-                (inside, !inside && hit(self.previous_cursor))
-            }
-            HoverRule::Level(over) => (over, !over),
-        };
-        let (NodeKind::Button { mode, .. }, ControlState::Button(state)) = (&node.kind, &mut node.control)
-        else {
-            return false;
-        };
-        if node.button_visual == ButtonVisual::Disabled {
-            state.held = None;
-            state.hovered = false;
-            return false;
-        }
-        state.level_hover = matches!(rule, HoverRule::Level(_));
-        let over = inside && self.hovered.is_none_or(|other| other == id);
-        if over {
-            self.hovered = Some(id);
-        }
-        let mouse = button::ButtonInput {
-            id,
-            mode: *mode,
-            over,
-            leaves: crossed_out || (inside && !over),
+        let pass = ButtonPass {
             input,
+            previous_cursor: self.previous_cursor,
+            rule,
             dt: self.dt,
             repeat_delay: seconds(self.settings.repeat_delay, 0.5),
-            sounds: &node.sounds,
         };
-        let used = state.mouse(mouse, events);
-        if node.button_visual != ButtonVisual::Blinking {
-            node.button_visual = match (state.held.is_some() || state.checked(), state.hovered) {
-                (true, _) => ButtonVisual::Pressed,
-                (false, true) => ButtonVisual::Hover,
-                _ => ButtonVisual::Normal,
-            };
+        let used = push_button(node, id, pass, events);
+        if matches!(rule, HoverRule::Level(true)) {
+            self.level_hovered.push(id);
         }
         used
     }
@@ -575,7 +558,7 @@ impl UiBehaviour for Controls {
         self.previous_cursor = self.input.cursor;
         self.input = input.pointer_only();
         self.dt = seconds(dt, 0.0);
-        self.hovered = None;
+        self.level_hovered.clear();
         self.entry_focus.advance(self.dt, self.settings);
     }
 
@@ -798,7 +781,7 @@ impl UiBehaviour for Controls {
                 ControlState::Button(state) => {
                     // A tree's row button follows the cursor every frame; every other button keeps its hover until a
                     // pass reaches it as the cursor crosses out (UIS-030, `mouse_button`).
-                    if state.level_hover && !pointer_suspended && self.hovered != Some(id) {
+                    if state.level_hover && !pointer_suspended && !self.level_hovered.contains(&id) {
                         state.hovered = false;
                         if node.button_visual == ButtonVisual::Hover {
                             node.button_visual = ButtonVisual::Normal;
@@ -859,11 +842,20 @@ impl UiBehaviour for Controls {
         if let Some(lines) = &mut self.text_lines {
             lines.clear();
         }
+        if let Some(windows) = &mut self.window_quads {
+            windows.clear();
+        }
     }
 
     fn draw_tree(&mut self, tree: &UiTree, list: &mut UiDrawList) {
         if let Err(error) = self.paint(tree, list) {
             tracing::warn!(%error, "UI control draw failed");
+        }
+    }
+
+    fn window_drawn(&mut self, window: WindowId, quads: std::ops::Range<usize>) {
+        if let Some(windows) = &mut self.window_quads {
+            windows.push((window, quads));
         }
     }
 
@@ -1072,7 +1064,73 @@ fn clip_quad(quad: &mut UiQuad, [x0, y0, x1, y1]: [f32; 4]) -> bool {
     true
 }
 
-fn cancel_capture(tree: &mut UiTree, id: NodeId) {
+/// One mouse pass over a push button (UIS-030).
+pub(crate) struct ButtonPass<'a> {
+    pub input: &'a UiInput,
+    /// The cursor of the frame before `input`'s, for the edge-triggered leave.
+    pub previous_cursor: Option<crate::input::CursorPosition>,
+    pub rule: HoverRule,
+    pub dt: f64,
+    pub repeat_delay: f64,
+}
+
+/// UIS-030's push button on one mouse pass, for windows and message boxes (UIS-051) alike. Each button keeps its own
+/// hover: a hover does not end the walk (UIS-021), so overlapping buttons may both show it (Q-2043). Returns whether
+/// the button acted.
+pub(crate) fn push_button(
+    node: &mut UiNode,
+    id: NodeId,
+    pass: ButtonPass<'_>,
+    events: &mut Vec<UiEvent>,
+) -> bool {
+    let ButtonPass {
+        input,
+        previous_cursor,
+        rule,
+        dt,
+        repeat_delay,
+    } = pass;
+    // UIS-030: the hover ends only on a pass that sees the cursor cross out of the rectangle, the previous frame's
+    // cursor inside and this frame's outside; a pass that never reaches the button changes nothing.
+    let (inside, crossed_out) = match rule {
+        HoverRule::Edge => {
+            let hit = |point: Option<crate::input::CursorPosition>| point.is_some_and(|p| node.hit_test(p));
+            let inside = hit(input.cursor);
+            (inside, !inside && hit(previous_cursor))
+        }
+        HoverRule::Level(over) => (over, !over),
+    };
+    let (NodeKind::Button { mode, .. }, ControlState::Button(state)) = (&node.kind, &mut node.control) else {
+        return false;
+    };
+    if node.button_visual == ButtonVisual::Disabled {
+        state.held = None;
+        state.hovered = false;
+        return false;
+    }
+    state.level_hover = matches!(rule, HoverRule::Level(_));
+    let mouse = button::ButtonInput {
+        id,
+        mode: *mode,
+        over: inside,
+        leaves: crossed_out,
+        input,
+        dt,
+        repeat_delay,
+        sounds: &node.sounds,
+    };
+    let used = state.mouse(mouse, events);
+    if node.button_visual != ButtonVisual::Blinking {
+        node.button_visual = match (state.held.is_some() || state.checked(), state.hovered) {
+            (true, _) => ButtonVisual::Pressed,
+            (false, true) => ButtonVisual::Hover,
+            _ => ButtonVisual::Normal,
+        };
+    }
+    used
+}
+
+pub(crate) fn cancel_capture(tree: &mut UiTree, id: NodeId) {
     let Some(node) = tree.node_mut(id) else { return };
     match &mut node.control {
         ControlState::Button(button) => {

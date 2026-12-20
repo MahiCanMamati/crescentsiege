@@ -8115,8 +8115,24 @@ tested = ["cs-ui/tests/core_windows.rs::t_uis_020_empty_window_and_previous_curs
 
 [id."UIS-021"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/windows.rs::mouse", "crates/cs-ui/src/controls/mod.rs"]
-tested = ["cs-ui/tests/core_windows.rs::t_uis_01_window_focus_drag_and_child_order", "cs-ui::windows::tests::explicit_handle_release_saves_both_position_axes_for_resize"]
+implemented = [
+    "crates/cs-ui/src/windows.rs::mouse",
+    "crates/cs-ui/src/controls/mod.rs",
+    # Q-2045: a group is walked only while its rectangle holds this frame's or last frame's cursor, at every depth; a
+    # control holding the mouse is asked whatever its group.
+    "crates/cs-ui/src/windows.rs::walk_reaches",
+    "crates/cs-ui/src/windows.rs::mouse_in_window",
+    "crates/cs-ui/src/windows.rs::sample_cursor",
+]
+tested = [
+    "cs-ui/tests/core_windows.rs::t_uis_01_window_focus_drag_and_child_order",
+    "cs-ui::windows::tests::explicit_handle_release_saves_both_position_axes_for_resize",
+    "cs-ui/tests/controls.rs::uis_021_q2045_the_walk_enters_a_group_on_the_frame_the_cursor_leaves_it",
+    "cs-ui/tests/controls.rs::uis_021_q2045_a_group_neither_cursor_is_in_is_not_asked",
+    "cs-ui/tests/controls.rs::uis_021_q2045_a_press_outside_a_group_does_not_reach_a_control_drawn_outside_it",
+    "cs-ui/tests/controls.rs::uis_021_q2045_a_held_control_follows_the_cursor_outside_its_group",
+    "cs-client/tests/front_create.rs::gst_011_q2047_create_keeps_its_hover_from_its_box_to_the_end",
+]
 
 [id."UIS-022"]
 file = "26-ui-system.md"
@@ -8199,7 +8215,13 @@ tested = ["cs-ui/tests/controls.rs::copied_button_text_draw_and_hit_order", "cs-
 
 [id."UIS-030"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/controls/button.rs", "crates/cs-ui/src/controls/mod.rs"]
+implemented = [
+    "crates/cs-ui/src/controls/button.rs",
+    "crates/cs-ui/src/controls/mod.rs",
+    # Q-2043: each button keeps its own hover; a message box's answer buttons are push buttons too.
+    "crates/cs-ui/src/controls/mod.rs::push_button",
+    "crates/cs-ui/src/message_box.rs::mouse_answer",
+]
 tested = [
     "cs-ui/tests/controls.rs::t_uis_011_button_edges_and_visuals",
     "cs-ui/tests/controls.rs::uis_030_a_pass_that_reaches_the_button_as_the_cursor_crosses_out_gives_normal",
@@ -8208,6 +8230,11 @@ tested = [
     "cs-ui/tests/controls.rs::q2041_the_hover_resets_after_the_cursor_crosses_in_and_out_again",
     "cs-ui/tests/controls.rs::q2041_a_box_that_uses_the_mouse_keeps_the_hover_beneath_it",
     "cs-ui/tests/controls.rs::uis_030_a_tree_row_buttons_hover_is_unchanged",
+    "cs-ui/tests/controls.rs::uis_030_q2043_two_overlapping_buttons_both_hover",
+    "cs-ui/tests/controls.rs::q2043_the_walk_continues_past_a_hover_and_stops_at_an_act",
+    "cs-ui/tests/controls.rs::uis_051_box_buttons_show_hover_and_pressed_images_and_play_their_sounds",
+    "cs-ui/tests/controls.rs::uis_051_box_button_leave_is_edge_triggered",
+    "cs-client/tests/front_create.rs::gst_011_q2047_create_keeps_its_hover_from_its_box_to_the_end",
 ]
 
 [id."UIS-031"]
@@ -8329,7 +8356,14 @@ tested = [
 [id."UIS-051"]
 file = "26-ui-system.md"
 implemented = ["crates/cs-profile/src/engine/ui_bindings/hud.rs", "crates/cs-ui/src/message_box.rs"]
-tested = ["cs-ui/tests/core_windows.rs::t_uis_03_messages_reuse_by_text_and_answer_per_style", "cs-ui/tests/core_windows.rs::t_uis_03_box_roles_replace_placeholders_and_limit_buttons"]
+tested = [
+    "cs-ui/tests/core_windows.rs::t_uis_03_messages_reuse_by_text_and_answer_per_style",
+    "cs-ui/tests/core_windows.rs::t_uis_03_box_roles_replace_placeholders_and_limit_buttons",
+    # Q-2043: the answer buttons are push buttons with their layout's hover and pressed images and sounds.
+    "cs-ui/tests/controls.rs::uis_051_box_buttons_show_hover_and_pressed_images_and_play_their_sounds",
+    "cs-ui/tests/controls.rs::uis_051_box_button_leave_is_edge_triggered",
+    "cs-ui/tests/controls.rs::uis_051_box_keyboard_answers_are_unchanged",
+]
 
 [id."UIS-052"]
 file = "26-ui-system.md"
@@ -8364,6 +8398,10 @@ tested = [
     "cs-client/tests/world_session/item_windows/service_hotkey.rs::uis_052_focused_box_leaves_status_picking_its_right_click",
     # Q-1850: `ui.message_box_modal` swallows the respawn prompt's buff double-click too
     "cs-client/tests/world_session/item_windows/skill_effects.rs::q1850_respawn_prompt_leaves_the_buff_double_click_unless_boxes_are_modal",
+    # Q-2047: a click on a box's button reaches no window beneath it, the create window included.
+    "cs-ui/tests/controls.rs::uis_052_a_click_on_a_box_button_does_not_reach_the_window_beneath",
+    "cs-client/tests/front_create.rs::uis_052_a_press_on_the_box_ok_does_not_reach_a_create_control_beneath",
+    "cs-client/tests/front_login.rs::uis_052_a_click_on_a_login_box_ok_does_not_reach_the_login_button_beneath",
 ]
 
 [id."UIS-060"]
@@ -9461,8 +9499,19 @@ implemented = [
     "crates/cs-client/src/front/mod.rs",
     "crates/cs-client/src/front/screens/login.rs",
     "crates/cs-ui/src/windows.rs",
+    # Q-2047: no second create pass; under a posted box create ignores its controls and its named actions wait.
+    "crates/cs-client/src/front/screens/create.rs::create_input",
+    "crates/cs-client/src/front/actions.rs::dispatch_action",
 ]
-tested = ["cs-client/tests/front_login.rs::gst_011_login_capture_widens_hit_area_without_moving_controls"]
+tested = [
+    "cs-client/tests/front_login.rs::gst_011_login_capture_widens_hit_area_without_moving_controls",
+    "cs-client/tests/front_login.rs::uis_052_a_click_on_a_login_box_ok_does_not_reach_the_login_button_beneath",
+    "cs-client/tests/front_create.rs::uis_052_a_press_on_the_box_ok_does_not_reach_a_create_control_beneath",
+    "cs-client/tests/front_create.rs::gst_011_q2047_create_ignores_its_controls_while_a_box_is_posted",
+    "cs-client/tests/front_create.rs::gst_011_q2047_a_create_action_waits_while_a_box_is_posted",
+    "cs-client/tests/front_create.rs::gst_011_q2047_create_keeps_its_hover_from_its_box_to_the_end",
+    "cs-ui/tests/controls.rs::uis_052_a_click_on_a_box_button_does_not_reach_the_window_beneath",
+]
 
 [id."GST-012"]
 file = "28-game-states.md"
@@ -9772,6 +9821,7 @@ implemented = [
 ]
 tested = [
     "cs-client/tests/front_login.rs::t_gst_07_world_checks_refusals_and_reentry",
+    "cs-client/tests/front_login.rs::gst_061_silent_reentry_keeps_the_open_entries_and_selection",
     "cs-client::net::tests::gst_195_login_world_handoff_and_quit_use_encoded_messages",
 ]
 
@@ -12881,6 +12931,10 @@ implemented = [
     "crates/cs-client/src/items/inventory.rs::refresh",
     "crates/cs-client/src/items/inventory.rs::sync_region",
     "crates/cs-client/src/items/inventory.rs::before_resize",
+    # The bag buttons as one radio group: the selected bag stays down (51m §2.3).
+    "crates/cs-client/src/items/inventory.rs::sync_bag_tabs",
+    # Opening the panel selects the first bag (51m §2.3).
+    "crates/cs-client/src/items/inventory.rs::input",
     "crates/cs-client/src/front/window_settings.rs::save_registered_windows",
 ]
 tested = [
@@ -12891,6 +12945,14 @@ tested = [
     "cs-client::t_iwn_021_panel_inside_the_region_leaves_it_alone",
     "cs-client::t_iwn_021_resize_with_the_panel_open_keeps_the_saved_position",
     "cs-client::items::tooltip::tests::t_iwn_06_extra_panel_tooltip_follows_the_selected_bag",
+    # Bag buttons as a radio group (51m §2.3).
+    "cs-client::t_iwn_021_opening_shows_the_first_bag_down",
+    "cs-client::t_iwn_021_bag_click_moves_the_down_state",
+    "cs-client::t_iwn_021_pressing_the_selected_bag_keeps_it_down",
+    "cs-client::t_iwn_021_reopening_the_inventory_shows_the_first_bag_down",
+    # Opening the panel selects the first bag (51m §2.3).
+    "cs-client::t_iwn_021_reopening_the_panel_shows_the_first_bag_down",
+    "cs-client::t_iwn_021_opening_the_panel_returns_a_hand_only_on_a_change_of_bag",
 ]
 
 [id."IWN-022"]
@@ -22155,11 +22217,13 @@ file = "60-testing.md"
 implemented = [
     "crates/cs-engine/src/capture/images.rs::compare",
     "crates/cs-client/src/capture/session/report.rs::score", # Q-2035: per-category tolerances; the frame passes on the rest
+    # Q-2044: and per window region, on the pixels its window draws.
 ]
 tested = [
     "cs-engine::capture::images::tests::tst_010_threshold_edges_and_overrides",
     "cs-client::capture::session::report::tests::q2035_region_tolerance_scores_its_category_alone", # Q-2035
     "cs-client::capture::session::report::tests::q2035_region_tolerance_categories_are_the_world_categories", # Q-2035
+    "cs-client::capture::session::report::tests::q2044_a_window_region_override_is_applied", # Q-2044
 ]
 
 [id."TST-011"]
@@ -22618,9 +22682,24 @@ implemented = [
     "crates/cs-client/src/capture/session/model.rs::Manifest", # Q-1996: a session's capture.toml `setup`
     "crates/cs-engine/src/capture/model.rs::RegionTolerance", # Q-2035: `tolerance.regions`, validated per category
     "crates/cs-client/src/capture/session/report.rs::score", # Q-2035: each override scored on its category alone
+    # Q-2044: `regions` may also name a window region (a registry window, refused otherwise before the run), scored
+    # on the pixels its window draws; a whole-frame comparison still refuses `regions`.
+    "crates/cs-engine/src/capture/model.rs::validate_with_windows", # Q-2044
+    "crates/cs-client/src/capture/session/report.rs::check_window_tolerances", # Q-2044
+    "crates/cs-client/src/capture/session/report.rs::Stack", # Q-2044: a window region holds only its drawn pixels
+    "crates/cs-client/src/capture/render.rs::DrawnWindow", # Q-2044: a window's own quads drawn over black and white
+    "crates/cs-client/src/capture/render.rs::half_opaque", # Q-2046: a window owns a pixel at least 0.5 opaque
 ]
 tested = [
     "cs-engine::capture::model::tests::q1996_setup_is_shared_or_absent", # Q-1996
+    "cs-engine::capture::model::tests::q2044_tolerance_regions_may_name_a_window_region", # Q-2044
+    "cs-client::capture::session::report::tests::q2044_an_unknown_window_override_is_refused", # Q-2044
+    "cs-client::capture::session::report::tests::q2044_a_window_region_override_is_applied", # Q-2044
+    "cs-client::capture::session::report::tests::q2044_window_hole_pixels_score_with_the_world_beneath", # Q-2044
+    "cs-engine::capture::model::tests::q2044_capture_toml_tolerance_regions_may_name_a_window_region", # Q-2044
+    "cs-client::capture::session::report::tests::q2044_a_capture_toml_window_override_reaches_the_registry_check", # Q-2044
+    "cs-client::capture::render::tests::q2046_opacity_is_the_least_opaque_channel_and_half_counts", # Q-2046
+    "cs-client::capture::render::tests::q2046_a_window_owns_only_its_pixels_at_least_half_opaque", # Q-2046
     "cs-engine::capture::model::tests::ref_010_tolerance_regions_parse_and_resolve_per_category", # Q-2035
     "cs-engine::capture::model::tests::ref_010_tolerance_regions_refuse_unknown_categories_missing_reasons_and_bad_values", # Q-2035
     "cs-engine::capture::model::tests::ref_010_whole_frame_comparisons_refuse_tolerance_regions", # Q-2035
@@ -23472,7 +23551,7 @@ implemented = [
     # included) and outside them; there is no UI-only compare, no see-through mask and no coverage test.
     "crates/cs-client/src/capture/session/report.rs::region_labels", # Q-1978
     "crates/cs-client/src/capture/session/report.rs::score", # Q-1978
-    "crates/cs-client/src/capture/render.rs::ReportPasses", # Q-1978: the world categories only
+    "crates/cs-client/src/capture/render.rs::ReportPasses", # Q-1978: the world categories; Q-2044: the drawn windows
     "crates/cs-client/src/capture/session/report.rs::recorded_windows", # Q-1769
     # Q-1771: a capture's `capture.toml` may list `windows = [...]` (registry names, all frames); recording.json's
     # per-frame list takes precedence, and without either list the run's open windows stand in. A listed window the
@@ -23485,6 +23564,15 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::layout_windows", # Q-1978: the run's windows, the report's UI regions
     # Q-1970: a reference whose alpha is 255 in every pixel is compared on RGB only.
     "crates/cs-engine/src/capture/images.rs::read_png", # Q-1970
+    # Q-2044 (specs/61 `tolerance`): a window region counts only the pixels its window draws (its own quads, drawn
+    # alone over black and white, change them; the frontmost such window owns a pixel); where the window is
+    # transparent the pixels are the world's, scored with its categories, and categories.png follows.
+    "crates/cs-client/src/capture/session/report.rs::Stack", # Q-2044
+    "crates/cs-client/src/capture/session/report.rs::write_categories", # Q-2044
+    "crates/cs-client/src/capture/render.rs::draw_alone", # Q-2044
+    "crates/cs-client/src/capture/render.rs::DrawnWindows", # Q-2044
+    "crates/cs-ui/src/lib.rs::window_drawn", # Q-2044: each window's own quads, reported to the host
+    "crates/cs-ui/src/controls/mod.rs::record_windows", # Q-2044
 ]
 tested = [
     "cs-client::capture::session::report::tests::t_ref_02_slow_motion_uses_a_forward_alignment_window",
@@ -23500,6 +23588,13 @@ tested = [
     "cs-client::capture::session::report::tests::q1980_a_listed_window_the_run_opens_is_scored_over_the_run_rectangle", # Q-1980
     "cs-engine::capture::images::ui_tests::q1970_opaque_rgba_reference_is_compared_on_rgb_only", # Q-1970
     "cs-client::capture::session::report::tests::q1970_report_compares_an_opaque_rgba_reference_on_rgb_only", # Q-1970
+    "cs-client::capture::session::report::tests::q2044_window_hole_pixels_score_with_the_world_beneath", # Q-2044
+    "cs-client::capture::session::report::tests::q2044_overlapping_windows_the_frontmost_that_drew_owns_the_pixel", # Q-2044
+    "cs-client::capture::session::report::tests::q2044_fully_opaque_windows_score_as_before", # Q-2044
+    "cs-client::capture::session::report::tests::q2044_report_scores_follow_the_drawn_pixels", # Q-2044
+    "cs-client::capture::session::report::tests::q2044_categories_image_shows_the_world_through_the_hole", # Q-2044
+    "cs-client::capture::render::tests::q2044_a_windows_own_quads_mark_only_the_pixels_they_draw", # Q-2044
+    "cs-ui/tests/core_windows.rs::q2044_each_window_reports_the_quads_it_painted", # Q-2044
 ]
 
 [id."REF-035"]

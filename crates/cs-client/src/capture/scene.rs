@@ -919,10 +919,6 @@ impl Scene {
         } else {
             None
         };
-        if self.symbol_character.is_none() {
-            draw.quads
-                .retain(|quad| quad.texture.asset_id() != Some(symbols::CHARACTER_TEXTURE));
-        }
         self.cloak_character = if let Some(assets) = &mut self.assets {
             self.cloak_preview.prepare_preview(
                 front,
@@ -934,21 +930,25 @@ impl Scene {
         } else {
             None
         };
-        if self.cloak_character.is_none() {
-            draw.quads
-                .retain(|quad| quad.texture.asset_id() != Some(CLOAK_TEXTURE));
-        }
         self.item_character = if let Some(assets) = &mut self.assets {
             self.item_preview
                 .prepare_preview(front, assets, self.options, front.item_preview(), ambient)?
         } else {
             None
         };
-        if self.item_character.is_none() {
-            draw.quads
-                .retain(|quad| quad.texture.asset_id() != Some(ITEM_TEXTURE));
-        }
+        draw.quads.retain(|quad| self.keeps_ui_quad(quad));
         Ok(())
+    }
+
+    /// Whether the frame draws `quad`, after [`Self::prepare_dynamic_ui`]: a dynamic model texture with nothing to
+    /// show this frame draws nothing.
+    pub fn keeps_ui_quad(&self, quad: &cs_ui::draw::UiQuad) -> bool {
+        match quad.texture.asset_id() {
+            Some(symbols::CHARACTER_TEXTURE) => self.symbol_character.is_some(),
+            Some(CLOAK_TEXTURE) => self.cloak_character.is_some(),
+            Some(ITEM_TEXTURE) => self.item_character.is_some(),
+            _ => true,
+        }
     }
 
     /// The view a dynamic UI texture shows. The area models' own targets hold premultiplied colour and composite

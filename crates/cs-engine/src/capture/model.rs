@@ -578,9 +578,10 @@ pub enum Omit {
     EffectParticles,
 }
 
-/// REF-010's `tolerance`: overrides of TST-010's thresholds for the whole frame, and per world category (`regions`,
-/// Q-2035). Only a comparison that scores the frame per category (the session report, REF-034) applies `regions`;
-/// a runner that compares whole frames refuses a capture that carries them.
+/// REF-010's `tolerance`: overrides of TST-010's thresholds for the whole frame, and per world category or window
+/// region (`regions`, Q-2035, Q-2044). Only a comparison that scores the frame per category and window region (the
+/// session report, REF-034) applies `regions`; a runner that compares whole frames refuses a capture that carries
+/// them.
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tolerance {
@@ -593,7 +594,8 @@ pub struct Tolerance {
     /// Required, unless the tolerance only carries `regions` and leaves the frame's thresholds at TST-010's.
     #[serde(default)]
     pub reason: String,
-    /// Q-2035: per-category overrides, each scored on that category's pixels alone.
+    /// Q-2035: per-category overrides, each scored on that category's pixels alone; Q-2044: in a capture scored by
+    /// window regions, also per window region, scored on the pixels its window draws.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regions: BTreeMap<String, RegionTolerance>,
 }
@@ -602,8 +604,8 @@ pub struct Tolerance {
 /// image (REF-034), without its unclassified remainder.
 pub const TOLERANCE_CATEGORIES: [&str; 5] = ["sky", "terrain", "object", "character", "effect"];
 
-/// One category's override in `tolerance.regions` (Q-2035). A field it leaves out takes the capture's own
-/// `tolerance` value, which defaults to TST-010's.
+/// One category's or window region's override in `tolerance.regions` (Q-2035, Q-2044). A field it leaves out takes
+/// the capture's own `tolerance` value, which defaults to TST-010's.
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegionTolerance {
@@ -619,6 +621,16 @@ pub struct RegionTolerance {
 impl Tolerance {
     /// REF-010 and Q-2035: thresholds in range, a reason for every override and only known categories in `regions`.
     pub fn validate(&self) -> Result<(), String> {
+        self.check(None)
+    }
+
+    /// Q-2044: as [`Self::validate`], for a capture scored by window regions, whose `regions` may also name a window
+    /// region: a key that is not a world category must be a nonblank name `is_window` accepts.
+    pub fn validate_with_windows(&self, is_window: impl Fn(&str) -> bool) -> Result<(), String> {
+        self.check(Some(&is_window))
+    }
+
+    fn check(&self, is_window: Option<&dyn Fn(&str) -> bool>) -> Result<(), String> {
         let thresholds = |field: &str, within: f64, mean: f64| {
             if !(0.0..=1.0).contains(&within) {
                 return Err(format!("{field}.within must be in 0..=1"));
@@ -636,11 +648,20 @@ impl Tolerance {
             nonempty(&self.reason, "tolerance.reason")?;
         }
         for (name, region) in &self.regions {
-            if !TOLERANCE_CATEGORIES.contains(&name.as_str()) {
-                return Err(format!(
-                    "tolerance.regions names unknown category `{name}`; expected one of {}",
-                    TOLERANCE_CATEGORIES.join(", ")
-                ));
+            let window = || !name.trim().is_empty() && is_window.is_some_and(|is_window| is_window(name));
+            if !TOLERANCE_CATEGORIES.contains(&name.as_str()) && !window() {
+                return Err(if is_window.is_some() {
+                    format!(
+                        "tolerance.regions names unknown category or window `{name}`; expected one of {} or a \
+                         window region's name",
+                        TOLERANCE_CATEGORIES.join(", ")
+                    )
+                } else {
+                    format!(
+                        "tolerance.regions names unknown category `{name}`; expected one of {}",
+                        TOLERANCE_CATEGORIES.join(", ")
+                    )
+                });
             }
             let field = format!("tolerance.regions.{name}");
             if region.channel.is_none() && region.within.is_none() && region.mean.is_none() {
@@ -931,7 +952,10 @@ impl Capture {
             if self.kind() == Kind::Timing {
                 return Err("timing captures use timing.tolerance in seconds".into());
             }
-            tolerance.validate()?;
+            // Q-2044: in a capture scored by window regions, `regions` may name a window region, and which windows
+            // the registry has is known only to the run, which refuses an unknown one before it starts. A runner
+            // that compares whole frames refuses any `regions` (`Tolerance::whole_frame`).
+            tolerance.validate_with_windows(|_| true)?;
         }
         self.validate_recording(warnings)?;
         validate_cloud_phase(&self.cloud_phase)?;
@@ -1918,10 +1942,14 @@ columns = ["t", "event", "frame_before", "frame_after"]
                 .unwrap_err()
                 .to_string()
         };
-        let unknown = error("tolerance = { regions = { foliage = { within = 0.97, reason = 'sway' } } }");
+        // Q-2044: a key that is not a world category may be a window region's name, which the run checks against
+        // its registry (and a whole-frame comparison refuses); a blank one is no window's and is refused here.
+        let blank = error("tolerance = { regions = { ' ' = { within = 0.97, reason = 'sway' } } }");
+        assert!(blank.contains("unknown category or window ` `"), "{blank}");
+        let foliage: Tolerance =
+            toml::from_str("regions = { foliage = { within = 0.97, reason = 'sway' } }").unwrap();
+        let unknown = foliage.validate().unwrap_err();
         assert!(unknown.contains("unknown category `foliage`"), "{unknown}");
-        let window = error("tolerance = { regions = { inventory = { within = 0.97, reason = 'sway' } } }");
-        assert!(window.contains("unknown category `inventory`"), "{window}");
         let missing = error("tolerance = { regions = { object = { within = 0.97 } } }");
         assert!(missing.contains("reason"), "{missing}");
         let empty = error("tolerance = { regions = { object = { within = 0.97, reason = ' ' } } }");
@@ -1947,6 +1975,107 @@ columns = ["t", "event", "frame_before", "frame_after"]
         let frame =
             error("tolerance = { within = 0.98, regions = { object = { within = 0.97, reason = 'x' } } }");
         assert!(frame.contains("tolerance.reason"), "{frame}");
+    }
+
+    /// Q-2044: in a capture scored by window regions, `tolerance.regions` may also name a window region; a name that
+    /// is neither a world category nor a known window is refused, each override still sets a field and gives a
+    /// reason, and a whole-frame comparison still refuses `regions`.
+    #[test]
+    fn q2044_tolerance_regions_may_name_a_window_region() {
+        let windows = |name: &str| name == "inventory";
+        let tolerance: Tolerance =
+            toml::from_str("regions = { inventory = { within = 0.984, reason = 'triage' }, object = { within = 0.97, reason = 'sway' } }")
+                .unwrap();
+        tolerance.validate_with_windows(windows).unwrap();
+        let inventory = tolerance.region("inventory").unwrap();
+        assert_eq!(
+            (inventory.channel, inventory.within, inventory.mean),
+            (8, 0.984, 2.0)
+        );
+        let error = tolerance.validate().unwrap_err();
+        assert!(error.contains("unknown category `inventory`"), "{error}");
+        let error = tolerance.whole_frame().unwrap_err();
+        assert!(error.contains("tolerance.regions (inventory)"), "{error}");
+
+        let refused = |fragment: &str| {
+            toml::from_str::<Tolerance>(fragment)
+                .map_err(|error| error.to_string())
+                .and_then(|tolerance| tolerance.validate_with_windows(windows))
+                .unwrap_err()
+        };
+        for (fragment, expected) in [
+            (
+                "regions = { bag = { within = 0.98, reason = 'x' } }",
+                "unknown category or window `bag`",
+            ),
+            (
+                "regions = { inventory = { reason = 'x' } }",
+                "tolerance.regions.inventory must set channel, within or mean",
+            ),
+            (
+                "regions = { inventory = { within = 0.98, reason = ' ' } }",
+                "tolerance.regions.inventory.reason",
+            ),
+            ("regions = { inventory = { within = 0.98 } }", "reason"),
+            (
+                "regions = { inventory = { within = 1.2, reason = 'x' } }",
+                "tolerance.regions.inventory.within",
+            ),
+        ] {
+            let error = refused(fragment);
+            assert!(error.contains(expected), "{fragment}: {error}");
+        }
+        // A blank name is no window's, whatever the capture's windows.
+        let blank: Tolerance = toml::from_str("regions = { ' ' = { within = 0.98, reason = 'x' } }").unwrap();
+        let error = blank.validate_with_windows(|_| true).unwrap_err();
+        assert!(error.contains("unknown category or window"), "{error}");
+    }
+
+    /// Q-2044: a capture's own `capture.toml` may name a window region in `tolerance.regions` (a session or setup
+    /// capture's, scored by window regions); the parse accepts any nonblank name, leaving an unknown window to the
+    /// run's registry check, and a whole-frame comparison refuses the override rather than ignore it.
+    #[test]
+    fn q2044_capture_toml_tolerance_regions_may_name_a_window_region() {
+        let shot = format!(
+            "tolerance = {{ regions = {{ object = {{ within = 0.979, reason = 'sway, two recordings' }}, \
+             inventory = {{ within = 0.973, reason = 'triage: preview flips' }} }} }}\n{VIEW}"
+        );
+        let (capture, warnings) = parse(shot.as_bytes()).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let tolerance = capture.tolerance.unwrap();
+        let inventory = tolerance.region("inventory").unwrap();
+        assert_eq!(
+            (inventory.channel, inventory.within, inventory.mean),
+            (8, 0.973, 2.0)
+        );
+        assert_eq!(inventory.reason, "triage: preview flips");
+        assert_eq!(tolerance.region("object").unwrap().within, 0.979);
+        let error = tolerance.whole_frame().unwrap_err();
+        assert!(error.contains("tolerance.regions (inventory)"), "{error}");
+        // The run's registry check is the one that refuses a window it does not have.
+        let error = tolerance.validate_with_windows(|name| name == "bag").unwrap_err();
+        assert!(
+            error.contains("unknown category or window `inventory`"),
+            "{error}"
+        );
+
+        for (fragment, expected) in [
+            (
+                "regions = { '' = { within = 0.97, reason = 'x' } }",
+                "unknown category or window ``",
+            ),
+            (
+                "regions = { inventory = { reason = 'x' } }",
+                "tolerance.regions.inventory must set channel, within or mean",
+            ),
+            (
+                "regions = { inventory = { within = 0.97, reason = ' ' } }",
+                "tolerance.regions.inventory.reason",
+            ),
+        ] {
+            let error = parse(format!("tolerance = {{ {fragment} }}\n{VIEW}").as_bytes()).unwrap_err();
+            assert!(error.contains(expected), "{fragment}: {error}");
+        }
     }
 
     #[test]

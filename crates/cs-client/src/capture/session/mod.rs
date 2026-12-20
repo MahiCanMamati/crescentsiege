@@ -227,6 +227,10 @@ fn execute_recording(
     if let Some(request) = fit {
         live.fit = Some(fit::Fit::new(request, &recording, &output)?);
     }
+    // Q-2044: a window region's override names a window the registry has.
+    report::check_window_tolerances(&recording, |name| {
+        live.front.content.profile.front_data().windows.contains_key(name)
+    })?;
     let mut report = report::Report::new(&recording, &output)?;
     let run = live.drive(&recording, Some(&mut report), None);
     warnings.append(&mut live.warnings);

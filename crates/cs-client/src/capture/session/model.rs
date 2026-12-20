@@ -830,8 +830,11 @@ impl Manifest {
         }
         session.start.validate(session.rate)?;
         if let Some(tolerance) = &self.tolerance {
+            // Q-2044: the report scores window regions too, so `regions` may name a window; which windows the
+            // registry has is known only to the run, which refuses an unknown one before it starts
+            // (`report::check_window_tolerances`).
             tolerance
-                .validate()
+                .validate_with_windows(|_| true)
                 .map_err(|error| format!("invalid session tolerance: {error}"))?;
         }
         if self
@@ -2211,7 +2214,8 @@ national_points = 1234
     }
 
     /// Q-2035: a session's or a setup's `capture.toml` may give per-category tolerances (`tolerance.regions`); an
-    /// unknown category or an override without a reason is refused, naming it.
+    /// override without a reason is refused, naming it. Q-2044: a key that is not a world category is a window
+    /// region's name, which the run checks against the window registry; a blank one is refused here.
     #[test]
     fn q2035_session_and_setup_manifests_carry_region_tolerances() {
         let regions =
@@ -2244,10 +2248,17 @@ national_points = 1234
         };
         let tolerance = setup(regions).unwrap().unwrap();
         assert_eq!(tolerance.region("object").unwrap().within, 0.968);
+        let window = "tolerance = { regions = { chat = { within = 0.9, reason = 'triage' } } }";
+        let tolerance = setup(window).unwrap().unwrap();
+        assert_eq!(tolerance.region("chat").unwrap().within, 0.9);
         for (tolerance, expected) in [
             (
-                "tolerance = { regions = { chat = { within = 0.9, reason = 'x' } } }",
-                "unknown category `chat`",
+                "tolerance = { regions = { '' = { within = 0.9, reason = 'x' } } }",
+                "unknown category or window ``",
+            ),
+            (
+                "tolerance = { regions = { chat = { reason = 'x' } } }",
+                "tolerance.regions.chat must set channel, within or mean",
             ),
             (
                 "tolerance = { regions = { object = { within = 0.9, reason = '' } } }",

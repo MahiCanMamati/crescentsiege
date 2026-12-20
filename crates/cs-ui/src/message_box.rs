@@ -17,7 +17,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     UiBehaviour, UiEvent, UiPlatform,
-    input::{ButtonState, KeyboardEvent, LogicalKey, NamedKey, TextEvent, UiInput},
+    controls::{ButtonPass, ControlState, HoverRule},
+    input::{ButtonState, CursorPosition, KeyboardEvent, LogicalKey, NamedKey, TextEvent, UiInput},
     tree::{ButtonVisual, NodeId, UiTree},
     windows::{WindowId, WindowManager},
 };
@@ -110,7 +111,6 @@ pub struct MessageBox {
     entry: Option<NodeId>,
     prompt_limit: usize,
     answers: Vec<(BoxAnswer, NodeId)>,
-    pressed: Option<NodeId>,
     held_cursor: bool,
     placement: BoxPlacement,
 }
@@ -185,13 +185,13 @@ impl MessageBox {
                 self.tree.set_hidden(id, !enabled);
                 if let Some(node) = self.tree.node_mut(id) {
                     node.button_visual = ButtonVisual::Normal;
+                    node.control = crate::controls::initial_state(&node.kind);
                 }
                 if enabled {
                     self.answers.push((answer, id));
                 }
             }
         }
-        self.pressed = None;
     }
 
     #[must_use]
@@ -275,15 +275,79 @@ impl MessageBox {
         }
     }
 
+    /// The shown answer button held down, if any.
+    fn pressed(&self) -> Option<NodeId> {
+        self.answers.iter().map(|&(_, id)| id).find(|&id| {
+            self.tree.node(id).is_some_and(
+                |node| matches!(&node.control, ControlState::Button(button) if button.held.is_some()),
+            )
+        })
+    }
+
     fn clear_press(&mut self) {
-        if let Some(node) = self.pressed.take().and_then(|id| self.tree.node_mut(id)) {
-            node.button_visual = ButtonVisual::Normal;
+        for (_, id) in self.answers.clone() {
+            crate::controls::cancel_capture(&mut self.tree, id);
         }
+    }
+
+    /// One mouse pass over an answer button, a push button of the box layout (UIS-030, UIS-051): its hover and
+    /// pressed images, its `hover` and `click` sounds and the edge-triggered leave. A release over the button
+    /// answers with it; the button's own `down`, `repeat` and `click` events stay inside the box.
+    fn mouse_answer(
+        &mut self,
+        id: NodeId,
+        input: &UiInput,
+        previous_cursor: Option<CursorPosition>,
+        events: &mut Vec<UiEvent>,
+    ) -> (bool, Option<BoxAnswer>) {
+        let Some(node) = self.tree.node_mut(id) else {
+            return (false, None);
+        };
+        if node.disabled {
+            crate::controls::cancel_capture(&mut self.tree, id);
+            return (false, None);
+        }
+        let over = input.cursor.is_some_and(|point| node.hit_test(point));
+        let pass = ButtonPass {
+            input,
+            previous_cursor,
+            rule: HoverRule::Edge,
+            dt: 0.0,
+            repeat_delay: f64::INFINITY,
+        };
+        let from = events.len();
+        let used = crate::controls::push_button(node, id, pass, events);
+        let mut clicked = false;
+        let mut index = from;
+        while let Some(event) = events.get(index) {
+            match *event {
+                UiEvent::Click { node } if node == id => {
+                    clicked = true;
+                    events.remove(index);
+                }
+                UiEvent::Down { node } | UiEvent::Repeat { node } | UiEvent::Toggled { node, .. }
+                    if node == id =>
+                {
+                    events.remove(index);
+                }
+                _ => index += 1,
+            }
+        }
+        let answer = (clicked && over)
+            .then(|| {
+                self.answers
+                    .iter()
+                    .find(|(_, node)| *node == id)
+                    .map(|(answer, _)| *answer)
+            })
+            .flatten();
+        (used, answer)
     }
 
     fn mouse(
         &mut self,
         input: &UiInput,
+        previous_cursor: Option<CursorPosition>,
         behaviour: &mut impl UiBehaviour,
         events: &mut Vec<UiEvent>,
     ) -> (bool, Option<BoxAnswer>) {
@@ -293,43 +357,21 @@ impl MessageBox {
                     .node(node)
                     .is_some_and(|node| input.cursor.is_some_and(|point| node.hit_test(point)))
         };
-        if input.left.release
-            && let Some(pressed) = self.pressed.take()
-        {
-            let over = hit(&self.tree, pressed);
-            if let Some(node) = self.tree.node_mut(pressed) {
-                node.button_visual = if over {
-                    ButtonVisual::Hover
-                } else {
-                    ButtonVisual::Normal
-                };
-            }
-            let answer = over
-                .then(|| {
-                    self.answers
-                        .iter()
-                        .find(|(_, id)| *id == pressed)
-                        .map(|(answer, _)| *answer)
-                })
-                .flatten();
+        // A pressed answer button keeps the mouse until its release.
+        if let Some(pressed) = self.pressed() {
+            let (_, answer) = self.mouse_answer(pressed, input, previous_cursor, events);
             return (true, answer);
         }
-        if self.pressed.is_some() && input.left.held {
-            return (true, None);
-        }
         for id in self.tree.child_ids_front_to_back() {
+            if !self.tree.is_visible(id) {
+                continue;
+            }
             if self.answers.iter().any(|(_, node)| *node == id) {
-                if input.left.press && hit(&self.tree, id) {
-                    self.pressed = Some(id);
-                    if let Some(node) = self.tree.node_mut(id) {
-                        node.button_visual = ButtonVisual::Pressed;
-                        if let Some(asset) = &node.sounds.click {
-                            events.push(UiEvent::PlaySound { asset: asset.clone() });
-                        }
-                    }
-                    return (true, None);
+                let (used, answer) = self.mouse_answer(id, input, previous_cursor, events);
+                if used {
+                    return (true, answer);
                 }
-            } else if self.tree.is_visible(id) {
+            } else {
                 if behaviour.mouse(&mut self.tree, id, input, events) {
                     return (true, None);
                 }
@@ -359,6 +401,8 @@ fn prompt_prefix(text: &str, limit: usize) -> String {
 pub struct MessageBoxes {
     boxes: Vec<MessageBox>,
     pub modal: bool,
+    /// The cursor of the previous frame's pass, for the answer buttons' leave (UIS-030).
+    previous_cursor: Option<CursorPosition>,
 }
 
 impl MessageBoxes {
@@ -416,7 +460,6 @@ impl MessageBoxes {
                 entry: None,
                 prompt_limit: 32,
                 answers: Vec::new(),
-                pressed: None,
                 held_cursor: false,
                 placement,
             },
@@ -519,6 +562,7 @@ impl MessageBoxes {
                 std::mem::replace(&mut message.held_cursor, current) || current
             })
             .collect();
+        let previous_cursor = std::mem::replace(&mut self.previous_cursor, input.cursor);
         let used = self
             .boxes
             .iter_mut()
@@ -526,7 +570,7 @@ impl MessageBoxes {
             .enumerate()
             .rev()
             .find_map(|(index, (message, held))| {
-                let (used, answer) = message.mouse(input, behaviour, events);
+                let (used, answer) = message.mouse(input, previous_cursor, behaviour, events);
                 (used || held).then_some((index, answer))
             });
         if let Some((index, answer)) = used {
