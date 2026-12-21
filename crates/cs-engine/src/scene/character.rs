@@ -49,6 +49,9 @@ use crate::scene::camera::Aabb;
 mod controls;
 mod glow;
 mod reads;
+#[cfg(test)]
+#[cfg(feature = "gpu")]
+mod tests;
 
 use crate::scene::debug_draw::{Lines, SOLID};
 use crate::scene::draw::{Object, Placement, Preview, SceneShadows, View};
@@ -60,6 +63,7 @@ use controls::{LodOverride, PlaybackControls, Slots, in_frustum, visible};
 pub use controls::{LodRule, LoopMode};
 pub use glow::{GlowFailure, glow_bundles, glow_warned, read_glow_mesh, warn_glow_unloadable};
 pub(in crate::scene) use reads::PieceReads;
+pub use reads::{OutfitReader, OutfitReads};
 
 #[derive(Debug, Clone, Copy)]
 pub enum PoseRequest {
@@ -936,7 +940,17 @@ impl Character {
         let source = AnimationSource::load(&assets.resolver, &assets.profile, &descriptor)?;
         // Every piece is read, then built (ENG-042's split, run in place).
         let reads = PieceReads::outfit(assets.reader(), assets.profile.speed, &descriptor, None);
-        Self::with_source(assets, id, descriptor, Arc::new(source), &reads, None, None, None)
+        Self::with_source(
+            assets,
+            id,
+            descriptor,
+            Arc::new(source),
+            &reads,
+            None,
+            None,
+            None,
+            None,
+        )
     }
 
     /// Assembles a character from its descriptor, animation data and resolved equipment.
@@ -958,6 +972,36 @@ impl Character {
             None,
             Some(outfit),
             None,
+            None,
+        )
+    }
+
+    /// Builds a character of `descriptor` wearing `outfit` from what an [`OutfitReader`] read on a pool task
+    /// (ENG-041, ENG-071): it reads nothing from the release and waits for nothing; its textures and plug meshes are
+    /// requested and stream in like any managed texture, with stand-ins until uploaded. A worn piece that cannot be
+    /// read, parsed or fitted, or that is listed in `failed`, falls back to its slot's default as
+    /// [`Self::load_outfit`]'s does, and a default that fails leaves its slot empty; a piece with no other default fails
+    /// the build. Once its textures and meshes finish, [`Self::failed_pieces`] lists those that failed, for a build
+    /// again with them in `failed`.
+    pub fn build_outfit(
+        assets: &mut Assets,
+        id: &AssetId,
+        descriptor: descriptor::Character,
+        source: Arc<AnimationSource>,
+        outfit: Outfit,
+        reads: &OutfitReads,
+        failed: &std::collections::BTreeSet<String>,
+    ) -> Result<Self> {
+        Self::with_source(
+            assets,
+            id,
+            descriptor,
+            source,
+            &reads.0,
+            None,
+            Some(outfit),
+            None,
+            Some(failed),
         )
     }
 
@@ -985,6 +1029,7 @@ impl Character {
                     Arc::clone(&source),
                     &reads,
                     Some(&mut parts),
+                    None,
                     None,
                     None,
                 )?;
@@ -1016,7 +1061,8 @@ impl Character {
     }
 
     /// Builds a character from `reads` (ENG-041): it reads nothing from the release itself, unless `reads` reads in
-    /// place.
+    /// place. With `streamed` (a UI preview's build, [`Self::build_outfit`]) it waits for no texture or mesh, and a
+    /// piece listed in it fails as one that cannot be read.
     #[allow(clippy::too_many_arguments)]
     fn with_source(
         assets: &mut Assets,
@@ -1027,14 +1073,25 @@ impl Character {
         mut shared_parts: Option<&mut HashMap<AssetId, Arc<PartAsset>>>,
         outfit: Option<Outfit>,
         mut live: Option<&mut std::collections::BTreeSet<String>>,
+        streamed: Option<&std::collections::BTreeSet<String>>,
     ) -> Result<Self> {
-        let asynchronous = live.is_some();
+        let asynchronous = live.is_some() || streamed.is_some();
+        // A piece whose textures or mesh failed in an earlier streamed build fails as an unreadable one.
+        let refused = |id: &str| -> Result<()> {
+            match streamed {
+                Some(failed) if failed.contains(id) => {
+                    Err(format!("{id}: its textures or mesh failed to load").into())
+                }
+                _ => Ok(()),
+            }
+        };
         let seek_speed = source.normal_speed;
         let animation = Animator::try_new(source, |source| source.runtime())?;
         let skeleton = &animation.borrow_owner().skeleton;
         let part_ids = outfit.as_ref().map_or(&descriptor.parts, |outfit| &outfit.parts);
         let mut parts = Slots::new(&assets.profile.part_slots, part_ids.keys());
         let mut load_part = |assets: &mut Assets, id: AssetId| {
+            refused(id.as_str())?;
             let Some(shared) = shared_parts.as_deref_mut() else {
                 return Part::load(assets, reads, id, skeleton);
             };
@@ -1058,9 +1115,13 @@ impl Character {
                         |id| load_part(assets, id.parse()?)));
                 }
                 let load = |assets: &mut Assets, id: &str| {
+                    refused(id)?;
                     let part = Part::load(assets, reads, id.parse()?, skeleton)?;
-                    assets.textures.finish_pending(LOAD_TIMEOUT)?;
-                    part.check()?;
+                    // A streamed build's textures are checked once they finish (Self::failed_pieces).
+                    if streamed.is_none() {
+                        assets.textures.finish_pending(LOAD_TIMEOUT)?;
+                        part.check()?;
+                    }
                     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(part)
                 };
                 if let Some(outfit) = &outfit {
@@ -1137,7 +1198,8 @@ impl Character {
         let plugs = order
             .into_iter()
             .map(|slot| {
-                let load = |assets: &mut Assets, entry| {
+                let load = |assets: &mut Assets, entry: &OutfitPlug| {
+                    refused(&entry.asset)?;
                     AttachmentSlot::load(assets, reads, entry, skeleton, outfit.is_some(), asynchronous)
                 };
                 let Some(entry) = plug_ids.get(&slot) else {
@@ -1152,9 +1214,11 @@ impl Character {
                 {
                     let checked = |assets: &mut Assets, entry| {
                         let plug = load(assets, entry)?;
-                        assets.textures.finish_pending(LOAD_TIMEOUT)?;
-                        if let Some(plug) = &plug {
-                            plug.check()?;
+                        if streamed.is_none() {
+                            assets.textures.finish_pending(LOAD_TIMEOUT)?;
+                            if let Some(plug) = &plug {
+                                plug.check()?;
+                            }
                         }
                         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(plug)
                     };
@@ -1247,6 +1311,7 @@ impl Character {
             Some(parts),
             plan.outfit.clone(),
             Some(failures),
+            None,
         )
     }
 
@@ -2012,6 +2077,53 @@ impl Character {
         if let Some(part) = &self.collision {
             part.check()?;
         }
+        Ok(())
+    }
+
+    /// After a streamed build ([`Self::build_outfit`]): `None` while any part's, plug's or wear overlay's texture or
+    /// plug mesh is still loading; then the asset IDs of the parts (the collision part included) and plugs whose
+    /// textures or mesh failed, empty when every piece is ready.
+    pub fn failed_pieces(&self) -> Option<std::collections::BTreeSet<String>> {
+        let collision_loading = self
+            .collision
+            .as_ref()
+            .is_some_and(|part| part.textures.iter().any(Textures::loading));
+        if self.entity_assets_loading() || collision_loading {
+            return None;
+        }
+        let parts = self
+            .parts
+            .list()
+            .filter_map(|(_, part)| part)
+            .chain(&self.collision);
+        let failed_parts = parts
+            .filter(|part| part.check().is_err())
+            .map(|part| part.id.to_string());
+        let failed_plugs = self
+            .plugs
+            .iter()
+            .filter_map(|(_, plug)| plug.as_ref())
+            .filter(|plug| !plug.ready())
+            .map(|plug| plug.id.clone());
+        Some(failed_parts.chain(failed_plugs).collect())
+    }
+
+    /// [`Self::apply`]'s part change from what an [`OutfitReader`] read on a pool task (ENG-041, ENG-071): the part
+    /// `id` (or none) in `slot`, built from `reads` without reading the release or waiting for its textures, which
+    /// stream in with stand-ins until uploaded ([`Self::failed_pieces`] tells whether they failed).
+    pub fn set_part(
+        &mut self,
+        assets: &mut Assets,
+        slot: &str,
+        id: Option<AssetId>,
+        reads: &OutfitReads,
+    ) -> Result<()> {
+        let source = self.animation.borrow_owner();
+        self.parts.set(slot, || {
+            let Some(id) = id else { return Ok(None) };
+            Ok(Some(Part::load(assets, &reads.0, id, &source.skeleton)?))
+        })?;
+        self.bounds = character_bounds(&source.skeleton, &self.parts, self.descriptor.scale)?;
         Ok(())
     }
 

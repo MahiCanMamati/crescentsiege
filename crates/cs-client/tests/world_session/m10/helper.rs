@@ -343,8 +343,8 @@ fn t_hlp_07_world_map_open_page_list_overview_and_finder() {
     tap(&mut front, &mut clock, KeyCode::ArrowDown);
     assert_eq!(text_control(&front, "world_map", "txt_finder"), "Field work");
     assert_eq!(map_marker(&mut front, "tex/arrow.ktx2").len(), 2);
+    // HLP-064 (Q-2137): the page list opens on row 0, the world page, whatever page is shown.
     ui_click(&mut front, &mut clock, "world_map", "btn_page_list");
-    tap(&mut front, &mut clock, KeyCode::ArrowDown);
     tap(&mut front, &mut clock, KeyCode::Enter);
     assert_eq!(text_control(&front, "world_map", "txt_page"), "Field work");
     assert!(map_marker(&mut front, "tex/arrow.ktx2").is_empty());

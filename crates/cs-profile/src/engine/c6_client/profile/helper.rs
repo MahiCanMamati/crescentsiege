@@ -86,6 +86,12 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
         "World map editor gap.",
     ))?;
     schema.register(binding(
+        "hlp.world_map.list_spacing",
+        ValueType::list(uint(64), 3, 3),
+        ProfileValue::List(vec![3_i64.into(), 4_i64.into(), 8_i64.into()]),
+        "World map page list row spacing in pixels, by the world map's size index 0, 1 and 2.",
+    ))?;
+    schema.register(binding(
         "hlp.town.refuse_zones",
         array(uint(65535), 16),
         ProfileValue::List(vec![]),

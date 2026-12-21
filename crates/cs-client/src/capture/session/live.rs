@@ -528,20 +528,22 @@ impl<'a> Live<'a> {
     /// story scene or story text overlay that the recorded character had long since seen. Before the first
     /// in-world checkpoint, the replay answers or closes each one as a player would, and notes it.
     /// Q-1745: so is a status warning box that holds from entry, such as the National Point box.
-    /// Q-1726: a `first_session` character keeps them; they are what its frames show.
+    /// Q-2136 (REF-030): `first_session` is client side only. Such a character keeps the client's first-session
+    /// tips and the National Point box, but the replay still closes what the server opens on a new character's
+    /// entry (the story scene, its text overlay and quest pop-ups), which the recorded character had not seen.
     pub fn skip_entry_scene(&mut self, t: f64) {
-        if self.first_session {
-            return;
-        }
-        let kind = if self.front.skip_scene() {
+        let closes = |item| closes_on_entry(item, self.first_session);
+        let kind = if closes(EntryItem::StoryScene) && self.front.skip_scene() {
             "story scene"
-        } else if self.front.story_overlay_skippable() {
+        } else if closes(EntryItem::StoryOverlay) && self.front.story_overlay_skippable() {
             self.front.skip_story_overlay();
             "story text overlay"
-        } else if self.front.quest_popup_open() {
+        } else if closes(EntryItem::QuestPopup) && self.front.quest_popup_open() {
             self.front.close_quest_popup();
             "quest pop-up"
-        } else if let Some(text) = self.front.close_status_warning_box() {
+        } else if closes(EntryItem::WarningBox)
+            && let Some(text) = self.front.close_status_warning_box()
+        {
             // Q-1745: a status warning box that holds from entry (IWN-033) is an entry pop-up too.
             self.notes.push(format!(
                 "closed the status warning box {text:?} shown on entry at {t:.1} s (Q-1745)"
@@ -550,8 +552,13 @@ impl<'a> Live<'a> {
         } else {
             return;
         };
+        let reason = if self.first_session {
+            "Q-1005, Q-2136"
+        } else {
+            "Q-1005"
+        };
         self.notes.push(format!(
-            "closed a {kind} the release opened on the new character's entry at {t:.1} s (Q-1005)"
+            "closed a {kind} the release opened on the new character's entry at {t:.1} s ({reason})"
         ));
     }
 
@@ -2969,9 +2976,47 @@ impl<F: FnOnce(&mut FrontRuntime) -> Result<()>> FrameHost for InputFrame<'_, F>
     }
 }
 
+/// What a new character's entry may open that the replay closes before the first in-world checkpoint (Q-1005).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EntryItem {
+    /// The server's story scene (BLC-041).
+    StoryScene,
+    /// The story text overlay (NQP-051).
+    StoryOverlay,
+    /// A quest pop-up.
+    QuestPopup,
+    /// A status warning box that holds from entry, such as the National Point box (IWN-033, Q-1745).
+    WarningBox,
+}
+
+/// Q-1005, Q-1745, Q-2136 (REF-030): what the server opens on entry is closed for every start; a `first_session`
+/// start keeps only the client side's warning boxes (the National Point box), with its first-session tips.
+fn closes_on_entry(item: EntryItem, first_session: bool) -> bool {
+    match item {
+        EntryItem::StoryScene | EntryItem::StoryOverlay | EntryItem::QuestPopup => true,
+        EntryItem::WarningBox => !first_session,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Q-2136 (REF-030): `first_session = true` keeps only the client side's entry boxes; the server's story scene,
+    /// overlay and quest pop-ups are closed for every start, and the warning boxes only without a first session.
+    #[test]
+    fn q2136_first_session_keeps_only_the_client_sides_entry_boxes() {
+        for item in [
+            EntryItem::StoryScene,
+            EntryItem::StoryOverlay,
+            EntryItem::QuestPopup,
+        ] {
+            assert!(closes_on_entry(item, true), "{item:?}");
+            assert!(closes_on_entry(item, false), "{item:?}");
+        }
+        assert!(!closes_on_entry(EntryItem::WarningBox, true));
+        assert!(closes_on_entry(EntryItem::WarningBox, false));
+    }
 
     /// REF-020A: a setup capture's replay window is its own `viewport`, the `video.resolution` the replay's store
     /// runs at, whatever the capture's `[settings]` give; a run without a recording keeps 1024 × 768 (REF-030).

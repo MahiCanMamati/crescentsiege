@@ -4011,9 +4011,14 @@ file = "20-engine-core.md"
 # stream on the caller's thread. Still on the frame thread: reading and parsing zones, terrain and environments
 # through Assets::read (assets/loading.rs); the world profile, loaded again at world entry (capture/scene.rs
 # load_assets); and the developer reload's strings, layouts and fonts, and its whole reload after a lost watch event
-# (app.rs hot_reload); the item ground bundle model (scene/entities.rs load_bundle); and the character select slots'
-# and item previews' parts and plugs (Character::load_outfit reads them in place). Moving the rest is the asset
-# manager's work (ENG-050, ENG-052).
+# (app.rs hot_reload); the item ground bundle model (scene/entities.rs load_bundle); the character select slots'
+# parts and plugs (Character::load_outfit reads them in place); and the outfit effect plugs of the create preview,
+# which the select scene's unhosted effects read when it is shown (front_scene/render.rs set_create_preview,
+# WorldEffects::add). With the client's pool, the UI character previews (item, inventory, cloak and clan symbol
+# previews, and the create preview's race, class, face and hair changes) read their tables, descriptor, animation,
+# parts and plugs on the pool (items/preview/pool.rs PoolLoad, scene/character/reads.rs OutfitReader) and the frame
+# thread builds them from memory (Character::build_outfit, Character::set_part); a host without a pool (captures,
+# tools) loads them in place. Moving the rest is the asset manager's work (ENG-050, ENG-052).
 status = "todo"
 implemented = [
     "crates/cs-platform/src/log.rs::LogQueue",
@@ -4025,6 +4030,11 @@ implemented = [
     "crates/cs-engine/src/scene/world/effects/loader.rs::EffectTasks",
     "crates/cs-engine/src/scene/world/effects/loader.rs::submit_preload",
     "crates/cs-client/src/m11/symbols_jobs.rs::Jobs",
+    "crates/cs-engine/src/scene/character/reads.rs::OutfitReader",
+    "crates/cs-engine/src/scene/character.rs::build_outfit",
+    "crates/cs-client/src/items/preview/pool.rs::PoolLoad",
+    "crates/cs-client/src/items/preview.rs::advance",
+    "crates/cs-client/src/front/screens/create.rs::start_model",
 ]
 tested = [
     "cs-engine::sounds::tests::eng_068_a_first_play_returns_while_the_sound_loads_on_a_cs_worker",
@@ -4047,6 +4057,13 @@ tested = [
     "cs-client::m11::symbols_store::tests::eng_041_symbol_file_jobs_run_on_cs_worker_threads_in_order",
     "cs-client::m11::symbols_runtime::tests::eng_041_csc_083_the_source_file_is_read_in_a_job",
     "cs-client::m11::symbols_runtime::tests::eng_041_csc_081_a_cache_hit_sends_no_request_and_a_miss_requests_once",
+    "cs-engine::scene::character::tests::eng_041_a_preview_character_read_on_a_worker_is_built_without_reading_or_waiting",
+    "cs-engine::scene::character::tests::eng_041_a_failed_preview_piece_falls_back_to_its_default_from_memory",
+    "cs-client::items::preview::tests::gpu::eng_041_iwn_023_a_dressing_change_is_read_on_the_pool_and_never_waited_for",
+    "cs-client::items::preview::tests::gpu::eng_041_iwn_023_a_newer_dressing_supersedes_an_older_ones_load",
+    "cs-client::front::screens::create::preview_tests::eng_041_gst_120_a_race_or_class_change_is_read_on_the_pool_and_never_waited_for",
+    "cs-client::front::screens::create::preview_tests::eng_041_gst_117_a_newer_race_supersedes_an_older_ones_load",
+    "cs-client::front::screens::create::preview_tests::eng_041_gst_119_a_face_or_hair_change_reads_its_parts_on_the_pool",
 ]
 
 [id."ENG-042"]
@@ -4158,8 +4175,10 @@ file = "20-engine-core.md"
 # is never read (its job checks its slot before reading), and a finished one's result is dropped with its slot; a
 # texture or mesh entry of the asset manager is released at the end of its keep time or earlier (ENG-062, ENG-064,
 # ENG-075), which cancels its load's task or drops its held load, and the dropped job tells its cache
-# (cs-render LoadJob); an entity that leaves the store cancels its outfit task (Loads::retain_requests). The other
-# kinds still load whole on the frame thread (ENG-041), so no load of theirs is in flight to cancel.
+# (cs-render LoadJob); an entity that leaves the store cancels its outfit task (Loads::retain_requests); a UI
+# character preview's newer dressing, race or class drops the older one's load, which cancels its task and drops its
+# result unseen (items/preview/pool.rs PoolLoad). The other kinds still load whole on the frame thread (ENG-041), so no
+# load of theirs is in flight to cancel.
 implemented = [
     "crates/cs-engine/src/tasks.rs::cancel",
     "crates/cs-engine/src/tasks.rs::finish",
@@ -4177,6 +4196,8 @@ tested = [
     "cs-engine::tasks::tests::eng_046_a_cancelled_running_task_stops_at_its_next_stage_boundary",
     "cs-engine::tasks::tests::eng_046_a_task_cancelled_after_finishing_is_not_delivered",
     "cs-engine::scene::entities::loader::tests::eng_046_an_entity_that_leaves_the_store_cancels_its_queued_outfit_load",
+    "cs-client::items::preview::tests::gpu::eng_041_iwn_023_a_newer_dressing_supersedes_an_older_ones_load",
+    "cs-client::front::screens::create::preview_tests::eng_041_gst_117_a_newer_race_supersedes_an_older_ones_load",
     "cs-render/tests/texture_streaming.rs::eng_046_a_texture_dropped_while_queued_is_never_read",
     "cs-render/tests/mesh_gpu.rs::eng_046_a_mesh_dropped_while_queued_is_never_read",
 ]
@@ -5168,18 +5189,28 @@ file = "20-engine-core.md"
 # uploads make them resident. The effect table is read once per scene (WorldEffects' LibraryCache). Reading and
 # parsing the effect, plug and shape files, and on the scene's first effect the table and its `preload` assets, is
 # still frame-thread I/O (ENG-041): moving it to the pool needs deferred starts (handles and serials reserved before
-# the bundle arrives) for gameplay, point, status and character effects.
+# the bundle arrives) for gameplay, point, status and character effects. The UI character previews (item, inventory,
+# cloak, clan symbol and create previews) never wait in play: a change keeps the previous model drawn (none where
+# there was none) until its pool reads arrive, the new model is built from them in that frame with its textures and
+# plug meshes streaming in (stand-ins until the preview's per-frame uploads make them resident), and once they finish
+# the pieces that failed fall back to their slots' defaults by a build again from the same reads
+# (Character::failed_pieces). A host without a pool (captures, tools) still loads them in place, waiting.
 implemented = [
     "crates/cs-engine/src/loading.rs",
     "crates/cs-client/src/front/mod.rs::StartupChecks",
     "crates/cs-engine/src/scene/world/effects.rs::add",
     "crates/cs-client/src/front/screens/world.rs::tick",
+    "crates/cs-engine/src/scene/character.rs::failed_pieces",
+    "crates/cs-client/src/items/preview.rs::settle",
+    "crates/cs-client/src/front/screens/create.rs::settle",
 ]
 tested = [
     "cs-client/tests/front_runtime.rs::eng_071_wait_in_play_obeys_the_developer_build_setting",
     "cs-engine::loading::tests::eng_071_wait_in_play_asserts_with_developer_checks_and_otherwise_returns_at_once",
     "cs-client::front::tests::eng_071_q1563_play_wait_asserts_only_in_developer_mode",
     "cs-engine::scene::world::tests::eng_071_an_effect_first_used_in_play_does_not_wait_for_its_queued_assets",
+    "cs-client::items::preview::tests::gpu::eng_041_iwn_023_a_dressing_change_is_read_on_the_pool_and_never_waited_for",
+    "cs-client::front::screens::create::preview_tests::eng_041_gst_120_a_race_or_class_change_is_read_on_the_pool_and_never_waited_for",
 ]
 
 [id."ENG-072"]
@@ -8323,7 +8354,10 @@ tested = [
 [id."UIS-035"]
 file = "26-ui-system.md"
 implemented = ["crates/cs-ui/src/controls/list.rs"]
-tested = ["cs-ui/tests/controls.rs::t_uis_011_list_row_edges_and_scrollbar"]
+tested = [
+    "cs-ui/tests/controls.rs::t_uis_011_list_row_edges_and_scrollbar",
+    "cs-client::front::nqp_runtime::world_map::tests::hlp_064_uis_035_page_list_rows_are_spaced_by_the_entry_for_the_size_index", # Q-2137: spacing from the window's profile entry
+]
 
 [id."UIS-036"]
 file = "26-ui-system.md"
@@ -10211,7 +10245,10 @@ implemented = [
     "crates/cs-client/src/front/actions.rs",
     "crates/cs-client/src/front/screens/create.rs",
 ]
-tested = ["cs-client/tests/front_create.rs::t_gst_11_creation_controls_follow_tables_and_the_pointer"]
+tested = [
+    "cs-client/tests/front_create.rs::t_gst_11_creation_controls_follow_tables_and_the_pointer",
+    "cs-client::front::screens::create::preview_tests::eng_041_gst_117_a_newer_race_supersedes_an_older_ones_load",
+]
 
 [id."GST-118"]
 file = "28-game-states.md"
@@ -10227,7 +10264,10 @@ implemented = [
     "crates/cs-client/src/front/actions.rs",
     "crates/cs-client/src/front/screens/create.rs",
 ]
-tested = ["cs-client/tests/front_create.rs::t_gst_12_request_and_each_stub_result"]
+tested = [
+    "cs-client/tests/front_create.rs::t_gst_12_request_and_each_stub_result",
+    "cs-client::front::screens::create::preview_tests::eng_041_gst_119_a_face_or_hair_change_reads_its_parts_on_the_pool",
+]
 
 [id."GST-120"]
 file = "28-game-states.md"
@@ -10236,8 +10276,10 @@ implemented = [
     "crates/cs-engine/src/front_scene/render.rs",
     "crates/cs-engine/src/scene/world/effects.rs",
 ]
-tested = ["cs-engine::front_scene::tests::t_gst_120_create_preview_with_weapon_glow_loads_its_effects"]
-source = "auto"
+tested = [
+    "cs-engine::front_scene::tests::t_gst_120_create_preview_with_weapon_glow_loads_its_effects",
+    "cs-client::front::screens::create::preview_tests::eng_041_gst_120_a_race_or_class_change_is_read_on_the_pool_and_never_waited_for",
+]
 
 [id."GST-121"]
 file = "28-game-states.md"
@@ -13152,6 +13194,8 @@ tested = [
     "cs-client::items::preview::tests::iwn_023_the_preview_binds_a_form_as_the_world_does", # Q-2040: ENT-054
     "cs-client::capture::session::preview_phase::tests::q2040_preview_fit_finds_the_pinned_phase_of_a_drawn_model", # Q-2040: GPU; the clock's advance, a closed window and a restart drawn
     "cs-client::items::preview::tests::gpu::iwn_023_the_preview_draws_its_idle_clocks_frame_on_every_frame", # Q-2040: GPU; pause_blend, a speed factor and a long frame stay on the clock
+    "cs-client::items::preview::tests::gpu::eng_041_iwn_023_a_dressing_change_is_read_on_the_pool_and_never_waited_for",
+    "cs-client::items::preview::tests::gpu::eng_041_iwn_023_a_newer_dressing_supersedes_an_older_ones_load",
 ]
 
 [id."IWN-024"]
@@ -16182,8 +16226,23 @@ tested = ["cs-profile::engine::ui_bindings::tests::world_map_link_highlight_acce
 
 [id."HLP-064"]
 file = "2H-helper-guide.md"
-implemented = ["crates/cs-client/src/m10/helper/world_map/input.rs::map_pages", "crates/cs-client/src/m10/helper/world_map/input.rs::map_page_list_input", "crates/cs-client/src/m10/helper/world_map/notes.rs::note_input"]
-tested = ["cs-client::front::nqp_runtime::world_map::tests::hlp_060_hlp_064_pages_show_their_group_and_the_list_orders_and_wraps"]
+implemented = [
+    "crates/cs-client/src/m10/helper/world_map/input.rs::map_pages",
+    "crates/cs-client/src/m10/helper/world_map/input.rs::map_page_list_input",
+    "crates/cs-client/src/m10/helper/world_map/notes.rs::note_input",
+    "crates/cs-client/src/m10/helper/world_map/input.rs::fill_map_page_list", # Q-2137: rebuilt on open, row 0 selected, spacing by size index
+    "crates/cs-client/src/m10/helper/world_map/input.rs::map_size_index", # Q-2137
+    "crates/cs-client/src/m10/helper/world_map/runtime.rs::size_index", # Q-2137: the base layout, then each by_width threshold reached
+    "crates/cs-client/src/m10/helper/world_map/runtime.rs::list_spacing", # Q-2137: hlp.world_map.list_spacing
+    "crates/cs-profile/src/engine/c6_client/profile/helper.rs", # Q-2137: hlp.world_map.list_spacing
+]
+tested = [
+    "cs-client::front::nqp_runtime::world_map::tests::hlp_060_hlp_064_pages_show_their_group_and_the_list_orders_and_wraps",
+    "cs-client::front::nqp_runtime::world_map::tests::hlp_064_uis_035_page_list_rows_are_spaced_by_the_entry_for_the_size_index",
+    "cs-client::front::nqp_runtime::world_map::tests::hlp_064_page_list_opens_on_the_world_row_whatever_page_is_shown",
+    "cs-client::m10::helper::world_map::runtime::tests::hlp_064_size_index_counts_the_width_thresholds_reached",
+    "cs-client::m10::helper::world_map::runtime::tests::hlp_064_list_spacing_defaults_to_3_4_8_and_bounds_each_entry",
+]
 
 [id."HLP-065"]
 file = "2H-helper-guide.md"
@@ -23622,6 +23681,7 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::setup", # Q-1972: the named tip set before any notice arrives
     "crates/cs-client/src/hud/server_notice.rs::replay_notice_tip", # Q-1972: an id no tip carries is refused
     "crates/cs-client/src/hud/server_notice.rs::tip_for_text_id", # Q-1972: the tip whose string id ends in the text id
+    "crates/cs-client/src/capture/session/live.rs::closes_on_entry", # Q-2136: a first session keeps only the client side's entry boxes
     "crates/cs-client/src/capture/session/model.rs",
     "crates/cs-client/src/capture/session/mod.rs::validate",
     "crates/cs-client/src/capture/session/start.rs::QuestState",
@@ -23704,6 +23764,7 @@ implemented = [
     "crates/cs-client/src/capture/session/traffic.rs::follow", # Q-2028: at each step boundary and wait, the client's clock follows the server's
 ]
 tested = [
+    "cs-client::capture::session::live::tests::q2136_first_session_keeps_only_the_client_sides_entry_boxes",
     "cs-client::capture::session::model::tests::ref_030_session_viewport_must_be_1024_by_768", # play sessions only, not REF-020A setups
     "cs-client::capture::session::server::rank_mark_tests::q1987_seeded_midnight_ranking_mark_survives_the_start_date", # Q-1987, Q-1988: the seeded mark survives the start date
     "cs-client::capture::session::model::tests::q1931_menu_server_is_accepted_on_a_click_naming_an_npc_placement", # Q-1931

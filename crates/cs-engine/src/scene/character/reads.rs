@@ -2,7 +2,9 @@
 //!
 //! A live entity's outfit is read and parsed whole in its pool task ([`PieceReads::outfit`]): every part and plug it
 //! may draw, its slots' default pieces included (ENT-092), so that the frame thread builds it, and rebuilds it after a
-//! fallback, from memory alone. Synchronous loads read the same way in place.
+//! fallback, from memory alone. Synchronous loads read the same way in place. A UI preview of a dressed character
+//! reads its descriptor, animation and outfit the same way on a pool task ([`OutfitReader`]) and builds it from the
+//! [`OutfitReads`] on the frame thread ([`super::Character::build_outfit`]).
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -10,14 +12,107 @@ use cs_formats::character::descriptor;
 use cs_formats::character::part::{self, PartData};
 use cs_formats::character::plug::{self as format_plug, Plug};
 use cs_formats::mesh::MeshAsset;
-use cs_pack_core::{AssetId, AssetKind};
+use cs_pack_core::{AssetId, AssetKind, Resolver};
 use cs_world::animation::SpeedLimits;
 use cs_world::character_runtime::skeletal;
 use cs_world::effects::glow::GlowMesh;
 use cs_world::items::outfit::{Outfit, OutfitPlug};
 
-use super::{AnimationSource, GlowFailure, PartAsset, descriptor_plug, read_glow_mesh};
-use crate::assets::{PartRead, ReleaseReader, Result, read_kind};
+use super::{AnimationSource, Character, GlowFailure, PartAsset, descriptor_plug, read_glow_mesh};
+use crate::assets::{Assets, PartRead, ReleaseReader, Result, RuntimeProfile, read_kind};
+
+/// What a dressed character is read through off the frame thread (ENG-041, ENG-042): made on the frame thread from
+/// its [`Assets`], then moved to a pool task, which reads the character's descriptor, its animation and every part and
+/// plug its outfit may draw. The frame thread then builds it from memory ([`Character::build_outfit`]).
+#[derive(Debug, Clone)]
+pub struct OutfitReader {
+    reader: ReleaseReader,
+    profile: RuntimeProfile,
+}
+
+impl OutfitReader {
+    /// The release, its largest asset (PKG-073) and its parts still alive (ENG-062), and the profile, of `assets`.
+    pub fn new(assets: &Assets) -> Self {
+        Self {
+            reader: assets.reader(),
+            profile: assets.profile.clone(),
+        }
+    }
+
+    /// The release it reads.
+    pub fn resolver(&self) -> &Arc<Resolver> {
+        self.reader.resolver()
+    }
+
+    /// The profile it reads with.
+    pub fn profile(&self) -> &RuntimeProfile {
+        &self.profile
+    }
+
+    /// The character descriptor `id`, its plug slots checked against the profile ([`Character::read_descriptor`]).
+    pub fn descriptor(&self, id: &AssetId) -> Result<descriptor::Character> {
+        Character::read_descriptor_from(self.resolver(), &self.profile, id)
+    }
+
+    /// The skeleton, timeline and clips of `descriptor` ([`AnimationSource::load`]).
+    pub fn animation(&self, descriptor: &descriptor::Character) -> Result<AnimationSource> {
+        AnimationSource::load(self.resolver(), &self.profile, descriptor)
+    }
+
+    /// Reads and parses every part and plug a character of `descriptor` wearing `outfit` may draw: the outfit's pieces
+    /// and its slots' defaults (ENT-092), its collision part, and each plug's mesh, cloak grid, glow mesh and skeletal
+    /// plug character ([`PieceReads::outfit`]). A piece that cannot be read keeps its failure for the build.
+    pub fn outfit(&self, descriptor: &descriptor::Character, outfit: &Outfit) -> OutfitReads {
+        OutfitReads(Arc::new(PieceReads::outfit(
+            self.reader.clone(),
+            self.profile.speed,
+            descriptor,
+            Some(outfit),
+        )))
+    }
+
+    /// Reads and parses the parts `ids` alone, for a part changed on a built character ([`Character::set_part`]).
+    pub fn parts<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> OutfitReads {
+        let source = PieceReads::in_place(self.reader.clone(), self.profile.speed);
+        let mut reads = PieceReads::default();
+        for id in ids {
+            reads.read_part(&source, id);
+        }
+        OutfitReads(Arc::new(reads))
+    }
+}
+
+/// The parts and plugs of a dressed character as an [`OutfitReader`] read them, which the frame thread builds it from
+/// without reading the release (ENG-041). A piece that was not read fails its build.
+#[derive(Debug, Clone)]
+pub struct OutfitReads(pub(super) Arc<PieceReads>);
+
+impl OutfitReads {
+    /// These reads and `more`'s together, `more`'s pieces taking the place of these ones' of the same ID: a built
+    /// character's reads with those of a part changed since ([`Character::set_part`]).
+    pub fn with(&self, more: &Self) -> Self {
+        let mut reads = PieceReads::clone(&self.0);
+        let more = &*more.0;
+        reads
+            .parts
+            .extend(more.parts.iter().map(|(id, part)| (id.clone(), part.clone())));
+        reads
+            .plugs
+            .extend(more.plugs.iter().map(|(id, plug)| (id.clone(), plug.clone())));
+        reads
+            .meshes
+            .extend(more.meshes.iter().map(|(id, mesh)| (id.clone(), mesh.clone())));
+        reads
+            .glows
+            .extend(more.glows.iter().map(|(id, glow)| (id.clone(), glow.clone())));
+        reads.characters.extend(
+            more.characters
+                .iter()
+                .map(|(id, character)| (id.clone(), character.clone())),
+        );
+        Self(Arc::new(reads))
+    }
+}
 
 /// A read and parsed asset, or the reason it could not be read or parsed.
 type Shared<T> = std::result::Result<Arc<T>, String>;
@@ -42,7 +137,7 @@ struct Source {
 /// The parts, plug descriptors, plug and cloak grid meshes, glow meshes and skeletal plug characters a character
 /// build uses, read and parsed, by asset ID. Reads made beforehand ([`Self::outfit`]) are only looked up, and one
 /// missing fails its piece; reads in place ([`Self::in_place`]) read each piece when the build asks for it.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(in crate::scene) struct PieceReads {
     source: Option<Source>,
     parts: HashMap<AssetId, ReadPart>,

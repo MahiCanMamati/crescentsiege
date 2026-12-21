@@ -400,13 +400,24 @@ impl FrontRuntime {
         }
     }
 
+    /// The world map's size index (HLP-064) at the current viewport width.
+    fn map_size_index(&self) -> usize {
+        let [width, _] = self.ui.windows.viewport();
+        self.content
+            .profile
+            .front_data()
+            .windows
+            .get(MAP)
+            .map_or(0, |window| map::size_index(window, width))
+    }
+
+    /// Rebuilds the page list as it opens (HLP-064): row 0, the `world` page, is selected whatever page is shown,
+    /// and the rows are spaced by `hlp.world_map.list_spacing` at the size index (UIS-035).
     fn fill_map_page_list(&mut self) {
         let pages = self.map_pages();
-        let selected = pages
-            .iter()
-            .position(|(id, _)| Some(*id) == self.nqp.map.page)
-            .unwrap_or(0);
+        let spacing = map::list_spacing(&self.content.profile, self.map_size_index());
         if let Some(list) = self.page_list() {
+            list.spacing = spacing;
             list.set_rows(
                 pages
                     .into_iter()
@@ -417,7 +428,8 @@ impl FrontRuntime {
                     })
                     .collect(),
             );
-            list.set_selected(Some(selected));
+            list.set_first_row(0);
+            list.set_selected(Some(0));
         }
     }
 
@@ -918,6 +930,7 @@ z=0.0
         assert!(front.map_shown("east") && !front.map_shown("overview"));
         // Down from the last row wraps to the first.
         press(&mut front, "btn_page_list");
+        input(&mut front, key(NamedKey::ArrowUp), false);
         input(&mut front, key(NamedKey::ArrowDown), false);
         input(&mut front, key(NamedKey::ArrowDown), false);
         input(&mut front, key(NamedKey::Enter), false);
@@ -926,6 +939,103 @@ z=0.0
         point_at(&mut front, [0.5, 0.5], false, true);
         assert_eq!(text(&front, "txt_page"), "Overview");
         assert!(front.map_shown("overview") && !front.map_shown("west"));
+    }
+
+    fn list_selected(front: &FrontRuntime) -> Option<usize> {
+        match &node(front, "grp_page_list/list_pages").control {
+            ControlState::List(list) => list.selected(),
+            _ => panic!("list_pages is a list"),
+        }
+    }
+
+    /// The selected row's rectangle, from its 1 px outline (UIS-035) inside `list_pages`.
+    fn selected_row_rect(front: &mut FrontRuntime) -> [f32; 4] {
+        let [l, t, r, b] = node(front, "grp_page_list/list_pages")
+            .rect
+            .map(|value| value as f32);
+        let mut list = cs_ui::draw::UiDrawList::default();
+        front.draw_ui(&mut list);
+        list.quads
+            .iter()
+            .filter(|quad| quad.colour == 0xff00_ff00)
+            .map(|quad| quad.rect)
+            .filter(|&[ql, qt, qr, qb]| ql >= l && qt >= t && qr <= r && qb <= b)
+            .reduce(|[l0, t0, r0, b0], [l1, t1, r1, b1]| [l0.min(l1), t0.min(t1), r0.max(r1), b0.max(b1)])
+            .expect("the selected row is outlined")
+    }
+
+    #[test]
+    fn hlp_064_uis_035_page_list_rows_are_spaced_by_the_entry_for_the_size_index() {
+        let (mut front, _) = super::super::helper_tests::front_registry(
+            "[hlp.world_map]\nlist_spacing=[2, 5, 11]\n",
+            "",
+            &[],
+            &[("world_map_pages", PAGES), ("world_map_finds", FINDS)],
+            &[(MAP, LAYOUT)],
+            &[(
+                MAP,
+                "place={by_width=[{min_width=1600,layout='ui/world_map.cslayout'},\
+                 {min_width=1280,layout='ui/world_map.cslayout'}]}",
+            )],
+            STRINGS,
+        );
+        front.settings.store.login_ok(1).unwrap();
+        front.settings.store.select_character(1, 1).unwrap();
+        front.open_window(MAP, true, true).unwrap();
+        input(&mut front, UiFrame::default(), false);
+        // A real face, so the list's cell height C is measured.
+        let font = std::sync::Arc::<[u8]>::from(
+            &include_bytes!("../../../../../cs-testdata/fixtures/captures/regular.ttf")[..],
+        );
+        let roles = cs_formats::font::roles::read(b"[roles.ui]\nregular='fonts/fixture.ttf'").unwrap();
+        front
+            .controls
+            .text
+            .reload_fonts(roles, ["fonts/fixture.ttf"], |_| Some(font.clone()))
+            .unwrap();
+        let scale = front.ui.windows.scale();
+        // Widths below 1280 use the base layout (index 0), then 1280 (index 1) and 1600 (index 2).
+        for (viewport, spacing) in [
+            ([1024, 768], 2.0),
+            ([1280, 1024], 5.0),
+            ([1600, 1200], 11.0),
+            ([1279, 900], 2.0),
+        ] {
+            front.resize_ui(viewport, scale);
+            assert_eq!(front.ui.windows.viewport(), viewport);
+            press(&mut front, "btn_page_list");
+            assert!(front.map_shown("grp_page_list"));
+            let [_, top, _, bottom] = selected_row_rect(&mut front);
+            let cell = bottom - top;
+            assert!(cell > 0.0);
+            input(&mut front, key(NamedKey::ArrowDown), false);
+            let [_, next, _, _] = selected_row_rect(&mut front);
+            assert_eq!(next - top, cell + spacing, "row pitch at {viewport:?}");
+            press(&mut front, "btn_page_list");
+            assert!(!front.map_shown("grp_page_list"));
+        }
+    }
+
+    #[test]
+    fn hlp_064_page_list_opens_on_the_world_row_whatever_page_is_shown() {
+        let mut front = open("open=[{zones=[14],page=2}]");
+        assert_eq!(text(&front, "txt_page"), "East field");
+        // Opening on a non-`world` page selects row 0, not the shown page's row (2).
+        press(&mut front, "btn_page_list");
+        assert_eq!(list_rows(&front), ["Overview", "West field", "East field"]);
+        assert_eq!(list_selected(&front), Some(0));
+        // Moving the selection and closing does not carry over: the list is rebuilt on row 0.
+        input(&mut front, key(NamedKey::ArrowDown), false);
+        assert_eq!(list_selected(&front), Some(1));
+        press(&mut front, "btn_page_list");
+        press(&mut front, "btn_page_list");
+        assert_eq!(list_selected(&front), Some(0));
+        // Nor after opening another page from the list.
+        input(&mut front, key(NamedKey::ArrowDown), false);
+        input(&mut front, key(NamedKey::Enter), false);
+        assert_eq!(text(&front, "txt_page"), "West field");
+        press(&mut front, "btn_page_list");
+        assert_eq!(list_selected(&front), Some(0));
     }
 
     #[test]

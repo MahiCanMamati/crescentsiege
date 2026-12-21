@@ -2,16 +2,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     time::Duration,
 };
 
 use cs_engine::{
-    assets::{Assets, LOAD_TIMEOUT, ReleaseProfile, Result},
+    assets::{Assets, LOAD_TIMEOUT, ReleaseProfile, Result, RuntimeProfile},
     capture::model::{ClipRef, Play},
     front_scene::{SelectScene, SelectSlot},
     scene::{
         Character, Object, Placement, Preview,
-        character::{AnimationSource, CharacterAction, PoseRequest},
+        character::{AnimationSource, CharacterAction, OutfitReader, OutfitReads, PoseRequest},
     },
 };
 use cs_formats::{
@@ -37,6 +38,10 @@ use cs_world::{
     items::{ItemCatalog, SlotRole, outfit::Outfit},
     looks::{Appearance, LookSource, LooksError, LooksTable},
 };
+
+use cs_pack_core::{AssetId, Resolver};
+
+use crate::items::preview::pool::{LoadLog, PoolLoad};
 
 use crate::front::{
     FrontRuntime, ScreenAction,
@@ -986,12 +991,26 @@ fn translate_group(tree: &mut UiTree, id: NodeId, [x, y]: [i32; 2]) {
 }
 
 /// Owns the dressing data for the current GST-120 actor. The select scene owns its GPU model.
+///
+/// With the client's worker pool (ENG-041, ENG-042), a race or class change reads the new model's descriptor,
+/// animation, parts and plugs on the pool, and a face or hair change its part: the frame thread builds them from
+/// memory once they are there and never waits for them (ENG-071). Until then the previous model, if any, stays drawn
+/// (none where there was none); a newer change drops an older one's load. A host with no pool (captures, tools) loads
+/// in place, whole.
 #[derive(Debug, Default)]
 pub struct CreatePreview {
     key: Option<PreviewKey>,
     appearance: [u16; 2],
-    catalog: Option<PreviewCatalog>,
+    catalog: Option<Arc<PreviewCatalog>>,
     dressing: Option<PreviewDressing>,
+    /// The newest race or class's model loading on the pool.
+    model: Option<ModelLoad>,
+    /// The newest face or hair change's parts loading on the pool.
+    parts: Option<PartsLoad>,
+    /// What the drawn model was built from on the frame thread, which it is built again from when some of its
+    /// streamed textures or plug meshes fail; `None` for a model loaded in place.
+    built: Option<Box<Built>>,
+    log: LoadLog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1002,6 +1021,9 @@ struct PreviewKey {
     revision: u64,
     window: Option<WindowId>,
 }
+
+/// A look's character, its descriptor and the row's starting equipment ([`PreviewCatalog::descriptor`]).
+type LookDescriptor = (AssetId, descriptor::Character, Vec<(u8, u32)>);
 
 #[derive(Debug)]
 struct PreviewCatalog {
@@ -1016,6 +1038,60 @@ struct PreviewDressing {
     descriptor: descriptor::Character,
     skeleton: Skeleton,
     equipment: Vec<(u8, u32)>,
+}
+
+/// A race or class's model to show (GST-120): the look and creation row it is dressed by, and the create slot.
+#[derive(Debug, Clone)]
+struct ModelRequest {
+    key: PreviewKey,
+    look: u32,
+    slot: SelectSlot,
+    row: Option<CreationRow>,
+    appearance: [u16; 2],
+}
+
+/// A model loading on the pool: the tables (once) and the model's descriptor, animation, parts and plugs. Its
+/// result is `None` when there are no looks to dress it by, and holds no model when the look shows none.
+#[derive(Debug)]
+struct ModelLoad {
+    request: ModelRequest,
+    load: PoolLoad<Option<(Arc<PreviewCatalog>, Option<ReadModel>)>>,
+}
+
+/// A model as its load read it.
+#[derive(Debug)]
+struct ReadModel {
+    id: AssetId,
+    dressing: PreviewDressing,
+    animation: AnimationSource,
+    outfit: Outfit,
+    reads: OutfitReads,
+}
+
+/// A face or hair change's parts loading on the pool (GST-119): the slots it changes, and the appearance it shows.
+#[derive(Debug)]
+struct PartsLoad {
+    appearance: [u16; 2],
+    changes: Vec<(String, Option<AssetId>)>,
+    load: PoolLoad<OutfitReads>,
+}
+
+/// What the drawn model was built from: its pieces as read, those of later part changes included, and the pieces
+/// that failed so far; `streaming` while some of its textures or plug meshes have not finished.
+#[derive(Debug)]
+struct Built {
+    id: AssetId,
+    animation: Arc<AnimationSource>,
+    slot: SelectSlot,
+    reads: OutfitReads,
+    failed: BTreeSet<String>,
+    streaming: bool,
+}
+
+/// The model of a race or class to draw, once loaded.
+struct Loaded {
+    request: ModelRequest,
+    model: Option<(PreviewDressing, Object)>,
 }
 
 impl CreatePreview {
@@ -1042,52 +1118,86 @@ impl CreatePreview {
             ))
         });
         let Some((key, appearance)) = selected else {
+            self.model = None;
+            self.parts = None;
             if self.key.take().is_some() {
                 scene.set_create_preview(assets, None)?;
                 self.dressing = None;
+                self.built = None;
             }
             return Ok(());
         };
         let quality = assets.texture_groups.characters;
-        if self.key != Some(key) {
+        // A new race or class: the model to show, if any.
+        let wanted = (self.key != Some(key)).then(|| {
             let row = tables.creation(u32::from(key.race), u32::from(key.class));
             let look = row
                 .as_ref()
                 .and_then(|row| row.looks)
                 .or_else(|| tables.looks(u32::from(key.race), u32::from(key.class)));
             let slot = scene.camera().descriptor().slot(key.slot).copied();
-            let loaded = assets.with_texture_quality(quality, |assets| {
-                let Some((look, slot)) = look.zip(slot) else {
-                    return Ok(None);
+            look.zip(slot).map(|(look, slot)| ModelRequest {
+                key,
+                look,
+                slot,
+                row,
+                appearance,
+            })
+        });
+        if assets.tasks.is_none() {
+            // No worker pool (captures, tools): in place, as before the first frame.
+            if let Some(wanted) = wanted {
+                let loaded = match wanted {
+                    Some(request) => assets.with_texture_quality(quality, |assets| {
+                        if self.catalog.is_none() {
+                            self.catalog =
+                                PreviewCatalog::load(&assets.profile, &assets.resolver)?.map(Arc::new);
+                        }
+                        let Some(catalog) = &self.catalog else {
+                            return Ok(None);
+                        };
+                        catalog.build(
+                            assets,
+                            request.look,
+                            request.slot,
+                            request.row.as_ref(),
+                            appearance,
+                        )
+                    })?,
+                    None => None,
                 };
-                if self.catalog.is_none() {
-                    self.catalog = PreviewCatalog::load(assets)?;
-                }
-                let Some(catalog) = &self.catalog else {
-                    return Ok(None);
-                };
-                catalog.build(assets, look, slot, row.as_ref(), appearance)
-            })?;
-            if let Some((dressing, object)) = loaded {
-                scene.set_create_preview(assets, Some(object))?;
-                self.dressing = Some(dressing);
-            } else {
-                scene.set_create_preview(assets, None)?;
-                self.dressing = None;
+                self.show(scene, assets, key, appearance, loaded)?;
             }
-            self.key = Some(key);
-            self.appearance = appearance;
+        } else {
+            // Before a new model is built this frame, so that its textures upload from the next frame on.
+            self.settle(scene, assets)?;
+            match wanted {
+                // The model drawn is the newest race and class: a load of an older one is stale.
+                None => self.model = None,
+                Some(_) if self.model.as_ref().is_some_and(|model| model.request.key == key) => {}
+                Some(Some(request)) => self.start_model(assets, request),
+                Some(None) => {
+                    self.model = None;
+                    self.show(scene, assets, key, appearance, None)?;
+                }
+            }
+            if let Some(loaded) = self.finish_model(assets)? {
+                let Loaded { request, model } = loaded;
+                self.show(scene, assets, request.key, request.appearance, model)?;
+            }
         }
         if let Some(object) = scene.create_preview_mut()
             && let Preview::Character(character) = &mut object.preview
         {
-            if self.appearance != appearance
-                && let (Some(catalog), Some(dressing)) = (&self.catalog, &self.dressing)
-            {
-                assets.with_texture_quality(quality, |assets| {
-                    catalog.change_parts(assets, character, dressing, self.appearance, appearance)
-                })?;
-                self.appearance = appearance;
+            if self.appearance != appearance && self.model.is_none() {
+                if self.built.is_some() {
+                    self.change_parts(assets, character, appearance)?;
+                } else if let (Some(catalog), Some(dressing)) = (&self.catalog, &self.dressing) {
+                    assets.with_texture_quality(quality, |assets| {
+                        catalog.change_parts(assets, character, dressing, self.appearance, appearance)
+                    })?;
+                    self.appearance = appearance;
+                }
             }
             if matches!(object.pose, Some(PoseRequest::CapturePlayback)) {
                 character.step_capture(step.as_secs_f32())?;
@@ -1095,13 +1205,222 @@ impl CreatePreview {
         }
         Ok(())
     }
+
+    /// Shows `model` at the create slot for `key` with `appearance`, or none.
+    fn show(
+        &mut self,
+        scene: &mut SelectScene,
+        assets: &mut Assets,
+        key: PreviewKey,
+        appearance: [u16; 2],
+        model: Option<(PreviewDressing, Object)>,
+    ) -> Result<()> {
+        if let Some((dressing, object)) = model {
+            scene.set_create_preview(assets, Some(object))?;
+            self.dressing = Some(dressing);
+        } else {
+            scene.set_create_preview(assets, None)?;
+            self.dressing = None;
+            self.built = None;
+        }
+        self.key = Some(key);
+        self.appearance = appearance;
+        self.parts = None;
+        Ok(())
+    }
+
+    /// Queues `request`'s model on the pool (ENG-042): the tables when they were not read yet, then the model's
+    /// descriptor, animation, parts and plugs. An older request's load is dropped, which cancels it.
+    fn start_model(&mut self, assets: &Assets, request: ModelRequest) {
+        let catalog = self.catalog.clone();
+        let reader = OutfitReader::new(assets);
+        let task = request.clone();
+        let load = PoolLoad::start(
+            assets.tasks.as_ref(),
+            &self.log,
+            format!("create preview look {}", request.look),
+            move || {
+                let catalog = match catalog {
+                    Some(catalog) => catalog,
+                    None => match PreviewCatalog::load(reader.profile(), reader.resolver())? {
+                        Some(catalog) => Arc::new(catalog),
+                        None => return Ok(None),
+                    },
+                };
+                let model = catalog.read(&reader, task.look, task.row.as_ref(), task.appearance)?;
+                Ok(Some((catalog, model)))
+            },
+        );
+        self.model = Some(ModelLoad { request, load });
+    }
+
+    /// The newest request's model once its load has finished, built on the frame thread from what the load read
+    /// (ENG-041); `None` while it is queued or running, without waiting for it. Its textures and plug meshes stream
+    /// in, drawn as stand-ins until uploaded.
+    fn finish_model(&mut self, assets: &mut Assets) -> Result<Option<Loaded>> {
+        let Some(mut loading) = self.model.take() else {
+            return Ok(None);
+        };
+        let Some(result) = loading.load.poll() else {
+            self.model = Some(loading);
+            return Ok(None);
+        };
+        let request = loading.request;
+        let Some((catalog, model)) = result? else {
+            return Ok(Some(Loaded { request, model: None }));
+        };
+        let catalog = self.catalog.get_or_insert(catalog);
+        let Some(model) = model else {
+            self.built = None;
+            return Ok(Some(Loaded { request, model: None }));
+        };
+        let ReadModel {
+            id,
+            dressing,
+            animation,
+            outfit,
+            reads,
+        } = model;
+        let animation = Arc::new(animation);
+        let failed = BTreeSet::new();
+        let object = assets.with_texture_quality(assets.texture_groups.characters, |assets| {
+            let character = Character::build_outfit(
+                assets,
+                &id,
+                dressing.descriptor.clone(),
+                Arc::clone(&animation),
+                outfit,
+                &reads,
+                &failed,
+            )?;
+            catalog.object(character, request.slot)
+        })?;
+        self.built = Some(Box::new(Built {
+            id,
+            animation,
+            slot: request.slot,
+            reads,
+            failed,
+            streaming: true,
+        }));
+        Ok(Some(Loaded {
+            request,
+            model: Some((dressing, object)),
+        }))
+    }
+
+    /// GST-119 on the pool: reads the parts a face or hair change shows, then puts them on `character` without
+    /// waiting for their textures; until then the previous parts stay drawn. A newer change drops an older one's
+    /// load.
+    fn change_parts(
+        &mut self,
+        assets: &mut Assets,
+        character: &mut Character,
+        appearance: [u16; 2],
+    ) -> Result<()> {
+        let (Some(catalog), Some(dressing), Some(built)) = (&self.catalog, &self.dressing, &mut self.built)
+        else {
+            return Ok(());
+        };
+        if self
+            .parts
+            .as_ref()
+            .is_none_or(|parts| parts.appearance != appearance)
+        {
+            let changes = catalog.part_changes(character, dressing, self.appearance, appearance)?;
+            if changes.is_empty() {
+                self.parts = None;
+                self.appearance = appearance;
+                return Ok(());
+            }
+            let reader = OutfitReader::new(assets);
+            let ids: Vec<String> = changes
+                .iter()
+                .filter_map(|(_, id)| Some(id.as_ref()?.as_str().to_owned()))
+                .collect();
+            let load = PoolLoad::start(
+                assets.tasks.as_ref(),
+                &self.log,
+                "create preview parts",
+                move || Ok(reader.parts(ids.iter().map(String::as_str))),
+            );
+            self.parts = Some(PartsLoad {
+                appearance,
+                changes,
+                load,
+            });
+        }
+        let Some(mut parts) = self.parts.take() else {
+            return Ok(());
+        };
+        let Some(reads) = parts.load.poll() else {
+            self.parts = Some(parts);
+            return Ok(());
+        };
+        let reads = reads?;
+        assets.with_texture_quality(assets.texture_groups.characters, |assets| {
+            for (slot, id) in parts.changes {
+                character.set_part(assets, &slot, id, &reads)?;
+            }
+            Ok(())
+        })?;
+        built.reads = built.reads.with(&reads);
+        built.streaming = true;
+        self.appearance = parts.appearance;
+        Ok(())
+    }
+
+    /// A model built from pool reads (ENG-041): uploads what has arrived within the frame's budget (REN-003,
+    /// ENG-048) and, once every texture and plug mesh has finished, builds the model again with the pieces that failed,
+    /// which fall back to their slots' defaults as a model loaded in place does (a piece with no other default fails
+    /// the preview, as it does there).
+    fn settle(&mut self, scene: &mut SelectScene, assets: &mut Assets) -> Result<()> {
+        let (Some(built), Some(catalog), Some(dressing)) = (&mut self.built, &self.catalog, &self.dressing)
+        else {
+            return Ok(());
+        };
+        if !built.streaming {
+            return Ok(());
+        }
+        assets.upload_pending()?;
+        let Some(object) = scene.create_preview_mut() else {
+            return Ok(());
+        };
+        let Preview::Character(character) = &object.preview else {
+            return Ok(());
+        };
+        let Some(failed) = character.failed_pieces() else {
+            return Ok(());
+        };
+        built.streaming = false;
+        let Some(outfit) = catalog
+            .outfit(dressing, self.appearance)
+            .filter(|_| !failed.is_empty())
+        else {
+            return Ok(());
+        };
+        built.failed.extend(failed);
+        built.streaming = true;
+        let object = assets.with_texture_quality(assets.texture_groups.characters, |assets| {
+            let character = Character::build_outfit(
+                assets,
+                &built.id,
+                dressing.descriptor.clone(),
+                Arc::clone(&built.animation),
+                outfit,
+                &built.reads,
+                &built.failed,
+            )?;
+            catalog.object(character, built.slot)
+        })?;
+        scene.set_create_preview(assets, Some(object))
+    }
 }
 
 impl PreviewCatalog {
-    fn load(assets: &Assets) -> Result<Option<Self>> {
-        let profile = &assets.profile.profile;
-        let source = ReleaseProfile(&assets.resolver);
-        let looks = match LooksTable::open_from(profile.tables(), &source) {
+    fn load(profile: &RuntimeProfile, resolver: &Resolver) -> Result<Option<Self>> {
+        let source = ReleaseProfile(resolver);
+        let looks = match LooksTable::open_from(profile.profile.tables(), &source) {
             Ok(looks) => looks,
             Err(LooksError::Open(TableOpenError::Source {
                 error: SourceError::NotFound(_),
@@ -1113,34 +1432,26 @@ impl PreviewCatalog {
         };
         Ok(Some(Self {
             looks,
-            items: assets.profile.client_items(&source)?,
-            bindings: ActionBindings::from_profile(profile)?,
+            items: profile.client_items(&source)?,
+            bindings: ActionBindings::from_profile(&profile.profile)?,
         }))
     }
 
-    fn build(
+    /// The model of `look` dressed by `row` and `appearance` (GST-120), read through `reader` on a pool task: its
+    /// descriptor, animation and every part and plug it may draw. `None` when the look shows no model.
+    fn read(
         &self,
-        assets: &mut Assets,
+        reader: &OutfitReader,
         look: u32,
-        slot: SelectSlot,
         row: Option<&CreationRow>,
         appearance: [u16; 2],
-    ) -> Result<Option<(PreviewDressing, Object)>> {
-        let profile = &assets.profile.profile;
-        let Some(look_row) = self.looks.get(look) else {
+    ) -> Result<Option<ReadModel>> {
+        let Some((id, descriptor, equipment)) =
+            self.descriptor(&reader.profile().profile, look, row, |id| reader.descriptor(id))?
+        else {
             return Ok(None);
         };
-        let id = look_row.character.parse()?;
-        let mut descriptor = Character::read_descriptor(assets, &id)?;
-        descriptor.scale = [1.0; 3];
-        if look_row.hair_pattern.is_none() {
-            descriptor
-                .parts
-                .remove(profile.str(looks::HAIR_SLOT).unwrap_or(looks::DEFAULT_HAIR_SLOT));
-        }
-
-        let equipment = starting_equipment(profile, &self.items, row);
-        let animation = AnimationSource::load(&assets.resolver, &assets.profile, &descriptor)?;
+        let animation = reader.animation(&descriptor)?;
         let dressing = PreviewDressing {
             look,
             descriptor,
@@ -1150,8 +1461,55 @@ impl PreviewCatalog {
         let Some(outfit) = self.outfit(&dressing, appearance) else {
             return Ok(None);
         };
-        let mut character =
-            Character::load_outfit(assets, &id, dressing.descriptor.clone(), animation, outfit)?;
+        let reads = reader.outfit(&dressing.descriptor, &outfit);
+        Ok(Some(ReadModel {
+            id,
+            dressing,
+            animation,
+            outfit,
+            reads,
+        }))
+    }
+
+    /// The character of `look`, its descriptor as read by `read` at uniform scale 1 and without a hair slot when the
+    /// look has no hair rule, and the row's starting equipment (GST-120); `None` for a look the table lacks.
+    fn descriptor(
+        &self,
+        profile: &Profile,
+        look: u32,
+        row: Option<&CreationRow>,
+        read: impl FnOnce(&AssetId) -> Result<descriptor::Character>,
+    ) -> Result<Option<LookDescriptor>> {
+        let Some(look_row) = self.looks.get(look) else {
+            return Ok(None);
+        };
+        let id = look_row.character.parse()?;
+        let mut descriptor = read(&id)?;
+        descriptor.scale = [1.0; 3];
+        if look_row.hair_pattern.is_none() {
+            descriptor
+                .parts
+                .remove(profile.str(looks::HAIR_SLOT).unwrap_or(looks::DEFAULT_HAIR_SLOT));
+        }
+        let equipment = starting_equipment(profile, &self.items, row);
+        Ok(Some((id, descriptor, equipment)))
+    }
+
+    /// `character` posed at the create slot `slot`, looping the action `preview` (else `idle`, GST-120).
+    fn object(&self, mut character: Character, slot: SelectSlot) -> Result<Object> {
+        let pose = self.pose(&mut character)?;
+        Ok(Object {
+            placement: Placement {
+                position: slot.position.into(),
+                heading: slot.create_heading,
+                ..Placement::default()
+            },
+            pose: Some(pose),
+            ..Object::from(Preview::Character(Box::new(character)))
+        })
+    }
+
+    fn pose(&self, character: &mut Character) -> Result<PoseRequest> {
         let action = |name| Action {
             kind: CharacterKind::Player,
             name,
@@ -1165,12 +1523,43 @@ impl PreviewCatalog {
                 .lookup(character.clips(), action("idle"), false)?
                 .or_else(|| character.clips().index_of("idle")),
         };
-        let pose = if let Some(clip) = clip {
+        Ok(if let Some(clip) = clip {
             character.capture_pose(Some(&ClipRef::Index(clip)), None, 0.0, Some(Play::Loop))?
         } else {
             PoseRequest::Bind
-        };
+        })
+    }
 
+    /// The model of `look` dressed by `row` and `appearance` at the create slot `slot`, loaded in place (a host with no
+    /// worker pool): its pieces read, and its textures waited for.
+    fn build(
+        &self,
+        assets: &mut Assets,
+        look: u32,
+        slot: SelectSlot,
+        row: Option<&CreationRow>,
+        appearance: [u16; 2],
+    ) -> Result<Option<(PreviewDressing, Object)>> {
+        let Some((id, descriptor, equipment)) =
+            self.descriptor(&assets.profile.profile, look, row, |id| {
+                Character::read_descriptor(assets, id)
+            })?
+        else {
+            return Ok(None);
+        };
+        let animation = AnimationSource::load(&assets.resolver, &assets.profile, &descriptor)?;
+        let dressing = PreviewDressing {
+            look,
+            descriptor,
+            skeleton: animation.skeleton().clone(),
+            equipment,
+        };
+        let Some(outfit) = self.outfit(&dressing, appearance) else {
+            return Ok(None);
+        };
+        let mut character =
+            Character::load_outfit(assets, &id, dressing.descriptor.clone(), animation, outfit)?;
+        let pose = self.pose(&mut character)?;
         assets.textures.finish_pending(LOAD_TIMEOUT)?;
         character.check()?;
         let object = Object {
@@ -1211,22 +1600,24 @@ impl PreviewCatalog {
         Some(outfit)
     }
 
-    fn change_parts(
+    /// GST-119: the face and hair slots whose part changes from appearance `old` to `new` on `character`, with the
+    /// part each then shows (or none).
+    fn part_changes(
         &self,
-        assets: &mut Assets,
-        character: &mut Character,
+        character: &Character,
         dressing: &PreviewDressing,
         old: [u16; 2],
         new: [u16; 2],
-    ) -> Result<()> {
+    ) -> Result<Vec<(String, Option<AssetId>)>> {
         let Some(outfit) = self.outfit(dressing, new) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let profile = self.items.profile().profile();
         let slots = [
             profile.str(looks::FACE_SLOT).unwrap_or(looks::DEFAULT_FACE_SLOT),
             profile.str(looks::HAIR_SLOT).unwrap_or(looks::DEFAULT_HAIR_SLOT),
         ];
+        let mut changes = Vec::new();
         for ((slot, old), new) in slots.into_iter().zip(old).zip(new) {
             if old == new {
                 continue;
@@ -1236,14 +1627,23 @@ impl PreviewCatalog {
                 .part_slots()
                 .any(|(name, current)| name == slot && current != id.as_ref())
             {
-                character.apply(
-                    assets,
-                    CharacterAction::Part {
-                        slot: slot.to_owned(),
-                        id,
-                    },
-                )?;
+                changes.push((slot.to_owned(), id));
             }
+        }
+        Ok(changes)
+    }
+
+    /// GST-119 in place (a host with no worker pool): the changed parts are read, and their textures waited for.
+    fn change_parts(
+        &self,
+        assets: &mut Assets,
+        character: &mut Character,
+        dressing: &PreviewDressing,
+        old: [u16; 2],
+        new: [u16; 2],
+    ) -> Result<()> {
+        for (slot, id) in self.part_changes(character, dressing, old, new)? {
+            character.apply(assets, CharacterAction::Part { slot, id })?;
         }
         Ok(())
     }
@@ -1272,4 +1672,271 @@ fn starting_equipment(profile: &Profile, items: &ItemCatalog, row: Option<&Creat
             items.resolve(item).map(|_| (slot.id, item))
         })
         .collect()
+}
+
+#[cfg(test)]
+#[cfg(all(feature = "gpu", feature = "dev"))]
+mod preview_tests {
+    use std::time::Instant;
+
+    use cs_engine::tasks::{Next, Owner, PoolConfig, Stage, Task, TaskClass, TaskPool};
+    use cs_platform::config::{Player, Registry};
+    use cs_render::{GpuDevice, settings::RenderSettings};
+
+    use super::*;
+
+    /// Synthetic assets with the looks fixture whose loads run on a pool of two workers, as the client's do.
+    fn pooled() -> (tempfile::TempDir, TaskPool, Assets) {
+        let folder = tempfile::tempdir().unwrap();
+        cs_testdata::generate_with_looks(folder.path()).unwrap();
+        let resolver = crate::capture::Content::open(folder.path())
+            .unwrap()
+            .resolver()
+            .unwrap();
+        let profile = RuntimeProfile::load(&resolver, &[]).unwrap();
+        let config = Registry::<Player>::new(cs_render::settings::config_keys())
+            .unwrap()
+            .load_with_env(Default::default(), &Default::default(), &[])
+            .unwrap();
+        let render = RenderSettings::from_config(&config).unwrap();
+        let mut assets = Assets::new(GpuDevice::headless().unwrap(), resolver, profile, &render).unwrap();
+        let pool = TaskPool::start(&PoolConfig::new(2, 65_536, 512).unwrap()).unwrap();
+        assets.tasks = Some(pool.sender());
+        (folder, pool, assets)
+    }
+
+    /// Holds both of `pool`'s workers, for at most 30 s, until the returned sender is dropped.
+    fn hold(pool: &TaskPool) -> std::sync::mpsc::Sender<()> {
+        use std::sync::{Mutex, mpsc};
+
+        let (release, wait) = mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        let (started, running) = mpsc::channel();
+        for _ in 0..2 {
+            let (wait, started) = (Arc::clone(&wait), started.clone());
+            let stage = Stage::new(move || {
+                started.send(()).unwrap();
+                let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+                Next::done(())
+            });
+            let task = Task::new(Owner("test hold"), TaskClass::Blocking, "hold", stage).detached();
+            pool.submit(task).unwrap();
+        }
+        for _ in 0..2 {
+            running.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        release
+    }
+
+    /// The model of look `look` (race `look`) with `appearance`, at a synthetic create slot.
+    fn request(look: u32, appearance: [u16; 2]) -> ModelRequest {
+        ModelRequest {
+            key: PreviewKey {
+                slot: 0,
+                race: look as u16,
+                class: 1,
+                revision: 0,
+                window: None,
+            },
+            look,
+            slot: SelectSlot {
+                index: 0,
+                position: [1.5, 0.25, -3.0],
+                heading: 0.0,
+                create_heading: 0.8,
+                spot_from: [0.0, 2.0, 0.0],
+            },
+            row: None,
+            appearance,
+        }
+    }
+
+    /// Runs `step`, which must not wait.
+    fn timed<T>(step: impl FnOnce() -> T) -> T {
+        let started = Instant::now();
+        let value = step();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(5), "the frame waited {took:?}");
+        value
+    }
+
+    /// Frames until the newest request's model is built.
+    fn finish(preview: &mut CreatePreview, assets: &mut Assets) -> Loaded {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(loaded) = timed(|| preview.finish_model(assets)).unwrap() {
+                return loaded;
+            }
+            assert!(Instant::now() < deadline, "the model did not load");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn character(loaded: &Loaded) -> &Character {
+        let Some((_, object)) = &loaded.model else {
+            panic!("no model for look {}", loaded.request.look);
+        };
+        let Preview::Character(character) = &object.preview else {
+            panic!("the preview is not a character");
+        };
+        character
+    }
+
+    fn part(character: &Character, slot: &str) -> Option<String> {
+        character
+            .part_slots()
+            .find(|(name, _)| *name == slot)
+            .and_then(|(_, id)| Some(id?.as_str().to_owned()))
+    }
+
+    fn worker_threads(preview: &CreatePreview) -> Vec<String> {
+        let threads = preview.log.threads();
+        assert!(
+            threads.iter().all(|thread| thread.starts_with("cs-worker-")),
+            "loads ran on {threads:?}"
+        );
+        threads
+    }
+
+    /// ENG-041, ENG-071, GST-120: a race or class change reads the tables (once) and the model's descriptor,
+    /// animation, parts and plugs on the worker pool, never on the calling (frame) thread, and the frame does not wait
+    /// for them: no model is there until they arrive (the drawn one stays). It is built in the frame they arrive from
+    /// memory, with its textures still streaming in (no wait for them).
+    #[test]
+    fn eng_041_gst_120_a_race_or_class_change_is_read_on_the_pool_and_never_waited_for() {
+        let (_folder, pool, mut assets) = pooled();
+        let mut preview = CreatePreview::default();
+
+        let release = hold(&pool);
+        timed(|| preview.start_model(&assets, request(1, [0, 0])));
+        assert!(timed(|| preview.finish_model(&mut assets)).unwrap().is_none());
+        assert!(preview.log.threads().is_empty(), "{:?}", preview.log.threads());
+        drop(release);
+        let loaded = finish(&mut preview, &mut assets);
+        assert_eq!(loaded.request.look, 1);
+        let player = character(&loaded);
+        assert_eq!(
+            part(player, "face").as_deref(),
+            Some("looks/parts/face00.part.glb")
+        );
+        assert_eq!(
+            part(player, "upper").as_deref(),
+            Some("characters/hero/upper.part.glb")
+        );
+        assert_eq!(
+            player.failed_pieces(),
+            None,
+            "the frame waited for the model's textures"
+        );
+        assert!(
+            assets.textures.has_pending_work(),
+            "the frame waited for the model's textures"
+        );
+        assert!(preview.catalog.is_some());
+        let first = worker_threads(&preview).len();
+        assert_eq!(first, 1);
+
+        // Another race: its model too is read on the pool, the tables are not read again.
+        let release = hold(&pool);
+        timed(|| preview.start_model(&assets, request(3, [0, 0])));
+        assert!(timed(|| preview.finish_model(&mut assets)).unwrap().is_none());
+        drop(release);
+        let loaded = finish(&mut preview, &mut assets);
+        assert_eq!(loaded.request.look, 3);
+        let whole = character(&loaded);
+        assert_eq!(
+            part(whole, "upper").as_deref(),
+            Some("looks/parts/whole.part.glb")
+        );
+        assert_eq!(
+            whole.failed_pieces(),
+            None,
+            "the frame waited for the model's textures"
+        );
+        assert!(
+            assets.textures.has_pending_work(),
+            "the frame waited for the model's textures"
+        );
+        assert_eq!(worker_threads(&preview).len(), first + 1);
+    }
+
+    /// ENG-041, ENG-046, GST-117: two race changes in a row show only the second: the first one's load, though it
+    /// has finished reading, is dropped unseen when the second replaces it.
+    #[test]
+    fn eng_041_gst_117_a_newer_race_supersedes_an_older_ones_load() {
+        let (_folder, pool, mut assets) = pooled();
+        let mut preview = CreatePreview::default();
+        let release = hold(&pool);
+        preview.start_model(&assets, request(3, [0, 0]));
+        drop(release);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while preview.log.threads().is_empty() {
+            assert!(Instant::now() < deadline, "the first change was not read");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        timed(|| preview.start_model(&assets, request(1, [0, 0])));
+        let loaded = finish(&mut preview, &mut assets);
+        assert_eq!(loaded.request.look, 1, "the first change was shown");
+        assert_eq!(
+            part(character(&loaded), "upper").as_deref(),
+            Some("characters/hero/upper.part.glb")
+        );
+        assert!(timed(|| preview.finish_model(&mut assets)).unwrap().is_none());
+        worker_threads(&preview);
+    }
+
+    /// ENG-041, GST-119: a face and hair change reads the new parts on the worker pool and puts them on the drawn
+    /// model without waiting for them; the previous parts stay drawn until they arrive.
+    #[test]
+    fn eng_041_gst_119_a_face_or_hair_change_reads_its_parts_on_the_pool() {
+        let (_folder, pool, mut assets) = pooled();
+        let mut preview = CreatePreview::default();
+        preview.start_model(&assets, request(1, [0, 0]));
+        let Loaded { request, model } = finish(&mut preview, &mut assets);
+        let (dressing, mut object) = model.unwrap();
+        preview.dressing = Some(dressing);
+        preview.key = Some(request.key);
+        let Preview::Character(character) = &mut object.preview else {
+            panic!("the preview is not a character");
+        };
+        let ran = preview.log.threads().len();
+
+        let release = hold(&pool);
+        timed(|| preview.change_parts(&mut assets, character, [7, 7])).unwrap();
+        assert_eq!(
+            part(character, "face").as_deref(),
+            Some("looks/parts/face00.part.glb")
+        );
+        assert_eq!(
+            part(character, "hair").as_deref(),
+            Some("looks/parts/hair00.part.glb")
+        );
+        assert_eq!(preview.log.threads().len(), ran);
+        drop(release);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while preview.appearance != [7, 7] {
+            assert!(Instant::now() < deadline, "the parts did not load");
+            std::thread::sleep(Duration::from_millis(2));
+            timed(|| preview.change_parts(&mut assets, character, [7, 7])).unwrap();
+        }
+        assert_eq!(
+            part(character, "face").as_deref(),
+            Some("looks/parts/face07.part.glb")
+        );
+        assert_eq!(
+            part(character, "hair").as_deref(),
+            Some("looks/parts/hair07.part.glb")
+        );
+        assert_eq!(
+            character.failed_pieces(),
+            None,
+            "the frame waited for the parts' textures"
+        );
+        assert!(
+            assets.textures.has_pending_work(),
+            "the frame waited for the parts' textures"
+        );
+        assert_eq!(worker_threads(&preview).len(), ran + 1);
+    }
 }

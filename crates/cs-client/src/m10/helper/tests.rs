@@ -123,10 +123,30 @@ pub(super) fn front_parts(
     windows: &[(&str, &str)],
     strings: &str,
 ) -> (FrontRuntime, Rc<RefCell<Vec<Request>>>) {
+    front_registry(helper, journal, extra, tables, windows, &[], strings)
+}
+
+/// As [`front_parts`], with further registry lines for some windows: (window, TOML lines).
+pub(super) fn front_registry(
+    helper: &str,
+    journal: &str,
+    extra: &[(&str, &str, &str)],
+    tables: &[(&str, &str)],
+    windows: &[(&str, &str)],
+    registry_lines: &[(&str, &str)],
+    strings: &str,
+) -> (FrontRuntime, Rc<RefCell<Vec<Request>>>) {
     let schema = engine_tables().unwrap();
     let registry: String = windows
         .iter()
-        .map(|(name, _)| format!("[{name}]\nlayout='ui/{name}.cslayout'\n"))
+        .map(|(name, _)| {
+            let lines: String = registry_lines
+                .iter()
+                .filter(|(window, _)| window == name)
+                .map(|(_, lines)| format!("{lines}\n"))
+                .collect();
+            format!("[{name}]\nlayout='ui/{name}.cslayout'\n{lines}")
+        })
         .collect();
     let parts: String = extra.iter().map(|(part, _, _)| format!(",'{part}'")).collect();
     let mut source = MemorySource::new()

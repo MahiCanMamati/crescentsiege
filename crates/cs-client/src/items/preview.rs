@@ -1,6 +1,8 @@
 //! Shared UI render targets for dressed characters.
 
-use std::{f32::consts::PI, sync::Arc, time::Duration};
+pub(crate) mod pool;
+
+use std::{collections::BTreeSet, f32::consts::PI, sync::Arc, time::Duration};
 
 use cs_engine::{
     assets::{Assets, LOAD_TIMEOUT, ReleaseProfile, Result, ScriptedWeaponVisuals, read_kind},
@@ -8,7 +10,7 @@ use cs_engine::{
     scene::{
         Character, Object, Preview, SceneRenderer, View,
         camera::Camera,
-        character::{AnimationSource, PoseRequest},
+        character::{AnimationSource, OutfitReader, OutfitReads, PoseRequest},
     },
 };
 use cs_formats::{
@@ -19,7 +21,7 @@ use cs_formats::{
     },
     table::Value,
 };
-use cs_pack_core::AssetKind;
+use cs_pack_core::{AssetId, AssetKind};
 use cs_platform::window::PixelSize;
 use cs_profile::{
     Profile, ProfileSource,
@@ -165,11 +167,15 @@ pub(crate) struct Renderer {
     catalog: Option<Catalog>,
     scene: Option<SceneRenderer>,
     actor: Option<Actor>,
+    /// ENG-041 (ENG-071): the newest dressing's load, read on the worker pool while the previous model, if any, is
+    /// still drawn. A newer dressing replaces it, and the replaced load's result is dropped unseen.
+    loading: Option<Loading>,
     /// IWN-023 (Q-2040): the inventory preview's `idle` clock; `None` for the other area models (IXC-025, WKC-110),
     /// whose clip advances by the frame time as they draw.
     clock: Option<IdleClock>,
     /// The world's animation bindings (ENT-056), read for an area model's `idle` clip; made at the first load.
     bindings: Option<Bindings>,
+    log: pool::LoadLog,
 }
 
 #[derive(Debug)]
@@ -183,6 +189,62 @@ struct Actor {
     /// IWN-023 (Q-2040): the [`IdleClock`] restart or pin and clip time the model was last drawn at; `None` for a model
     /// not drawn yet (a new look), which is set to the clock's time rather than started at the clip's first frame.
     shown: Option<(u64, f64)>,
+    /// A model built from pool reads whose textures and plug meshes are still streaming in: what it is built again
+    /// from when some of them fail. `None` once every piece is ready, and for a model loaded in place.
+    streaming: Option<Box<Streaming>>,
+}
+
+/// A dressing's load, step by step: the tables (once), the model, then its pieces (ENG-041).
+#[derive(Debug)]
+struct Loading {
+    dressing: Dressing,
+    portrait: Option<Portrait>,
+    step: Step,
+}
+
+#[derive(Debug)]
+enum Step {
+    /// Nothing queued yet.
+    Start,
+    /// The looks and item tables, when the front has none.
+    Catalog(pool::PoolLoad<Box<Catalog>>),
+    /// The model's descriptor and animation, and a portrait's base model.
+    Model(pool::PoolLoad<Box<ReadModel>>),
+    /// Every part and plug the dressed model may draw.
+    Pieces(Box<Dressed>, pool::PoolLoad<OutfitReads>),
+}
+
+/// The model a dressing shows, as read: its descriptor and animation, and for a portrait whose base look has another
+/// character, that character's descriptor and skeleton (or why they could not be read).
+#[derive(Debug)]
+struct ReadModel {
+    id: AssetId,
+    descriptor: descriptor::Character,
+    animation: AnimationSource,
+    base: Option<Result<(descriptor::Character, Skeleton)>>,
+}
+
+/// A dressed model ready for its pieces to be read.
+#[derive(Debug)]
+struct Dressed {
+    id: AssetId,
+    descriptor: descriptor::Character,
+    animation: AnimationSource,
+    outfit: Outfit,
+    dimensions: LookDimensions,
+    scale: f32,
+    binding: IdleBinding,
+}
+
+/// What a streamed model is built again from (ENG-041): its pieces as read, and the pieces that failed so far.
+#[derive(Debug)]
+struct Streaming {
+    id: AssetId,
+    descriptor: descriptor::Character,
+    animation: Arc<AnimationSource>,
+    outfit: Outfit,
+    reads: OutfitReads,
+    failed: BTreeSet<String>,
 }
 
 /// IWN-023 (Q-2040): what restarts the inventory preview's `idle` clip at its first frame: world entry and a zone change
@@ -504,99 +566,9 @@ impl Renderer {
         let non_siege_form = front
             .player_preview_form()
             .is_some_and(|row| row.get("siege") == Some(Value::Bool(false)));
-        if self.actor.as_ref().is_none_or(|actor| actor.dressing != dressing) {
-            let catalog = front.content.item_preview_catalog();
-            if portrait.is_some() && catalog.is_none() {
-                return Ok(None);
-            }
-            if catalog.is_none() && self.catalog.is_none() {
-                self.catalog = Some(Catalog::load(
-                    &assets.profile.profile,
-                    (*assets.profile.items).clone(),
-                    &ReleaseProfile(&assets.resolver),
-                    assets.profile.rules.as_ref(),
-                )?);
-            }
-            let Some(catalog) = catalog.or(self.catalog.as_ref()) else {
-                return Ok(None);
-            };
-            let Some(row) = catalog.looks.select(dressing.source) else {
-                self.actor = None;
-                return Ok(None);
-            };
-            let id = row.character.parse()?;
-            let bindings = self
-                .bindings
-                .get_or_insert_with(|| Bindings::new(Some(&front.content.profile), 0));
-            self.actor = assets.with_texture_quality(assets.texture_groups.characters, |assets| {
-                let descriptor = Character::read_descriptor(assets, &id)?;
-                let animation = AnimationSource::load(&assets.resolver, &assets.profile, &descriptor)?;
-                let skeleton = animation.skeleton();
-                let Some(outfit) = dressing.outfit(catalog, &descriptor, skeleton) else {
-                    return Ok(None);
-                };
-                let mut dimensions = outfit.dimensions;
-                let scale = if let Some(portrait) = portrait {
-                    let LookSource::Player {
-                        race_class_look: Some(base),
-                        ..
-                    } = dressing.source
-                    else {
-                        return Ok(None);
-                    };
-                    let Some(base) = catalog.looks.get(base) else {
-                        return Ok(None);
-                    };
-                    let base_model = if base.character != row.character {
-                        let descriptor = Character::read_descriptor(assets, &base.character.parse()?)?;
-                        let skeleton = Skeleton::from_slice(&read_kind(
-                            &assets.resolver,
-                            &descriptor.skeleton.parse()?,
-                            AssetKind::Skeleton,
-                        )?)?;
-                        Some((descriptor, skeleton))
-                    } else {
-                        None
-                    };
-                    let (descriptor, skeleton) = base_model
-                        .as_ref()
-                        .map_or((&descriptor, skeleton), |(descriptor, skeleton)| {
-                            (descriptor, skeleton)
-                        });
-                    let height = skeleton.height(descriptor.scale[1]);
-                    if !height.is_finite() || height <= 0.0 {
-                        return Err(
-                            format!("{}: invalid preview model height {height}", base.character).into(),
-                        );
-                    }
-                    let normalization = portrait.normalization(height);
-                    dimensions.height *= normalization;
-                    dimensions.radius *= normalization;
-                    dressing.portrait_scale(portrait, height)
-                } else {
-                    dressing.form_scale()
-                };
-                // IWN-023, IXC-025, WKC-110 (Q-2040): the model's `idle` clip is the world's binding lookup's.
-                let binding = IdleBinding::of(bindings, &catalog.looks, dressing.source, &outfit);
-                let mut character = Character::load_outfit(assets, &id, descriptor, animation, outfit)?;
-                assets.textures.finish_pending(LOAD_TIMEOUT)?;
-                character.check()?;
-                let idle = binding.idle(bindings, id.as_str(), character.clips());
-                if let Some(idle) = idle
-                    && character.main() != idle
-                {
-                    character.locomotion(idle, false)?;
-                }
-                let mut object: Object = Preview::Character(Box::new(character)).into();
-                object.placement.scale = Vec3::splat(scale);
-                Ok(Some(Actor {
-                    dressing,
-                    dimensions,
-                    object,
-                    idle,
-                    shown: None,
-                }))
-            })?;
+        let catalog = front.content.item_preview_catalog();
+        if !self.update_model(&front.content.profile, catalog, assets, dressing, portrait)? {
+            return Ok(None);
         }
         let Some(actor) = &mut self.actor else {
             return Ok(None);
@@ -629,6 +601,411 @@ impl Renderer {
                 .into_texture(),
         ))
     }
+}
+
+impl Renderer {
+    /// One frame's update of the model drawn for `dressing` (with `portrait`): the streamed model's uploads and
+    /// fallbacks ([`Self::settle`]), then the newest dressing's load ([`Self::dress`]). `false`, changing nothing, for a
+    /// portrait with no tables (`content`) to dress it by.
+    fn update_model(
+        &mut self,
+        profile: &Profile,
+        content: Option<&Catalog>,
+        assets: &mut Assets,
+        dressing: Dressing,
+        portrait: Option<Portrait>,
+    ) -> Result<bool> {
+        // Before a new model is built this frame, so that its textures upload from the next frame on.
+        self.settle(assets)?;
+        if self
+            .actor
+            .as_ref()
+            .is_some_and(|actor| actor.dressing == dressing)
+        {
+            // The model drawn is the newest dressing: a load of an older one is stale.
+            self.loading = None;
+            return Ok(true);
+        }
+        if portrait.is_some() && content.is_none() {
+            return Ok(false);
+        }
+        self.dress(profile, content, assets, dressing, portrait)?;
+        Ok(true)
+    }
+
+    /// Loads the model of `dressing` (with `portrait`'s base model) to replace the one drawn: on the worker pool when
+    /// the host has one (ENG-041, ENG-042), as far as the loads' results are there, waiting for none of them
+    /// (ENG-071); in place otherwise (captures and tools, whose set-up may wait), whole. Until the load finishes the
+    /// previous model, if any, stays drawn, and nothing is drawn where there was none. A newer dressing drops an older
+    /// one's load. A dressing that shows no model replaces the drawn one by none; an error leaves it.
+    fn dress(
+        &mut self,
+        profile: &Profile,
+        content: Option<&Catalog>,
+        assets: &mut Assets,
+        dressing: Dressing,
+        portrait: Option<Portrait>,
+    ) -> Result<()> {
+        let mut loading = match self.loading.take() {
+            Some(loading) if loading.dressing == dressing => loading,
+            // An older dressing's load is dropped here, which cancels it.
+            _ => Loading {
+                dressing,
+                portrait,
+                step: Step::Start,
+            },
+        };
+        let bindings = self
+            .bindings
+            .get_or_insert_with(|| Bindings::new(Some(profile), 0));
+        match advance(
+            &mut loading,
+            &mut self.catalog,
+            content,
+            bindings,
+            &self.log,
+            assets,
+        )? {
+            None => self.loading = Some(loading),
+            Some(shown) => {
+                self.actor = shown.map(|shown| Actor {
+                    dressing: loading.dressing,
+                    object: shown.object,
+                    dimensions: shown.dimensions,
+                    idle: shown.idle,
+                    shown: None,
+                    streaming: shown.streaming,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// A streamed model's pieces (ENG-041): uploads what has arrived within the frame's budget (REN-003, ENG-048) and,
+    /// once every texture and plug mesh has finished, builds the model again from the same reads with the pieces that
+    /// failed, which fall back to their slots' defaults as a model loaded in place does (a piece with no other default
+    /// fails the preview, as it does there).
+    fn settle(&mut self, assets: &mut Assets) -> Result<()> {
+        let Some(actor) = &mut self.actor else {
+            return Ok(());
+        };
+        let Some(streaming) = &mut actor.streaming else {
+            return Ok(());
+        };
+        assets.upload_pending()?;
+        let Preview::Character(character) = &actor.object.preview else {
+            return Ok(());
+        };
+        let Some(failed) = character.failed_pieces() else {
+            return Ok(());
+        };
+        if failed.is_empty() {
+            actor.streaming = None;
+            return Ok(());
+        }
+        streaming.failed.extend(failed);
+        let mut character = assets.with_texture_quality(assets.texture_groups.characters, |assets| {
+            Character::build_outfit(
+                assets,
+                &streaming.id,
+                streaming.descriptor.clone(),
+                Arc::clone(&streaming.animation),
+                streaming.outfit.clone(),
+                &streaming.reads,
+                &streaming.failed,
+            )
+        })?;
+        pose_idle(&mut character, actor.idle)?;
+        actor.object.preview = Preview::Character(Box::new(character));
+        actor.shown = None;
+        Ok(())
+    }
+}
+
+/// A model built for a dressing, before it is drawn.
+#[derive(Debug)]
+struct Shown {
+    object: Object,
+    dimensions: LookDimensions,
+    idle: Option<usize>,
+    streaming: Option<Box<Streaming>>,
+}
+
+/// Takes `loading` as far as its loads' results allow, without waiting for any: `None` while one is queued or
+/// running; once it is done, the model to draw, or `None` when the dressing shows none. The tables are read once,
+/// into `own`, when the front has none (`content`).
+fn advance(
+    loading: &mut Loading,
+    own: &mut Option<Catalog>,
+    content: Option<&Catalog>,
+    bindings: &mut Bindings,
+    log: &pool::LoadLog,
+    assets: &mut Assets,
+) -> Result<Option<Option<Shown>>> {
+    let tasks = assets.tasks.clone();
+    let tasks = tasks.as_ref();
+    loop {
+        loading.step = match std::mem::replace(&mut loading.step, Step::Start) {
+            Step::Start if content.is_none() && own.is_none() => {
+                let profile = assets.profile.clone();
+                let resolver = Arc::clone(&assets.resolver);
+                Step::Catalog(pool::PoolLoad::start(
+                    tasks,
+                    log,
+                    "item preview tables",
+                    move || {
+                        Catalog::load(
+                            &profile.profile,
+                            (*profile.items).clone(),
+                            &ReleaseProfile(&resolver),
+                            profile.rules.as_ref(),
+                        )
+                        .map(Box::new)
+                    },
+                ))
+            }
+            Step::Start => {
+                let Some(catalog) = content.or(own.as_ref()) else {
+                    return Ok(Some(None));
+                };
+                let Some(row) = catalog.looks.select(loading.dressing.source) else {
+                    return Ok(Some(None));
+                };
+                let id: AssetId = row.character.parse()?;
+                // A portrait is sized by its base look's model (IXC-025), read with it when it is another character.
+                let base = match (loading.portrait, loading.dressing.source) {
+                    (
+                        Some(_),
+                        LookSource::Player {
+                            race_class_look: Some(base),
+                            ..
+                        },
+                    ) => catalog
+                        .looks
+                        .get(base)
+                        .filter(|base| base.character != row.character)
+                        .map(|base| base.character.to_string()),
+                    _ => None,
+                };
+                let reader = OutfitReader::new(assets);
+                Step::Model(pool::PoolLoad::start(
+                    tasks,
+                    log,
+                    format!("preview model {id}"),
+                    move || {
+                        let descriptor = reader.descriptor(&id)?;
+                        let animation = reader.animation(&descriptor)?;
+                        let base = base.map(|base| -> Result<_> {
+                            let descriptor = reader.descriptor(&base.parse()?)?;
+                            let skeleton = Skeleton::from_slice(&read_kind(
+                                reader.resolver(),
+                                &descriptor.skeleton.parse()?,
+                                AssetKind::Skeleton,
+                            )?)?;
+                            Ok((descriptor, skeleton))
+                        });
+                        Ok(Box::new(ReadModel {
+                            id,
+                            descriptor,
+                            animation,
+                            base,
+                        }))
+                    },
+                ))
+            }
+            Step::Catalog(mut load) => match load.poll() {
+                None => {
+                    loading.step = Step::Catalog(load);
+                    return Ok(None);
+                }
+                Some(catalog) => {
+                    *own = Some(*catalog?);
+                    Step::Start
+                }
+            },
+            Step::Model(mut load) => {
+                let Some(model) = load.poll() else {
+                    loading.step = Step::Model(load);
+                    return Ok(None);
+                };
+                let catalog = content.or(own.as_ref()).ok_or("missing item preview tables")?;
+                let Some(dressed) =
+                    dress_model(*model?, &loading.dressing, loading.portrait, catalog, bindings)?
+                else {
+                    return Ok(Some(None));
+                };
+                if tasks.is_none() {
+                    return load_in_place(assets, *dressed, bindings).map(|shown| Some(Some(shown)));
+                }
+                let reader = OutfitReader::new(assets);
+                let (descriptor, outfit) = (dressed.descriptor.clone(), dressed.outfit.clone());
+                let description = format!("preview pieces {}", dressed.id);
+                let load = pool::PoolLoad::start(tasks, log, description, move || {
+                    Ok(reader.outfit(&descriptor, &outfit))
+                });
+                Step::Pieces(dressed, load)
+            }
+            Step::Pieces(dressed, mut load) => {
+                let Some(reads) = load.poll() else {
+                    loading.step = Step::Pieces(dressed, load);
+                    return Ok(None);
+                };
+                return build_streamed(assets, *dressed, reads?, bindings).map(|shown| Some(Some(shown)));
+            }
+        };
+    }
+}
+
+/// Dresses `model` as `dressing` with `catalog`'s tables, sized for `portrait` when there is one, on the frame thread
+/// from memory; `None` for a dressing that shows no model.
+fn dress_model(
+    model: ReadModel,
+    dressing: &Dressing,
+    portrait: Option<Portrait>,
+    catalog: &Catalog,
+    bindings: &mut Bindings,
+) -> Result<Option<Box<Dressed>>> {
+    let ReadModel {
+        id,
+        descriptor,
+        animation,
+        base,
+    } = model;
+    let skeleton = animation.skeleton();
+    let Some(outfit) = dressing.outfit(catalog, &descriptor, skeleton) else {
+        return Ok(None);
+    };
+    let mut dimensions = outfit.dimensions;
+    let scale = if let Some(portrait) = portrait {
+        let LookSource::Player {
+            race_class_look: Some(base_look),
+            ..
+        } = dressing.source
+        else {
+            return Ok(None);
+        };
+        let Some(base_row) = catalog.looks.get(base_look) else {
+            return Ok(None);
+        };
+        let base_model = base.transpose()?;
+        let (descriptor, skeleton) = base_model
+            .as_ref()
+            .map_or((&descriptor, skeleton), |(descriptor, skeleton)| {
+                (descriptor, skeleton)
+            });
+        let height = skeleton.height(descriptor.scale[1]);
+        if !height.is_finite() || height <= 0.0 {
+            return Err(format!("{}: invalid preview model height {height}", base_row.character).into());
+        }
+        let normalization = portrait.normalization(height);
+        dimensions.height *= normalization;
+        dimensions.radius *= normalization;
+        dressing.portrait_scale(portrait, height)
+    } else {
+        dressing.form_scale()
+    };
+    // IWN-023, IXC-025, WKC-110 (Q-2040): the model's `idle` clip is the world's binding lookup's.
+    let binding = IdleBinding::of(bindings, &catalog.looks, dressing.source, &outfit);
+    Ok(Some(Box::new(Dressed {
+        id,
+        descriptor,
+        animation,
+        outfit,
+        dimensions,
+        scale,
+        binding,
+    })))
+}
+
+/// The model of `dressed` loaded in place, its pieces read and their textures waited for, as a host with no worker
+/// pool (captures, tools) loads it.
+fn load_in_place(assets: &mut Assets, dressed: Dressed, bindings: &mut Bindings) -> Result<Shown> {
+    let Dressed {
+        id,
+        descriptor,
+        animation,
+        outfit,
+        dimensions,
+        scale,
+        binding,
+    } = dressed;
+    assets.with_texture_quality(assets.texture_groups.characters, |assets| {
+        let character = Character::load_outfit(assets, &id, descriptor, animation, outfit)?;
+        assets.textures.finish_pending(LOAD_TIMEOUT)?;
+        character.check()?;
+        let idle = binding.idle(bindings, id.as_str(), character.clips());
+        shown(character, idle, scale, dimensions, None)
+    })
+}
+
+/// The model of `dressed` built from `reads` on the frame thread (ENG-041): nothing is read or waited for, and its
+/// textures and plug meshes stream in, drawn as stand-ins until uploaded.
+fn build_streamed(
+    assets: &mut Assets,
+    dressed: Dressed,
+    reads: OutfitReads,
+    bindings: &mut Bindings,
+) -> Result<Shown> {
+    let Dressed {
+        id,
+        descriptor,
+        animation,
+        outfit,
+        dimensions,
+        scale,
+        binding,
+    } = dressed;
+    let animation = Arc::new(animation);
+    let failed = BTreeSet::new();
+    let character = assets.with_texture_quality(assets.texture_groups.characters, |assets| {
+        Character::build_outfit(
+            assets,
+            &id,
+            descriptor.clone(),
+            Arc::clone(&animation),
+            outfit.clone(),
+            &reads,
+            &failed,
+        )
+    })?;
+    let idle = binding.idle(bindings, id.as_str(), character.clips());
+    let streaming = Streaming {
+        id,
+        descriptor,
+        animation,
+        outfit,
+        reads,
+        failed,
+    };
+    shown(character, idle, scale, dimensions, Some(Box::new(streaming)))
+}
+
+fn shown(
+    mut character: Character,
+    idle: Option<usize>,
+    scale: f32,
+    dimensions: LookDimensions,
+    streaming: Option<Box<Streaming>>,
+) -> Result<Shown> {
+    pose_idle(&mut character, idle)?;
+    let mut object: Object = Preview::Character(Box::new(character)).into();
+    object.placement.scale = Vec3::splat(scale);
+    Ok(Shown {
+        object,
+        dimensions,
+        idle,
+        streaming,
+    })
+}
+
+/// Plays the model's `idle` clip, if it has one (IWN-023).
+fn pose_idle(character: &mut Character, idle: Option<usize>) -> Result<()> {
+    if let Some(idle) = idle
+        && character.main() != idle
+    {
+        character.locomotion(idle, false)?;
+    }
+    Ok(())
 }
 
 impl FrontRuntime {
@@ -1236,8 +1613,11 @@ mod tests {
         use cs_render::{ColourPipeline, GpuDevice, OffscreenTarget, ui::UiRenderer};
         use cs_ui::draw::{UiDrawList, UiFilter, UiQuad, UiTexture};
 
+        use std::time::Instant;
+
         use super::*;
         use crate::capture::Content;
+        use cs_engine::tasks::{PoolConfig, TaskPool};
 
         /// Three 1 m columns, 10 pixels each.
         const SIZE: PixelSize = PixelSize::new(30, 10);
@@ -1540,6 +1920,231 @@ mod tests {
                 drifts.extend(drift);
             }
             assert!(drifts.is_empty(), "{drifts:#?}");
+        }
+
+        /// Synthetic assets with the looks fixture whose loads run on a pool of two workers, as the client's do, and
+        /// the looks and item tables.
+        fn pooled() -> (tempfile::TempDir, TaskPool, Assets, Catalog) {
+            let folder = tempfile::tempdir().unwrap();
+            cs_testdata::generate_with_looks(folder.path()).unwrap();
+            let resolver = Content::open(folder.path()).unwrap().resolver().unwrap();
+            let profile = RuntimeProfile::load(&resolver, &[]).unwrap();
+            let config = Registry::<Player>::new(config_keys())
+                .unwrap()
+                .load_with_env(Default::default(), &Default::default(), &[])
+                .unwrap();
+            let render = RenderSettings::from_config(&config).unwrap();
+            let mut assets = Assets::new(GpuDevice::headless().unwrap(), resolver, profile, &render).unwrap();
+            let pool = TaskPool::start(&PoolConfig::new(2, 65_536, 512).unwrap()).unwrap();
+            assets.tasks = Some(pool.sender());
+            let catalog = Catalog::load(
+                &assets.profile.profile,
+                (*assets.profile.items).clone(),
+                &ReleaseProfile(&assets.resolver),
+                None,
+            )
+            .unwrap();
+            (folder, pool, assets, catalog)
+        }
+
+        /// Holds both of `pool`'s workers, for at most 30 s, until the returned sender is dropped.
+        fn hold(pool: &TaskPool) -> std::sync::mpsc::Sender<()> {
+            use cs_engine::tasks::{Next, Owner, Stage, Task, TaskClass};
+            use std::sync::{Mutex, mpsc};
+
+            let (release, wait) = mpsc::channel::<()>();
+            let wait = Arc::new(Mutex::new(wait));
+            let (started, running) = mpsc::channel();
+            for _ in 0..2 {
+                let (wait, started) = (Arc::clone(&wait), started.clone());
+                let stage = Stage::new(move || {
+                    started.send(()).unwrap();
+                    let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+                    Next::done(())
+                });
+                let task = Task::new(Owner("test hold"), TaskClass::Blocking, "hold", stage).detached();
+                pool.submit(task).unwrap();
+            }
+            for _ in 0..2 {
+                running.recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+            release
+        }
+
+        /// The synthetic player with face `face` and hair `hair`, wearing nothing.
+        fn dressed(face: u32, hair: u32) -> Dressing {
+            Dressing {
+                source: LookSource::Player {
+                    race_class_look: Some(1),
+                    appearance: Appearance {
+                        face: Some(face),
+                        hair: Some(hair),
+                    },
+                    form: None,
+                },
+                equipment: Vec::new(),
+                cloak: None,
+                wear: WornWear::Unknown,
+            }
+        }
+
+        /// One frame's model update for `dressing`, which must not wait.
+        fn frame(renderer: &mut Renderer, assets: &mut Assets, catalog: &Catalog, dressing: Dressing) {
+            let profile = assets.profile.profile.clone();
+            let started = Instant::now();
+            assert!(
+                renderer
+                    .update_model(&profile, Some(catalog), assets, dressing, None)
+                    .unwrap()
+            );
+            let took = started.elapsed();
+            assert!(took < Duration::from_secs(5), "the frame waited {took:?}");
+        }
+
+        /// The drawn model's face and hair parts.
+        fn shown(renderer: &Renderer) -> Option<[Option<String>; 2]> {
+            let Preview::Character(character) = &renderer.actor.as_ref()?.object.preview else {
+                return None;
+            };
+            let part = |slot: &str| {
+                character
+                    .part_slots()
+                    .find(|(name, _)| *name == slot)
+                    .and_then(|(_, id)| Some(id?.as_str().to_owned()))
+            };
+            Some([part("face"), part("hair")])
+        }
+
+        fn parts(face: &str, hair: &str) -> Option<[Option<String>; 2]> {
+            Some([
+                Some(format!("looks/parts/{face}.part.glb")),
+                Some(format!("looks/parts/{hair}.part.glb")),
+            ])
+        }
+
+        /// Frames of `dressing` until its model is drawn with every texture uploaded.
+        fn settle(
+            renderer: &mut Renderer,
+            assets: &mut Assets,
+            catalog: &Catalog,
+            dressing: fn() -> Dressing,
+        ) {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while renderer.loading.is_some()
+                || renderer
+                    .actor
+                    .as_ref()
+                    .is_none_or(|actor| actor.streaming.is_some())
+            {
+                assert!(Instant::now() < deadline, "the model did not load");
+                std::thread::sleep(Duration::from_millis(2));
+                frame(renderer, assets, catalog, dressing());
+            }
+        }
+
+        fn worker_threads(renderer: &Renderer) -> Vec<String> {
+            let threads = renderer.log.threads();
+            assert!(
+                threads.iter().all(|thread| thread.starts_with("cs-worker-")),
+                "loads ran on {threads:?}"
+            );
+            threads
+        }
+
+        /// ENG-041, ENG-071, IWN-023: a dressing change reads the model's descriptor, animation, parts and plugs on
+        /// the worker pool, never on the calling (frame) thread, and the frame does not wait for them: nothing is drawn
+        /// where there was no model, and the previous model stays drawn where there was one, until the reads arrive.
+        /// The new model is drawn in the frame they arrive, built from memory with its textures still streaming (no
+        /// wait for them), which later frames upload.
+        #[test]
+        fn eng_041_iwn_023_a_dressing_change_is_read_on_the_pool_and_never_waited_for() {
+            let (_folder, pool, mut assets, catalog) = pooled();
+            let mut renderer = Renderer::default();
+            let deadline = Instant::now() + Duration::from_secs(30);
+
+            let release = hold(&pool);
+            frame(&mut renderer, &mut assets, &catalog, dressed(0, 0));
+            assert_eq!(shown(&renderer), None, "a model was drawn before its reads ran");
+            assert!(renderer.log.threads().is_empty(), "{:?}", renderer.log.threads());
+            drop(release);
+            while renderer.actor.is_none() {
+                assert!(Instant::now() < deadline, "the model did not load");
+                std::thread::sleep(Duration::from_millis(2));
+                frame(&mut renderer, &mut assets, &catalog, dressed(0, 0));
+            }
+            assert_eq!(shown(&renderer), parts("face00", "hair00"));
+            let Preview::Character(character) = &renderer.actor.as_ref().unwrap().object.preview else {
+                unreachable!("the preview is a character");
+            };
+            assert_eq!(
+                character.failed_pieces(),
+                None,
+                "the frame waited for the model's textures"
+            );
+            assert!(
+                assets.textures.has_pending_work(),
+                "the frame waited for the model's textures"
+            );
+            let first = worker_threads(&renderer).len();
+            assert!(
+                first >= 2,
+                "the tables, model and pieces were not read on the pool"
+            );
+            settle(&mut renderer, &mut assets, &catalog, || dressed(0, 0));
+
+            // A new dressing: the previous model stays drawn while the new one is read.
+            let release = hold(&pool);
+            frame(&mut renderer, &mut assets, &catalog, dressed(7, 7));
+            assert_eq!(shown(&renderer), parts("face00", "hair00"));
+            assert_eq!(renderer.log.threads().len(), first);
+            drop(release);
+            while shown(&renderer) == parts("face00", "hair00") {
+                assert!(Instant::now() < deadline, "the new model did not load");
+                std::thread::sleep(Duration::from_millis(2));
+                frame(&mut renderer, &mut assets, &catalog, dressed(7, 7));
+            }
+            assert_eq!(shown(&renderer), parts("face07", "hair07"));
+            assert!(worker_threads(&renderer).len() >= first + 2);
+            settle(&mut renderer, &mut assets, &catalog, || dressed(7, 7));
+            let Preview::Character(character) = &renderer.actor.as_ref().unwrap().object.preview else {
+                unreachable!("the preview is a character");
+            };
+            character.check().unwrap();
+        }
+
+        /// ENG-041, ENG-046, IWN-023: two dressing changes in a row show only the second: the first one's load, though
+        /// it has finished reading, is dropped unseen when the second replaces it.
+        #[test]
+        fn eng_041_iwn_023_a_newer_dressing_supersedes_an_older_ones_load() {
+            let (_folder, pool, mut assets, catalog) = pooled();
+            let mut renderer = Renderer::default();
+            settle(&mut renderer, &mut assets, &catalog, || dressed(0, 0));
+            assert_eq!(shown(&renderer), parts("face00", "hair00"));
+
+            let release = hold(&pool);
+            frame(&mut renderer, &mut assets, &catalog, dressed(7, 0));
+            let ran = renderer.log.threads().len();
+            drop(release);
+            // The first change's model is read on the pool, and no frame takes it.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while renderer.log.threads().len() == ran {
+                assert!(Instant::now() < deadline, "the first change was not read");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            let mut drawn = Vec::new();
+            while renderer.loading.is_some() || shown(&renderer) == parts("face00", "hair00") {
+                assert!(Instant::now() < deadline, "the second change did not load");
+                frame(&mut renderer, &mut assets, &catalog, dressed(0, 7));
+                drawn.push(shown(&renderer));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(
+                !drawn.contains(&parts("face07", "hair00")),
+                "the first change was drawn: {drawn:?}"
+            );
+            assert_eq!(shown(&renderer), parts("face00", "hair07"));
+            worker_threads(&renderer);
         }
     }
 }

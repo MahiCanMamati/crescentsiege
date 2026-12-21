@@ -1,6 +1,9 @@
 //! Geometry and state shared by map input and painting.
 
-use cs_formats::table::{RowRef, Value as Cell};
+use cs_formats::{
+    layout::registry::{Placement, Window},
+    table::{RowRef, Value as Cell},
+};
 use cs_profile::{Profile, ProfileValue};
 use cs_ui::{NodeId, draw::UiQuad, tree::UiTree};
 use serde::{Deserialize, Serialize};
@@ -120,6 +123,37 @@ pub(crate) fn marker(row: &ProfileValue, pos: [f32; 2], scale: f32, text: String
         size: row_int(row, "size")? as f32 * scale,
         text,
     })
+}
+
+/// The world map's size index (HLP-064): 0 for its base layout, plus one for each further `by_width` threshold
+/// (LAY-041) the viewport width reaches, in increasing `min_width` order. A window without `by_width` has index 0.
+pub(crate) fn size_index(window: &Window, width: u32) -> usize {
+    let mut reached = match &window.place {
+        Placement::ByWidth(variants) => variants
+            .iter()
+            .map(|variant| variant.min_width)
+            .filter(|&min_width| min_width <= width)
+            .collect(),
+        _ => Vec::new(),
+    };
+    if window.layout.is_some() {
+        reached.push(0);
+    }
+    reached.sort_unstable();
+    reached.dedup();
+    reached.len().saturating_sub(1)
+}
+
+/// The page list's row spacing (HLP-064, UIS-035): `hlp.world_map.list_spacing` at the size index, the last
+/// entry for an index past the end.
+pub(crate) fn list_spacing(profile: &Profile, size_index: usize) -> i32 {
+    const DEFAULT: [i64; 3] = [3, 4, 8];
+    let entries = profile.list("hlp.world_map.list_spacing").unwrap_or_default();
+    let entry = match entries.get(size_index).or_else(|| entries.last()) {
+        Some(ProfileValue::Int(value)) => Some(*value),
+        _ => DEFAULT.get(size_index).or(DEFAULT.last()).copied(),
+    };
+    entry.and_then(|value| i32::try_from(value).ok()).unwrap_or(0)
 }
 
 pub(crate) fn column(value: Option<Cell<'_>>) -> Option<&str> {
@@ -267,6 +301,79 @@ mod tests {
         assert!(load("max_notes=256\nnote_bytes=40").is_ok());
         assert!(load("max_notes=257").is_err());
         assert!(load("note_bytes=41").is_err());
+    }
+
+    #[test]
+    fn hlp_064_size_index_counts_the_width_thresholds_reached() {
+        use cs_formats::layout::registry::{WidthVariant, WindowLayout};
+        let variant = |min_width| WidthVariant {
+            min_width,
+            layout: format!("ui/map{min_width}.cslayout"),
+        };
+        let window = |layout: Option<&str>, place| Window {
+            layout: layout.map(|id| WindowLayout::Shared(id.into())),
+            place,
+            centre_on: None,
+            styles: Vec::new(),
+            save_position: false,
+            slide: None,
+            template: false,
+        };
+        // A base layout with variants from 1600 and 1280, listed in any order.
+        let sized = window(
+            Some("ui/map.cslayout"),
+            Placement::ByWidth(vec![variant(1600), variant(1280)]),
+        );
+        for (width, index) in [(800, 0), (1279, 0), (1280, 1), (1599, 1), (1600, 2), (2560, 2)] {
+            assert_eq!(size_index(&sized, width), index, "width {width}");
+        }
+        // A variant from 0 stands in for the base layout.
+        let zero = window(
+            Some("ui/map.cslayout"),
+            Placement::ByWidth(vec![variant(0), variant(1280), variant(1600)]),
+        );
+        assert_eq!(
+            [1024, 1280, 1600].map(|width| size_index(&zero, width)),
+            [0, 1, 2]
+        );
+        // No variant reached and no base layout, or no `by_width` at all: index 0.
+        let bare = window(None, Placement::ByWidth(vec![variant(1280), variant(1600)]));
+        assert_eq!(
+            [1024, 1280, 1600].map(|width| size_index(&bare, width)),
+            [0, 0, 1]
+        );
+        assert_eq!(
+            size_index(&window(Some("ui/map.cslayout"), Placement::File), 4000),
+            0
+        );
+    }
+
+    #[test]
+    fn hlp_064_list_spacing_defaults_to_3_4_8_and_bounds_each_entry() {
+        let load = |values: &str| {
+            let source = cs_profile::MemorySource::new()
+                .with(
+                    cs_profile::MANIFEST_ID,
+                    "name='spacing-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['helper_ui']",
+                )
+                .with("profile/ui/helper.toml", format!("[hlp.world_map]\n{values}"));
+            Profile::load(
+                &source,
+                &cs_profile::engine::profile_schema().unwrap(),
+                &cs_profile::engine::engine_tables().unwrap(),
+            )
+        };
+        let profile = load("").unwrap();
+        assert_eq!(
+            [0, 1, 2, 3].map(|index| list_spacing(&profile, index)),
+            [3, 4, 8, 8]
+        );
+        let profile = load("list_spacing=[0, 64, 7]").unwrap();
+        assert_eq!([0, 1, 2].map(|index| list_spacing(&profile, index)), [0, 64, 7]);
+        assert!(load("list_spacing=[0, 65, 7]").is_err());
+        assert!(load("list_spacing=[-1, 4, 8]").is_err());
+        assert!(load("list_spacing=[3, 4]").is_err());
+        assert!(load("list_spacing=[3, 4, 8, 9]").is_err());
     }
 
     #[test]
