@@ -86,7 +86,8 @@ pub(super) struct Command {
     filter: Option<String>,
     /// REF-035 (Q-1993): `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`;
     /// Q-2029: or `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`; Q-2037, Q-2040: or
-    /// `--fit-cloud-phase` or `--fit-preview-phase` with `--fit-checkpoint <name>` and `--fit-step <seconds>`.
+    /// `--fit-cloud-phase` or `--fit-preview-phase` with `--fit-checkpoint <name>` and `--fit-step <seconds>`; Q-2071:
+    /// or `--fit-object-effect-time` with those and `--fit-span <seconds>`.
     fit: Option<session::fit::Request>,
 }
 
@@ -96,8 +97,9 @@ impl Command {
             (None, None, None, None, None, None);
         let mut walk_routes = None;
         let (mut filter, mut fit, mut fit_checkpoint, mut fit_step) = (None, None, None, None);
-        let mut fit_pose = None;
+        let (mut fit_pose, mut fit_span) = (None, None);
         let (mut dev, mut record, mut fit_cloud, mut fit_preview) = (false, false, false, false);
+        let mut fit_effects = false;
         let mut args = args.iter().peekable();
         while let Some(arg) = args.next() {
             let name = arg.to_str().ok_or("expected a capture option")?;
@@ -116,6 +118,10 @@ impl Command {
                 }
                 "--fit-preview-phase" if !fit_preview => {
                     fit_preview = true;
+                    continue;
+                }
+                "--fit-object-effect-time" if !fit_effects => {
+                    fit_effects = true;
                     continue;
                 }
                 "--run-captures" | "--capture" | "--run-session" | "--smoke" => {
@@ -154,6 +160,7 @@ impl Command {
                 "--fit-npc-pose" => &mut fit_pose,
                 "--fit-checkpoint" => &mut fit_checkpoint,
                 "--fit-step" => &mut fit_step,
+                "--fit-span" => &mut fit_span,
                 _ => return Err(format!("unknown or repeated capture option {name}")),
             };
             if path.is_some() {
@@ -195,23 +202,28 @@ impl Command {
         let filter = text(filter, "--filter")?;
         let fit_checkpoint = text(fit_checkpoint, "--fit-checkpoint")?;
         let fit_step = text(fit_step, "--fit-step")?;
+        let fit_span = text(fit_span, "--fit-span")?;
         let facing = text(fit, "--fit-npc-facing")?;
         let pose = text(fit_pose, "--fit-npc-pose")?;
-        let mut fit = match (facing, pose, fit_cloud, fit_preview) {
-            (Some(target), None, false, false) => {
+        let mut fit = match (facing, pose, fit_cloud, fit_preview, fit_effects) {
+            (Some(target), None, false, false, false) => {
                 Some(session::fit::Request::parse(&target, fit_checkpoint.clone())?)
             }
-            (None, Some(target), false, false) => Some(session::fit::Request::parse_kind(
+            (None, Some(target), false, false, false) => Some(session::fit::Request::parse_kind(
                 session::fit::FitKind::Pose,
                 &target,
                 fit_checkpoint.clone(),
             )?),
-            (None, None, true, false) => Some(session::fit::Request::cloud(fit_checkpoint.clone())?),
-            (None, None, false, true) => Some(session::fit::Request::preview(fit_checkpoint.clone())?),
-            (None, None, false, false) => None,
+            (None, None, true, false, false) => Some(session::fit::Request::cloud(fit_checkpoint.clone())?),
+            (None, None, false, true, false) => Some(session::fit::Request::preview(fit_checkpoint.clone())?),
+            (None, None, false, false, true) => {
+                Some(session::fit::Request::object_effect_time(fit_checkpoint.clone())?)
+            }
+            (None, None, false, false, false) => None,
             _ => {
                 return Err(
-                    "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase and --fit-preview-phase"
+                    "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase, --fit-preview-phase and \
+                     --fit-object-effect-time"
                         .into(),
                 );
             }
@@ -221,7 +233,8 @@ impl Command {
         }
         if fit_checkpoint.is_some() && fit.is_none() {
             return Err(
-                "--fit-checkpoint needs --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase or --fit-preview-phase"
+                "--fit-checkpoint needs --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase, --fit-preview-phase or \
+                 --fit-object-effect-time"
                     .into(),
             );
         }
@@ -229,7 +242,10 @@ impl Command {
             let fit = fit
                 .as_mut()
                 .filter(|fit| fit.kind != session::fit::FitKind::Pose)
-                .ok_or("--fit-step needs --fit-npc-facing, --fit-cloud-phase or --fit-preview-phase")?;
+                .ok_or(
+                    "--fit-step needs --fit-npc-facing, --fit-cloud-phase, --fit-preview-phase or \
+                     --fit-object-effect-time",
+                )?;
             match fit.kind {
                 session::fit::FitKind::CloudPhase => {
                     fit.phase_step = Some(session::fit::Request::cloud_step(step)?);
@@ -237,8 +253,18 @@ impl Command {
                 session::fit::FitKind::PreviewPhase => {
                     fit.phase_step = Some(session::fit::Request::preview_step(step)?);
                 }
+                session::fit::FitKind::ObjectEffectTime => {
+                    fit.phase_step = Some(session::fit::Request::object_effect_step(step)?);
+                }
                 _ => fit.step = session::fit::Request::step(step)?,
             }
+        }
+        if let Some(span) = &fit_span {
+            let fit = fit
+                .as_mut()
+                .filter(|fit| fit.kind == session::fit::FitKind::ObjectEffectTime)
+                .ok_or("--fit-span needs --fit-object-effect-time")?;
+            fit.span = Some(session::fit::Request::span(span)?);
         }
         if let Some(fit) = &fit
             && (mode != Mode::Captures || filter.is_none() || server.is_some())
@@ -1723,6 +1749,7 @@ mod tests {
                 checkpoint: Some("arrival".into()),
                 step: session::fit::STEP_DEGREES,
                 phase_step: None,
+                span: None,
             })
         );
         // `--fit-step <degrees>` sets the step between the headings tried.
@@ -1744,7 +1771,8 @@ mod tests {
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-checkpoint arrival",
-                "--fit-checkpoint needs --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase or --fit-preview-phase",
+                "--fit-checkpoint needs --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase, --fit-preview-phase or \
+                 --fit-object-effect-time",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-npc-facing seven",
@@ -1752,7 +1780,7 @@ mod tests {
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-step 1",
-                "--fit-step needs --fit-npc-facing, --fit-cloud-phase or --fit-preview-phase",
+                "--fit-step needs --fit-npc-facing, --fit-cloud-phase, --fit-preview-phase or --fit-object-effect-time",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter walk --fit-npc-facing 7 --fit-step 7",
@@ -1795,6 +1823,7 @@ mod tests {
                 checkpoint: Some("bought".into()),
                 step: session::fit::STEP_DEGREES,
                 phase_step: None,
+                span: None,
             })
         );
         for (args, error) in [
@@ -1808,12 +1837,13 @@ mod tests {
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter shop --fit-npc-pose 7 --fit-step 5",
-                "--fit-step needs --fit-npc-facing, --fit-cloud-phase or --fit-preview-phase",
+                "--fit-step needs --fit-npc-facing, --fit-cloud-phase, --fit-preview-phase or --fit-object-effect-time",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter shop --fit-npc-pose 7 \
                  --fit-npc-facing 7",
-                "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase and --fit-preview-phase",
+                "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase, --fit-preview-phase and \
+                 --fit-object-effect-time",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter shop --fit-npc-pose 7 \
@@ -1845,6 +1875,7 @@ mod tests {
                 checkpoint: Some("select".into()),
                 step: session::fit::STEP_DEGREES,
                 phase_step: None,
+                span: None,
             })
         );
         let stepped = parse(
@@ -1864,7 +1895,8 @@ mod tests {
             (
                 "--dev --run-captures root --content pkg --report out --filter select --fit-cloud-phase \
                  --fit-npc-facing 7",
-                "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase and --fit-preview-phase",
+                "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase, --fit-preview-phase and \
+                 --fit-object-effect-time",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter select --fit-cloud-phase \
@@ -1980,6 +2012,7 @@ mod tests {
                 checkpoint: Some("inventory".into()),
                 step: session::fit::STEP_DEGREES,
                 phase_step: None,
+                span: None,
             })
         );
         let stepped = parse(
@@ -2001,12 +2034,98 @@ mod tests {
             (
                 "--dev --run-captures root --content pkg --report out --filter inventory --fit-preview-phase \
                  --fit-cloud-phase",
-                "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase and --fit-preview-phase",
+                "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase, --fit-preview-phase and \
+                 --fit-object-effect-time",
             ),
             (
                 "--dev --run-captures root --content pkg --report out --filter inventory --fit-preview-phase \
                  --fit-preview-phase",
                 "unknown or repeated capture option --fit-preview-phase",
+            ),
+        ] {
+            assert_eq!(parse(args).err().as_deref(), Some(error), "{args}");
+        }
+    }
+
+    /// Q-2071 (REF-035): the developer object effect time fit, `--fit-object-effect-time` with an optional
+    /// `--fit-checkpoint`, `--fit-step <seconds>` and `--fit-span <seconds>`, runs on the capture `--filter` picks, as
+    /// the other fits do; `--fit-span` is its own, and one run fits one thing.
+    #[test]
+    fn q2071_object_effect_time_fit_options_need_run_captures_with_a_filter() {
+        let parse = |args: &str| Command::parse(&args.split(' ').map(OsString::from).collect::<Vec<_>>());
+        let fit = parse(
+            "--dev --run-captures root --content pkg --report out --filter session/night-forge \
+             --fit-object-effect-time --fit-checkpoint forge",
+        )
+        .unwrap();
+        assert_eq!(fit.filter.as_deref(), Some("session/night-forge"));
+        assert_eq!(
+            fit.fit,
+            Some(session::fit::Request {
+                kind: session::fit::FitKind::ObjectEffectTime,
+                template: 0,
+                near: None,
+                checkpoint: Some("forge".into()),
+                step: session::fit::STEP_DEGREES,
+                phase_step: None,
+                span: None,
+            })
+        );
+        let stepped = parse(
+            "--dev --run-captures root --content pkg --report out --filter forge --fit-span 90 --fit-step 0.05 \
+             --fit-object-effect-time",
+        )
+        .unwrap()
+        .fit
+        .unwrap();
+        assert_eq!((stepped.phase_step, stepped.span), (Some(0.05), Some(90.0)));
+        for (args, error) in [
+            (
+                "--dev --run-captures root --content pkg --report out --fit-object-effect-time",
+                "--fit-object-effect-time needs --run-captures with --filter <capture>",
+            ),
+            (
+                "--dev --run-session dir --content pkg --report out --server 127.0.0.1:1 --fit-object-effect-time",
+                "--fit-object-effect-time needs --run-captures with --filter <capture>",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter forge --fit-object-effect-time \
+                 --fit-step 0",
+                "--fit-step with --fit-object-effect-time needs a positive number of seconds, not \"0\"",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter forge --fit-object-effect-time \
+                 --fit-span -5",
+                "--fit-span with --fit-object-effect-time needs a positive number of seconds, not \"-5\"",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter forge --fit-object-effect-time \
+                 --fit-span inf",
+                "--fit-span with --fit-object-effect-time needs a positive number of seconds, not \"inf\"",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter forge --fit-span 30",
+                "--fit-span needs --fit-object-effect-time",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter forge --fit-cloud-phase --fit-span 30",
+                "--fit-span needs --fit-object-effect-time",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter forge --fit-object-effect-time \
+                 --fit-cloud-phase",
+                "choose one of --fit-npc-facing, --fit-npc-pose, --fit-cloud-phase, --fit-preview-phase and \
+                 --fit-object-effect-time",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter forge --fit-object-effect-time \
+                 --fit-object-effect-time",
+                "unknown or repeated capture option --fit-object-effect-time",
+            ),
+            (
+                "--dev --run-captures root --content pkg --report out --filter forge --fit-object-effect-time \
+                 --fit-span 10 --fit-span 20",
+                "repeated capture option --fit-span",
             ),
         ] {
             assert_eq!(parse(args).err().as_deref(), Some(error), "{args}");

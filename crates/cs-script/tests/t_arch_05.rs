@@ -551,6 +551,59 @@ fn t_arch_05_rng_misuse_fails_the_call() {
     }
 }
 
+/// WLD-110 (Q-2075): `rng:rand(a, b)` is a method giving a whole number from a to b inclusive, the ends swapped
+/// when a > b; it draws as the engine's `Rng::rand`, and `int` keeps its draws and its empty-range failure.
+#[test]
+fn wld_110_q2075_rng_rand_is_inclusive_swaps_reversed_ends_and_leaves_int_alone() {
+    let src = "return {
+        draws = function(rng)
+            local out = {}
+            for i = 1, 40 do out[#out + 1] = rng:rand(-2, 3) end
+            for i = 1, 40 do out[#out + 1] = rng:rand(3, -2) end
+            out[#out + 1] = rng:rand(9, 9)
+            for i = 1, 8 do out[#out + 1] = rng:int(1, 100) end
+            return out
+        end,
+        bad = function(rng) return rng:rand(1.5, 3) end,
+    }";
+    let sig = |n: &str, out: ValueType| {
+        RuleSignature::new(
+            n,
+            &[("rng", ValueType::Rng)],
+            out,
+            DefaultRule::constant(Value::Int(DEFAULT)),
+        )
+    };
+    let mut h = host(
+        &[("profile/rules/r.luau", src)],
+        vec![
+            sig("draws", ValueType::list(ValueType::int())),
+            sig("bad", ValueType::int()),
+        ],
+    );
+    let Value::List(got) = h.call("draws", &[Value::Rng(Rng::seeded(77))]).unwrap() else {
+        panic!("draws fell back")
+    };
+    let got: Vec<i64> = got.iter().map(|v| v.as_int().unwrap()).collect();
+    let r = Rng::seeded(77);
+    let mut want: Vec<i64> = (0..40).map(|_| r.rand(-2, 3)).collect();
+    want.extend((0..40).map(|_| r.int_in(-2, 3).unwrap()));
+    want.push(r.rand(9, 9));
+    want.extend((0..8).map(|_| r.int_in(1, 100).unwrap()));
+    assert_eq!(got, want);
+    assert_eq!(got[80], 9);
+    assert!(got[..80].iter().all(|v| (-2..=3).contains(v)), "{got:?}");
+    for end in [-2, 3] {
+        assert!(got[..40].contains(&end), "ascending ends are inclusive: {got:?}");
+        assert!(got[40..80].contains(&end), "reversed ends are inclusive: {got:?}");
+    }
+    assert_eq!(
+        h.call("bad", &[Value::Rng(Rng::seeded(1))]).unwrap(),
+        Value::Int(DEFAULT)
+    );
+    assert_eq!(h.consecutive_failures("bad"), 1);
+}
+
 #[test]
 fn t_arch_05_load_time_failures_are_contained() {
     let sigs = || vec![probe("p")];

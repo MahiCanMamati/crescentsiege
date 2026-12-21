@@ -487,11 +487,26 @@ impl InventoryProfile {
     }
 
     pub(crate) fn bag_free(&self, slots: &[InventorySlot]) -> u16 {
-        let places = super::from_slots(slots);
+        self.bag_free_places(&super::from_slots(slots))
+    }
+
+    /// The empty places of the bag areas (ISV §0, kinds `bag` and `extra`) that exist for `places`.
+    pub(crate) fn bag_free_places(&self, places: &Places) -> u16 {
+        self.free_places_of(places, |_| true)
+    }
+
+    /// The empty places of the areas of kind `bag` only, not `extra`, that exist for `places`: the event
+    /// condition `free_places` (specs/48 NQS-021; Q-2074, Q-2075).
+    pub(crate) fn bag_kind_free_places(&self, places: &Places) -> u16 {
+        self.free_places_of(places, |kind| kind == AreaKind::Bag)
+    }
+
+    fn free_places_of(&self, places: &Places, kind: impl Fn(AreaKind) -> bool) -> u16 {
         self.bag_order
             .iter()
+            .filter(|area| self.areas.get(area).is_some_and(|config| kind(config.kind)))
             .map(|&area| {
-                let size = self.size(area, &places, false);
+                let size = self.size(area, places, false);
                 let first = ItemPlace { area, index: 0 };
                 let end = ItemPlace { area, index: size };
                 let occupied = places.range(first..end).count() as u16;

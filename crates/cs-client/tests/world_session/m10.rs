@@ -206,6 +206,7 @@ fn t_msg_50_t_msg_60_m10_catalogue_round_trips_through_both_stub_entry_points() 
                 close_after: Some(3),
                 sound: None,
                 fallback_title: Some(id("fixture.goal")),
+                pages: vec![],
             },
         ),
         (
@@ -1143,6 +1144,7 @@ rect=[250,5,280,25]
         close_after: None,
         sound: None,
         fallback_title: None,
+        pages: vec![],
     };
     let script = WorldScript::new(OWN)
         .on_send(interact.clone(), [(0, dialog(21))])
@@ -1356,6 +1358,7 @@ rect=[250,5,280,25]
         close_after: None,
         sound: None,
         fallback_title: None,
+        pages: vec![],
     };
     let script = WorldScript::new(OWN)
         .on_send(interact.clone(), [(0, dialog(31))])
@@ -2412,6 +2415,7 @@ rect=[0,0,150,25]
         close_after: None,
         sound: None,
         fallback_title: None,
+        pages: vec![],
     };
     let script = WorldScript::new(OWN).on_send(interact.clone(), [(0, dialogue)]);
     let (mut front, mut clock, recording) = super::movement_session_from(script, &source, |content| {
@@ -2506,6 +2510,7 @@ rect=[300,5,320,25]
         close_after: None,
         sound: None,
         fallback_title: None,
+        pages: vec![],
     };
     let script = WorldScript::new(OWN)
         .on_send(interact.clone(), [(0, dialogue(61, 1))])

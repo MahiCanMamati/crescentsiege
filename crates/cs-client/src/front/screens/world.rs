@@ -899,6 +899,40 @@ impl PlaceholderWorld {
         self.scene.set_cloud_offsets(offsets);
     }
 
+    /// REF-030 `[session.start]` (Q-2071): a replay sets every object effect's time at its t = 0 (each built again and
+    /// run so long, seen from the world's camera), and its fit sets them at each time it tries; the game never does.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_object_effect_times(
+        &mut self,
+        profile: &cs_profile::Profile,
+        size: PixelSize,
+        time: impl FnMut(usize) -> Option<f32>,
+        step: f32,
+    ) -> cs_engine::assets::Result<()> {
+        self.scene
+            .restart_object_effects(size, profile, &self.camera, time, step)
+    }
+
+    /// Q-2071 (REF-035): the object effect time fit runs the object effects it picks on by its step.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_advance_object_effects(
+        &mut self,
+        profile: &cs_profile::Profile,
+        size: PixelSize,
+        advance: impl FnMut(usize) -> bool,
+        seconds: f32,
+        step: f32,
+    ) -> cs_engine::assets::Result<()> {
+        self.scene
+            .advance_object_effects(size, profile, &self.camera, advance, seconds, step)
+    }
+
+    /// Q-2071: the object effects by their object's index, with the seconds each has run.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_object_effect_clocks(&self) -> Vec<(usize, f32)> {
+        self.scene.object_effect_clocks()
+    }
+
     /// ENV-043: both cloud UV sets' offsets as they stand.
     #[cfg(all(test, feature = "dev", feature = "gpu"))]
     pub(crate) fn cloud_offsets(&self) -> [[f64; 2]; 2] {

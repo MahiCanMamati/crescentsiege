@@ -184,6 +184,13 @@ impl Resident {
             self.rule_stats.inventory_profile.as_deref(),
         )
         .for_player_rule(&self.rule_stats);
+        // A failing rule falls back to its default and only logs; this names what the rule saw, without values.
+        tracing::debug!(
+            character = ?self.character.id,
+            new_level = self.character.state.level,
+            base_stats = ?self.rule_stats.base.keys().collect::<Vec<_>>(),
+            "levelling calls level_rewards"
+        );
         let call = M6Call::LevelRewards {
             character: &character,
             new_level: self.character.state.level,

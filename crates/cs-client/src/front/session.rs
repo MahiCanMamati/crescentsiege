@@ -226,14 +226,6 @@ use cs_formats::strings::format::Value;
 use super::{FrontRuntime, Screen, messages::*, screens::world::WorldPlayer};
 
 impl FrontRuntime {
-    /// Q-2066 (interim, until `CharacterList` carries it, SES-011): a capture replay that logs in over the network
-    /// gives the client the last war winner its recording's server reported (GST-150's known last winner, which the
-    /// offline stub gives as `last_winner`). Removed once the network path carries it.
-    #[cfg(feature = "dev")]
-    pub(crate) fn set_last_winner_for_capture(&mut self, winner: u8) {
-        self.last_winner = winner;
-    }
-
     pub(crate) fn send_m13(
         &mut self,
         message: crate::session::m13::ClientMessage,
@@ -623,7 +615,9 @@ impl FrontRuntime {
                 self.last_winner = last_winner;
                 self.war_open = open;
             }
-            CharacterList { slots } => {
+            CharacterList { slots, last_winner } => {
+                // SES-011: the list's last winner is the known last winner GST-150's loading window choice uses.
+                self.last_winner = last_winner;
                 self.settings_world = self.login.world_target.or(self.settings_world);
                 self.set_logout_countdown(0);
                 self.finish_world_login(true, false);

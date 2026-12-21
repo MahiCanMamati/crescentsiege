@@ -594,6 +594,153 @@ fn q1989_wrn_052_drawn_clock_holds_a_hidden_objects_effect() {
     assert_eq!(effects.objects[&0].instance.clock(), 0.5);
 }
 
+/// The placed objects' effects with WRN-052's clock, their board starting 0.5 s into the effect and turning at
+/// 1.3 radians a second about +Y from then (a turning object effect).
+fn turning_effects(clock: ObjectEffectClock) -> WorldEffects {
+    let mut effects = clocked_effects(clock, 0.5);
+    let mut bundle = Effect::clone(&effects.bundles[FX]);
+    if let PartKind::Billboard(board) = &mut bundle.parts[0].kind {
+        board.turn_rate = 1.3;
+    }
+    effects.bundles.insert(FX.into(), Arc::new(bundle));
+    effects
+}
+
+/// `effects` started for the zone's objects, the server-owned object 2's once linked (event 7): objects 0, 2 and 3.
+fn start_linked(effects: &mut WorldEffects, objects: &mut PlacedObjects<'_>) {
+    effects.start_objects(objects.drain_effect_starts()).unwrap();
+    objects.link(7, 91, 1, |_, _| None).unwrap();
+    effects.start_objects(objects.drain_effect_starts()).unwrap();
+}
+
+/// Each placed object's effect, by object: its state (serial, clock, parts showing, random draws) and its draw seen
+/// from `camera`, which shows its board's turn.
+fn object_draws(effects: &WorldEffects, camera: &EffectCamera) -> Vec<(usize, EffectState, Vec<Primitive>)> {
+    effects
+        .objects
+        .iter()
+        .map(|(&index, object)| {
+            let mut primitives = Vec::new();
+            object.instance.draw(frame(camera), &mut primitives);
+            (index, EffectState::of(&object.instance), primitives)
+        })
+        .collect()
+}
+
+/// REF-030 `[session.start] object_effect_time` (Q-2071): the replay's t = 0 restart of the placed objects' effects
+/// at 1.5 s leaves each as 1.5 s of updates from the zone's load leave it (its clock, its part started at 0.5 s, its
+/// random draws and its board turned by 1.3 × 1 radians, as drawn), with its own serial, however long the setup ran
+/// it and whatever WRN-052's clock says (`drawn`, with the object culled). An object `time` gives no time keeps its
+/// effect as it was.
+#[test]
+fn q2071_restarted_object_effects_stand_as_if_they_ran_the_time() {
+    let zone = zone();
+    let shape = ShapeAsset::from_slice(&shape_bytes()).unwrap();
+    let camera = simulation_camera();
+    // 1.5 s of the replay's 0.25 s steps from the zone's load.
+    let mut objects = PlacedObjects::new(&zone, |_| Some(&shape)).unwrap();
+    let mut ran = turning_effects(ObjectEffectClock::Always);
+    start_linked(&mut ran, &mut objects);
+    for _ in 0..6 {
+        ran.update(0.25, frame(&camera));
+    }
+    let reference = object_draws(&ran, &camera);
+    assert_eq!(
+        reference
+            .iter()
+            .map(|(_, state, _)| (state.clock, state.active_parts))
+            .collect::<Vec<_>>(),
+        [(1.5, 1), (1.5, 1), (1.5, 1)]
+    );
+
+    // The replay's setup ran object 0's effect for 2.1 s; `drawn` held the others, all culled.
+    let mut objects = PlacedObjects::new(&zone, |_| Some(&shape)).unwrap();
+    let mut effects = turning_effects(ObjectEffectClock::Drawn);
+    start_linked(&mut effects, &mut objects);
+    for _ in 0..7 {
+        effects.note_object_culling(&objects, [0]);
+        effects.update(0.3, frame(&camera));
+    }
+    effects.note_object_culling(&objects, []);
+    let before = object_draws(&effects, &camera);
+    assert!((before[0].1.clock - 2.1).abs() < 1e-5, "{before:?}");
+    assert_ne!(before[0], reference[0]);
+    assert_eq!(before[1].1.clock, 0.0);
+
+    effects
+        .restart_objects(|index| (index != 3).then_some(1.5), 0.25, frame(&camera))
+        .unwrap();
+    let after = object_draws(&effects, &camera);
+    assert_eq!(after[0], reference[0], "object 0, run 2.1 s before");
+    assert_eq!(after[1], reference[1], "object 2, never run before");
+    assert_eq!(after[2], before[2], "object 3 was given no time");
+    assert_eq!(
+        after
+            .iter()
+            .map(|(index, state, _)| (*index, state.serial))
+            .collect::<Vec<_>>(),
+        before
+            .iter()
+            .map(|(index, state, _)| (*index, state.serial))
+            .collect::<Vec<_>>(),
+        "each keeps its own serial"
+    );
+
+    // From there the replay's frames run them by WRN-052's clock again: culled, they hold.
+    effects.update(0.25, frame(&camera));
+    assert_eq!(object_draws(&effects, &camera)[0].1.clock, 1.5);
+}
+
+/// Q-2071: the fit's advance runs the effects it picks the time more, as that many more updates do, whatever
+/// WRN-052's clock says; the others hold. A time is split into equal updates no longer than the step.
+#[test]
+fn q2071_advanced_object_effects_run_the_time_more() {
+    let zone = zone();
+    let shape = ShapeAsset::from_slice(&shape_bytes()).unwrap();
+    let camera = simulation_camera();
+    let mut objects = PlacedObjects::new(&zone, |_| Some(&shape)).unwrap();
+    let mut ran = turning_effects(ObjectEffectClock::Always);
+    ran.start_objects(objects.drain_effect_starts()).unwrap();
+    for _ in 0..4 {
+        ran.update(0.25, frame(&camera));
+    }
+    let mut objects = PlacedObjects::new(&zone, |_| Some(&shape)).unwrap();
+    let mut effects = turning_effects(ObjectEffectClock::Drawn);
+    effects.start_objects(objects.drain_effect_starts()).unwrap();
+    effects.note_object_culling(&objects, []);
+    effects
+        .advance_objects(|index| index == 3, 1.0, 0.25, frame(&camera))
+        .unwrap();
+    let (draws, reference) = (object_draws(&effects, &camera), object_draws(&ran, &camera));
+    assert_eq!(draws.len(), 2);
+    assert_eq!(draws[1], reference[1], "object 3");
+    assert_eq!(draws[0].1.clock, 0.0, "object 0 was not picked");
+
+    assert_eq!(effect_steps(1.5, 0.25).unwrap(), (6, 0.25));
+    assert_eq!(effect_steps(1.0, 0.3).unwrap(), (4, 0.25));
+    assert_eq!(effect_steps(0.0, 0.1).unwrap(), (0, 0.0));
+    let (count, dt) = effect_steps(0.3, 0.1).unwrap();
+    assert_eq!(count, 3);
+    assert!((dt - 0.1).abs() < 1e-7);
+    for (seconds, step) in [
+        (-0.5, 0.1),
+        (f32::NAN, 0.1),
+        (f32::INFINITY, 0.1),
+        (1.0, 0.0),
+        (1.0, f32::NAN),
+    ] {
+        assert!(
+            effect_steps(seconds, step).is_err(),
+            "{seconds} s in steps of {step}"
+        );
+    }
+    assert!(
+        effects
+            .restart_objects(|_| Some(-1.0), 0.25, frame(&camera))
+            .is_err()
+    );
+}
+
 /// WRN-052: the profile's `objects.effect_clock` takes `always` or `drawn`, defaults to `always` and refuses other
 /// values.
 #[test]

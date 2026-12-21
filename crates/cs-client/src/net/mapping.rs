@@ -1087,6 +1087,7 @@ pub(super) fn received(
         }),
         p::ServerMessage::CharacterList(value) => front(F::CharacterList {
             slots: value.slots.into_iter().map(|slot| slot.map(Into::into)).collect(),
+            last_winner: value.last_winner,
         }),
         p::ServerMessage::DeleteCharacterResult(value) => front(F::DeleteCharacterResult {
             result: value.result.into(),
@@ -1630,6 +1631,13 @@ pub(super) fn received(
             quest: value.quest.map(Into::into),
             close_after: value.close_after,
             sound: None, // Q-1154: map the appended wire field when available.
+            // NQP-029 (Q-2070): absent and empty both mean no further pages.
+            pages: value
+                .pages
+                .unwrap_or_default()
+                .into_iter()
+                .map(StringId)
+                .collect(),
         }),
         p::ServerMessage::NpcPrompt(value) => world(W::NpcPrompt {
             npc: value.npc,
@@ -3346,6 +3354,31 @@ mod tests {
                 ..
             })) if title.as_str() == "npc.title"
         ));
+    }
+
+    /// NQP-029 (Q-2070): the trailing `pages` maps to the dialogue's pages; absent maps to none.
+    #[test]
+    fn nqp_029_maps_wire_pages_and_absent_pages_to_none() {
+        let seed = include_bytes!("../../../cs-proto/fuzz/corpus/message_decode/q2070_0a01_npc_dialog_pages");
+        let p::ServerMessage::NpcDialog(mut wire) = p::ServerMessage::decode(0x0a01, &seed[4..], 0).unwrap()
+        else {
+            panic!("NpcDialog seed")
+        };
+        let pages =
+            |wire: p::NpcDialog| match received(f::SessionRole::World, p::ServerMessage::NpcDialog(wire)) {
+                Ok(Some(SessionEvent::WorldMessage(w::ServerMessage::NpcDialog { pages, .. }))) => pages
+                    .iter()
+                    .map(|page| page.as_str().to_owned())
+                    .collect::<Vec<_>>(),
+                other => panic!("{other:?}"),
+            };
+        let sent = wire.pages.clone().unwrap_or_default();
+        assert!(!sent.is_empty());
+        assert_eq!(pages(wire.clone()), sent);
+        wire.pages = None;
+        assert!(pages(wire.clone()).is_empty());
+        wire.pages = Some(Vec::new());
+        assert!(pages(wire).is_empty());
     }
 
     #[test]

@@ -609,3 +609,48 @@ special_chance = 10000
         arena.stop().await;
     }
 }
+
+/// FMS-110 (SKS-080): a guard is summoned for a character only, so an NPC caster's skill whose
+/// effect is `summon` is refused at its check: the NPC fires nothing and no guard spawns.
+#[tokio::test]
+async fn fms_110_an_npc_caster_cannot_summon_a_guard() {
+    let _timed = Timed::start("fms_110_npc");
+    let (mut templates, spawns) = placements(&[(1, 4.0, 10.0)]);
+    templates.push_str("[[row]]\nid = 9\nnation = 2\n");
+    let skills = format!(
+        "{SKILLS}\n[[row]]\nid = 105\nname = 'test.call_guard'\naim = 'target'\naffects = 'enemies'\nrange = 9.0\ncast_time = 0.05\n"
+    );
+    let effects = format!(
+        "{EFFECTS}\n[[row]]\nskill = 105\norder = 0\nkind = 'summon'\ncompanion = 1\nduration = -1\n"
+    );
+    let fixture = fixture_with_skills(
+        "",
+        &templates,
+        "[[row]]\nid = 1\nattack_style = 'ranged'\ncast_skill = 105\n[[row]]\nid = 9",
+        &spawns,
+        RULES,
+    )
+    .file("tables/skills.toml", &skills)
+    .file("tables/skill_effects.toml", &effects)
+    .file(
+        "tables/companion_kinds.toml",
+        "[[row]]\nid = 1\nkey = 'test_guard'\nrole = 'guard'\ntemplate = 9\n",
+    );
+    let mut arena = Arena::start(fixture, &[player("Target", 12.0, 10.0)]).await;
+    let npc = arena.npcs[&1];
+    order(&arena, 1).await;
+    arena.tick(12).await;
+    let events = arena.messages(0).await;
+    assert!(
+        !events.iter().any(|event| matches!(event,
+            ServerMessage::SkillFire(fire) if fire.caster == npc && fire.skill == 105)),
+        "the NPC fired its guard summon: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ServerMessage::CompanionInfo(_))),
+        "{events:?}"
+    );
+    arena.stop().await;
+}

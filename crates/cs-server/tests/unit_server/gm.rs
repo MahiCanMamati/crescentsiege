@@ -949,6 +949,115 @@ async fn gm_002_nqs_091_q_1603_statreset_resets_at_price_zero_with_no_npc() {
     world.end().await;
 }
 
+/// NQS-022: `give_money`, `give_points` and `give_experience` as run by a game master's
+/// `event <id> <name>`. ISV-110: money given is logged (`script`) only when the amount is not
+/// zero. `stop` ends the run even with `on_fail = "continue"`. `give_points` adds to both free
+/// pools. WLD-094: an event's experience raises the level
+/// as any gain does, and with `level.refill = false` hp is not refilled on that level. A
+/// `teleport` with `spread = 0` arrives at its `position` (ZON-101).
+#[tokio::test]
+async fn nqs_022_isv_110_wld_094_event_money_points_and_experience() {
+    let _timed = Timed::start("nqs_022_event_actions");
+    let work = tempfile::tempdir().unwrap();
+    let db = work.path().join("cs.db");
+    let content = Content::new()
+        .file(
+            "tables/levels.toml",
+            "[[row]]\nlevel = 1\nexperience = 50\n[[row]]\nlevel = 2\nexperience = 150\n",
+        )
+        .file(
+            "tables/stats.toml",
+            "[[row]]\nid = 30\nkey = 'free_stat_points'\n[[row]]\nid = 31\nkey = 'free_skill_points'\n",
+        )
+        .part("level", "refill = false\n")
+        .rules(
+            "return {
+                derive_stats = function(c)
+                    return { hp_max = 100 + 10 * c.level, mp_max = 50 + 5 * c.level,
+                             attack_interval = 1.5, attack_reach = 2, values = {} }
+                end,
+            }",
+        )
+        .file(
+            "events/global.csevt",
+            "format = 1
+[[event]]
+id = 10
+do = [{op = 'give_money', amount = 0}]
+[[event]]
+id = 11
+do = [{op = 'give_money', amount = 7}]
+[[event]]
+id = 12
+do = [{op = 'give_points', stat_points = 2, skill_points = 3}]
+[[event]]
+id = 13
+do = [{op = 'give_experience', amount = 60}]
+[[event]]
+id = 14
+do = [{op = 'teleport', position = [6.0, 0.0, 7.0], spread = 0.0}]
+[[event]]
+id = 15
+do = [{op = 'stop', on_fail = 'continue'}, {op = 'give_money', amount = 5}]
+",
+        );
+    let world = World::start_on_file(content, |_| (), &db).await;
+    let keeper = world
+        .player(Seed {
+            hp: 30,
+            ..Seed::new("Keeper").gm(GmLevel::GameMaster)
+        })
+        .await;
+    let (mut bot, entity, _) = world.join("Keeper", keeper).await;
+    let logged = || -> Vec<i64> {
+        let sql = rusqlite::Connection::open(&db).unwrap();
+        sql.prepare("SELECT money FROM item_log WHERE kind = 'script' ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+
+    gm(&mut bot, "event 10 Keeper").await;
+    assert_eq!(world.saved(keeper).await.money, 0);
+    assert_eq!(logged(), [] as [i64; 0]);
+    gm(&mut bot, "event 11 Keeper").await;
+    assert_eq!(world.saved(keeper).await.money, 7);
+    assert_eq!(logged(), [7]);
+    // `stop` ends the run; it does not fail, so `on_fail` does not carry the run on.
+    gm(&mut bot, "event 15 Keeper").await;
+    assert_eq!(world.saved(keeper).await.money, 7);
+
+    // Every message of the event, up to the command's answer and a round trip through the zone.
+    let run = async |bot: &mut Bot, line: &str| {
+        bot.gm_command(line).unwrap();
+        let mut seen = until(bot, |message| matches!(message, ServerMessage::GmResult(_))).await;
+        seen.extend(zone_barrier(bot, entity).await);
+        seen
+    };
+    let pointed = run(&mut bot, "event 12 Keeper").await;
+    let stats = last_stats(&pointed);
+    assert_eq!((stat(stats, 30), stat(stats, 31)), (Some(2), Some(3)));
+
+    let levelled = run(&mut bot, "event 13 Keeper").await;
+    assert_eq!(level_changes(&levelled, entity), [2]);
+    let stats = last_stats(&levelled);
+    assert_eq!((stats.hp, stats.hp_max), (30, 120));
+
+    // A teleport with no spread arrives at its position.
+    let moved = run(&mut bot, "event 14 Keeper").await;
+    let arrived = moved
+        .iter()
+        .find_map(|message| match message {
+            ServerMessage::Teleport(teleport) => Some(teleport.position),
+            _ => None,
+        })
+        .expect("no Teleport was sent");
+    assert_eq!((arrived[0], arrived[2]), (6.0, 7.0));
+    world.end().await;
+}
+
 /// Whether `messages` spawn the entity `id`.
 fn spawned(messages: &[ServerMessage], id: EntityId) -> bool {
     messages

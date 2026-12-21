@@ -56,6 +56,8 @@ mod clans;
 mod content;
 #[path = "unit_server/event_matrix.rs"]
 mod event_matrix;
+#[path = "unit_server/event_runs.rs"]
+mod event_runs;
 #[path = "unit_server/extras.rs"]
 mod extras;
 #[path = "unit_server/gm.rs"]
@@ -88,12 +90,16 @@ mod ops_realm;
 mod ops_stop;
 #[path = "unit_server/parties.rs"]
 mod parties;
+#[path = "unit_server/quest_runs.rs"]
+mod quest_runs;
 #[path = "unit_server/quests.rs"]
 mod quests;
 #[path = "unit_server/replay_state.rs"]
 mod replay_state;
 #[path = "unit_server/runtime.rs"]
 mod runtime;
+#[path = "unit_server/script_verbs.rs"]
+mod script_verbs;
 #[path = "unit_server/services.rs"]
 mod services;
 #[path = "unit_server/sessions.rs"]

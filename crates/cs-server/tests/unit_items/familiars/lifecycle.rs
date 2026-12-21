@@ -7,7 +7,7 @@ use cs_bot::proto::*;
 use cs_server::server::{CombatTestCommand as Command, CombatTestReply as Reply};
 use cs_storage::{CharacterState, GmLevel};
 
-use super::super::{Timed, World, message};
+use super::super::{Timed, World, message, zone_barrier};
 use super::kit::*;
 
 async fn enter_zone(bot: &mut Bot, zone: u16) {
@@ -506,5 +506,344 @@ async fn fms_032_055_120_leash_speech_interval_and_revive_delay() {
     let restored = summon(&mut bot, 3, 1).await;
     assert_ne!(restored.id, pet.id);
     assert_eq!(restored.serial, pet.serial);
+    world.end().await;
+}
+
+/// FMS-023: without `familiars.summon_at_login` (false by default), a familiar whose record was
+/// dismissed by `logout` is not summoned at entry; the owner summons it as usual.
+#[tokio::test]
+async fn fms_023_a_logout_record_stays_dismissed_at_entry_by_default() {
+    let _timed = Timed::start("fms_023_a");
+    let world = start(&[]).await;
+    let id = owner(&world, "Keeper", GmLevel::Player, holding(vec![worn(700, 600)])).await;
+    record(&world, id, 700, 1, "Flint", |record| {
+        record.summon_at_login = true
+    })
+    .await;
+    let (mut bot, entity, _) = world.join("Keeper", id).await;
+    zone_barrier(&mut bot, entity, |message| {
+        matches!(message, ServerMessage::CompanionInfo(_))
+    })
+    .await;
+    assert_eq!(summon(&mut bot, 1, 1).await.serial, Some(700));
+    world.end().await;
+}
+
+/// FMS-022 and FMS-032: only a teleport farther than `companions.leash` dismisses the familiar
+/// (`zone`) and summons it again; one exactly the leash away keeps it, placed next to the owner.
+/// The teleport places only that owner's companions, not another owner's.
+#[tokio::test]
+async fn fms_022_032_a_teleport_exactly_the_leash_away_keeps_the_familiar() {
+    let _timed = Timed::start("fms_022_032_a");
+    let world = start(&[("profile/world/companions.toml", "[companions]\nleash=10")]).await;
+    let keeper = owner(&world, "Keeper", GmLevel::Player, holding(vec![worn(700, 600)])).await;
+    record(&world, keeper, 700, 1, "Quick", |_| ()).await;
+    let (mut bot, entity, _) = world.join("Keeper", keeper).await;
+    let place = |at: [f32; 3]| world.server().place_character_for_test(keeper, 1, at, 0.0);
+    place([12.0, 0.0, 12.0]).await.unwrap();
+    let pet = summon(&mut bot, 1, 1).await;
+    // Another owner's familiar, away from its owner, is not placed by this owner's teleport.
+    let other = owner(&world, "Other", GmLevel::Player, holding(vec![worn(701, 600)])).await;
+    record(&world, other, 701, 1, "Slow", |_| ()).await;
+    let (mut other_bot, _, _) = world.join("Other", other).await;
+    let other_pet = summon(&mut other_bot, 1, 1).await;
+    let strayed = [8.0, 0.0, 8.0];
+    run(&world, Command::MoveNpc(other_pet.id, strayed)).await;
+
+    place([22.0, 0.0, 12.0]).await.unwrap();
+    zone_barrier(&mut bot, entity, |message| {
+        matches!(
+            message,
+            ServerMessage::CompanionGone(_) | ServerMessage::CompanionInfo(_)
+        )
+    })
+    .await;
+    let kept = npc_position(&world, pet.id).await;
+    assert!(
+        ((kept[0] - 22.0).powi(2) + (kept[2] - 12.0).powi(2)).sqrt() < 3.0,
+        "not placed next to the owner: {kept:?}"
+    );
+    assert_eq!(npc_position(&world, other_pet.id).await, strayed);
+
+    place([32.5, 0.0, 12.0]).await.unwrap();
+    assert_eq!(wait_gone(&mut bot, CompanionGoneReason::Zone).await.id, pet.id);
+    assert_eq!(info(&mut bot).await.serial, Some(700));
+    world.end().await;
+}
+
+/// FMS-022: without `familiars.follow_zone`, a familiar dismissed by a teleport farther than the
+/// leash stays dismissed until a separate summon.
+#[tokio::test]
+async fn fms_022_a_without_follow_zone_a_far_teleport_leaves_the_familiar_dismissed() {
+    let _timed = Timed::start("fms_022_a");
+    let world = start(&[(
+        "profile/world/companions.toml",
+        "[familiars]\nfollow_zone=false\n[companions]\nleash=10",
+    )])
+    .await;
+    let keeper = owner(&world, "Keeper", GmLevel::Player, holding(vec![worn(700, 600)])).await;
+    record(&world, keeper, 700, 1, "Quick", |_| ()).await;
+    let (mut bot, entity, _) = world.join("Keeper", keeper).await;
+    let pet = summon(&mut bot, 1, 1).await;
+    world
+        .server()
+        .place_character_for_test(keeper, 1, [24.0, 0.0, 4.0], 0.0)
+        .await
+        .unwrap();
+    assert_eq!(wait_gone(&mut bot, CompanionGoneReason::Zone).await.id, pet.id);
+    zone_barrier(&mut bot, entity, |message| {
+        matches!(message, ServerMessage::CompanionInfo(_))
+    })
+    .await;
+    assert_eq!(summon(&mut bot, 2, 1).await.serial, Some(700));
+    world.end().await;
+}
+
+fn unix_now() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+
+/// FMS-020 and FMS-055: a familiar whose stored record died within `familiars.revive_delay` (30 s)
+/// before this server saw it is refused `familiars.resting`; one that died longer ago is summoned,
+/// and so is one that died exactly the delay ago (the rest is strictly within it).
+#[tokio::test]
+async fn fms_020_055_a_a_stored_death_rests_out_the_revive_delay() {
+    let _timed = Timed::start("fms_020_055_a");
+    let world = start(&[]).await;
+    let now = unix_now();
+    for (name, serial, died, rests) in [
+        ("Recent", 700, now - 5, true),
+        ("Former", 701, now - 3_600, false),
+    ] {
+        let id = owner(&world, name, GmLevel::Player, holding(vec![worn(serial, 600)])).await;
+        record(&world, id, serial, 1, &format!("{name}Pet"), |record| {
+            record.hp = 0;
+            record.died_at = Some(died);
+        })
+        .await;
+        let (mut bot, _, _) = world.join(name, id).await;
+        if rests {
+            bot.skill_cast(skill(1, 1)).unwrap();
+            failure(&mut bot, 1, SkillCode::NotAllowed, Some("familiars.resting")).await;
+        } else {
+            assert_eq!(summon(&mut bot, 1, 1).await.serial, Some(serial));
+        }
+    }
+    // Died exactly 30 s before the check. The clock is the wall clock, so a try counts only when
+    // the summon's reply comes within the second the death was dated from; at most five tries.
+    for (index, serial) in (702..707).enumerate() {
+        let name = format!("Bound{index}");
+        let id = owner(&world, &name, GmLevel::Player, holding(vec![worn(serial, 600)])).await;
+        let died = unix_now() - 30;
+        record(&world, id, serial, 1, &format!("{name}Pet"), |record| {
+            record.hp = 0;
+            record.died_at = Some(died);
+        })
+        .await;
+        let (mut bot, _, _) = world.join(&name, id).await;
+        assert_eq!(summon(&mut bot, 1, 1).await.serial, Some(serial));
+        if unix_now() == died + 30 {
+            break;
+        }
+    }
+    world.end().await;
+}
+
+/// FMS-020 and FMS-013: a summon that replaces a familiar of another serial writes the replaced
+/// familiar's record before anything is told; when that write fails the cast fails `other`, the
+/// replaced familiar stays out and nothing new is summoned.
+#[tokio::test]
+async fn fms_013_020_a_replacement_whose_record_write_fails_fails_the_cast() {
+    let _timed = Timed::start("fms_013_020_a");
+    let work = tempfile::tempdir().unwrap();
+    let db = work.path().join("cs.db");
+    let world = start_on_file(&[], &db).await;
+    const HARE: u64 = 700;
+    const HOUND: u64 = 701;
+    let id = owner(
+        &world,
+        "Keeper",
+        GmLevel::Player,
+        holding(vec![worn(HARE, 600), super::super::instance(1, 0, HOUND, 601, 1)]),
+    )
+    .await;
+    record(&world, id, HARE, 1, "Falcon", |_| ()).await;
+    record(&world, id, HOUND, 2, "Kestrel", |_| ()).await;
+    let (mut bot, entity, _) = world.join("Keeper", id).await;
+    let hare = summon(&mut bot, 1, 1).await;
+    equip(&mut bot, 2, (1, 0), HOUND).await;
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    lock.execute_batch(&format!(
+        "CREATE TRIGGER refuse_hare_update BEFORE UPDATE ON familiars WHEN OLD.serial = {HARE}
+         BEGIN SELECT RAISE(ABORT, 'test write failure'); END;
+         CREATE TRIGGER refuse_hare_insert BEFORE INSERT ON familiars WHEN NEW.serial = {HARE}
+         BEGIN SELECT RAISE(ABORT, 'test write failure'); END;"
+    ))
+    .unwrap();
+    bot.skill_cast(skill(3, 1)).unwrap();
+    // The cast fired; its landing fails (SKS-031: the failure names the cast, not the request).
+    let failed = message(&mut bot, |message| match message {
+        ServerMessage::SkillFailed(failed) if failed.skill == 1 => Some(failed),
+        _ => None,
+    })
+    .await;
+    assert_eq!((failed.code, failed.seq), (SkillCode::Other, None), "{failed:?}");
+    zone_barrier(&mut bot, entity, |message| {
+        matches!(
+            message,
+            ServerMessage::CompanionGone(_) | ServerMessage::CompanionInfo(_)
+        )
+    })
+    .await;
+    assert!(matches!(
+        run(&world, Command::Inspect(hare.id)).await,
+        Reply::Npc { .. }
+    ));
+    world.end().await;
+}
+
+/// FMS-022: a logout removes the familiar from the world even when writing its record fails.
+#[tokio::test]
+async fn fms_022_b_a_logout_whose_record_write_fails_still_removes_the_familiar() {
+    let _timed = Timed::start("fms_022_b");
+    let work = tempfile::tempdir().unwrap();
+    let db = work.path().join("cs.db");
+    let world = start_on_file(&[], &db).await;
+    const HARE: u64 = 700;
+    let id = owner(&world, "Keeper", GmLevel::Player, holding(vec![worn(HARE, 600)])).await;
+    record(&world, id, HARE, 1, "Falcon", |_| ()).await;
+    let (mut bot, _, _) = world.join("Keeper", id).await;
+    let hare = summon(&mut bot, 1, 1).await;
+    let lock = rusqlite::Connection::open(&db).unwrap();
+    lock.execute_batch(&format!(
+        "CREATE TRIGGER refuse_hare_update BEFORE UPDATE ON familiars WHEN OLD.serial = {HARE}
+         BEGIN SELECT RAISE(ABORT, 'test write failure'); END;"
+    ))
+    .unwrap();
+    bot.send(ClientMessage::Logout(Logout {})).unwrap();
+    drop(bot);
+    world.released("Keeper").await;
+    let inspected = world
+        .server()
+        .test_combat(super::super::WORLD, 1, Command::Inspect(hare.id))
+        .await;
+    assert!(inspected.is_none(), "{inspected:?}");
+    world.end().await;
+}
+
+/// FMS-020: a summon whose familiar is out by the time it lands replaces nothing. The owner wears
+/// another familiar item when the cast fires (so it is not refused `already`) and the summoned
+/// one's item again while the spell flies: the familiar stays out, with no `CompanionGone` and no
+/// new `CompanionInfo`. A cast with a cast time is checked again when it fires, and refused
+/// `already` there.
+#[tokio::test]
+async fn fms_020_a_a_summon_landing_on_the_same_serial_replaces_nothing() {
+    let _timed = Timed::start("fms_020_a");
+    let spells = SKILLS.replace(
+        "name='skill.call_hare'\naim='self'\naffects='self'",
+        "name='skill.call_hare'\naim='ground'\naffects='self'\nrange=20\nflight_speed=2.0",
+    ) + "\n[[row]]\nid=9\nname='skill.slow_call'\naim='self'\naffects='self'\ncast_time=0.5";
+    let effects = format!("{EFFECTS}\n[[row]]\nskill=9\norder=0\nkind='familiar'\nfamiliar_action='summon'");
+    let world = start(&[
+        ("tables/skills.toml", &spells),
+        ("tables/skill_effects.toml", &effects),
+    ])
+    .await;
+    const HARE: u64 = 700;
+    const HOUND: u64 = 701;
+    let id = owner(
+        &world,
+        "Keeper",
+        GmLevel::Player,
+        holding(vec![worn(HARE, 600), super::super::instance(1, 0, HOUND, 601, 1)]),
+    )
+    .await;
+    record(&world, id, HARE, 1, "Falcon", |_| ()).await;
+    record(&world, id, HOUND, 2, "Kestrel", |_| ()).await;
+    let (mut bot, entity, _) = world.join("Keeper", id).await;
+    let aimed = |seq| SkillCast {
+        point: Some([5.0, 0.0, 4.0]),
+        ..skill(seq, 1)
+    };
+    bot.skill_cast(aimed(1)).unwrap();
+    fired(&mut bot, 1).await;
+    ticks(&world, 20).await;
+    let hare = info(&mut bot).await;
+    assert_eq!(hare.serial, Some(HARE));
+
+    // Fired with the hound worn; the hare's item is back in the slot before it lands.
+    equip(&mut bot, 2, (1, 0), HOUND).await;
+    bot.skill_cast(aimed(3)).unwrap();
+    fired(&mut bot, 3).await;
+    equip(&mut bot, 4, (1, 0), HARE).await;
+    ticks(&world, 20).await;
+    zone_barrier(&mut bot, entity, |message| {
+        matches!(
+            message,
+            ServerMessage::CompanionGone(_) | ServerMessage::CompanionInfo(_)
+        )
+    })
+    .await;
+    assert!(matches!(
+        run(&world, Command::Inspect(hare.id)).await,
+        Reply::Npc { .. }
+    ));
+
+    // A cast time: started with the hound worn, it fires with the hare's item back, and is
+    // refused `already` then.
+    equip(&mut bot, 5, (1, 0), HOUND).await;
+    bot.skill_cast(skill(6, 9)).unwrap();
+    message(&mut bot, |message| match message {
+        ServerMessage::SkillCastStart(start) if start.seq == Some(6) => Some(()),
+        ServerMessage::SkillFailed(failed) if failed.seq == Some(6) => panic!("{failed:?}"),
+        _ => None,
+    })
+    .await;
+    equip(&mut bot, 7, (1, 0), HARE).await;
+    ticks(&world, 20).await;
+    let refused = message(&mut bot, |message| match message {
+        ServerMessage::SkillFailed(failed) if failed.skill == 9 => Some(failed),
+        _ => None,
+    })
+    .await;
+    assert_eq!(refused.code, SkillCode::Already, "{refused:?}");
+    assert!(matches!(
+        run(&world, Command::Inspect(hare.id)).await,
+        Reply::Npc { .. }
+    ));
+    world.end().await;
+}
+
+/// The `SkillFire` of request `seq`; its refusal fails the test.
+async fn fired(bot: &mut Bot, seq: u16) {
+    message(bot, |message| match message {
+        ServerMessage::SkillFire(fire) if fire.seq == Some(seq) => Some(()),
+        ServerMessage::SkillFailed(failed) if failed.seq == Some(seq) => panic!("{failed:?}"),
+        _ => None,
+    })
+    .await;
+}
+
+/// FMS-022 and FMS-021: a dismissal writes the familiar's record with its stance, and the next
+/// summon of the same serial in the same session takes that stance.
+#[tokio::test]
+async fn fms_021_022_a_the_next_summon_keeps_the_dismissed_stance() {
+    let _timed = Timed::start("fms_021_022_a");
+    let world = start(&[]).await;
+    let id = owner(&world, "Keeper", GmLevel::Player, holding(vec![worn(700, 600)])).await;
+    record(&world, id, 700, 1, "Quick", |_| ()).await;
+    let (mut bot, _, _) = world.join("Keeper", id).await;
+    let pet = summon(&mut bot, 1, 1).await;
+    assert_ne!(pet.stance, Stance::Protect);
+    set_stance(&mut bot, 2, pet.id, Stance::Protect, CompanionCode::Ok).await;
+    dismiss_command(&mut bot, 3, pet.id).await;
+    assert_eq!(stored(&world, id).await[0].stance.as_deref(), Some("protect"));
+    assert_eq!(summon(&mut bot, 4, 1).await.stance, Stance::Protect);
     world.end().await;
 }

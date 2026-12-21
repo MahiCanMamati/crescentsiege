@@ -211,6 +211,109 @@ mod tests {
         }
     }
 
+    /// specs/48 NQS-022 (Q-2070): `say` and `menu` take `pages`, at most 7 string IDs (NQP-029).
+    #[test]
+    fn say_and_menu_take_at_most_seven_pages() {
+        let event = |action: &str| format!("format = 1\n[[event]]\nid = 1\ndo = [{action}]");
+        let seven = "['p.a', 'p.b', 'p.c', 'p.d', 'p.e', 'p.f', 'p.g']";
+        for good in [
+            "{op = 'say', text = 'a.b', pages = []}".to_owned(),
+            "{op = 'say', text = 'a.b', pages = ['a.c']}".to_owned(),
+            format!("{{op = 'say', text = 'a.b', pages = {seven}}}"),
+            format!("{{op = 'menu', text = 'a.b', choices = [{{label = 'a.c'}}], pages = {seven}}}"),
+        ] {
+            let set =
+                EventSet::from_slice(event(&good).as_bytes()).unwrap_or_else(|e| panic!("{good}: {e:?}"));
+            assert_eq!(
+                EventSet::from_slice(set.to_toml().unwrap().as_bytes()).unwrap(),
+                set,
+                "{good}"
+            );
+        }
+        let eight = "['p.a', 'p.b', 'p.c', 'p.d', 'p.e', 'p.f', 'p.g', 'p.h']";
+        for bad in [
+            format!("{{op = 'say', text = 'a.b', pages = {eight}}}"),
+            format!("{{op = 'menu', text = 'a.b', choices = [], pages = {eight}}}"),
+            "{op = 'say', text = 'a.b', pages = 'a.c'}".to_owned(),
+            "{op = 'say', text = 'a.b', pages = [1]}".to_owned(),
+            "{op = 'menu', text = 'a.b', choices = [], pages = ['not an id']}".to_owned(),
+        ] {
+            assert!(validate(event(&bad).as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    /// specs/48 NQS-021 (Q-2075): `random` accepts `from` above `to` (WLD-110's `rand` swaps the ends), and
+    /// still requires all three integers.
+    #[test]
+    fn q2075_random_accepts_reversed_ends() {
+        let event = |when: &str| format!("format = 1\n[[event]]\nid = 1\nwhen = [{when}]\ndo = []");
+        for when in [
+            "{op = 'random', from = 100, to = 1, lt = 50}",
+            "{op = 'random', from = -2, to = -5, lt = 0}",
+            "{op = 'random', from = 1, to = 100, lt = 50}",
+        ] {
+            let text = event(when);
+            let set = EventSet::from_slice(text.as_bytes()).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            assert_eq!(
+                EventSet::from_slice(set.to_toml().unwrap().as_bytes()).unwrap(),
+                set
+            );
+        }
+        for when in [
+            "{op = 'random', from = 100, to = 1}",
+            "{op = 'random', from = 'a', to = 1, lt = 50}",
+            "{op = 'level', min = 3, max = 2}",
+        ] {
+            let text = event(when);
+            assert!(validate(text.as_bytes()).is_err(), "{text}");
+        }
+    }
+
+    /// specs/48 (Q-2074): `free_places` takes an optional u16 `min` and `max` in order, `reset` takes `kind`
+    /// (`skills` or `stats`), and `var`/`set_var` take a `session.` name.
+    #[test]
+    fn q2074_free_places_reset_and_session_variables() {
+        let event = |when: &str, action: &str| {
+            format!("format = 1\n[[event]]\nid = 1\nwhen = [{when}]\ndo = [{action}]")
+        };
+        let reset = "{op = 'reset', kind = 'skills'}";
+        for (when, action) in [
+            ("{op = 'free_places', min = 1}", reset),
+            (
+                "{op = 'free_places', min = 2, max = 28}",
+                "{op = 'reset', kind = 'stats'}",
+            ),
+            ("{op = 'free_places'}", reset),
+            (
+                "{op = 'var', name = 'session.dice', min = 1, max = 6}",
+                "{op = 'set_var', name = 'session.dice', value = 3}",
+            ),
+        ] {
+            let text = event(when, action);
+            let set = EventSet::from_slice(text.as_bytes()).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            assert_eq!(
+                EventSet::from_slice(set.to_toml().unwrap().as_bytes()).unwrap(),
+                set,
+                "{text}"
+            );
+        }
+        for (when, action) in [
+            ("{op = 'free_places', min = 3, max = 2}", reset),
+            ("{op = 'free_places', min = -1}", reset),
+            ("{op = 'free_places', min = 65536}", reset),
+            ("{op = 'free_places', count = 1}", reset),
+            ("{op = 'free_places', min = 1}", "{op = 'reset'}"),
+            ("{op = 'free_places', min = 1}", "{op = 'reset', kind = 'clan'}"),
+            (
+                "{op = 'free_places', min = 1}",
+                "{op = 'reset', kind = 'skills', price = 0}",
+            ),
+        ] {
+            let text = event(when, action);
+            assert!(validate(text.as_bytes()).is_err(), "{text}");
+        }
+    }
+
     /// specs/48 (Q-1933): `name_change` takes `kind` (`character` or `clan`) and an optional `item` (u32).
     #[test]
     fn name_change_takes_a_kind_and_an_optional_item() {

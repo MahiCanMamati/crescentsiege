@@ -100,6 +100,9 @@ pub(super) struct Live<'a> {
     /// Q-1880: the cloud offsets still to set at the session's t = 0 ([`Live::fix_start_clouds`]); `None` once set, and
     /// for a run without a recording.
     start_clouds: Option<[[f64; 2]; 2]>,
+    /// Q-2071: the start's `object_effect_time`, set at the session's t = 0 ([`Live::fix_start_effects`]), and the
+    /// object effects' clocks just after, for the developer object effect time fit.
+    start_effects: super::object_effect::StartEffects,
     placed: BTreeMap<String, Placed>,
     /// REF-020A (Q-1764): the `dead` placements still alive, by the recorded time the replay kills each, in setup
     /// order.
@@ -289,6 +292,7 @@ impl<'a> Live<'a> {
             hour,
             environment_set: false,
             start_clouds,
+            start_effects: super::object_effect::StartEffects::of(start),
             placed: BTreeMap::new(),
             corpses: Vec::new(),
             notices_due: None,
@@ -366,6 +370,17 @@ impl<'a> Live<'a> {
     /// Q-2040 (REF-035): the capture's preview phase pins, for the developer preview phase fit.
     pub(super) fn preview_pins(&self) -> &super::preview_phase::PreviewPins {
         &self.previews
+    }
+
+    /// Q-2071 (REF-035): the start's `object_effect_time` and the object effects' clocks at t = 0, for the developer
+    /// object effect time fit.
+    pub(super) fn start_effects(&self) -> &super::object_effect::StartEffects {
+        &self.start_effects
+    }
+
+    /// The replay's frame step, 1 ÷ its rate, in seconds.
+    pub(super) fn frame_step(&self) -> f64 {
+        self.frame_step
     }
 
     /// Q-2040 (REF-033): before the frame the report compares at this tick is drawn: for each pin whose checkpoint is
@@ -591,11 +606,6 @@ impl<'a> Live<'a> {
                 .is_none_or(|camera| camera.in_view() == Some(slot) && !camera.playing())
         })?;
         let at_select = model::starts_at_select(start, &recording.steps, &recording.traffic);
-        // Q-2064, Q-2066 (REF-035): the shared setup's server names El Morad as the last war winner at character
-        // select; the network path does not carry it yet, so the replay gives it to the client before Start.
-        if let Some(winner) = replay_last_winner(recording.shared, at_select) {
-            self.front.set_last_winner_for_capture(winner);
-        }
         if at_select {
             // A character-select recording drives the transition through its first input steps.
             // Setup on entry uses the same commands as a session that starts in the world.
@@ -1358,6 +1368,28 @@ impl<'a> Live<'a> {
         }
     }
 
+    /// REF-030 `[session.start]` (Q-2071): sets every object effect's time to the start's `object_effect_time`, if it
+    /// states one, once, when [`Self::fix_start_clouds`] sets the clouds (after the world update of the first tick the
+    /// replay is in the world with its setup done, before that tick's frame is drawn): each object effect then running
+    /// is built again and run that many seconds in updates of the replay's frame step, whatever `objects.effect_clock`
+    /// says, so the frame at t = 0 shows it as if it had run so long whatever real time the setup took. Its clocks
+    /// are then kept for the fit. Object effects that load later start at 0.
+    fn fix_start_effects(&mut self) -> Result<()> {
+        if self.start_effects.clocks().is_some() || !world_ready(&mut self.front) {
+            return Ok(());
+        }
+        let step = self.frame_step as f32;
+        let scene = &mut self.renderer.scene;
+        self.start_effects.fix(|time| {
+            if let Some(seconds) = time
+                && !scene.session_object_effect_times(|_| Some(seconds), step)?
+            {
+                return Ok(None);
+            }
+            Ok(scene.session_object_effect_clocks())
+        })
+    }
+
     /// REF-020A (Q-1802): the clear weather a start without `weather` (or with type 0) gets at t = 0: the entered
     /// zone's base preset at intensity 0, on the server (the GM `weather` command) and the scene. A zone whose weather
     /// is locked keeps its lock, which is noted.
@@ -1832,6 +1864,7 @@ impl<'a> Live<'a> {
             }
             if !setup_on_arrival {
                 self.fix_start_clouds();
+                self.fix_start_effects()?;
             }
             while self.front.poll_world().is_some() {}
             // REF-014 (Q-1920): the armed mark is taken on the run's first frame of its held loading screen, whatever
@@ -2472,19 +2505,11 @@ fn chase_stop_entity(
     };
     let id = placed(&stop.target).ok_or_else(|| {
         format!(
-            "sequence.chase_stop.target {:?} was not placed (REF-014, Q-2063)",
+            "chase_stop.target {:?} was not placed (REF-014, Q-2063)",
             stop.target
         )
     })?;
     Ok(Some((id, stop.distance as f32)))
-}
-
-/// Q-2064, Q-2066 (REF-035): the last war winner the replay gives the client before Start: El Morad (2), the winner
-/// the shared setup's server reports at character select, for a shared-setup recording whose steps enter the world from
-/// the character list; none otherwise (a session starting in the world loads before any step, and other recordings'
-/// servers are not known to report one).
-fn replay_last_winner(shared: bool, at_select: bool) -> Option<u8> {
-    (shared && at_select).then_some(2)
 }
 
 /// REF-020A (Q-1764): the recorded time at which the replay kills the `dead` placement `id`, set up at recorded time
@@ -3140,16 +3165,6 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("\"wolf\" was not placed"), "{error}");
-    }
-
-    /// Q-2064, Q-2066 (REF-035): only a shared-setup recording entering from the character list gets the shared
-    /// server's last war winner, El Morad (2).
-    #[test]
-    fn q2066_shared_select_recordings_get_the_shared_servers_last_winner() {
-        assert_eq!(replay_last_winner(true, true), Some(2));
-        assert_eq!(replay_last_winner(true, false), None);
-        assert_eq!(replay_last_winner(false, true), None);
-        assert_eq!(replay_last_winner(false, false), None);
     }
 
     /// REF-020A (Q-1764): with no step naming the placement, it is killed at setup.

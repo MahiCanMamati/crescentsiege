@@ -4,10 +4,12 @@
 //! SplitMix64. Ranges use Lemire's multiply-and-reject method, so every value in a range is equally likely
 //! and the sequence for a seed is the same on every platform.
 //!
-//! In a rule, the `rng` input has three methods:
+//! In a rule, the `rng` input has these methods (WLD-110 names `rand` and `real` as the contract; Q-2075):
 //!
-//! - `rng:int(min, max)`: an integer in `min..=max` (both integers within ±2^53, `min <= max`);
+//! - `rng:rand(a, b)`: an integer drawn uniformly from `a` to `b` inclusive, the ends swapped when `a > b`
+//!   (both integers within ±2^53);
 //! - `rng:real()`: a real in `[0, 1)`;
+//! - `rng:int(min, max)`: an integer in `min..=max` (both integers within ±2^53, `min <= max`);
 //! - `rng:chance(p)`: `true` with probability `p` (clamped to `[0, 1]`).
 
 use std::fmt;
@@ -102,6 +104,14 @@ impl Rng {
         })
     }
 
+    /// A uniformly distributed integer from `a` to `b` inclusive, the ends swapped when `a > b` (WLD-110,
+    /// Q-2075). It draws exactly as [`Rng::int_in`] over the ordered range.
+    #[must_use]
+    pub fn rand(&self, a: i64, b: i64) -> i64 {
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        self.int_in(lo, hi).unwrap_or(lo)
+    }
+
     /// A uniformly distributed real in `[0, 1)` with 53 random bits.
     #[must_use]
     pub fn real(&self) -> f64 {
@@ -176,6 +186,49 @@ mod tests {
         assert!(!r.chance(0.0));
         assert!(r.chance(1.0));
         assert!(!r.chance(f64::NAN));
+    }
+
+    #[test]
+    fn wld_110_q2075_rand_is_inclusive_and_swaps_reversed_ends() {
+        let r = Rng::seeded(11);
+        let mut seen = [false; 4];
+        for _ in 0..2_000 {
+            let v = r.rand(-1, 2);
+            assert!((-1..=2).contains(&v));
+            seen[usize::try_from(v + 1).unwrap()] = true;
+        }
+        assert!(
+            seen.iter().all(|&s| s),
+            "both ends and the middle appear: {seen:?}"
+        );
+        let mut seen = [false; 4];
+        for _ in 0..2_000 {
+            let v = r.rand(2, -1);
+            assert!((-1..=2).contains(&v), "reversed ends draw from the swapped range");
+            seen[usize::try_from(v + 1).unwrap()] = true;
+        }
+        assert!(seen.iter().all(|&s| s), "{seen:?}");
+        assert_eq!(r.rand(7, 7), 7);
+        assert_eq!(r.rand(-3, -3), -3);
+        let _ = r.rand(i64::MAX, i64::MIN);
+    }
+
+    #[test]
+    fn wld_110_q2075_rand_draws_as_int_over_the_ordered_range() {
+        let (a, b, c) = (Rng::seeded(5), Rng::seeded(5), Rng::seeded(5));
+        for _ in 0..64 {
+            let x = a.int_in(-4, 9).unwrap();
+            assert_eq!(b.rand(-4, 9), x);
+            assert_eq!(c.rand(9, -4), x);
+        }
+    }
+
+    #[test]
+    fn int_sequence_for_a_seed_is_unchanged() {
+        // Pins `int`'s draws (Q-2075 leaves it as it was): the first values for seed 3 over 1..=100.
+        let r = Rng::seeded(3);
+        let got: Vec<i64> = (0..8).map(|_| r.int_in(1, 100).unwrap()).collect();
+        assert_eq!(got, [70, 65, 22, 54, 43, 40, 22, 72]);
     }
 
     #[test]

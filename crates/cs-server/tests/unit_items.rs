@@ -123,12 +123,22 @@ impl World {
         Self::launch(files, configure, true).await
     }
 
-    async fn launch(
+    /// As [`Self::start_with`], on the database file `db` ([`Harness::start_on_file`]), which a
+    /// test may open beside the server.
+    async fn start_on_file(
         files: &[(&str, &str)],
         configure: impl FnOnce(&mut ServerConfig),
-        restartable: bool,
+        db: &std::path::Path,
     ) -> Self {
         let release = synthetic_release::build(files);
+        let config = Self::config(&release, configure);
+        Self {
+            harness: Harness::start_on_file(config, db).await.unwrap(),
+            _release: release,
+        }
+    }
+
+    fn config(release: &SyntheticRelease, configure: impl FnOnce(&mut ServerConfig)) -> ServerConfig {
         let mut config = Harness::config(&release.root, REALM).unwrap();
         config.limits.rate_items_burst = 400;
         config.limits.rate_gm_burst = 400;
@@ -137,6 +147,16 @@ impl World {
         config.limits.rate_other_burst = 400;
         config.worlds[0].simulation_seed = Some(791);
         configure(&mut config);
+        config
+    }
+
+    async fn launch(
+        files: &[(&str, &str)],
+        configure: impl FnOnce(&mut ServerConfig),
+        restartable: bool,
+    ) -> Self {
+        let release = synthetic_release::build(files);
+        let config = Self::config(&release, configure);
         let harness = if restartable {
             Harness::start_restartable(config).await
         } else {

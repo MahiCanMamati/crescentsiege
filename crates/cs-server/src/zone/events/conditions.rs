@@ -64,6 +64,9 @@ impl Run<'_> {
                 let free = u64::from(self.capacity()).saturating_sub(profile.weight(&self.places, false));
                 range(free, op, "free_min", "free_max")
             }
+            // Q-2074: the empty places of the bag areas (ISV §0: kind `bag`, then `extra`), as
+            // ISV-014's free-place rule walks them.
+            "free_places" => range(profile.bag_kind_free_places(&self.places), op, "min", "max"),
             "stat" => text(op, "stat")
                 .and_then(|stat| self.rule_stats.base.get(stat))
                 .and_then(cs_script::Value::as_int)
@@ -74,10 +77,12 @@ impl Run<'_> {
                 range(points, op, "min", "max")
             }
             "var" | "world_var" => {
-                let vars = if text(op, "op") == Some("var") {
-                    &state.events.vars
-                } else {
+                let vars = if text(op, "op") == Some("world_var") {
                     &self.world_vars
+                } else if text(op, "name").is_some_and(is_session_var) {
+                    &self.session_vars
+                } else {
+                    &state.events.vars
                 };
                 variable_condition(op, vars)
             }
@@ -154,6 +159,11 @@ impl Run<'_> {
     }
 }
 
+/// specs/48 NQS-021 (Q-2074): a variable named `session.…` lives in the session only, never saved.
+pub(in crate::zone) fn is_session_var(name: &str) -> bool {
+    name.starts_with("session.")
+}
+
 pub(super) fn variable_condition(op: &Table, vars: &std::collections::BTreeMap<String, i64>) -> bool {
     let value = text(op, "name")
         .and_then(|name| vars.get(name))
@@ -162,11 +172,13 @@ pub(super) fn variable_condition(op: &Table, vars: &std::collections::BTreeMap<S
     range(value, op, "min", "max")
 }
 
+/// NQS-021 `random`: `rng.rand(from, to) < lt` (WLD-110; Q-2075), one draw per evaluation, the ends
+/// swapped when `from > to`.
 pub(super) fn random_condition(op: &Table, rng: &cs_script::Rng) -> bool {
     let from = integer(op, "from").unwrap_or_default();
     let to = integer(op, "to").unwrap_or_default();
     let lt: i64 = integer(op, "lt").unwrap_or_default();
-    rng.int_in(from, to).is_some_and(|random| random < lt)
+    rng.rand(from, to) < lt
 }
 
 pub(super) fn time_condition(op: &Table, now: i64, hour: u8) -> bool {

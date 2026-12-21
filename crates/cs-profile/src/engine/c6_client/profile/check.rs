@@ -16,6 +16,7 @@ pub(crate) fn validate(profile: &Profile, complete: bool, problems: &mut Vec<Pro
     }
     let at = Check::root("profile/ui/quests_party.toml");
     check_nation_ids(profile, complete, problems, &at);
+    check_window_tables(profile, problems, &at);
     let faq = profile
         .get("nqp.helper.faq_view")
         .filter(|value| matches!(value, V::Record(_)));
@@ -378,6 +379,25 @@ fn check_war_code_bindings(at: &Check<'_>, entry: &V, problems: &mut Vec<Problem
                 "required when the result is displayed",
             ),
         );
+    }
+}
+
+/// NQP-028 and NQP-029 (Q-2070): template rows belong to the menu window and the pager to the talk window.
+fn check_window_tables(profile: &Profile, problems: &mut Vec<Problem>, at: &Check<'_>) {
+    let Some(V::Record(windows)) = profile.get("nqp.windows") else {
+        return;
+    };
+    let at = at.at("nqp.windows");
+    for (window, binding) in windows {
+        for (key, owner) in [("rows", "npc_dialogue_menu"), ("pager", "npc_dialogue")] {
+            let set = field_value(binding, key).is_some_and(|value| *value != V::Unset);
+            push(
+                problems,
+                at.at(window)
+                    .at(key)
+                    .require(!set || window == owner, &format!("only `{owner}` takes `{key}`")),
+            );
+        }
     }
 }
 

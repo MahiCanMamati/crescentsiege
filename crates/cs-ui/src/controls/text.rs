@@ -28,6 +28,9 @@ pub struct TextControl {
     pub cell_pitch: bool,
     /// Preformatted spans, for example from STR-012 formatting with player text kept literal.
     pub spans: Option<Vec<Span>>,
+    /// Pixels at UI scale 1 a line's width may not come within of the control's: a line breaks where its width plus
+    /// this would exceed the control's (NQP-023). 0 breaks at the control's width.
+    pub wrap_margin: u16,
     /// Pre-wrapped lines with their own ARGB colours, bottom-aligned unless `rows_from_top`.
     pub rows: Option<Vec<(String, u32)>>,
     /// Draw `rows` from the control's top row down instead of up from its bottom row.
@@ -511,6 +514,7 @@ fn control_lines(
     width: f32,
     scale: f32,
 ) -> (StyledText, Vec<Line>, Font) {
+    let width = (width - f32::from(state.wrap_margin) * scale).max(0.0);
     let mut font = spec.font.clone();
     let mut styled = StyledText::with_markup(
         value,

@@ -730,6 +730,13 @@ impl UserData for RngUd {
             #[allow(clippy::cast_precision_loss)] // Within ±2^53.
             Ok(v as f64)
         });
+        // WLD-110 (Q-2075): `rand` and `real` are the contract; `int` and `chance` are extras.
+        m.add_method("rand", |_, this, (a, b): (LuaValue, LuaValue)| {
+            let a = number_to_int(&a).map_err(|e| LuaError::runtime(format!("rng:rand a: {e}")))?;
+            let b = number_to_int(&b).map_err(|e| LuaError::runtime(format!("rng:rand b: {e}")))?;
+            #[allow(clippy::cast_precision_loss)] // Within ±2^53.
+            Ok(this.0.rand(a, b) as f64)
+        });
         m.add_method("real", |_, this, ()| Ok(this.0.real()));
         m.add_method("chance", |_, this, p: LuaValue| {
             let p = number_to_real(&p).map_err(|e| LuaError::runtime(format!("rng:chance: {e}")))?;

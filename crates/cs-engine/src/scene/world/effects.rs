@@ -396,10 +396,39 @@ struct StatusAttachment {
 #[derive(Debug)]
 struct ObjectEffect {
     instance: Instance,
+    /// The bundle it runs, from which [`WorldEffects::restart_objects`] builds it again (Q-2071).
+    bundle: Arc<Effect>,
     batch: EffectBatch,
     /// Whether its object was shown and passed MESH-045 steps 1 and 2 in the frame's objects prepare
     /// ([`WorldEffects::note_object_culling`]).
     shape_passed: bool,
+}
+
+/// Q-2071: `seconds` of effect time as updates of at most `step`: how many, and each one's time, all equal, so that a
+/// time that is a whole number of steps runs as that many updates of `step` (as the frames that step by it do). No
+/// update for 0 s. `seconds` must be finite and not negative, `step` finite and positive.
+pub(super) fn effect_steps(seconds: f32, step: f32) -> Result<(u32, f32)> {
+    if !(seconds.is_finite() && seconds >= 0.0) {
+        return Err(format!("an object effect time must be finite and not negative, not {seconds}").into());
+    }
+    if !(step.is_finite() && step > 0.0) {
+        return Err(format!("an object effect step must be finite and positive, not {step}").into());
+    }
+    let steps = f64::from(seconds) / f64::from(step);
+    // A time that is a whole number of steps, but for float error, takes that many.
+    let count = if (steps - steps.round()).abs() <= 1e-4 {
+        steps.round()
+    } else {
+        steps.ceil()
+    };
+    if count > f64::from(u32::MAX) {
+        return Err(format!("an object effect time of {seconds} s holds too many steps of {step} s").into());
+    }
+    let count = count as u32;
+    if count == 0 {
+        return Ok((0, 0.0));
+    }
+    Ok((count, (f64::from(seconds) / f64::from(count)) as f32))
 }
 
 /// WRN-052 (Q-1989): when a placed object's effect time advances, from the profile's `objects.effect_clock`.
@@ -1515,7 +1544,8 @@ impl WorldEffects {
                 .bundles
                 .get(start.effect)
                 .ok_or("missing loaded object effect")?;
-            let mut instance = self.runtime.create_persistent(Arc::clone(bundle))?;
+            let bundle = Arc::clone(bundle);
+            let mut instance = self.runtime.create_persistent(Arc::clone(&bundle))?;
             instance.placement.position = start.position;
             // ZON-035 (Q-2001): the zone's scale is the effect's target scale, so it sizes the effect only when the
             // effect has `scale_by_target` (FXR-010); the plug scale stays 1.
@@ -1531,6 +1561,7 @@ impl WorldEffects {
                 start.object,
                 ObjectEffect {
                     instance,
+                    bundle,
                     batch: EffectBatch::default(),
                     shape_passed: false,
                 },
@@ -1815,6 +1846,74 @@ impl WorldEffects {
             }
             object.instance.life() != InstanceLife::Dead
         });
+    }
+
+    /// Each placed object's live effect (ZON-035) by object index, with its clock: the seconds it has run (WRN-052).
+    pub(super) fn object_clocks(&self) -> Vec<(usize, f32)> {
+        self.objects
+            .iter()
+            .map(|(&index, object)| (index, object.instance.clock()))
+            .collect()
+    }
+
+    /// REF-030 `[session.start] object_effect_time` (Q-2071): each placed object's effect for which `time` gives a
+    /// time (by object index) is built again from its start, with its own serial and so its own random stream
+    /// (FXR-004) and its placement, and run that many seconds in updates of at most `step`
+    /// ([`effect_steps`]), whatever `objects.effect_clock` says: it then stands as if it had run that time since
+    /// its zone loaded. The other objects' effects are left as they are; one whose run ends is dropped, as
+    /// [`Self::update`] drops it.
+    pub(super) fn restart_objects(
+        &mut self,
+        mut time: impl FnMut(usize) -> Option<f32>,
+        step: f32,
+        frame: EffectFrame<'_>,
+    ) -> Result<()> {
+        let restarted: Vec<(usize, f32)> = self
+            .objects
+            .keys()
+            .filter_map(|&index| time(index).map(|seconds| (index, seconds)))
+            .collect();
+        for (index, seconds) in restarted {
+            let (count, dt) = effect_steps(seconds, step)?;
+            let Some(object) = self.objects.get_mut(&index) else {
+                continue;
+            };
+            let placement = object.instance.placement;
+            let mut instance = self
+                .runtime
+                .create_persistent_as(object.instance.serial(), Arc::clone(&object.bundle))?;
+            instance.placement = placement;
+            instance.start();
+            for _ in 0..count {
+                instance.update(dt, frame, f32::INFINITY);
+            }
+            object.instance = instance;
+        }
+        self.objects
+            .retain(|_, object| object.instance.life() != InstanceLife::Dead);
+        Ok(())
+    }
+
+    /// Q-2071: runs each placed object's effect that `advance` picks (by object index) `seconds` more, in updates of
+    /// at most `step` ([`effect_steps`]), whatever `objects.effect_clock` says; the others are left as they are. One
+    /// whose run ends is dropped, as [`Self::update`] drops it.
+    pub(super) fn advance_objects(
+        &mut self,
+        mut advance: impl FnMut(usize) -> bool,
+        seconds: f32,
+        step: f32,
+        frame: EffectFrame<'_>,
+    ) -> Result<()> {
+        let (count, dt) = effect_steps(seconds, step)?;
+        self.objects.retain(|&index, object| {
+            if advance(index) {
+                for _ in 0..count {
+                    object.instance.update(dt, frame, f32::INFINITY);
+                }
+            }
+            object.instance.life() != InstanceLife::Dead
+        });
+        Ok(())
     }
 
     /// The draw pass's rebuild of the draw data of the effects [`Self::update`] advances, from their current state and

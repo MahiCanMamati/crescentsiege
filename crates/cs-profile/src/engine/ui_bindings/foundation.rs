@@ -704,6 +704,35 @@ pub fn is_story(name: &str) -> bool {
     STORY_WINDOWS.iter().any(|spec| spec.name == name)
 }
 
+/// The controls `nqp.windows.npc_dialogue_menu.rows` (`pitch_from` only when `pitch` is 0) or
+/// `nqp.windows.npc_dialogue.pager` names, "" entries left out (NQP-001, Q-2072).
+fn replacement_controls(value: &ProfileValue) -> impl Iterator<Item = &str> {
+    let pitch_from = !matches!(field(value, "pitch"), Some(ProfileValue::Int(pitch)) if *pitch > 0);
+    let one = |key| field(value, key).and_then(profile_str);
+    let list = |key| profile_paths(value, key);
+    one("button")
+        .into_iter()
+        .chain(one("label"))
+        .chain(one("pitch_from").filter(|_| pitch_from))
+        .chain(one("previous"))
+        .chain(one("next"))
+        .chain(
+            [
+                "templates",
+                "grow",
+                "follow",
+                "single",
+                "first",
+                "middle",
+                "last",
+                "enter",
+            ]
+            .into_iter()
+            .flat_map(list),
+        )
+        .filter(|path| !path.is_empty())
+}
+
 pub fn expand<T: Tree>(
     tree: &T,
     profile: &Profile,
@@ -777,7 +806,22 @@ pub fn expand<T: Tree>(
             false,
         );
     }
+    // NQP-001 (Q-2072): template rows (NQP-028) and the pager (NQP-029) replace the windows' choice runs, and the
+    // controls they name are required instead.
+    let replaced_by = |key| {
+        binding
+            .and_then(|value| field(value, key))
+            .filter(|value| **value != ProfileValue::Unset)
+    };
+    let replacement = match name {
+        "npc_dialogue_menu" => replaced_by("rows"),
+        "npc_dialogue" => replaced_by("pager"),
+        _ => None,
+    };
     for &(first, last, patterns) in spec.runs {
+        if replacement.is_some() {
+            break;
+        }
         let Some((anchor, others)) = patterns.split_first() else {
             continue;
         };
@@ -818,6 +862,15 @@ pub fn expand<T: Tree>(
                     resolve(&path),
                     false,
                 );
+            }
+        }
+    }
+    if let Some(replacement) = replacement {
+        let mut named: Vec<&str> = Vec::new();
+        for path in replacement_controls(replacement) {
+            if !named.contains(&path) {
+                named.push(path);
+                bind(path, Required, canonical_kind(name, path), resolve(path), false);
             }
         }
     }
@@ -1046,6 +1099,123 @@ mod tests {
         assert_eq!(resolve(1), Some(tree.find(["panel", "portrait"]).unwrap()));
         assert_eq!(resolve(2), Some(tree.find(["canonical"]).unwrap()));
         assert_eq!(resolve(255), None);
+    }
+
+    #[allow(clippy::unwrap_used)]
+    fn dialogue_profile(windows: &str) -> Profile {
+        let source = crate::MemorySource::new()
+            .with(
+                crate::MANIFEST_ID,
+                "name='dialogue'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['quests_party_ui']",
+            )
+            .with("profile/ui/quests_party.toml", windows);
+        Profile::load(
+            &source,
+            &crate::engine::profile_schema().unwrap(),
+            &crate::engine::engine_tables().unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The unresolved required bindings of an empty window `name`.
+    #[allow(clippy::unwrap_used)]
+    fn missing(profile: &Profile, name: &str) -> Vec<String> {
+        let empty = layout("");
+        let tree = LayoutTree::new(&empty);
+        expand(&tree, profile, name, 1, None)
+            .unresolved_required()
+            .map(|(path, _)| path.to_owned())
+            .collect()
+    }
+
+    const ROWS: &str = "[nqp.windows.npc_dialogue_menu]\nrows={templates=['img_row','btn_row','txt_row'],\
+                        button='btn_row',label='txt_row',pitch_from='img_back',grow=['img_back'],follow=['img_end']}";
+    const PAGER: &str = "[nqp.windows.npc_dialogue]\npager={previous='btn_prev',next='btn_next',single=['btn_ok'],\
+                         first=['','btn_up'],middle=[],last=['btn_end','btn_up'],enter=['btn_enter']}";
+
+    /// NQP-001 (Q-2072): with `rows` the menu's `group_menu_N`/`btn_N` run is not required and every control `rows`
+    /// names is (`pitch_from` only when `pitch` is 0); with `pager` the talk's `group_N`/`btn_normal_N` run is not
+    /// required and every control the pager names is. Without them nothing changes.
+    #[test]
+    fn nqp_001_rows_and_pager_replace_the_choice_runs_and_require_their_controls() {
+        let run = |missing: &[String], prefixes: &[&str]| {
+            missing
+                .iter()
+                .any(|path| prefixes.iter().any(|prefix| path.starts_with(prefix)) && path != "btn_close")
+        };
+        let plain = dialogue_profile("");
+        assert!(run(&missing(&plain, "npc_dialogue_menu"), &["group_menu_"]));
+        assert!(run(&missing(&plain, "npc_dialogue"), &["group_", "btn_normal_"]));
+
+        let rows = dialogue_profile(ROWS);
+        let menu = missing(&rows, "npc_dialogue_menu");
+        assert!(!run(&menu, &["group_menu_", "btn_0", "btn_1"]), "{menu:?}");
+        for id in [
+            "img_row",
+            "btn_row",
+            "txt_row",
+            "img_back",
+            "img_end",
+            "txt_talk",
+            "img_bottom",
+        ] {
+            assert_eq!(
+                menu.iter().filter(|path| *path == id).count(),
+                1,
+                "{id}: {menu:?}"
+            );
+        }
+        assert!(run(&missing(&rows, "npc_dialogue"), &["group_"]));
+        let pitched =
+            dialogue_profile(&ROWS.replace("pitch_from='img_back'", "pitch=20,pitch_from='img_pitch'"));
+        assert!(!missing(&pitched, "npc_dialogue_menu").contains(&"img_pitch".to_owned()));
+        let zero = dialogue_profile(&ROWS.replace("pitch_from='img_back'", "pitch=0,pitch_from='img_pitch'"));
+        assert!(missing(&zero, "npc_dialogue_menu").contains(&"img_pitch".to_owned()));
+
+        let pager = dialogue_profile(PAGER);
+        let talk = missing(&pager, "npc_dialogue");
+        assert!(!run(&talk, &["group_", "btn_normal_"]), "{talk:?}");
+        for id in [
+            "btn_prev",
+            "btn_next",
+            "btn_ok",
+            "btn_up",
+            "btn_end",
+            "btn_enter",
+            "txt_talk",
+        ] {
+            assert_eq!(
+                talk.iter().filter(|path| *path == id).count(),
+                1,
+                "{id}: {talk:?}"
+            );
+        }
+        assert!(!talk.iter().any(String::is_empty));
+        assert!(run(&missing(&pager, "npc_dialogue_menu"), &["group_menu_"]));
+    }
+
+    /// NQP-001 (Q-2072, HUD-002): a binding remapped to "" is not required, also one `rows` names.
+    #[test]
+    fn nqp_001_a_binding_remapped_to_empty_is_not_required() {
+        let plain = dialogue_profile("");
+        let talk = missing(&plain, "npc_dialogue");
+        for id in ["txt_title", "img_npc", "img_bottom"] {
+            assert!(talk.contains(&id.to_owned()), "{id}");
+        }
+        let remapped = dialogue_profile(
+            "[nqp.windows.npc_dialogue.ids]\ntxt_title=''\nimg_npc=''\nimg_bottom=''\n\
+             [nqp.windows.npc_dialogue_menu]\nrows={templates=['btn_row'],button='btn_row',label='txt_row',pitch=1}\n\
+             ids={img_npc='',btn_row=''}",
+        );
+        let talk = missing(&remapped, "npc_dialogue");
+        for id in ["txt_title", "img_npc", "img_bottom"] {
+            assert!(!talk.contains(&id.to_owned()), "{id}");
+        }
+        assert!(talk.contains(&"txt_talk".to_owned()));
+        let menu = missing(&remapped, "npc_dialogue_menu");
+        assert!(!menu.contains(&"img_npc".to_owned()));
+        assert!(!menu.contains(&"btn_row".to_owned()));
+        assert!(menu.contains(&"txt_row".to_owned()));
     }
 
     #[allow(clippy::unwrap_used)]

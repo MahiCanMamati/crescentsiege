@@ -28,6 +28,14 @@ use crate::front::messages::{CharacterState, CharacterSummary};
 pub use crate::front::messages::{EquippedItem, SocialClan, SocialRoom, SocialTag, SystemMessageStyle};
 
 pub type EntityId = u32;
+
+fn read_string_ids<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<StrId>, D::Error> {
+    use serde::de::Error;
+    Vec::<String>::deserialize(d)?
+        .into_iter()
+        .map(|id| id.parse::<StringId>().map_err(D::Error::custom))
+        .collect()
+}
 pub type CharId = u64;
 pub type ZoneId = u16;
 pub type Tick = u32;
@@ -679,6 +687,9 @@ pub enum ServerMessage {
         quest: Option<DialogQuest>,
         close_after: Option<u16>,
         sound: Option<u32>,
+        /// Further pages of `text`, sharing its `args` (NQP-029; at most 7).
+        #[serde(default, deserialize_with = "read_string_ids")]
+        pages: Vec<StrId>,
     },
     NpcPrompt {
         npc: Option<EntityId>,

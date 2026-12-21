@@ -590,9 +590,10 @@ async fn fms_010_011_012_record_follows_trade_storage_mail_and_refuses_while_fil
 }
 
 /// FMS-100 and FMS-101: hatching one of a stack of eggs refuses an empty name
-/// (`items.service.text_missing`) and an invalid one (`familiars.name_invalid`), then answers a
-/// valid one with the new record before `ServiceResult` and a new serial, uses one egg, and
-/// refuses the same name in another case (`familiars.name_taken`). FMS-070: a new record starts
+/// (`items.service.text_missing`) and an invalid one (`familiars.name_invalid`: a space, or one
+/// byte over `familiars.name_max`), then answers a valid one of exactly `name_max` bytes with
+/// the new record before `ServiceResult` and a new serial, uses one egg, and refuses the same
+/// name in another case (`familiars.name_taken`). FMS-070: a new record starts
 /// at `familiars.satiety_start`.
 #[tokio::test]
 async fn fms_070_100_101_hatch_stacked_egg_replies_with_record_first_and_refuses_bad_names() {
@@ -626,11 +627,14 @@ async fn fms_070_100_101_hatch_stacked_egg_replies_with_record_first_and_refuses
     for (seq, name, detail) in [
         (1, "", "items.service.text_missing"),
         (2, "bad name", "familiars.name_invalid"),
+        // One byte over `familiars.name_max` (16).
+        (5, "Fleetwingsparrows", "familiars.name_invalid"),
     ] {
         bot.send(request(seq, name)).unwrap();
         denied_service(&mut bot, seq, ItemCode::Requirements, detail).await;
     }
-    bot.send(request(3, "Fleet")).unwrap();
+    // Exactly `familiars.name_max` bytes.
+    bot.send(request(3, "Fleetwingsparrow")).unwrap();
     let (record, item) = changed_record(&mut bot, 3).await;
     assert_ne!(record.serial, 91);
     assert_eq!(
@@ -641,9 +645,9 @@ async fn fms_070_100_101_hatch_stacked_egg_replies_with_record_first_and_refuses
             item.inst.serial,
             item.inst.item
         ),
-        ("Fleet", 1, 10_000, record.serial, 600)
+        ("Fleetwingsparrow", 1, 10_000, record.serial, 600)
     );
-    bot.send(request(4, "fleet")).unwrap();
+    bot.send(request(4, "fleetwingsparrow")).unwrap();
     denied_service(&mut bot, 4, ItemCode::Requirements, "familiars.name_taken").await;
     let egg = world
         .saved(id)
@@ -875,7 +879,7 @@ fn records_before(messages: &[ServerMessage], index: usize) -> Vec<(bool, Vec<u6
 
 /// FMS-012 (MSG-095): one full record list before the first `Inventory` of a login (empty, then
 /// three), a partial record before the `InventoryUpdate` that first shows a new familiar, and a
-/// stored familiar's record before the `StorageOpen` that shows it.
+/// stored familiar's record before the `StorageOpen` that shows it, also on a second opening.
 #[tokio::test]
 async fn fms_012_records_precede_inventory_at_login_new_items_and_storage_open() {
     let _timed = Timed::start("fms_012");
@@ -981,6 +985,40 @@ async fn fms_012_records_precede_inventory_at_login_new_items_and_storage_open()
             .any(|(full, serials)| !full && serials.contains(&stored_serial)),
         "{lists:?}"
     );
+
+    // Opened again, the stored familiar's record (now known) is sent again before the
+    // `StorageOpen`, alone: no carried record and no removal in any record message.
+    bot.send(ClientMessage::NpcWindowClose(NpcWindowClose {
+        npc,
+        window: NpcWindow::Storage,
+        code: None,
+        detail: None,
+    }))
+    .unwrap();
+    menu_choice(&mut bot, npc, 0).await;
+    let messages = until(&mut bot, |m| matches!(m, ServerMessage::StorageOpen(_))).await;
+    let chunks: Vec<_> = messages
+        .iter()
+        .filter_map(|message| match message {
+            ServerMessage::FamiliarRecords(chunk) => Some((
+                chunk.full,
+                chunk
+                    .records
+                    .iter()
+                    .map(|record| record.serial)
+                    .collect::<Vec<_>>(),
+                chunk.removed.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !chunks.is_empty()
+            && chunks
+                .iter()
+                .all(|chunk| *chunk == (false, vec![stored_serial], vec![])),
+        "{chunks:?}"
+    );
     world.end().await;
 }
 
@@ -1060,5 +1098,197 @@ async fn fms_130_gm_command_levels() {
     assert_eq!(stored(&world, ids[3]).await.len(), 2);
     let master = stored(&world, ids[2]).await;
     assert_eq!((master[0].level, master[0].satiety), (11, 4_500));
+    world.end().await;
+}
+
+/// FMS-101: renaming a familiar to a name another record holds (in another case) is refused
+/// `familiars.name_taken` while `familiars.unique_names` (true), and accepted when it is false.
+#[tokio::test]
+async fn fms_101_a_a_rename_to_a_held_name_follows_unique_names() {
+    let _timed = Timed::start("fms_101_a");
+    let items = format!("{ITEMS}\n[[row]]\nid=606\nname='item.certificate'\n");
+    let services = SERVICE.replace(
+        "accept='number = 602'}]",
+        "accept='number in [600, 602]'}, {role=1, key='certificate', slots=1, required=0, accept='number = 606'}]",
+    );
+    let recipes = format!(
+        "{RECIPES}
+[[row]]
+service=1
+id=2
+text='required'
+match=[{{role=0, condition='number = 600'}}]
+materials=[{{item=606, count=1}}]
+cost=0
+chance=1000000
+success={{outcome=1, target='keep', consume=[1], familiar='rename'}}
+failure={{outcome=2, target='keep', consume=[]}}"
+    );
+    for unique in [true, false] {
+        let companions = if unique {
+            ""
+        } else {
+            "[familiars]\nunique_names=false"
+        };
+        let world = start(&[
+            ("tables/items.toml", &items),
+            ("tables/item_services.toml", &services),
+            ("tables/service_recipes.toml", &recipes),
+            ("profile/world/companions.toml", companions),
+        ])
+        .await;
+        let id = owner(
+            &world,
+            "Breeder",
+            GmLevel::Player,
+            holding(vec![instance(1, 0, 700, 600, 1), instance(1, 9, 93, 606, 1)]),
+        )
+        .await;
+        let other = owner(
+            &world,
+            "Other",
+            GmLevel::Player,
+            holding(vec![instance(1, 0, 710, 600, 1)]),
+        )
+        .await;
+        record(&world, id, 700, 1, "Swift", |_| ()).await;
+        record(&world, other, 710, 1, "Fleet", |_| ()).await;
+        let (mut bot, _, entry) = world.join("Breeder", id).await;
+        let npc = entry.npcs().next().unwrap().id;
+        open_service(&mut bot, npc).await;
+        bot.send(ClientMessage::ServiceRequest(ServiceRequest {
+            seq: 1,
+            npc,
+            service: 1,
+            action: ServiceAction::Perform,
+            inputs: vec![
+                ServiceInput {
+                    role: 0,
+                    pos: Pos { area: 1, index: 0 },
+                    serial: 700,
+                    count: 1,
+                },
+                ServiceInput {
+                    role: 1,
+                    pos: Pos { area: 1, index: 9 },
+                    serial: 93,
+                    count: 1,
+                },
+            ],
+            text: Some("fleet".to_owned()),
+        }))
+        .unwrap();
+        if unique {
+            denied_service(&mut bot, 1, ItemCode::Requirements, "familiars.name_taken").await;
+        } else {
+            let (renamed, _) = changed_record(&mut bot, 1).await;
+            assert_eq!((renamed.serial, renamed.name.as_str()), (700, "fleet"));
+        }
+        world.end().await;
+    }
+}
+
+/// FMS-101: a scripted `familiar_name_ok` refuses a name the defaults accept with
+/// `familiars.name_invalid`, and a name it answers `ok` hatches.
+#[tokio::test]
+async fn fms_101_b_the_name_rule_refuses_and_accepts_names() {
+    let _timed = Timed::start("fms_101_b");
+    let world = start(&[(
+        "profile/rules/familiar_names.luau",
+        "return { familiar_name_ok=function(_, name) if name=='Blocked' then return {code='not_allowed'} end return {code='ok'} end }",
+    )])
+    .await;
+    let id = owner(
+        &world,
+        "Breeder",
+        GmLevel::Player,
+        holding(vec![instance(1, 7, 91, 602, 1)]),
+    )
+    .await;
+    let (mut bot, _, entry) = world.join("Breeder", id).await;
+    let npc = entry.npcs().find(|npc| npc.template == 1).unwrap().id;
+    open_service(&mut bot, npc).await;
+    let request = |seq, name: &str| {
+        ClientMessage::ServiceRequest(ServiceRequest {
+            seq,
+            npc,
+            service: 1,
+            action: ServiceAction::Perform,
+            inputs: vec![ServiceInput {
+                role: 0,
+                pos: Pos { area: 1, index: 7 },
+                serial: 91,
+                count: 1,
+            }],
+            text: Some(name.to_owned()),
+        })
+    };
+    bot.send(request(1, "Blocked")).unwrap();
+    denied_service(&mut bot, 1, ItemCode::Requirements, "familiars.name_invalid").await;
+    bot.send(request(2, "Fleet")).unwrap();
+    let (record, _) = changed_record(&mut bot, 2).await;
+    assert_eq!(record.name, "Fleet");
+    world.end().await;
+}
+
+/// FMS-011 (MSG-095): a familiar item that expires deletes its record, and the owner is told the
+/// serial is removed; another familiar's record and the rest of the inventory stay, and a later
+/// removal saves on top of it.
+#[tokio::test]
+async fn fms_011_a_an_expired_familiar_item_removes_its_record() {
+    let _timed = Timed::start("fms_011_a");
+    let world = start(&[]).await;
+    let hz = u64::from(world.server().config().worlds[0].tick_rate_hz);
+    let now = world.storage_now();
+    let mut expiring = instance(1, 0, 700, 600, 1);
+    expiring.item.expires = Some(u64::try_from(now + 100).unwrap());
+    let id = owner(
+        &world,
+        "Keeper",
+        GmLevel::Player,
+        holding(vec![expiring, instance(1, 1, 701, 601, 1)]),
+    )
+    .await;
+    record(&world, id, 700, 1, "Brief", |_| ()).await;
+    record(&world, id, 701, 2, "Steady", |_| ()).await;
+    world.server().set_item_expiry_time_for_test(now);
+    let (mut bot, _, _) = world.join("Keeper", id).await;
+    world.server().set_item_expiry_time_for_test(now + 200);
+    world.tick_zone(WORLD, 1, hz * 61).await.unwrap();
+    let removal = message(&mut bot, |message| match message {
+        ServerMessage::FamiliarRecords(records) if !records.removed.is_empty() => Some(records),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        (removal.full, removal.records.len(), removal.removed),
+        (false, 0, vec![700])
+    );
+    let kept: Vec<_> = stored(&world, id)
+        .await
+        .iter()
+        .map(|record| record.serial)
+        .collect();
+    assert_eq!(kept, [701]);
+    // The removal's save keeps the rest of the inventory, and the next removal saves on top of
+    // it.
+    let carried = |state: CharacterState| -> Vec<_> {
+        state
+            .inventory
+            .iter()
+            .map(|slot| (slot.place.area, slot.place.index, slot.item.serial))
+            .collect()
+    };
+    assert_eq!(carried(world.saved(id).await), [(1, 1, 701)]);
+    bot.destroy_item(ItemDestroy {
+        seq: 1,
+        at: Pos { area: 1, index: 1 },
+        serial: 701,
+        count: 0,
+    })
+    .unwrap();
+    assert_eq!(item_result(&mut bot, 1).await.code, ItemCode::Ok);
+    assert!(carried(world.saved(id).await).is_empty());
+    assert!(stored(&world, id).await.is_empty());
     world.end().await;
 }

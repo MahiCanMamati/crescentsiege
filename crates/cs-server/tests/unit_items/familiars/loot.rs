@@ -162,7 +162,8 @@ fn picked_up(messages: &[ServerMessage]) -> (Vec<u32>, Option<u64>) {
 /// an equal distance with the lower id, and skips a bundle too far from its owner with
 /// `Notice { familiar, familiars.loot_too_far }`. FMS-082: within 2 m it takes the money and the
 /// entries the filter wants (the stackable and the valuable, not the cheap one), leaves an entry
-/// too heavy to carry, and consumes `loot_consumes` supply from its places.
+/// too heavy to carry, and consumes `loot_consumes` supply from its places; FMS-011: the supply
+/// left keeps the familiar item from being destroyed (`familiars.not_empty`).
 #[tokio::test]
 async fn fms_080_081_082_walk_tie_break_strict_range_money_filter_weight_and_owner_notice() {
     let _timed = Timed::start("fms_080_082");
@@ -262,6 +263,20 @@ async fn fms_080_081_082_walk_tie_break_strict_range_money_filter_weight_and_own
     .await;
     assert_eq!(notice.text.as_deref(), Some("familiars.loot_too_far"));
     assert_eq!(contents(&mut bot, exact).await.money, 7);
+
+    // FMS-011: the supply the trip left in the places still marks the familiar item filled.
+    bot.destroy_item(ItemDestroy {
+        seq: 5,
+        at: Pos { area: 0, index: 1 },
+        serial: SERIAL,
+        count: 0,
+    })
+    .unwrap();
+    let refused = item_result(&mut bot, 5).await;
+    assert_eq!(
+        (refused.code, refused.detail.map(|detail| detail.text)),
+        (ItemCode::NotAllowed, Some("familiars.not_empty".to_owned()))
+    );
     world.end().await;
 }
 

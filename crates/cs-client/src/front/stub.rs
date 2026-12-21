@@ -868,6 +868,7 @@ impl SessionPort for StubPort {
                             }),
                             event(ServerMessage::CharacterList {
                                 slots: self.slots.clone(),
+                                last_winner: self.last_winner,
                             }),
                         ]
                     } else {
@@ -1091,13 +1092,15 @@ impl SessionPort for StubPort {
                         self.now + a.delay + f64::from(seconds),
                         vec![event(ServerMessage::CharacterList {
                             slots: self.slots.clone(),
+                            last_winner: self.last_winner,
                         })],
                     )
                 } else {
                     answer!(
                         return_to_character_select,
                         ServerMessage::CharacterList {
-                            slots: self.slots.clone()
+                            slots: self.slots.clone(),
+                            last_winner: self.last_winner,
                         }
                     )
                 }

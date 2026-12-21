@@ -36,6 +36,98 @@ struct Dialog {
     event: Option<String>,
     follow: Vec<u32>,
     sound: Option<u32>,
+    /// NQP-029: the talk pages, `text` first, each personalised with its spans; `body` and `spans` join them.
+    pages: Vec<(String, Vec<Span>)>,
+}
+
+type Span = cs_formats::strings::markup::Span;
+
+/// Joins talk pages into one text with `<br><br>` between them (NQP-029 without a pager).
+fn join_pages(pages: &[(String, Vec<Span>)]) -> (String, Vec<Span>) {
+    let body = pages
+        .iter()
+        .map(|(body, _)| body.as_str())
+        .collect::<Vec<_>>()
+        .join("<br><br>");
+    let mut spans = Vec::new();
+    for (index, (_, page)) in pages.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span {
+                text: "\n\n".into(),
+                style: Default::default(),
+            });
+        }
+        spans.extend(page.iter().cloned());
+    }
+    (body, spans)
+}
+
+/// `nqp.windows.npc_dialogue_menu.rows` (NQP-028).
+#[derive(Debug)]
+struct Rows {
+    templates: Vec<String>,
+    button: String,
+    label: String,
+    pitch: i32,
+    pitch_from: Option<String>,
+    grow: Vec<String>,
+    follow: Vec<String>,
+    max: usize,
+}
+
+/// `nqp.windows.npc_dialogue.pager` (NQP-029).
+#[derive(Debug)]
+struct Pager {
+    previous: Option<String>,
+    next: Option<String>,
+    single: Vec<String>,
+    first: Vec<String>,
+    middle: Vec<String>,
+    last: Vec<String>,
+    enter: Vec<String>,
+}
+
+impl Pager {
+    /// The controls that show the choices on `page` of a talk of `pages` pages; "" shows none.
+    fn choices(&self, page: usize, pages: usize) -> &[String] {
+        if pages <= 1 {
+            &self.single
+        } else if page == 0 {
+            &self.first
+        } else if page + 1 >= pages {
+            &self.last
+        } else {
+            &self.middle
+        }
+    }
+
+    /// Every control the pager names.
+    fn controls(&self) -> impl Iterator<Item = &str> {
+        self.previous
+            .iter()
+            .chain(&self.next)
+            .chain(&self.single)
+            .chain(&self.first)
+            .chain(&self.middle)
+            .chain(&self.last)
+            .chain(&self.enter)
+            .map(String::as_str)
+            .filter(|id| !id.is_empty())
+    }
+}
+
+fn profile_strings(value: Option<&cs_profile::ProfileValue>) -> Vec<String> {
+    match value {
+        Some(cs_profile::ProfileValue::List(items)) => items
+            .iter()
+            .map(|item| crate::m10::profile_str(item).unwrap_or_default().to_owned())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn profile_string(value: Option<&cs_profile::ProfileValue>) -> Option<String> {
+    value.and_then(crate::m10::profile_str).map(str::to_owned)
 }
 
 #[derive(Debug)]
@@ -99,6 +191,12 @@ struct Active {
     content: Content,
     page: usize,
     buttons: Vec<Button>,
+    /// The click targets of template rows (NQP-028) or of the pager's shown controls (NQP-029).
+    targets: Vec<(NodeId, Button)>,
+    /// The template row copies shown (NQP-028), removed before the next layout and on close.
+    copies: Vec<NodeId>,
+    /// The number of talk pages when the pager shows them (NQP-029); 0 otherwise.
+    talk_pages: usize,
 }
 
 #[derive(Debug)]
@@ -188,6 +286,7 @@ impl FrontRuntime {
                 quest,
                 close_after,
                 sound,
+                pages,
             } => {
                 let name = window.clone().unwrap_or_else(|| {
                     match style {
@@ -210,14 +309,26 @@ impl FrontRuntime {
                     name == TALK,
                     args,
                 );
+                // NQP-029 (Q-2070): page 0 is `text`, page k is `pages[k - 1]`, all sharing `args`.
+                let pages: Vec<_> = std::iter::once(text)
+                    .chain(pages)
+                    .map(|page| {
+                        (
+                            self.nqp_personal(page.as_str(), args),
+                            self.nqp_spans(page.as_str(), args),
+                        )
+                    })
+                    .collect();
+                let (body, spans) = join_pages(&pages);
                 let dialog = Dialog {
                     helper_message: None,
                     token: Some(*token),
                     style: *style,
                     window: name,
                     title,
-                    body: self.nqp_personal(text.as_str(), args),
-                    spans: self.nqp_spans(text.as_str(), args),
+                    body,
+                    spans,
+                    pages,
                     portrait: *portrait,
                     choices: choices
                         .iter()
@@ -450,6 +561,9 @@ impl FrontRuntime {
             content,
             page: 0,
             buttons: Vec::new(),
+            targets: Vec::new(),
+            copies: Vec::new(),
+            talk_pages: 0,
         });
         self.draw_nqp_dialogue();
         self.ui.windows.show(window, false);
@@ -476,6 +590,8 @@ impl FrontRuntime {
         } else {
             self.ui.windows.hide_immediately(active.window);
         }
+        // NQP-028: template row copies are discarded when the window closes or shows another dialogue.
+        self.remove_nqp_copies(active.window, active.copies);
         if active.content.name() == "quest_viewer" {
             self.clear_dialogue_viewer();
         }
@@ -687,6 +803,9 @@ impl FrontRuntime {
         let Some(mut active) = self.nqp.dialogue.active.take() else {
             return;
         };
+        // NQP-028: every layout starts again from the loaded controls.
+        self.remove_nqp_copies(active.window, std::mem::take(&mut active.copies));
+        active.targets.clear();
         let name = active.content.name();
         match &active.content {
             Content::Prompt {
@@ -767,67 +886,348 @@ impl FrontRuntime {
                     ),
                     Content::Prompt { .. } => unreachable!("prompts are drawn separately"),
                 };
-                self.nqp_set_text(name, "txt_title", title.clone());
-                self.nqp_set_text(name, "txt_talk", body.clone());
-                let spans = match content {
-                    Content::Dialogue(dialog) => Some(dialog.spans.clone()),
+                // NQP-029 (Q-2070): with a pager the talk window shows one page at a time.
+                let pager = match content {
+                    Content::Dialogue(dialog) if name == TALK => {
+                        self.nqp_pager().map(|pager| (pager, dialog.pages.len().max(1)))
+                    }
                     _ => None,
                 };
-                self.nqp_markup(name, "txt_talk", spans);
+                active.talk_pages = pager.as_ref().map_or(0, |(_, pages)| *pages);
+                let rows = if name == MENU { self.nqp_rows() } else { None };
+                self.nqp_set_text(name, "txt_title", title.clone());
+                let page = match content {
+                    Content::Dialogue(dialog) if pager.is_some() => dialog.pages.get(active.page),
+                    _ => None,
+                };
+                // Setting the text scrolls it back to the top, also when the page turns.
+                if let Some((text, spans)) = page {
+                    self.nqp_set_text(name, "txt_talk", text.clone());
+                    self.nqp_markup(name, "txt_talk", Some(spans.clone()));
+                } else {
+                    self.nqp_set_text(name, "txt_talk", body.clone());
+                    let spans = match content {
+                        Content::Dialogue(dialog) => Some(dialog.spans.clone()),
+                        _ => None,
+                    };
+                    self.nqp_markup(name, "txt_talk", spans);
+                }
                 // NQP-027 (Q-1938): a quest list without a portrait shows the layout's own image.
                 match content {
                     Content::List { .. } if portrait == 0 => self.nqp_authored_textures(name, "img_npc"),
                     _ => self.nqp_texture(name, "img_npc", self.nqp_portrait(portrait).0),
                 }
                 let talk = name == TALK;
-                let page_size = if talk {
-                    2
-                } else {
-                    self.content
-                        .profile
-                        .int("nqp.menu.page_size")
-                        .unwrap_or(10)
-                        .clamp(1, 12) as usize
-                };
-                active.buttons = buttons(choices.len(), page_size, active.page);
-                let mut last = self.nqp_control(name, "txt_talk");
-                for index in 0..if talk { 2 } else { 14 } {
-                    let (group, button) = menu_roles(talk, index);
-                    let label = match active.buttons.get(index) {
-                        Some(Button::Choice(choice)) => choices.get(*choice).map(|label| (*label).to_owned()),
-                        Some(Button::Previous) => Some(
-                            self.nqp_text(
-                                self.content
-                                    .profile
-                                    .str("nqp.menu.previous")
-                                    .unwrap_or("quests.menu.previous"),
-                                &[],
-                            ),
-                        ),
-                        Some(Button::Next) => Some(
-                            self.nqp_text(
-                                self.content
-                                    .profile
-                                    .str("nqp.menu.next")
-                                    .unwrap_or("quests.menu.next"),
-                                &[],
-                            ),
-                        ),
-                        None => None,
-                    };
-                    self.nqp_hidden(name, &group, label.is_none());
-                    self.nqp_hidden(name, &button, label.is_none());
-                    if label.is_some() {
-                        last = self.nqp_control(name, &group).or(last);
+                let fit = self.content.profile.bool("nqp.dialogue.fit").unwrap_or(true);
+                active.buttons.clear();
+                if let Some((pager, pages)) = &pager {
+                    // The pager's controls show the choices in place of `group_N`.
+                    for index in 0..2 {
+                        let (group, button) = menu_roles(true, index);
+                        self.nqp_hidden(name, &group, true);
+                        self.nqp_hidden(name, &button, true);
                     }
-                    self.nqp_set_text(name, &button, label.unwrap_or_default());
-                }
-                if self.content.profile.bool("nqp.dialogue.fit").unwrap_or(true) {
-                    self.fit_nqp_dialogue(name, active.window, last, !talk);
+                    active.targets = self.draw_nqp_pager(pager, active.page, *pages, choices.len());
+                    if fit {
+                        let last = self.nqp_control(name, "txt_talk");
+                        self.fit_nqp_dialogue(name, active.window, last, false);
+                    }
+                } else if let Some(rows) = &rows {
+                    // NQP-028: all rows when they fit, else NQP-022's pages of `max` - 2 choices.
+                    let count = choices.len();
+                    let shown = if count <= rows.max {
+                        buttons(count, count.max(1), 0)
+                    } else {
+                        buttons(count, rows.max.saturating_sub(2).max(1), active.page)
+                    };
+                    let labels: Vec<_> = shown
+                        .into_iter()
+                        .map(|button| {
+                            let label = self.nqp_button_label(button, &choices).unwrap_or_default();
+                            (button, label)
+                        })
+                        .collect();
+                    (active.targets, active.copies) = self.draw_nqp_rows(active.window, rows, &labels);
+                } else {
+                    let page_size = if talk {
+                        2
+                    } else {
+                        self.content
+                            .profile
+                            .int("nqp.menu.page_size")
+                            .unwrap_or(10)
+                            .clamp(1, 12) as usize
+                    };
+                    active.buttons = buttons(choices.len(), page_size, active.page);
+                    let mut last = self.nqp_control(name, "txt_talk");
+                    for index in 0..if talk { 2 } else { 14 } {
+                        let (group, button) = menu_roles(talk, index);
+                        let label = active
+                            .buttons
+                            .get(index)
+                            .and_then(|button| self.nqp_button_label(*button, &choices));
+                        self.nqp_hidden(name, &group, label.is_none());
+                        self.nqp_hidden(name, &button, label.is_none());
+                        if label.is_some() {
+                            last = self.nqp_control(name, &group).or(last);
+                        }
+                        self.nqp_set_text(name, &button, label.unwrap_or_default());
+                    }
+                    if fit {
+                        self.fit_nqp_dialogue(name, active.window, last, !talk);
+                    }
                 }
             }
         }
         self.nqp.dialogue.active = Some(active);
+    }
+
+    /// A choice's label, or `nqp.menu.previous` / `.next` for the page buttons (NQP-022).
+    fn nqp_button_label(&self, button: Button, choices: &[&str]) -> Option<String> {
+        let page = |key, default| self.nqp_text(self.content.profile.str(key).unwrap_or(default), &[]);
+        match button {
+            Button::Choice(choice) => choices.get(choice).map(|label| (*label).to_owned()),
+            Button::Previous => Some(page("nqp.menu.previous", "quests.menu.previous")),
+            Button::Next => Some(page("nqp.menu.next", "quests.menu.next")),
+        }
+    }
+
+    /// `nqp.windows.npc_dialogue_menu.rows`, when set (NQP-028).
+    fn nqp_rows(&self) -> Option<Rows> {
+        let rows = self.nqp_window_setting(MENU, "rows")?;
+        let get = |key| crate::m10::field(rows, key);
+        Some(Rows {
+            templates: profile_strings(get("templates")),
+            button: profile_string(get("button")).unwrap_or_default(),
+            label: profile_string(get("label")).unwrap_or_default(),
+            pitch: match get("pitch") {
+                Some(cs_profile::ProfileValue::Int(pitch)) => (*pitch).clamp(0, 65_535) as i32,
+                _ => 0,
+            },
+            pitch_from: profile_string(get("pitch_from")),
+            grow: profile_strings(get("grow")),
+            follow: profile_strings(get("follow")),
+            max: match get("max") {
+                Some(cs_profile::ProfileValue::Int(max)) => (*max).clamp(1, 12) as usize,
+                _ => 12,
+            },
+        })
+    }
+
+    /// `nqp.windows.npc_dialogue.pager`, when set (NQP-029).
+    fn nqp_pager(&self) -> Option<Pager> {
+        let pager = self.nqp_window_setting(TALK, "pager")?;
+        let get = |key| crate::m10::field(pager, key);
+        Some(Pager {
+            previous: profile_string(get("previous")),
+            next: profile_string(get("next")),
+            single: profile_strings(get("single")),
+            first: profile_strings(get("first")),
+            middle: profile_strings(get("middle")),
+            last: profile_strings(get("last")),
+            enter: profile_strings(get("enter")),
+        })
+    }
+
+    /// NQP-029: hides every control the pager names, then shows `previous` and `next` when there is a page before or
+    /// after and the control of each choice for this page. Their layout texts stay. Returns the shown click targets.
+    fn draw_nqp_pager(
+        &mut self,
+        pager: &Pager,
+        page: usize,
+        pages: usize,
+        choices: usize,
+    ) -> Vec<(NodeId, Button)> {
+        for id in pager.controls() {
+            self.nqp_hidden(TALK, id, true);
+        }
+        let turns = [
+            (page > 0, pager.previous.as_deref(), Button::Previous),
+            (page + 1 < pages, pager.next.as_deref(), Button::Next),
+        ];
+        let shown: Vec<_> = turns
+            .into_iter()
+            .filter_map(|(shown, id, button)| Some((id.filter(|_| shown)?, button)))
+            .chain(
+                pager
+                    .choices(page, pages)
+                    .iter()
+                    .take(choices)
+                    .enumerate()
+                    .map(|(choice, id)| (id.as_str(), Button::Choice(choice))),
+            )
+            .filter(|(id, _)| !id.is_empty())
+            .collect();
+        let mut targets = Vec::new();
+        for (id, button) in shown {
+            if let Some(node) = self.nqp_control(TALK, id) {
+                self.nqp_hidden(TALK, id, false);
+                targets.push((node, button));
+            }
+        }
+        targets
+    }
+
+    /// NQP-028: lays out one row per entry of `labels` from the template controls. Row 0 is the templates; row i is a
+    /// copy of each, moved down i × pitch and drawn above them, in list order. `grow` extends and `follow` moves from
+    /// their loaded rects, the window ends at the lowest `follow` bottom and is then placed by its registry rule.
+    /// Returns the click targets and the copies.
+    fn draw_nqp_rows(
+        &mut self,
+        id: WindowId,
+        rows: &Rows,
+        labels: &[(Button, String)],
+    ) -> (Vec<(NodeId, Button)>, Vec<NodeId>) {
+        let resolve = |ids: &[String]| -> Vec<NodeId> {
+            ids.iter()
+                .filter_map(|control| self.nqp_control(MENU, control))
+                .collect()
+        };
+        let (templates, grow, follow) = (
+            resolve(&rows.templates),
+            resolve(&rows.grow),
+            resolve(&rows.follow),
+        );
+        let button = self.nqp_control(MENU, &rows.button);
+        let label = self.nqp_control(MENU, &rows.label);
+        let pitch_from = rows
+            .pitch_from
+            .as_deref()
+            .and_then(|control| self.nqp_control(MENU, control));
+        let Some(window) = self.ui.windows.window(id) else {
+            return Default::default();
+        };
+        let root = window
+            .layout_asset()
+            .and_then(|asset| self.ui.windows.layout(asset))
+            .map(|layout| &layout.root);
+        let loaded = |node| Some(layout_node(&window.tree, root?, node)?.rect);
+        let pitch = if rows.pitch > 0 {
+            rows.pitch
+        } else {
+            pitch_from
+                .and_then(loaded)
+                .map_or(0, |[_, top, _, bottom]| bottom - top)
+        };
+        // Each template with its parent, its loaded position in it and the paths to the button and label in it.
+        let plans: Vec<_> = templates
+            .iter()
+            .filter_map(|&template| {
+                let parent = window.tree.node(template)?.parent()?;
+                let [x, y, _, _] = loaded(template)?;
+                let path = |target| path_below(&window.tree, template, target);
+                Some((template, parent, [x, y], path(button), path(label)))
+            })
+            .collect();
+        let Some(window) = self.ui.windows.window_mut(id) else {
+            return Default::default();
+        };
+        let tree = &mut window.tree;
+        for &template in &templates {
+            tree.set_hidden(template, labels.is_empty());
+        }
+        let mut targets = Vec::new();
+        let mut copies = Vec::new();
+        if let Some((choice, text)) = labels.first() {
+            targets.extend(button.map(|node| (node, *choice)));
+            if let Some(label) = label {
+                write_label(tree, label, text);
+            }
+        }
+        for (row, (choice, text)) in labels.iter().enumerate().skip(1) {
+            for (template, parent, [x, y], to_button, to_label) in &plans {
+                let Some(copy) = tree.copy_subtree(*template, *parent, [*x, y + row as i32 * pitch]) else {
+                    continue;
+                };
+                let find = |path: &Option<Vec<String>>| tree.find_from(copy, path.as_ref()?);
+                if let Some(node) = find(to_button) {
+                    targets.push((node, *choice));
+                }
+                if let Some(node) = find(to_label) {
+                    write_label(tree, node, text);
+                }
+                // Copies answer to no control ID, so that IDs still resolve to the templates.
+                clear_control_ids(tree, copy);
+                copies.push(copy);
+            }
+        }
+        let delta = tree.scale().pixels(labels.len().saturating_sub(1) as i32 * pitch);
+        let origin = tree
+            .root()
+            .and_then(|root| tree.node(root))
+            .map_or([0, 0], |root| [root.rect[0], root.rect[1]]);
+        let loaded =
+            |tree: &cs_ui::tree::UiTree, node| tree.layout_rect(node).map(|rect| offset(rect, origin));
+        for node in grow {
+            if let Some([left, top, right, bottom]) = loaded(tree, node) {
+                let rect = [left, top, right, bottom + delta];
+                if matches!(
+                    tree.node(node).map(|node| &node.kind),
+                    Some(NodeKind::Image { .. })
+                ) {
+                    cs_ui::controls::image::set_rect(tree, node, rect);
+                } else if let Some(node) = tree.node_mut(node) {
+                    node.rect = rect;
+                }
+            }
+        }
+        let mut end = None;
+        for node in follow {
+            if let Some(rect) = loaded(tree, node) {
+                let target = offset(rect, [0, delta]);
+                if let Some([left, top, ..]) = tree.node(node).map(|node| node.rect) {
+                    shift_placed(tree, node, [target[0] - left, target[1] - top]);
+                }
+                end = end.max(Some(target[3]));
+            }
+        }
+        if let Some(end) = end {
+            let [left, top, right, _] = window.rect();
+            self.ui.windows.set_region(id, [left, top, right, end.max(top)]);
+        }
+        self.place_nqp_window(id, MENU);
+        (targets, copies)
+    }
+
+    /// Places window `id` by its registry rule for its present size, as showing it would (LAY-041).
+    fn place_nqp_window(&mut self, id: WindowId, name: &str) {
+        use cs_formats::layout::registry::{Placement, control_rect};
+        let Some(definition) = self.content.profile.front_data().windows.get(name) else {
+            return;
+        };
+        let windows = &self.ui.windows;
+        let Some(window) = windows.window(id) else { return };
+        let scale = windows.scale();
+        let relative = match &definition.place {
+            Placement::Anchor(anchor) => anchor
+                .after
+                .as_deref()
+                .and_then(|after| windows.window(windows.named_window(after)?))
+                .map(|reference| reference.rect()),
+            Placement::Centre { .. } | Placement::CentreOnShow { .. } => definition
+                .centre_on
+                .as_deref()
+                .zip(window.layout_asset().and_then(|asset| windows.layout(asset)))
+                .and_then(|(path, layout)| control_rect(&layout.root, path))
+                .map(|rect| scale.rect(rect)),
+            _ => None,
+        };
+        let [x, y, _, _] = cs_ui::placement::place_root(
+            &definition.place,
+            window.rect(),
+            windows.viewport(),
+            scale,
+            relative,
+        );
+        self.ui.windows.move_to(id, [x, y]);
+    }
+
+    fn remove_nqp_copies(&mut self, id: WindowId, copies: Vec<NodeId>) {
+        if let Some(window) = self.ui.windows.window_mut(id) {
+            for copy in copies {
+                window.tree.remove_subtree(copy);
+            }
+        }
     }
 
     fn fit_nqp_dialogue(&mut self, name: &str, id: WindowId, last: Option<cs_ui::NodeId>, center: bool) {
@@ -1015,6 +1415,13 @@ impl FrontRuntime {
                     self.nqp_clicked(frame, name, &role)
                 })
                 .map(Button::Choice)
+        } else if let Some(button) = active
+            .targets
+            .iter()
+            .find_map(|&(node, button)| frame.events.contains(&UiEvent::Click { node }).then_some(button))
+            .or_else(|| self.nqp_pager_key(frame, active))
+        {
+            Some(button)
         } else {
             active.buttons.iter().enumerate().find_map(|(index, button)| {
                 self.nqp_clicked(frame, name, &menu_roles(name == TALK, index).1)
@@ -1072,6 +1479,114 @@ impl FrontRuntime {
             }
             None => {}
         }
+    }
+}
+
+/// The layout node a live node was built from, found by its control ID path.
+fn layout_node<'a>(
+    tree: &cs_ui::tree::UiTree,
+    root: &'a cs_formats::layout::LayoutNode,
+    node: NodeId,
+) -> Option<&'a cs_formats::layout::LayoutNode> {
+    let mut path = Vec::new();
+    let mut at = tree.node(node)?;
+    while let Some(parent) = at.parent() {
+        path.push(at.control_id.as_str());
+        at = tree.node(parent)?;
+    }
+    path.into_iter().rev().try_fold(root, |layout, id| {
+        layout.children.iter().rev().find(|child| child.id == id)
+    })
+}
+
+/// The control IDs from below `ancestor` down to `node`: empty for `ancestor` itself, `None` outside it.
+fn path_below(tree: &cs_ui::tree::UiTree, ancestor: NodeId, node: Option<NodeId>) -> Option<Vec<String>> {
+    let mut at = node?;
+    let mut path = Vec::new();
+    while at != ancestor {
+        let current = tree.node(at)?;
+        path.push(current.control_id.clone());
+        at = current.parent()?;
+    }
+    path.reverse();
+    Some(path)
+}
+
+/// Writes a row's label into this control only (NQP-028), from its first line.
+fn write_label(tree: &mut cs_ui::tree::UiTree, node: NodeId, text: &str) {
+    if let Some(control) = tree.node_mut(node) {
+        control.text = Some(text.to_owned());
+        if let cs_ui::controls::ControlState::Text(state) = &mut control.control {
+            state.spans = None;
+            state.first_line = 0;
+        }
+    }
+    super::set_button_labels(tree, node, text);
+}
+
+fn clear_control_ids(tree: &mut cs_ui::tree::UiTree, root: NodeId) {
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        if let Some(node) = tree.node_mut(id) {
+            node.control_id.clear();
+            pending.extend_from_slice(node.children());
+        }
+    }
+}
+
+fn offset(
+    [left, top, right, bottom]: cs_formats::layout::Rect,
+    [x, y]: [i32; 2],
+) -> cs_formats::layout::Rect {
+    [left + x, top + y, right + x, bottom + y]
+}
+
+/// Moves a placed subtree by `delta` px.
+fn shift_placed(tree: &mut cs_ui::tree::UiTree, root: NodeId, delta: [i32; 2]) {
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        if let Some(node) = tree.node_mut(id) {
+            node.rect = offset(node.rect, delta);
+            node.hit = node.hit.map(|rect| offset(rect, delta));
+            node.drag = node.drag.map(|rect| offset(rect, delta));
+            pending.extend_from_slice(node.children());
+        }
+    }
+}
+
+impl FrontRuntime {
+    /// NQP-029: on a focused paged talk, Left and Right turn the page (with 2 or more pages) and Enter clicks the
+    /// first shown control of `enter`.
+    fn nqp_pager_key(&self, frame: &UiFrame, active: &Active) -> Option<Button> {
+        use cs_ui::input::{ButtonState, KeyboardEvent, LogicalKey, NamedKey};
+        if active.talk_pages == 0 || self.ui.windows.focused() != Some(active.window) {
+            return None;
+        }
+        let pressed = |wanted| {
+            frame.unhandled_keyboard.iter().any(|event| {
+                matches!(event, KeyboardEvent::Key(key)
+                    if key.state == ButtonState::Pressed && !key.repeat && !key.synthetic
+                        && key.logical == LogicalKey::Named(wanted))
+            })
+        };
+        if active.talk_pages >= 2 {
+            if pressed(NamedKey::ArrowLeft) && active.page > 0 {
+                return Some(Button::Previous);
+            }
+            if pressed(NamedKey::ArrowRight) && active.page + 1 < active.talk_pages {
+                return Some(Button::Next);
+            }
+        }
+        if !super::enter(frame) {
+            return None;
+        }
+        self.nqp_pager()?.enter.iter().find_map(|id| {
+            let node = self.nqp_control(TALK, id)?;
+            active
+                .targets
+                .iter()
+                .find_map(|&(target, button)| (target == node).then_some(button))
+        })
     }
 }
 
@@ -1378,6 +1893,7 @@ impl FrontRuntime {
             title: String::new(),
             body: self.nqp_personal(text, &[]),
             spans: self.nqp_spans(text, &[]),
+            pages: Vec::new(),
             portrait,
             choices,
             quest: None,
@@ -1972,5 +2488,499 @@ mod tests {
         assert_eq!(prompt_answer(PromptKind::Number, (-3, 2, 0), "3"), None);
         assert!(prompt_answer(PromptKind::Text, (0, 0, 2), "é").is_some());
         assert_eq!(prompt_answer(PromptKind::Text, (0, 0, 2), "éé"), None);
+    }
+
+    use std::{cell::RefCell, rc::Rc};
+
+    use cs_formats::strings::StringId;
+    use cs_platform::input::{KeyEvent, PhysicalKey};
+    use cs_ui::input::{ButtonState, KeyboardEvent, LogicalKey, NamedKey};
+
+    use crate::session::npc::DialogChoice;
+
+    type Sent = Rc<RefCell<Vec<ClientMessage>>>;
+
+    const ROWS: &str = "[nqp.windows.npc_dialogue_menu]\nrows={templates=['img_row','btn_row','txt_row'],\
+                        button='btn_row',label='txt_row',pitch_from='img_back',grow=['img_back'],follow=['img_end'],max=4}";
+
+    /// `npc_dialogue_menu` with a body, a 20 px background `img_back`, one template row on it (image, button, label)
+    /// and `img_end` under them.
+    const ROWS_LAYOUT: &str = "[[root.children]]\nid='txt_talk'\nkind='text'\nrect=[0,0,200,40]\nfont={role='ui',size=12}\n\
+        [[root.children]]\nid='img_back'\nkind='image'\nrect=[0,40,200,60]\n\
+        [[root.children]]\nid='img_row'\nkind='image'\nrect=[0,40,200,60]\n\
+        [[root.children]]\nid='btn_row'\nkind='button'\nrect=[10,40,190,60]\n\
+        [[root.children]]\nid='txt_row'\nkind='text'\nrect=[20,42,180,58]\nfont={role='ui',size=12}\n\
+        [[root.children]]\nid='img_end'\nkind='image'\nrect=[0,60,200,80]\n";
+
+    const PAGER: &str = "[nqp.windows.npc_dialogue]\npager={previous='btn_prev',next='btn_next',single=['btn_ok_center'],\
+                         first=['','btn_up'],middle=['','btn_up'],last=['btn_ok_right','btn_up'],\
+                         enter=['btn_ok_right','btn_ok_center']}";
+
+    /// `npc_dialogue` with a body and the pager's buttons; `btn_ok_center` holds the authored caption `OK`.
+    const TALK_LAYOUT: &str = "[[root.children]]\nid='txt_talk'\nkind='text'\nrect=[0,0,200,40]\nfont={role='ui',size=12}\ncolour=0xff112233\n\
+        [[root.children]]\nid='btn_prev'\nkind='button'\nrect=[0,50,40,70]\n\
+        [[root.children]]\nid='btn_up'\nkind='button'\nrect=[40,50,80,70]\n\
+        [[root.children]]\nid='btn_ok_center'\nkind='button'\nrect=[80,50,120,70]\n\
+        [[root.children.children]]\nid='str_ok'\nkind='text'\nrect=[0,0,40,20]\nfont={role='ui',size=12}\ntext={literal='OK'}\n\
+        [[root.children]]\nid='btn_ok_right'\nkind='button'\nrect=[120,50,160,70]\n\
+        [[root.children]]\nid='btn_next'\nkind='button'\nrect=[160,50,200,70]\n";
+
+    fn dialog_front(profile: &str, window: &str, layout: &str) -> (FrontRuntime, Sent) {
+        let strings: String = (0..12)
+            .map(|index| format!("'fx.c{index}'='C{index}'\n"))
+            .chain(["'fx.body'='Body'\n'fx.p1'='Page one'\n'fx.p2'='Page two'\n".to_owned()])
+            .collect();
+        let (mut front, sent) =
+            super::super::helper_tests::front_with("", profile, &[], &[(window, layout)], &strings);
+        front.ui.windows.create(window, 1).unwrap();
+        (front, sent)
+    }
+
+    fn npc_dialog(style: DialogStyle, choices: usize, pages: &[&str]) -> ServerMessage {
+        ServerMessage::NpcDialog {
+            npc: None,
+            token: 7,
+            style,
+            window: None,
+            title: None,
+            fallback_title: None,
+            text: StringId("fx.body".into()),
+            args: vec![],
+            portrait: 0,
+            choices: (0..choices)
+                .map(|index| DialogChoice {
+                    label: StringId(format!("fx.c{index}")),
+                    args: vec![],
+                })
+                .collect(),
+            quest: None,
+            close_after: None,
+            sound: None,
+            pages: pages.iter().map(|id| StringId((*id).into())).collect(),
+        }
+    }
+
+    fn tree<'a>(front: &'a FrontRuntime, name: &str) -> &'a cs_ui::tree::UiTree {
+        &front
+            .ui
+            .windows
+            .window(front.nqp_window(name).unwrap())
+            .unwrap()
+            .tree
+    }
+
+    /// A node's rect relative to its window's origin.
+    fn at(front: &FrontRuntime, name: &str, node: NodeId) -> cs_formats::layout::Rect {
+        let [left, top, ..] = front
+            .ui
+            .windows
+            .window(front.nqp_window(name).unwrap())
+            .unwrap()
+            .rect();
+        offset(tree(front, name).node(node).unwrap().rect, [-left, -top])
+    }
+
+    fn control(front: &FrontRuntime, name: &str, id: &str) -> NodeId {
+        front.nqp_control(name, id).unwrap()
+    }
+
+    /// The window's bottom relative to its top.
+    fn height(front: &FrontRuntime, name: &str) -> i32 {
+        let [_, top, _, bottom] = front
+            .ui
+            .windows
+            .window(front.nqp_window(name).unwrap())
+            .unwrap()
+            .rect();
+        bottom - top
+    }
+
+    fn copies(front: &FrontRuntime) -> Vec<NodeId> {
+        front.nqp.dialogue.active.as_ref().unwrap().copies.clone()
+    }
+
+    /// The shown rows' labels: the template label, then each copy's.
+    fn row_labels(front: &FrontRuntime) -> Vec<String> {
+        let tree = tree(front, MENU);
+        let label = control(front, MENU, "txt_row");
+        std::iter::once(label)
+            .filter(|&node| !tree.node(node).unwrap().hidden)
+            .chain(
+                copies(front)
+                    .into_iter()
+                    .filter(|&node| matches!(tree.node(node).unwrap().kind, NodeKind::Text(_))),
+            )
+            .map(|node| tree.node(node).unwrap().text.clone().unwrap_or_default())
+            .collect()
+    }
+
+    fn click_node(front: &mut FrontRuntime, node: NodeId) {
+        let frame = UiFrame {
+            events: vec![UiEvent::Click { node }],
+            ..Default::default()
+        };
+        front.nqp_dialogue_input(&frame, None);
+    }
+
+    fn click_id(front: &mut FrontRuntime, name: &str, id: &str) {
+        let node = control(front, name, id);
+        click_node(front, node);
+    }
+
+    fn click_copy(front: &mut FrontRuntime, index: usize) {
+        let node = copies(front)[index];
+        click_node(front, node);
+    }
+
+    fn press(front: &mut FrontRuntime, named: NamedKey) {
+        let mut frame = UiFrame::default();
+        frame.unhandled_keyboard.push(KeyboardEvent::Key(KeyEvent {
+            physical: PhysicalKey::Unidentified(None),
+            logical: LogicalKey::Named(named),
+            location: Default::default(),
+            state: ButtonState::Pressed,
+            repeat: false,
+            synthetic: false,
+        }));
+        front.nqp_dialogue_input(&frame, None);
+    }
+
+    fn answers(sent: &Sent) -> Vec<u8> {
+        sent.borrow()
+            .iter()
+            .filter_map(|message| match message {
+                ClientMessage::NpcAnswer { token: 7, choice, .. } => Some(*choice),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// NQP-028 (Q-2070): row i copies each template in list order, i × pitch (`pitch_from`'s loaded height) down,
+    /// above the templates; the copies answer to no control ID and the label copy shows choice i.
+    #[test]
+    fn nqp_028_rows_copy_the_templates_down_by_the_pitch_in_list_order() {
+        let (mut front, _) = dialog_front(ROWS, MENU, ROWS_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 3, &[]));
+        let copies = copies(&front);
+        assert_eq!(copies.len(), 6);
+        let tree = tree(&front, MENU);
+        assert_eq!(
+            &tree.node(tree.root().unwrap()).unwrap().children()[6..],
+            copies.as_slice()
+        );
+        let templates = ["img_row", "btn_row", "txt_row"].map(|id| control(&front, MENU, id));
+        for (index, &copy) in copies.iter().enumerate() {
+            let template = templates[index % 3];
+            let row = (index / 3 + 1) as i32;
+            let [left, top, right, bottom] = at(&front, MENU, template);
+            assert_eq!(
+                at(&front, MENU, copy),
+                [left, top + 20 * row, right, bottom + 20 * row],
+                "{index}"
+            );
+            assert_eq!(
+                std::mem::discriminant(&tree.node(copy).unwrap().kind),
+                std::mem::discriminant(&tree.node(template).unwrap().kind)
+            );
+            assert!(tree.node(copy).unwrap().control_id.is_empty());
+            assert!(!tree.node(copy).unwrap().hidden);
+        }
+        assert_eq!(row_labels(&front), ["C0", "C1", "C2"]);
+        assert_eq!(control(&front, MENU, "txt_row"), templates[2]);
+    }
+
+    /// NQP-028: the template button is choice 0's click target and row i's copy of it choice i's.
+    #[test]
+    fn nqp_028_row_buttons_send_their_choice_index() {
+        for row in 0..3 {
+            let (mut front, sent) = dialog_front(ROWS, MENU, ROWS_LAYOUT);
+            front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 3, &[]));
+            let button = if row == 0 {
+                control(&front, MENU, "btn_row")
+            } else {
+                copies(&front)[3 * (row - 1) + 1]
+            };
+            click_node(&mut front, button);
+            assert_eq!(answers(&sent), [row as u8]);
+            assert!(front.nqp.dialogue.active.is_none());
+        }
+    }
+
+    /// NQP-028: `grow` extends its bottom and `follow` moves down by (n − 1) × pitch, and the window ends at the
+    /// lowest `follow` bottom; each show starts again from the loaded rects, without the previous copies.
+    #[test]
+    fn nqp_028_grow_follow_and_height_restart_from_the_loaded_rects() {
+        let (mut front, _) = dialog_front(ROWS, MENU, ROWS_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 3, &[]));
+        let (back, end) = (
+            control(&front, MENU, "img_back"),
+            control(&front, MENU, "img_end"),
+        );
+        assert_eq!(at(&front, MENU, back), [0, 40, 200, 100]);
+        assert_eq!(at(&front, MENU, end), [0, 100, 200, 120]);
+        assert_eq!(height(&front, MENU), 120);
+        let old = copies(&front);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 1, &[]));
+        assert!(old.iter().all(|&copy| tree(&front, MENU).node(copy).is_none()));
+        assert!(copies(&front).is_empty());
+        assert_eq!(at(&front, MENU, back), [0, 40, 200, 60]);
+        assert_eq!(at(&front, MENU, end), [0, 60, 200, 80]);
+        assert_eq!(height(&front, MENU), 80);
+        assert_eq!(row_labels(&front), ["C0"]);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 2, &[]));
+        assert_eq!(at(&front, MENU, end), [0, 80, 200, 100]);
+        front.close_nqp_dialogue(false);
+        let tree = tree(&front, MENU);
+        assert_eq!(tree.node(tree.root().unwrap()).unwrap().children().len(), 6);
+    }
+
+    /// NQP-028: more than `max` choices page as NQP-022 with P = `max` − 2, sending the choice's own index.
+    #[test]
+    fn nqp_028_rows_past_max_page_with_max_minus_two_choices() {
+        let (mut front, sent) = dialog_front(ROWS, MENU, ROWS_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 4, &[]));
+        assert_eq!(row_labels(&front), ["C0", "C1", "C2", "C3"]);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 6, &[]));
+        let next = front.nqp_button_label(Button::Next, &[]).unwrap();
+        let previous = front.nqp_button_label(Button::Previous, &[]).unwrap();
+        assert_eq!(row_labels(&front), ["C0".to_owned(), "C1".into(), next.clone()]);
+        assert_eq!(height(&front, MENU), 120);
+        click_copy(&mut front, 4);
+        assert_eq!(
+            row_labels(&front),
+            [previous.clone(), "C2".into(), "C3".into(), next]
+        );
+        assert_eq!(height(&front, MENU), 140);
+        click_copy(&mut front, 7);
+        assert_eq!(row_labels(&front), [previous, "C4".into(), "C5".into()]);
+        click_id(&mut front, MENU, "btn_row");
+        assert_eq!(row_labels(&front)[1], "C2");
+        click_copy(&mut front, 1);
+        assert_eq!(answers(&sent), [2]);
+    }
+
+    /// NQP-028: with no choices the templates are hidden and nothing is copied.
+    #[test]
+    fn nqp_028_no_choices_hide_the_templates() {
+        let (mut front, _) = dialog_front(ROWS, MENU, ROWS_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 2, &[]));
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 0, &[]));
+        assert!(copies(&front).is_empty());
+        for id in ["img_row", "btn_row", "txt_row"] {
+            assert!(
+                tree(&front, MENU).node(control(&front, MENU, id)).unwrap().hidden,
+                "{id}"
+            );
+        }
+        assert!(front.nqp.dialogue.active.as_ref().unwrap().targets.is_empty());
+        assert_eq!(height(&front, MENU), 80);
+    }
+
+    fn shown(front: &FrontRuntime, id: &str) -> bool {
+        !tree(front, TALK).node(control(front, TALK, id)).unwrap().hidden
+    }
+
+    fn shown_controls(front: &FrontRuntime) -> Vec<&'static str> {
+        ["btn_prev", "btn_up", "btn_ok_center", "btn_ok_right", "btn_next"]
+            .into_iter()
+            .filter(|id| shown(front, id))
+            .collect()
+    }
+
+    /// The text `txt_talk` draws and its first line.
+    fn talk_text(front: &FrontRuntime, name: &str) -> (String, usize) {
+        let node = tree(front, name).node(control(front, name, "txt_talk")).unwrap();
+        let cs_ui::controls::ControlState::Text(state) = &node.control else {
+            panic!("text")
+        };
+        let text = state
+            .spans
+            .iter()
+            .flatten()
+            .map(|span| span.text.as_str())
+            .collect();
+        (text, state.first_line)
+    }
+
+    fn scroll_down(front: &mut FrontRuntime) {
+        let id = front.nqp_window(TALK).unwrap();
+        let node = control(front, TALK, "txt_talk");
+        let tree = &mut front.ui.windows.window_mut(id).unwrap().tree;
+        if let cs_ui::controls::ControlState::Text(state) = &mut tree.node_mut(node).unwrap().control {
+            state.first_line = 3;
+        }
+    }
+
+    /// NQP-029 (Q-2070): page 0 is `text` and page k `pages[k − 1]`, each shown alone from its top; previous and
+    /// next show when there is a page before or after and turn the page; the first, middle and last lists name
+    /// the controls of the choices.
+    #[test]
+    fn nqp_029_pager_turns_pages_and_shows_each_pages_choices() {
+        let (mut front, sent) = dialog_front(PAGER, TALK, TALK_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Talk, 2, &["fx.p1", "fx.p2"]));
+        assert_eq!(talk_text(&front, TALK), ("Body".into(), 0));
+        assert_eq!(shown_controls(&front), ["btn_up", "btn_next"]);
+        scroll_down(&mut front);
+        click_id(&mut front, TALK, "btn_next");
+        assert_eq!(talk_text(&front, TALK), ("Page one".into(), 0));
+        assert_eq!(shown_controls(&front), ["btn_prev", "btn_up", "btn_next"]);
+        click_id(&mut front, TALK, "btn_next");
+        assert_eq!(talk_text(&front, TALK).0, "Page two");
+        assert_eq!(shown_controls(&front), ["btn_prev", "btn_up", "btn_ok_right"]);
+        click_id(&mut front, TALK, "btn_prev");
+        assert_eq!(talk_text(&front, TALK).0, "Page one");
+        assert!(answers(&sent).is_empty());
+        click_id(&mut front, TALK, "btn_next");
+        click_id(&mut front, TALK, "btn_ok_right");
+        assert_eq!(answers(&sent), [0]);
+        assert!(front.nqp.dialogue.active.is_none());
+
+        let (mut front, sent) = dialog_front(PAGER, TALK, TALK_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Talk, 2, &["fx.p1"]));
+        click_id(&mut front, TALK, "btn_up");
+        assert_eq!(answers(&sent), [1]);
+    }
+
+    /// NQP-029: Left and Right turn the page with 2 or more pages, and do nothing on a one-page talk.
+    #[test]
+    fn nqp_029_left_and_right_turn_pages() {
+        let (mut front, sent) = dialog_front(PAGER, TALK, TALK_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Talk, 2, &["fx.p1", "fx.p2"]));
+        press(&mut front, NamedKey::ArrowLeft);
+        assert_eq!(talk_text(&front, TALK).0, "Body");
+        press(&mut front, NamedKey::ArrowRight);
+        assert_eq!(talk_text(&front, TALK).0, "Page one");
+        press(&mut front, NamedKey::ArrowRight);
+        press(&mut front, NamedKey::ArrowRight);
+        assert_eq!(talk_text(&front, TALK).0, "Page two");
+        press(&mut front, NamedKey::ArrowLeft);
+        assert_eq!(talk_text(&front, TALK).0, "Page one");
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Talk, 2, &[]));
+        press(&mut front, NamedKey::ArrowRight);
+        assert_eq!(front.nqp.dialogue.active.as_ref().unwrap().page, 0);
+        assert!(answers(&sent).is_empty());
+    }
+
+    /// NQP-029: a one-page talk shows `single`'s controls; the pager's controls keep their layout texts, and Enter
+    /// clicks the first shown control of `enter`.
+    #[test]
+    fn nqp_029_single_page_keeps_layout_captions_and_enter_clicks_the_first_shown() {
+        let (mut front, sent) = dialog_front(PAGER, TALK, TALK_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Talk, 2, &[]));
+        assert_eq!(shown_controls(&front), ["btn_ok_center"]);
+        let tree = tree(&front, TALK);
+        let ok = control(&front, TALK, "btn_ok_center");
+        let caption = tree.node(ok).unwrap().children()[0];
+        assert_eq!(tree.node(ok).unwrap().text, None);
+        assert_eq!(tree.node(caption).unwrap().text, None);
+        press(&mut front, NamedKey::Enter);
+        assert_eq!(answers(&sent), [0]);
+
+        let (mut front, sent) = dialog_front(PAGER, TALK, TALK_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Talk, 2, &["fx.p1"]));
+        press(&mut front, NamedKey::Enter);
+        assert!(
+            answers(&sent).is_empty(),
+            "no enter control shows on the first page"
+        );
+        press(&mut front, NamedKey::ArrowRight);
+        press(&mut front, NamedKey::Enter);
+        assert_eq!(answers(&sent), [0]);
+    }
+
+    /// NQP-029: without a pager the pages are one text joined by `<br><br>`; a dialogue without pages is unchanged.
+    #[test]
+    fn nqp_029_without_a_pager_pages_join_with_two_breaks() {
+        let (mut front, _) = dialog_front("", TALK, TALK_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Talk, 0, &["fx.p1", "fx.p2"]));
+        assert_eq!(talk_text(&front, TALK).0, "Body\n\nPage one\n\nPage two");
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Talk, 0, &[]));
+        assert_eq!(talk_text(&front, TALK).0, "Body");
+        let (mut front, _) = dialog_front(PAGER, MENU, ROWS_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 3, &["fx.p1"]));
+        assert_eq!(talk_text(&front, MENU).0, "Body\n\nPage one");
+    }
+
+    /// NQP-023 (Q-2070): the window's `wrap_margin` and `text_colour` reach its text; unset, the margin is 0 and the
+    /// control keeps its own colour.
+    #[test]
+    fn nqp_023_window_wrap_margin_and_text_colour_apply_to_the_text() {
+        let style = |front: &FrontRuntime| {
+            let node = tree(front, TALK).node(control(front, TALK, "txt_talk")).unwrap();
+            let (NodeKind::Text(spec), cs_ui::controls::ControlState::Text(state)) =
+                (&node.kind, &node.control)
+            else {
+                panic!("text")
+            };
+            (state.wrap_margin, spec.colour)
+        };
+        let (mut front, _) = dialog_front(
+            "[nqp.windows.npc_dialogue]\nwrap_margin=14\ntext_colour=0xffffffff",
+            TALK,
+            TALK_LAYOUT,
+        );
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Talk, 0, &[]));
+        assert_eq!(style(&front), (14, 0xffff_ffff));
+        let (mut front, _) = dialog_front("", TALK, TALK_LAYOUT);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Talk, 0, &[]));
+        assert_eq!(style(&front), (0, 0xff11_2233));
+    }
+
+    /// NQP-001 (Q-2072): `txt_title`, `img_npc` and `img_bottom` remapped to "" are skipped: no title or portrait is
+    /// written, and `nqp.dialogue.fit` leaves `img_bottom` and the window at their loaded rects.
+    #[test]
+    fn nqp_001_controls_remapped_to_empty_are_skipped() {
+        const LAYOUT: &str = "[[root.children]]\nid='txt_title'\nkind='text'\nrect=[0,0,200,16]\nfont={role='ui',size=12}\n\
+            [[root.children]]\nid='img_npc'\nkind='image'\nrect=[200,0,240,40]\n\
+            [[root.children]]\nid='txt_talk'\nkind='text'\nrect=[0,16,200,40]\nfont={role='ui',size=12}\n\
+            [[root.children]]\nkind='window'\nid='group_0'\nrect=[0,40,200,56]\n\
+            [[root.children.children]]\nkind='button'\nid='btn_normal_0'\nrect=[0,0,160,16]\n\
+            [[root.children]]\nid='img_bottom'\nkind='image'\nrect=[0,100,200,120]\n";
+        let open = |profile: &str| {
+            let (mut front, _) = super::super::helper_tests::front_with(
+                "",
+                profile,
+                &[("portraits", "[[row]]\nid=3\nfirst='tex/portrait.ktx2'\n")],
+                &[(TALK, LAYOUT)],
+                "'fx.body'='Body'\n'fx.title'='Title'\n'fx.c0'='C0'\n",
+            );
+            front.ui.windows.create(TALK, 1).unwrap();
+            let mut dialog = npc_dialog(DialogStyle::Talk, 1, &[]);
+            if let ServerMessage::NpcDialog { title, portrait, .. } = &mut dialog {
+                *title = Some(StringId("fx.title".into()));
+                *portrait = 3;
+            }
+            front.observe_nqp_dialogue(&dialog);
+            front
+        };
+        let state = |front: &FrontRuntime| {
+            let tree = tree(front, TALK);
+            let node = |id: &str| tree.node(tree.find([id]).unwrap()).unwrap();
+            let texture = match &node("img_npc").kind {
+                NodeKind::Image { texture, .. } => texture.clone(),
+                _ => None,
+            };
+            (
+                node("txt_title").text.clone(),
+                texture,
+                at(front, TALK, tree.find(["img_bottom"]).unwrap()),
+                height(front, TALK),
+            )
+        };
+        assert_eq!(
+            state(&open("")),
+            (
+                Some("Title".into()),
+                Some("tex/portrait.ktx2".into()),
+                [0, 56, 200, 76],
+                76
+            )
+        );
+        assert_eq!(
+            state(&open(
+                "[nqp.windows.npc_dialogue.ids]\ntxt_title=''\nimg_npc=''\nimg_bottom=''"
+            )),
+            (None, None, [0, 100, 200, 120], 300)
+        );
     }
 }

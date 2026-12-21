@@ -101,6 +101,8 @@ pub enum ServerMessage {
     },
     CharacterList {
         slots: Vec<Option<CharacterSummary>>,
+        /// The realm's last war winner, a nation ID or 0 for none (SES-011); the front's known last winner (GST-150).
+        last_winner: u8,
     },
     CreateCharacterResult {
         result: CreateResult,

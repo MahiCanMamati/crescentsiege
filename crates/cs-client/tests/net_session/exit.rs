@@ -113,7 +113,7 @@ async fn enter(server: &Server, account: &str, character_id: u64, name: &str, st
 
     connect_with_hello(&mut port, WORLD_ROLE, &host, number).await;
     port.send(WORLD_ROLE, ClientMessage::Ticket { ticket }).unwrap();
-    let ServerMessage::CharacterList { slots } = front(&mut port, WORLD_ROLE).await else {
+    let ServerMessage::CharacterList { slots, .. } = front(&mut port, WORLD_ROLE).await else {
         panic!("expected the character list");
     };
     let mut characters = slots.iter().flatten();

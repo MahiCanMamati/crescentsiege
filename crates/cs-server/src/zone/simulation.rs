@@ -675,6 +675,7 @@ impl Simulation {
                 invalid_event_answers: 0,
                 dropped_event_runs: 0,
                 event_login: false,
+                event_session_vars: BTreeMap::new(),
                 quest_checks: Default::default(),
                 quest_kills: sessions.selecting.remove(&selection.key).unwrap_or_default(),
                 offered_quests: sessions
@@ -1046,6 +1047,9 @@ pub(super) struct LiveSession {
     pub(super) invalid_event_answers: u64,
     pub(super) dropped_event_runs: u64,
     pub(super) event_login: bool,
+    /// specs/48 NQS-021 `var` (Q-2074): the `session.` variables, kept here only (never saved), so
+    /// they follow the character through zone changes and start empty at each entry to the world.
+    pub(super) event_session_vars: BTreeMap<String, i64>,
     pub(super) quest_checks: BTreeMap<u32, tokio::time::Instant>,
     pub(super) quest_kills: Vec<u32>,
     pub(super) offered_quests: std::collections::BTreeSet<u32>,

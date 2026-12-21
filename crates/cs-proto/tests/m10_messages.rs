@@ -126,6 +126,7 @@ fn server_messages(full: bool) -> [ServerMessage; 33] {
             close_after: full.then_some(u16::MAX),
             sound: if full { u32::MAX } else { 0 },
             fallback_title: full.then(|| "t".repeat(128)),
+            pages: full.then(|| vec!["p".repeat(128); 7]),
         }),
         ServerMessage::NpcPrompt(NpcPrompt {
             npc: full.then_some(u32::MAX),
@@ -934,6 +935,8 @@ fn q_1503_npc_dialog_fallback_title_is_trailing() {
         let ServerMessage::NpcDialog(mut dialogue) = dialogue else {
             unreachable!()
         };
+        // Bodies from before Q-2070 have no pages.
+        dialogue.pages = None;
         dialogue.fallback_title = None;
         let absent = ServerMessage::NpcDialog(dialogue.clone());
         let legacy = absent.encode(0).unwrap();
@@ -964,6 +967,60 @@ fn q_1503_npc_dialog_fallback_title_is_trailing() {
     assert!(matches!(
         decoded,
         ServerMessage::NpcDialog(ref row) if row.title.is_none() && row.fallback_title.as_deref() == Some("npc.title")
+    ));
+    assert_eq!(decoded.encode(0).unwrap(), body);
+}
+
+/// NQP-029 (Q-2070): `NpcDialog.pages` is a trailing option after `fallback_title`. Absent, the body is the one
+/// without it and decodes as absent; present (empty, or up to 7 pages), `fallback_title` is sent too (as absent when
+/// it is none), then the option's tag and list, so an older decoder reads every earlier field from the same bytes and
+/// stops before it. A cut list and an eighth page are refused.
+#[test]
+fn q_2070_npc_dialog_pages_are_trailing_after_fallback_title() {
+    let seed = include_bytes!("../fuzz/corpus/message_decode/q2070_0a01_npc_dialog_pages");
+    for full in [false, true] {
+        let [dialogue, ..] = server_messages(full);
+        let ServerMessage::NpcDialog(mut dialogue) = dialogue else {
+            unreachable!()
+        };
+        dialogue.pages = None;
+        let absent = ServerMessage::NpcDialog(dialogue.clone());
+        let legacy = absent.encode(0).unwrap();
+        assert_eq!(ServerMessage::decode(0x0a01, &legacy, 0).unwrap(), absent);
+        // With no fallback title the earlier body ends at `sound`; pages then send its absent tag first.
+        let with_title = if dialogue.fallback_title.is_some() {
+            legacy.clone()
+        } else {
+            [&legacy[..], &[0]].concat()
+        };
+        for pages in [vec![], vec!["p".repeat(128); 7]] {
+            dialogue.pages = Some(pages.clone());
+            let present = ServerMessage::NpcDialog(dialogue.clone());
+            let body = present.encode(0).unwrap();
+            assert!(body.len() <= present.max_body_len());
+            let mut tail = vec![1];
+            tail.extend_from_slice(&(pages.len() as u16).to_le_bytes());
+            for page in &pages {
+                tail.extend_from_slice(&(page.len() as u16).to_le_bytes());
+                tail.extend_from_slice(page.as_bytes());
+            }
+            assert_eq!(body, [&with_title[..], &tail].concat());
+            assert_eq!(ServerMessage::decode(0x0a01, &body, 0).unwrap(), present);
+            for len in with_title.len() + 1..body.len() {
+                assert!(ServerMessage::decode(0x0a01, &body[..len], 0).is_err(), "{len}");
+            }
+        }
+        dialogue.pages = Some(vec!["p".into(); 8]);
+        assert!(ServerMessage::NpcDialog(dialogue).encode(0).is_err());
+    }
+    let [0x01, 0x0a, 0, 0, body @ ..] = seed.as_slice() else {
+        panic!("invalid seed header");
+    };
+    let decoded = ServerMessage::decode(0x0a01, body, 0).unwrap();
+    assert!(matches!(
+        decoded,
+        ServerMessage::NpcDialog(ref row) if row.fallback_title.is_none()
+            && row.pages.as_deref() == Some(&["npc.page".to_owned()][..])
     ));
     assert_eq!(decoded.encode(0).unwrap(), body);
 }

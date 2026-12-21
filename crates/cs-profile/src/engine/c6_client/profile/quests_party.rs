@@ -20,6 +20,43 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
                         ),
                     ),
                     ("search", array(ValueType::string(256), 4096)),
+                    // NQP-023 (Q-2070): any window's text layout.
+                    ("wrap_margin", uint(255)),
+                    ("text_colour", optional(uint(i64::from(u32::MAX)))),
+                    // NQP-028, `npc_dialogue_menu` only (checked).
+                    (
+                        "rows",
+                        optional(record(
+                            &[
+                                ("templates", array(ValueType::string(256), 8)),
+                                ("button", ValueType::string(256)),
+                                ("label", ValueType::string(256)),
+                            ],
+                            &[
+                                ("pitch", uint(65535)),
+                                ("pitch_from", ValueType::string(256)),
+                                ("grow", array(ValueType::string(256), 8)),
+                                ("follow", array(ValueType::string(256), 8)),
+                                ("max", ValueType::int(1, 12)),
+                            ],
+                        )),
+                    ),
+                    // NQP-029, `npc_dialogue` only (checked).
+                    (
+                        "pager",
+                        optional(record(
+                            &[],
+                            &[
+                                ("previous", ValueType::string(256)),
+                                ("next", ValueType::string(256)),
+                                ("single", array(ValueType::string(256), 12)),
+                                ("first", array(ValueType::string(256), 12)),
+                                ("middle", array(ValueType::string(256), 12)),
+                                ("last", array(ValueType::string(256), 12)),
+                                ("enter", array(ValueType::string(256), 12)),
+                            ],
+                        )),
+                    ),
                 ],
             ),
             64,
@@ -865,4 +902,115 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
         "Helper faq view.",
     ))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{MANIFEST_ID, MemorySource, Profile, ProfileValue as V, engine};
+
+    fn load(source: &str) -> Result<Profile, String> {
+        let source = MemorySource::new()
+            .with(
+                MANIFEST_ID,
+                "name='nqp-windows'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['quests_party_ui']",
+            )
+            .with("profile/ui/quests_party.toml", source);
+        Profile::load(
+            &source,
+            &engine::profile_schema().unwrap(),
+            &engine::engine_tables().unwrap(),
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    fn window_field<'a>(profile: &'a Profile, window: &str, key: &str) -> Option<&'a V> {
+        let V::Record(windows) = profile.get("nqp.windows")? else {
+            return None;
+        };
+        let V::Record(fields) = windows.get(window)? else {
+            return None;
+        };
+        fields.get(key)
+    }
+
+    const ROWS: &str = "templates=['img_row','btn_row','txt_row'],button='btn_row',label='txt_row'";
+    const IDS: &str = "['a','b','c','d','e','f','g','h']";
+    const TWELVE: &str = "['a','b','c','d','e','f','g','h','i','j','k','','']";
+
+    /// NQP-023, NQP-028 and NQP-029 (Q-2070): the window keys load with their limits; absent, they stay unset.
+    #[test]
+    fn nqp_028_029_window_rows_pager_margin_and_colour_load_within_their_limits() {
+        let defaults = load("").unwrap();
+        for key in ["rows", "pager", "wrap_margin", "text_colour"] {
+            assert_eq!(window_field(&defaults, "npc_dialogue_menu", key), None, "{key}");
+        }
+        let profile = load(&format!(
+            "[nqp.windows.npc_dialogue_menu]\nwrap_margin=255\ntext_colour=0xffffffff\n\
+             rows={{templates={IDS},button='b',label='c',pitch=65535,pitch_from='a',grow={IDS},follow={IDS},max=12}}\n\
+             [nqp.windows.npc_dialogue]\ntext_colour=0\n\
+             pager={{previous='p',next='n',single={IDS},first=['','up'],middle=[],last={IDS},enter={IDS}}}\n\
+             [nqp.windows.quest_viewer]\nwrap_margin=0"
+        ))
+        .unwrap();
+        assert_eq!(
+            window_field(&profile, "npc_dialogue_menu", "wrap_margin"),
+            Some(&V::Int(255))
+        );
+        assert_eq!(
+            window_field(&profile, "npc_dialogue_menu", "text_colour"),
+            Some(&V::Int(0xffff_ffff))
+        );
+        let Some(V::Record(rows)) = window_field(&profile, "npc_dialogue_menu", "rows") else {
+            panic!("rows")
+        };
+        assert_eq!(rows.get("max"), Some(&V::Int(12)));
+        assert_eq!(rows.get("pitch"), Some(&V::Int(65535)));
+        let Some(V::Record(pager)) = window_field(&profile, "npc_dialogue", "pager") else {
+            panic!("pager")
+        };
+        assert_eq!(
+            pager.get("first"),
+            Some(&V::List(vec![V::Str(String::new()), V::Str("up".into())]))
+        );
+        load(&format!("[nqp.windows.npc_dialogue_menu]\nrows={{{ROWS},max=1}}")).unwrap();
+        load("[nqp.windows.npc_dialogue]\npager={}").unwrap();
+    }
+
+    /// NQP-028 and NQP-029 (Q-2070): lists over 8 or 12 IDs, `max` outside 1 – 12, out-of-range margins and
+    /// colours, missing row fields, and rows or a pager on another window are refused.
+    #[test]
+    fn nqp_028_029_window_keys_refuse_values_outside_their_limits() {
+        let nine = "['a','b','c','d','e','f','g','h','i']";
+        for (window, value) in [
+            ("npc_dialogue_menu", format!("rows={{{ROWS},max=0}}")),
+            ("npc_dialogue_menu", format!("rows={{{ROWS},max=13}}")),
+            ("npc_dialogue_menu", format!("rows={{{ROWS},pitch=65536}}")),
+            ("npc_dialogue_menu", format!("rows={{{ROWS},pitch=-1}}")),
+            ("npc_dialogue_menu", format!("rows={{{ROWS},grow={nine}}}")),
+            ("npc_dialogue_menu", format!("rows={{{ROWS},follow={nine}}}")),
+            (
+                "npc_dialogue_menu",
+                format!("rows={{templates={nine},button='a',label='b'}}"),
+            ),
+            ("npc_dialogue_menu", "rows={button='a',label='b'}".to_owned()),
+            ("npc_dialogue_menu", "rows={templates=['a'],label='a'}".to_owned()),
+            ("npc_dialogue_menu", format!("rows={{{ROWS},other=1}}")),
+            ("npc_dialogue", format!("pager={{single={TWELVE}}}")),
+            ("npc_dialogue", format!("pager={{first={TWELVE}}}")),
+            ("npc_dialogue", format!("pager={{middle={TWELVE}}}")),
+            ("npc_dialogue", format!("pager={{last={TWELVE}}}")),
+            ("npc_dialogue", format!("pager={{enter={TWELVE}}}")),
+            ("npc_dialogue", "pager={previous=['a']}".to_owned()),
+            ("npc_dialogue", "wrap_margin=256".to_owned()),
+            ("npc_dialogue", "wrap_margin=-1".to_owned()),
+            ("npc_dialogue", "text_colour=0x100000000".to_owned()),
+            ("npc_dialogue", "text_colour=-1".to_owned()),
+            ("npc_dialogue", format!("rows={{{ROWS}}}")),
+            ("quest_viewer", format!("rows={{{ROWS}}}")),
+            ("npc_dialogue_menu", "pager={}".to_owned()),
+        ] {
+            let source = format!("[nqp.windows.{window}]\n{value}");
+            assert!(load(&source).is_err(), "{source}");
+        }
+    }
 }

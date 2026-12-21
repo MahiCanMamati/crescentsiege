@@ -1067,7 +1067,8 @@ impl WorldEntities {
                 && (rules.content.profile.bool("controls.chase_after_swing") != Some(true)
                     || self.store.own_swing_ready(now))
         });
-        controls.stop_chase_except(target.map(|entity| entity.id));
+        // REF-014 (Q-2073): a capture replay's `chase_stop` keeps its chase whatever INP-085's conditions say.
+        controls.stop_chase_except(target.map(|entity| entity.id).or(controls.kept_chase()));
         if let Some(entity) = target {
             let distance = self.attack_distance(entity, scene, rules);
             if !self.attackable(entity, controls, rules, distance, true) {
@@ -2040,9 +2041,13 @@ impl FrontRuntime {
                 controls.mover.locks.changing_posture = own.posture_transition();
             }
             let hostility = entities.hostility(&self.content);
+            // REF-014 (Q-2073): a capture replay's `chase_stop` chase keeps its target's position after it dies.
+            let kept = controls.kept_chase();
             controls.set_follow_positions(store.remote().filter_map(|entity| {
-                (entity.kind.is_character() && entity.life == Life::Alive && !entity.hidden_enemy())
-                    .then_some((entity.id, entity.motion.displayed.position))
+                (entity.kind.is_character()
+                    && (entity.life == Life::Alive || Some(entity.id) == kept)
+                    && !entity.hidden_enemy())
+                .then_some((entity.id, entity.motion.displayed.position))
             }));
             entity_contacts.extend(store.remote().filter_map(|entity| {
                 let mut contact = entity.contact()?;
@@ -2899,6 +2904,89 @@ mod attack_distance_tests {
         controls.mover.position = TARGET_POSITION - Vec3::Z * 2.0;
         world.update_attack(&mut controls, &rules, &ModelRadii, 2.5, &mut effects);
         assert_eq!(effects.messages.last(), Some(&ClientMessage::AttackStop));
+    }
+
+    /// REF-014 (Q-2073): a capture replay's `chase_stop` keeps the chase of its target until the stop point, inside
+    /// the reach, when INP-085's conditions stop holding (here auto-attack turned off after the first frame). Without
+    /// one, the approach drops the chase on the next frame and the player stands where it was.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn q2073_chase_stop_keeps_its_chase_whatever_inp_085_says() {
+        const STOP: f32 = 1.0;
+        for kept in [false, true] {
+            let (content, mut world) = fixture();
+            spawn_target(&mut world, &content, EntityKind::Monster, 2, Some(0.5));
+            let rules = rules(&content);
+            let target = world.store.get(TARGET).unwrap();
+            let mut controls = WorldControls::new(
+                &content.profile,
+                Entry {
+                    zone: 1,
+                    position: [0.0; 3],
+                    heading: 0.0,
+                    tick: 0,
+                    tick_rate: 20,
+                    nation: 1,
+                },
+                0.0,
+                None,
+            );
+            controls.set_entity_contacts(std::iter::once((TARGET, target.contact().unwrap())));
+            if kept {
+                controls.set_chase_stop(Some((TARGET, STOP)));
+            }
+            let mut effects = Effects::default();
+            // INP-085: auto-attack on a target out of reach starts a chase (a click's INP-064 approach is a follow).
+            world.select(Some(Selection::Entity(TARGET)), &mut effects);
+            world.attack(&mut controls, &rules, &ModelRadii, 0.0, &mut effects);
+            assert!(world.targeting.attacking);
+            let mut reached = None;
+            let mut stood = None;
+            for number in 1..=256 {
+                let now = number as f64 / 64.0;
+                world.update_approach(&mut controls, &rules, &ModelRadii, now);
+                if number == 1 {
+                    assert_eq!(controls.kept_chase(), kept.then_some(TARGET));
+                }
+                let result = controls.step(
+                    &FlatGround,
+                    &content.profile,
+                    &RoutedInput::default(),
+                    FrameTime {
+                        number,
+                        now,
+                        dt: 1.0 / 64.0,
+                        clamped: false,
+                        fixed: true,
+                    },
+                    PixelSize {
+                        width: 800,
+                        height: 600,
+                    },
+                    false,
+                );
+                if number == 1 {
+                    assert_ne!(controls.mover.mode, Mode::Stopped, "the chase did not start");
+                    world.targeting.attacking = false;
+                    stood = Some(controls.mover.position);
+                }
+                if result.reached_follow_target.is_some() {
+                    reached = result.reached_follow_target;
+                    break;
+                }
+            }
+            let distance = horizontal(controls.mover.position, TARGET_POSITION);
+            if kept {
+                assert_eq!(reached, Some(TARGET));
+                assert!((distance - STOP).abs() <= 0.002, "stopped at {distance} m");
+            } else {
+                assert_eq!(reached, None);
+                assert_eq!(controls.mover.mode, Mode::Stopped);
+                let moved = horizontal(controls.mover.position, stood.unwrap());
+                assert!(moved < 0.5, "moved {moved} m after the chase was dropped");
+                assert!(distance > SERVER_LIMIT, "stopped at {distance} m");
+            }
+        }
     }
 
     // AUD-052: battle music starts when the player turns on auto-attack against a target, as well

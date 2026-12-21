@@ -739,7 +739,26 @@ impl WorldScene {
     ) -> Result<()> {
         self.zone.effects.poll_loads(assets);
         let profile = &assets.profile.profile;
-        let (render, env_camera) = self.frame_cameras(camera, size, profile, fixed_step.is_some())?;
+        let step = fixed_step.unwrap_or(dt.as_secs_f32());
+        self.with_effect_frame(size, profile, camera, fixed_step.is_some(), |effects, frame| {
+            update_effects(effects, step, frame, objects)
+        })??;
+        // Flush uploads produced by the simulation before the following frame.
+        assets.gpu.queue().submit([]);
+        Ok(())
+    }
+
+    /// Runs `run` on the zone's effects with the effect frame of `camera` (its recorded view when `fixed`), as
+    /// [`Self::settle_effects`] advances them.
+    fn with_effect_frame<T>(
+        &mut self,
+        size: PixelSize,
+        profile: &cs_profile::Profile,
+        camera: &Camera,
+        fixed: bool,
+        run: impl FnOnce(&mut WorldEffects, EffectFrame<'_>) -> T,
+    ) -> Result<T> {
+        let (render, env_camera) = self.frame_cameras(camera, size, profile, fixed)?;
         let effect_camera = effect_camera(&render, &env_camera, self.lens, size);
         let base = self.zone.terrain.terrain();
         let collision = &self.zone.collision;
@@ -757,10 +776,45 @@ impl WorldScene {
             ground: &ground,
             detail: effects.settings.detail,
         };
-        update_effects(effects, fixed_step.unwrap_or(dt.as_secs_f32()), frame, objects)?;
-        // Flush uploads produced by the simulation before the following frame.
-        assets.gpu.queue().submit([]);
-        Ok(())
+        Ok(run(effects, frame))
+    }
+
+    /// Q-2071 (WRN-052): each placed object's live effect by object index, with the seconds it has run.
+    pub fn object_effect_clocks(&self) -> Vec<(usize, f32)> {
+        self.zone.effects.object_clocks()
+    }
+
+    /// REF-030 `[session.start] object_effect_time` (Q-2071): builds each placed object's effect for which `time`
+    /// gives a time (by object index) again from its start, with its own serial and placement, and runs it that many
+    /// seconds in updates of at most `step`, seen from `camera` as [`Self::settle_effects`] sees it, whatever
+    /// `objects.effect_clock` says: it stands as if it had run that time since the zone loaded. The game never does.
+    pub fn restart_object_effects(
+        &mut self,
+        size: PixelSize,
+        profile: &cs_profile::Profile,
+        camera: &Camera,
+        time: impl FnMut(usize) -> Option<f32>,
+        step: f32,
+    ) -> Result<()> {
+        self.with_effect_frame(size, profile, camera, false, |effects, frame| {
+            effects.restart_objects(time, step, frame)
+        })?
+    }
+
+    /// Q-2071: runs each placed object's effect that `advance` picks (by object index) `seconds` more in updates of at
+    /// most `step`, as [`Self::restart_object_effects`] runs them; the others are left as they are.
+    pub fn advance_object_effects(
+        &mut self,
+        size: PixelSize,
+        profile: &cs_profile::Profile,
+        camera: &Camera,
+        advance: impl FnMut(usize) -> bool,
+        seconds: f32,
+        step: f32,
+    ) -> Result<()> {
+        self.with_effect_frame(size, profile, camera, false, |effects, frame| {
+            effects.advance_objects(advance, seconds, step, frame)
+        })?
     }
 
     /// The frame's render and environment cameras: the selection scene's, a capture's (its recorded view when

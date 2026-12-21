@@ -245,7 +245,7 @@ fn quest_content(auto_offers: bool, settings: &str) -> Content {
 }
 
 /// A quest release with only `quests` and `steps` (and `events`, `settings`) of its own.
-fn small_content(events: &str, settings: &str, quests: &str, steps: &str) -> Content {
+pub(super) fn small_content(events: &str, settings: &str, quests: &str, steps: &str) -> Content {
     talk_content(events, "return {}", settings, "")
         .file("tables/quests.toml", quests)
         .file("tables/quest_steps.toml", steps)
@@ -253,7 +253,12 @@ fn small_content(events: &str, settings: &str, quests: &str, steps: &str) -> Con
 }
 
 /// A GM character of `class` at (4, 0, 4) holding `records`.
-async fn seed_player(world: &World, name: &str, class: u16, records: BTreeMap<u32, QuestRecord>) -> CharId {
+pub(super) async fn seed_player(
+    world: &World,
+    name: &str,
+    class: u16,
+    records: BTreeMap<u32, QuestRecord>,
+) -> CharId {
     let account = world.account(name, GmLevel::GameMaster).await;
     let id = world
         .storage()
@@ -291,14 +296,19 @@ async fn seed_player(world: &World, name: &str, class: u16, records: BTreeMap<u3
     id
 }
 
-async fn quest_world(content: Content) -> World {
+pub(super) async fn quest_world(content: Content) -> World {
     World::start_with(content, |config| {
         config.worlds[0].simulation_seed = Some(10_407);
     })
     .await
 }
 
-fn stored(status: StoredStatus, step: u8, completions: u32, completed_at: Option<u64>) -> QuestRecord {
+pub(super) fn stored(
+    status: StoredStatus,
+    step: u8,
+    completions: u32,
+    completed_at: Option<u64>,
+) -> QuestRecord {
     QuestRecord {
         status,
         step,
@@ -318,7 +328,10 @@ fn utc_now(world: &World) -> u64 {
 /// The next message that `pick` accepts; on the watchdog, the test fails naming the caller and
 /// the last messages seen.
 #[track_caller]
-fn recv<T>(bot: &mut Bot, mut pick: impl FnMut(ServerMessage) -> Option<T>) -> impl Future<Output = T> {
+pub(super) fn recv<T>(
+    bot: &mut Bot,
+    mut pick: impl FnMut(ServerMessage) -> Option<T>,
+) -> impl Future<Output = T> {
     let caller = std::panic::Location::caller();
     async move {
         let mut seen = std::collections::VecDeque::new();
@@ -339,7 +352,14 @@ fn recv<T>(bot: &mut Bot, mut pick: impl FnMut(ServerMessage) -> Option<T>) -> i
     }
 }
 
-fn request(bot: &Bot, seq: u16, quest: u32, action: QuestAction, npc: Option<EntityId>, pick: Option<u8>) {
+pub(super) fn request(
+    bot: &Bot,
+    seq: u16,
+    quest: u32,
+    action: QuestAction,
+    npc: Option<EntityId>,
+    pick: Option<u8>,
+) {
     bot.quest_request(QuestRequest {
         seq,
         action,
@@ -351,7 +371,7 @@ fn request(bot: &Bot, seq: u16, quest: u32, action: QuestAction, npc: Option<Ent
 }
 
 #[track_caller]
-fn result(bot: &mut Bot, seq: Option<u16>, code: QuestCode) -> impl Future<Output = ()> + '_ {
+pub(super) fn result(bot: &mut Bot, seq: Option<u16>, code: QuestCode) -> impl Future<Output = ()> + '_ {
     let caller = std::panic::Location::caller();
     let reply = recv(bot, |message| match message {
         ServerMessage::QuestResult(result) => Some(result),
@@ -368,14 +388,14 @@ fn result(bot: &mut Bot, seq: Option<u16>, code: QuestCode) -> impl Future<Outpu
 }
 
 #[track_caller]
-fn update(bot: &mut Bot, quest: u32) -> impl Future<Output = QuestUpdate> + '_ {
+pub(super) fn update(bot: &mut Bot, quest: u32) -> impl Future<Output = QuestUpdate> + '_ {
     recv(bot, move |message| match message {
         ServerMessage::QuestUpdate(update) if update.record.quest == quest => Some(update),
         _ => None,
     })
 }
 
-async fn dialog(bot: &mut Bot, npc: Option<EntityId>) -> NpcDialog {
+pub(super) async fn dialog(bot: &mut Bot, npc: Option<EntityId>) -> NpcDialog {
     if let Some(npc) = npc {
         bot.interact(npc).unwrap();
     }
@@ -386,7 +406,7 @@ async fn dialog(bot: &mut Bot, npc: Option<EntityId>) -> NpcDialog {
     .await
 }
 
-async fn npc_quest_list(bot: &mut Bot, npc: EntityId) -> NpcQuestList {
+pub(super) async fn npc_quest_list(bot: &mut Bot, npc: EntityId) -> NpcQuestList {
     bot.interact(npc).unwrap();
     recv(bot, |message| match message {
         ServerMessage::NpcQuestList(list) => Some(list),
@@ -395,19 +415,19 @@ async fn npc_quest_list(bot: &mut Bot, npc: EntityId) -> NpcQuestList {
     .await
 }
 
-fn accept(bot: &Bot, token: u32, choice: u8, pick: Option<u8>) {
+pub(super) fn accept(bot: &Bot, token: u32, choice: u8, pick: Option<u8>) {
     bot.npc_answer(NpcAnswer { token, choice, pick }).unwrap();
 }
 
 /// Readiness changes from an inventory change are saved and sent on the zone's ticks: two ticks
 /// around the save.
-async fn settle(world: &World) {
+pub(super) async fn settle(world: &World) {
     world.tick(1).await.unwrap();
     world.storage().list_accounts().unwrap().await.unwrap();
     world.tick(1).await.unwrap();
 }
 
-async fn records(world: &World, id: CharId) -> BTreeMap<u32, QuestRecord> {
+pub(super) async fn records(world: &World, id: CharId) -> BTreeMap<u32, QuestRecord> {
     world.saved(id).await.events.quests
 }
 

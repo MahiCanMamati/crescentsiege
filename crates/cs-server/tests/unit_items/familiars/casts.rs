@@ -60,20 +60,27 @@ async fn fired_and_paid(bot: &mut Bot, seq: u16, owner: EntityId) -> (SkillFire,
 }
 
 /// SKS-087: a familiar's cooldowns are its own, kept for its serial: a dismissal and a new summon
-/// of the same familiar keep them, and the owner's `Cooldowns` carries them again on that summon.
+/// of the same familiar keep them (also across another familiar's summon and dismissal), and the
+/// owner's `Cooldowns` carries them again on that summon.
 /// SKS-088: the cast's item comes from the familiar places first, then from the owner's carried
 /// areas. SKS-086: the owner, at level 3, knows neither spell; the familiar casts both. SKS-089: the
 /// replies name the familiar as `caster`, with the request's `seq`; the owner's own have none.
+/// A locked place refuses the cast `busy` only when the cast would take from it.
 #[tokio::test]
 async fn sks_087_088_089_familiar_cooldowns_follow_the_serial_and_items_come_from_places_first() {
     let _timed = Timed::start("sks_087_088");
-    let skills = format!("{}{SUPPLY_SPELL}", SKILLS.replace("cooldown=30", "cooldown=600"));
+    // Skill 6: a free familiar spell with a cooldown, for the second familiar.
+    let skills = format!(
+        "{}{SUPPLY_SPELL}\n[[row]]\nid=6\nname='skill.familiar_quick'\ncaster='familiar'\npage=0\naim='self'\naffects='self'\ncooldown=60",
+        SKILLS.replace("cooldown=30", "cooldown=600")
+    );
     let world = start(&[
         ("profile/rules/regen.luau", NO_REGEN),
         ("tables/skills.toml", &skills),
     ])
     .await;
     const SERIAL: u64 = 700;
+    const HOUND: u64 = 701;
     let id = owner(
         &world,
         "Keeper",
@@ -82,10 +89,13 @@ async fn sks_087_088_089_familiar_cooldowns_follow_the_serial_and_items_come_fro
             worn(SERIAL, 600),
             instance(1, 4, 81, 604, 3),
             instance(1, 5, 82, 604, 2),
+            instance(1, 6, HOUND, 601, 1),
         ]),
     )
     .await;
-    record(&world, id, SERIAL, 1, "Swift", |record| record.level = 11).await;
+    // Exactly the level-10 spell's `required` level (SKS-086): the familiar knows it.
+    record(&world, id, SERIAL, 1, "Swift", |record| record.level = 10).await;
+    record(&world, id, HOUND, 2, "Sable", |_| ()).await;
     let (mut bot, owner_entity, _) = world.join("Keeper", id).await;
     let pet = summon(&mut bot, 1, 1).await;
 
@@ -94,6 +104,25 @@ async fn sks_087_088_089_familiar_cooldowns_follow_the_serial_and_items_come_fro
     let (fired, paid) = fired_and_paid(&mut bot, 2, owner_entity).await;
     assert_eq!((fired.caster, fired.seq, fired.skill), (pet.id, Some(2), 5));
     assert_eq!(paid, [(1, 4, 2)]);
+    // A locked place the cast does not take from leaves it paying; a locked place it would take
+    // from refuses it `busy`, and nothing is paid.
+    let lock = |place: Option<(u8, u16)>| {
+        run(
+            &world,
+            Command::ItemRestrictions {
+                entity: owner_entity,
+                locked: place.map(|(area, index)| cs_storage::ItemPlace { area, index }),
+            },
+        )
+    };
+    lock(Some((1, 5))).await;
+    bot.familiar_cast(skill(20, 5)).unwrap();
+    let (_, paid) = fired_and_paid(&mut bot, 20, owner_entity).await;
+    assert_eq!(paid, [(1, 4, 1)]);
+    lock(Some((1, 4))).await;
+    bot.familiar_cast(skill(21, 5)).unwrap();
+    failure(&mut bot, 21, SkillCode::Busy, None).await;
+    lock(None).await;
 
     // A supply in the places pays first.
     move_between(&mut bot, 3, (1, 5), (5, 0), 82, ItemCode::Ok).await;
@@ -115,6 +144,20 @@ async fn sks_087_088_089_familiar_cooldowns_follow_the_serial_and_items_come_fro
     bot.skill_cast(skill(7, 2)).unwrap();
     let gone = wait_gone(&mut bot, CompanionGoneReason::Dismissed).await;
     assert_eq!(gone.serial, Some(SERIAL));
+    // Another familiar summoned, casting and dismissed in between (its own cooldowns kept for
+    // its serial) keeps them too.
+    equip(&mut bot, 30, (1, 6), HOUND).await;
+    assert_eq!(summon(&mut bot, 31, 1).await.serial, Some(HOUND));
+    bot.familiar_cast(skill(34, 6)).unwrap();
+    fired_and_paid(&mut bot, 34, owner_entity).await;
+    bot.skill_cast(skill(32, 2)).unwrap();
+    assert_eq!(
+        wait_gone(&mut bot, CompanionGoneReason::Dismissed).await.serial,
+        Some(HOUND)
+    );
+    equip(&mut bot, 33, (1, 6), SERIAL).await;
+    // 30 s pass while the familiar is dismissed; its cooldowns run on through them.
+    ticks(&world, 20 * 30).await;
     bot.skill_cast(skill(8, 1)).unwrap();
     let again = message(&mut bot, |message| match message {
         ServerMessage::CompanionInfo(info) => Some(info),
@@ -132,7 +175,9 @@ async fn sks_087_088_089_familiar_cooldowns_follow_the_serial_and_items_come_fro
         cooldowns
             .entries
             .iter()
-            .any(|entry| entry.key == CooldownKey::Skill && entry.id == 4 && entry.remaining > 500.0),
+            .any(|entry| entry.key == CooldownKey::Skill
+                && entry.id == 4
+                && (569.0..=570.5).contains(&entry.remaining)),
         "{cooldowns:?}"
     );
     bot.familiar_cast(skill(9, 4)).unwrap();
@@ -330,5 +375,51 @@ async fn fms_052_an_owner_effect_lands_only_on_a_living_owner_in_range() {
     ticks(&world, 20).await;
     // A dead owner's `TargetHp` goes unanswered: a session round trip after the ticks instead.
     session_barrier(&mut bot, hits_owner).await;
+    world.end().await;
+}
+
+/// FMS-011 (ISV-019) and SKS-088: a cast paid from the owner's bag while the familiar places are
+/// empty leaves the familiar item empty, so the item can still be destroyed (the familiar is
+/// dismissed `unequipped`) rather than refused `familiars.not_empty`.
+#[tokio::test]
+async fn fms_011_sks_088_a_cast_paid_from_the_bag_leaves_the_familiar_item_empty() {
+    let _timed = Timed::start("fms_011_sks_088_a");
+    let skills = format!("{SKILLS}{SUPPLY_SPELL}");
+    let world = start(&[
+        ("profile/rules/regen.luau", NO_REGEN),
+        ("tables/skills.toml", &skills),
+    ])
+    .await;
+    const SERIAL: u64 = 700;
+    let id = owner(
+        &world,
+        "Keeper",
+        GmLevel::Player,
+        holding(vec![worn(SERIAL, 600), instance(1, 4, 81, 604, 3)]),
+    )
+    .await;
+    record(&world, id, SERIAL, 1, "Swift", |_| ()).await;
+    let (mut bot, owner_entity, _) = world.join("Keeper", id).await;
+    let pet = summon(&mut bot, 1, 1).await;
+    bot.familiar_cast(skill(2, 5)).unwrap();
+    let (_, paid) = fired_and_paid(&mut bot, 2, owner_entity).await;
+    assert_eq!(paid, [(1, 4, 2)]);
+    bot.destroy_item(ItemDestroy {
+        seq: 3,
+        at: Pos { area: 0, index: 1 },
+        serial: SERIAL,
+        count: 0,
+    })
+    .unwrap();
+    // The dismissal goes out before the destroy's result.
+    assert_eq!(
+        wait_gone(&mut bot, CompanionGoneReason::Unequipped).await.id,
+        pet.id
+    );
+    let result = item_result(&mut bot, 3).await;
+    assert_eq!(
+        (result.code, result.detail.map(|detail| detail.text)),
+        (ItemCode::Ok, None)
+    );
     world.end().await;
 }

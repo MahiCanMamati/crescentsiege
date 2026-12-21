@@ -214,3 +214,25 @@ async fn fms_050_090_091_places_reopen_with_serial_bound_contents() {
     assert_eq!(places(&world, SERIAL).await, expected);
     world.end().await;
 }
+
+/// FMS-090: while no familiar is summoned the companion area has size 0, so a move into a familiar
+/// place is refused `stale` (no such place); with the familiar out the same move is accepted.
+#[tokio::test]
+async fn fms_090_a_the_places_take_nothing_while_no_familiar_is_summoned() {
+    let _timed = Timed::start("fms_090_a");
+    let world = start(&[]).await;
+    const SERIAL: u64 = 700;
+    let id = owner(
+        &world,
+        "Keeper",
+        GmLevel::Player,
+        holding(vec![worn(SERIAL, 600), instance(1, 5, 81, 604, 2)]),
+    )
+    .await;
+    record(&world, id, SERIAL, 1, "Swift", |_| ()).await;
+    let (mut bot, _, _) = world.join("Keeper", id).await;
+    move_between(&mut bot, 1, (1, 5), (5, 0), 81, ItemCode::Stale).await;
+    summon(&mut bot, 2, 1).await;
+    move_between(&mut bot, 3, (1, 5), (5, 0), 81, ItemCode::Ok).await;
+    world.end().await;
+}

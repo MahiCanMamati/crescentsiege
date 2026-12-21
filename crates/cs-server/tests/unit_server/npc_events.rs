@@ -1523,3 +1523,458 @@ async fn nqs_026_area_login_level_and_gm_triggers() {
     assert_eq!(vars(state, "levels"), Some(2));
     talk.end().await;
 }
+
+/// NQS-022: `open` opens an NPC window for the run's NPC: `shop` the shop `arg` (`ShopOpen`),
+/// `repair` its repair window (`RepairOpen` naming that NPC), `storage`, `service`, `menu`,
+/// `class_change`, `quest_map`, `warp_list` and `quests`.
+#[tokio::test]
+async fn nqs_022_open_npc_windows_for_the_run_npc() {
+    use cs_bot::proto::{ItemCode, NpcWindow};
+    let _timed = Timed::start("nqs_022_open");
+    let events = "[[event]]\nid=1\ndo=[{op='open',window='shop',arg=1}]\n\
+                  [[event]]\nid=3\ndo=[{op='open',window='repair',arg=0}]\n\
+                  [[event]]\nid=4\ndo=[{op='open',window='storage',arg=0}]\n\
+                  [[event]]\nid=5\ndo=[{op='open',window='service',arg=0}]\n\
+                  [[event]]\nid=6\ndo=[{op='open',window='menu',arg=1}]\n\
+                  [[event]]\nid=7\ndo=[{op='open',window='class_change',arg=0},{op='open',window='quest_map',arg=5},{op='open',window='warp_list',arg=9}]\n\
+                  [[event]]\nid=8\ndo=[{op='open',window='quests',arg=0}]";
+    // NPC 15 also gives quest 41, so its quest list is not empty; talk runs the event first
+    // (`npc_first = never`), and a warp group of one warp is listed, not taken.
+    let settings = "[quests]\nnpc_first='never'\n[warp]\nalways_list=true";
+    let content = talk_content(events, "return {}", settings, "").file(
+        "tables/quests.toml",
+        "[[row]]\nid=41\ntitle='test.quest'\nsummary='test.summary'\ngiver=[{template=4},{template=15}]",
+    );
+    let mut talk = Talk::start(content).await;
+    talk.talk(1);
+    let shop = talk
+        .receive(|message| match message {
+            ServerMessage::ShopOpen(open) => Some(open.shop),
+            _ => None,
+        })
+        .await;
+    assert_eq!(shop, 1);
+    talk.talk(10);
+    let repair = talk
+        .receive(|message| match message {
+            ServerMessage::RepairOpen(open) => Some(open.npc),
+            _ => None,
+        })
+        .await;
+    assert_eq!(repair, talk.npcs[&10]);
+    // `storage` opens the storage window of NPC 11, closed when the next talk opens another
+    // window; `service` opens the service window of NPC 12 (refused `unavailable`: the release
+    // has no service); `menu` sends the menu `arg` of NPC 13.
+    talk.talk(11);
+    talk.no_dialogue().await;
+    talk.talk(12);
+    let seen = talk.no_dialogue().await;
+    let closed: Vec<_> = seen
+        .iter()
+        .filter_map(|message| match message {
+            ServerMessage::NpcWindowClose(close) => Some((close.npc, close.window, close.code)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        closed,
+        [
+            (talk.npcs[&11], NpcWindow::Storage, None),
+            (talk.npcs[&12], NpcWindow::Service, Some(ItemCode::Unavailable)),
+        ]
+    );
+    talk.talk(13);
+    let menu = talk
+        .receive(|message| match message {
+            ServerMessage::NpcMenu(menu) => Some((menu.npc, menu.menu)),
+            _ => None,
+        })
+        .await;
+    assert_eq!(menu, (talk.npcs[&13], 1));
+    // NPC 14's event opens `class_change` (SKS-024's offer), `quest_map` (`QuestMapOpen` with
+    // location `arg`) and `warp_list` (warp group `arg`).
+    talk.talk(14);
+    let seen = talk.no_dialogue().await;
+    let npc = talk.npcs[&14];
+    assert!(
+        seen.iter()
+            .any(|message| matches!(message, ServerMessage::ClassChangeOffer(offer) if offer.npc == npc)),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|message| matches!(message, ServerMessage::QuestMapOpen(open) if open.location == 5)),
+        "{seen:?}"
+    );
+    let warps: Vec<_> = seen
+        .iter()
+        .filter_map(|message| match message {
+            ServerMessage::WarpList(list) if list.source_id == npc => {
+                Some(list.entries.iter().map(|warp| warp.id).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warps, [vec![91]]);
+    // NPC 15's event opens its quest list.
+    talk.talk(15);
+    let npc = talk.npcs[&15];
+    let quests = talk
+        .receive(|message| match message {
+            ServerMessage::NpcQuestList(list) if list.npc == npc => {
+                Some(list.quests.iter().map(|quest| quest.quest).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(quests, [41]);
+    talk.end().await;
+}
+
+/// NQS-025: a rule's returned actions carry every value type of their fields: a boolean
+/// (`showcase = false`) and reals (a `teleport` position and `spread`) are taken as written, so
+/// both actions succeed and the run goes on.
+#[tokio::test]
+async fn nqs_025_rule_actions_carry_booleans_and_reals() {
+    let _timed = Timed::start("nqs_025_types");
+    let events = "[[event]]\nid=1\ndo=[{op='rule',name='event_test_typed'},{op='say',text='test.done'}]";
+    let rules = "
+return {
+  event_test_typed = function()
+    return {
+      {op='give_item', item=501, count=2, showcase=false},
+      {op='teleport', position={6.5, 0.0, 7.5}, spread=0.0},
+    }
+  end,
+}
+";
+    let mut talk = Talk::start(talk_content(events, rules, "", "")).await;
+    talk.talk(1);
+    let mut seen = until(&mut talk.bot, |message| {
+        matches!(message, ServerMessage::NpcDialog(_))
+    })
+    .await;
+    seen.extend(zone_barrier(&mut talk.bot, talk.id).await);
+    let Some(ServerMessage::NpcDialog(done)) = seen
+        .iter()
+        .find(|message| matches!(message, ServerMessage::NpcDialog(_)))
+    else {
+        unreachable!()
+    };
+    assert_eq!(done.text, "test.done");
+    let arrived = seen
+        .iter()
+        .find_map(|message| match message {
+            ServerMessage::Teleport(teleport) => Some(teleport.position),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no Teleport: {seen:?}"));
+    assert_eq!((arrived[0], arrived[2]), (6.5, 7.5));
+    let carried: u32 = talk
+        .stored()
+        .await
+        .inventory
+        .iter()
+        .filter(|slot| slot.item.item == 501)
+        .map(|slot| slot.item.count)
+        .sum();
+    assert_eq!(carried, 2);
+    talk.end().await;
+}
+
+/// NQS-022: `say` and `menu` send their `style` as written (`talk`, `menu`, `popup`, `viewer`,
+/// `viewer_pick`, `story`); without one, `say` is `talk` and `menu` is `menu`. `notice` reaches
+/// the audience `to` names: `nation`, every player of the run's character's nation in any zone,
+/// and `world`, every player in the world.
+#[tokio::test]
+async fn nqs_022_dialogue_styles_and_notice_audiences() {
+    let _timed = Timed::start("nqs_022_styles");
+    let events = "
+[[event]]
+id=1
+do=[{op='say',text='test.answer',style='talk'},{op='say',text='test.answer',style='menu'},
+    {op='say',text='test.answer',style='popup'},{op='say',text='test.answer',style='viewer'},
+    {op='say',text='test.answer',style='viewer_pick'},{op='say',text='test.answer',style='story'},
+    {op='say',text='test.answer'},{op='menu',text='test.menu',choices=[]},{op='say',text='test.done'}]
+[[event]]
+id=3
+do=[{op='notice',kind='system',text='test.answer',to='nation'},
+    {op='notice',kind='system',text='test.second',to='world'}]
+";
+    let world = Talk::world(talk_content(events, "return {}", "", "")).await;
+    let sage = world.player(Seed::new("StorySage").at(4.0, 4.0)).await;
+    let ally = world
+        .player(Seed {
+            zone: 2,
+            ..Seed::new("Ally")
+        })
+        .await;
+    let stranger = world
+        .player(Seed {
+            zone: 2,
+            nation: 2,
+            ..Seed::new("Stranger")
+        })
+        .await;
+    let (mut ally_bot, ally_entity, _) = world.join("Ally", ally).await;
+    let (mut stranger_bot, stranger_entity, _) = world.join("Stranger", stranger).await;
+    let mut talk = Talk::enter(world, "StorySage", sage).await;
+    talk.talk(1);
+    let seen = until(
+        &mut talk.bot,
+        |message| matches!(message, ServerMessage::NpcDialog(dialogue) if dialogue.text == "test.done"),
+    )
+    .await;
+    let styles: Vec<_> = seen
+        .iter()
+        .filter_map(|message| match message {
+            ServerMessage::NpcDialog(dialogue) => Some(dialogue.style),
+            _ => None,
+        })
+        .collect();
+    use DialogStyle as Style;
+    assert_eq!(
+        styles,
+        [
+            Style::Talk,
+            Style::Menu,
+            Style::Popup,
+            Style::Viewer,
+            Style::ViewerPick,
+            Style::Story,
+            Style::Talk,
+            Style::Menu,
+            Style::Talk,
+        ]
+    );
+    talk.talk(10);
+    talk.no_dialogue().await;
+    let notices = |seen: Vec<ServerMessage>| -> Vec<String> {
+        seen.into_iter()
+            .filter_map(|message| match message {
+                ServerMessage::Notice(notice) if notice.kind == "system" => notice.text,
+                _ => None,
+            })
+            .collect()
+    };
+    // The same nation in another zone gets both; another nation only the world's.
+    assert_eq!(
+        notices(zone_barrier(&mut ally_bot, ally_entity).await),
+        ["test.answer", "test.second"]
+    );
+    assert_eq!(
+        notices(zone_barrier(&mut stranger_bot, stranger_entity).await),
+        ["test.second"]
+    );
+    talk.end().await;
+}
+
+/// NQS-022 and ISV-110: `take_item` takes a whole stack from a place that can be emptied, takes
+/// across stacks when one is not enough, and refuses (`on_fail`) to empty a place whose item
+/// enables a non-empty area (ISV-010); `give_item` tops up a stack, then starts another, and is
+/// not refused by a locked place it leaves unchanged. Each action logs (`script`) only the units
+/// it moved in each place, nothing for the places it left unchanged, and the inventory the
+/// server shows afterwards matches the saved one.
+#[tokio::test]
+async fn nqs_022_isv_110_take_and_give_item_log_moved_units_and_keep_enabling_places() {
+    let _timed = Timed::start("nqs_022_items");
+    let work = tempfile::tempdir().unwrap();
+    let db = work.path().join("cs.db");
+    let events = "
+[[event]]
+id=1
+do=[{op='give_item',item=501,count=3,on_fail=5},{op='say',text='test.done'}]
+[[event]]
+id=3
+do=[{op='take_item',item=502,count=1,areas='bag',on_fail=5},{op='say',text='test.answer'}]
+[[event]]
+id=4
+do=[{op='take_item',item=501,count=2,areas='bag',on_fail=5},{op='say',text='test.answer'}]
+[[event]]
+id=5
+do=[{op='say',text='test.fallback'}]
+[[event]]
+id=6
+do=[{op='take_item',item=501,count=100,areas='bag',on_fail=5},{op='say',text='test.answer'}]
+[[event]]
+id=7
+do=[{op='give_item',item=501,count=95,on_fail=5},{op='say',text='test.done'}]
+";
+    let areas = "[[row]]\nid=0\nkey='equipment'\nkind='worn'\n\
+                 [[row]]\nid=1\nkey='bag'\nkind='bag'\nsize=8\n\
+                 [[row]]\nid=5\nkey='pouch'\nkind='extra'\nsize=2\nenabled_by={area=1, index=0}\n";
+    let content = talk_content(events, "return {}", "", "")
+        .file(
+            "tables/items.toml",
+            "[[row]]\nid=501\nname='test.item'\nweight=0\nstack_max=99\n\
+             [[row]]\nid=502\nname='test.item'\nweight=0",
+        )
+        .file("tables/inventory_areas.toml", areas);
+    let world = World::start_on_file(content, |_| (), &db).await;
+    let sage = world
+        .player(Seed::new("StorySage").at(4.0, 4.0).items(vec![
+            instance(1, 0, (1 << 48) + 900, 502, 1),
+            instance(1, 1, (1 << 48) + 901, 501, 2),
+            instance(5, 0, (1 << 48) + 902, 501, 1),
+        ]))
+        .await;
+    let mut talk = Talk::enter(world, "StorySage", sage).await;
+    // The `script` rows after those of the seeded items.
+    let rows = || -> Vec<(i64, i64)> {
+        let sql = rusqlite::Connection::open(&db).unwrap();
+        sql.prepare("SELECT item, count FROM item_log WHERE kind = 'script' ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let seeded = rows().len();
+    let logged = || rows().split_off(seeded);
+    let held = |state: &CharacterState| -> Vec<(u8, u16, u32, u32)> {
+        state
+            .inventory
+            .iter()
+            .map(|slot| (slot.place.area, slot.place.index, slot.item.item, slot.item.count))
+            .collect()
+    };
+
+    // The whole stack at (1, 1) is taken.
+    talk.talk(11);
+    assert_eq!(talk.dialogue().await.text, "test.answer");
+    assert_eq!(held(&talk.stored().await), [(1, 0, 502, 1), (5, 0, 501, 1)]);
+    assert_eq!(logged(), [(501, 2)]);
+    // Three are given; only they are logged.
+    talk.talk(1);
+    assert_eq!(talk.dialogue().await.text, "test.done");
+    let given: u32 = held(&talk.stored().await)
+        .iter()
+        .filter(|(_, _, item, _)| *item == 501)
+        .map(|(_, _, _, count)| count)
+        .sum();
+    assert_eq!(given, 4);
+    assert_eq!(logged(), [(501, 2), (501, 3)]);
+    // The pouch's enabling item may not be taken while the pouch holds an item.
+    talk.talk(10);
+    assert_eq!(talk.dialogue().await.text, "test.fallback");
+    assert!(held(&talk.stored().await).contains(&(1, 0, 502, 1)));
+    assert_eq!(logged(), [(501, 2), (501, 3)]);
+    // A locked place the gift leaves unchanged does not refuse it.
+    let lock = async |talk: &Talk, locked: Option<ItemPlace>| {
+        talk.world
+            .zone(CombatTestCommand::ItemRestrictions {
+                entity: talk.id,
+                locked,
+            })
+            .await
+    };
+    lock(&talk, Some(ItemPlace { area: 1, index: 0 })).await;
+    talk.talk(1);
+    assert_eq!(talk.dialogue().await.text, "test.done");
+    lock(&talk, None).await;
+    // 95 more fill the stack to `stack_max` (99) and start another of 2.
+    talk.talk(14);
+    assert_eq!(talk.dialogue().await.text, "test.done");
+    assert_eq!(
+        held(&talk.stored().await),
+        [(1, 0, 502, 1), (1, 1, 501, 99), (1, 2, 501, 2), (5, 0, 501, 1)]
+    );
+    // A take of 100 from the bag spans both stacks: all of (1, 2), then 98 of (1, 1).
+    talk.talk(13);
+    assert_eq!(talk.dialogue().await.text, "test.answer");
+    let after = [(1, 0, 502, 1), (1, 1, 501, 1), (5, 0, 501, 1)];
+    assert_eq!(held(&talk.stored().await), after);
+    assert_eq!(
+        logged(),
+        [
+            (501, 2),
+            (501, 3),
+            (501, 3),
+            (501, 93),
+            (501, 2),
+            (501, 2),
+            (501, 98)
+        ]
+    );
+    // The character's inventory as the server holds it shows the same.
+    talk.bot.request_inventory().unwrap();
+    let snapshot = talk
+        .receive(|message| match message {
+            ServerMessage::Inventory(snapshot) => Some(snapshot.clone()),
+            _ => None,
+        })
+        .await;
+    let shown: Vec<_> = snapshot
+        .slots
+        .iter()
+        .map(|slot| (slot.pos.area, slot.pos.index, slot.inst.item, slot.inst.count))
+        .collect();
+    assert_eq!(shown, after);
+    talk.end().await;
+}
+
+/// NQS-022 (WLD-099): an item action derives the character's stats again within the run, so a
+/// gift that fills a bag place lowers a maximum hp that `derive_stats` takes from `bag_free`, and
+/// the run's hp is held to the new maximum.
+#[tokio::test]
+async fn nqs_022_an_item_action_derives_stats_again_within_the_run() {
+    let _timed = Timed::start("nqs_022_derive");
+    let events = "[[event]]\nid=1\ndo=[{op='give_item',item=501},{op='say',text='test.done'}]";
+    let rules = "
+return {
+  derive_stats = function(c)
+    return { hp_max = 100 + 10 * (c.bag_free or 0), mp_max = 10,
+             attack_interval = 1.5, attack_reach = 2, values = {} }
+  end,
+}
+";
+    let world = Talk::world(talk_content(events, rules, "", "")).await;
+    let sage = world
+        .player(Seed {
+            hp: 100_000,
+            ..Seed::new("StorySage").at(4.0, 4.0)
+        })
+        .await;
+    let mut talk = Talk::enter(world, "StorySage", sage).await;
+    talk.talk(1);
+    assert_eq!(talk.dialogue().await.text, "test.done");
+    // The default bag has 32 places; with one filled, hp_max is 100 + 10 × 31.
+    assert_eq!(talk.stored().await.hp, 410);
+    talk.end().await;
+}
+
+/// NQS-022, NQP-029 (Q-2070): a `say` sends its `pages` as `NpcDialog.pages`, in order after `text`; a `menu`
+/// without pages sends none.
+#[tokio::test]
+async fn nqs_022_say_sends_its_pages_and_a_menu_without_pages_sends_none() {
+    let _timed = Timed::start("nqs_022_pages");
+    let events = format!(
+        "{TALK}\n[[event]]\nid=9\ndo=[{{op='say',text='test.answer',pages=['test.second','test.third']}}]\n\
+         [[event]]\nid=10\ndo=[{{op='menu',text='test.menu',choices=[{{label='test.pick'}}]}}]"
+    );
+    let mut talk = Talk::start_as(talk_content(&events, "return {}", "", ""), GmLevel::GameMaster).await;
+    for (event, text, pages) in [
+        (
+            9,
+            "test.answer",
+            Some(vec!["test.second".to_owned(), "test.third".to_owned()]),
+        ),
+        (10, "test.menu", None),
+    ] {
+        let (result, seen) = talk.gm(&format!("event {event}")).await;
+        assert!(result.ok, "{result:?}");
+        let dialogue = match seen.into_iter().find_map(|message| match message {
+            ServerMessage::NpcDialog(dialogue) => Some(dialogue),
+            _ => None,
+        }) {
+            Some(dialogue) => dialogue,
+            None => talk.dialogue().await,
+        };
+        assert_eq!(
+            (dialogue.text.as_str(), dialogue.pages),
+            (text, pages),
+            "event {event}"
+        );
+    }
+    talk.end().await;
+}

@@ -243,6 +243,13 @@ pub(super) async fn start_restartable(overrides: &[(&str, &str)]) -> World {
     launch(overrides, 20, true).await
 }
 
+/// [`start`] on the database file `db`, which a test may open beside the server.
+pub(super) async fn start_on_file(overrides: &[(&str, &str)], db: &std::path::Path) -> World {
+    let files = files(overrides);
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
+    World::start_on_file(&files, raise_limits, db).await
+}
+
 async fn launch(overrides: &[(&str, &str)], hz: u16, restartable: bool) -> World {
     let files = files(overrides);
     let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();

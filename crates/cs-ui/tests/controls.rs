@@ -1533,6 +1533,37 @@ text = { literal = " A<br><b> B</b><br>  AB" }
     assert_eq!(trimmed.quads, ui.draw().quads);
 }
 
+/// NQP-023 (Q-2070): a line breaks where its width plus the wrap margin would exceed the control's; 0 keeps the
+/// control's width.
+#[test]
+fn nqp_023_wrap_margin_breaks_lines_before_the_controls_width() {
+    let mut ui = Fixture::new(
+        r#"
+[[root.children]]
+kind = "text"
+id = "talk"
+rect = [0, 0, 90, 70]
+font = { role = "ui", size = 9 }
+"#,
+    );
+    let talk = ui.find("talk");
+    let mut draw = |text: &str, margin: u16| {
+        let node = ui.tree().node_mut(talk).unwrap();
+        node.text = Some(text.into());
+        let ControlState::Text(state) = &mut node.control else {
+            unreachable!()
+        };
+        state.markup = true;
+        state.wrap_margin = margin;
+        ui.draw().quads
+    };
+    let one_line = draw("AAAA BBBB", 0);
+    let broken = draw("AAAA<br>BBBB", 0);
+    assert_ne!(one_line, broken, "the text fits the control's width on one line");
+    assert_eq!(draw("AAAA BBBB", 60), broken);
+    assert_eq!(draw("AAAA BBBB", 0), one_line);
+}
+
 const WHITE: u32 = 0xffff_ffff;
 const RED: u32 = 0xffff_0000;
 const GREEN: u32 = 0xff00_ff00;

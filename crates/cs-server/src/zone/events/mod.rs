@@ -20,6 +20,7 @@ use toml::{Table, Value};
 use super::{Placement, Resident, Zone, party_award::LevelGain, rules::PlayerRuleStats};
 use crate::inventory::{Places, from_slots, into_slots};
 
+pub(super) use conditions::is_session_var;
 pub(super) use dialogue::{Answer, Dialogue};
 pub(super) use recommend::recommend_output;
 
@@ -82,6 +83,8 @@ struct Run<'a> {
     rule_stats: PlayerRuleStats,
     world_vars: BTreeMap<String, i64>,
     world_changes: BTreeMap<String, (Option<i64>, i64)>,
+    /// The `session.` variables (Q-2074), installed in the session with the run, never written.
+    session_vars: BTreeMap<String, i64>,
     item_log: Vec<ItemLogEntry>,
     script_log: Vec<EventLog>,
     effects: Vec<Effect>,
@@ -160,6 +163,7 @@ pub(super) struct Pending {
     national_points: Vec<i32>,
     level_gains: Vec<LevelGain>,
     world_changes: BTreeMap<String, (Option<i64>, i64)>,
+    session_vars: Option<BTreeMap<String, i64>>,
     effects: Vec<Effect>,
     write: Write,
 }
@@ -342,6 +346,7 @@ impl Zone {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
             world_changes: BTreeMap::new(),
+            session_vars: player.session.live().event_session_vars.clone(),
             item_log: Vec::new(),
             script_log: Vec::new(),
             effects: Vec::new(),
@@ -466,6 +471,8 @@ impl Zone {
                 return;
             }
         };
+        let session_vars = Some(std::mem::take(&mut run.session_vars))
+            .filter(|vars| *vars != player.session.live().event_session_vars);
         run.character.state.inventory = into_slots(run.places).into();
         let state = run.character.state;
         let class = run.character.class;
@@ -477,6 +484,9 @@ impl Zone {
             && run.world_changes.is_empty()
         {
             let effects = run.effects;
+            if let Some(vars) = session_vars {
+                player.session.live().event_session_vars = vars;
+            }
             let mut invocation = invocation;
             finish_quest_gm(invocation.gm_reply.take(), Ok(vec!["Quest updated".to_owned()]));
             self.publish_event_effects(entity, effects);
@@ -525,6 +535,7 @@ impl Zone {
                     national_points,
                     level_gains,
                     world_changes,
+                    session_vars,
                     effects,
                     write,
                 };
@@ -601,10 +612,14 @@ impl Zone {
             invocation,
             outcome,
             world_changes,
+            session_vars,
             effects,
             experience,
             ..
         } = pending;
+        if let Some((player, vars)) = self.residents.get(&entity).zip(session_vars) {
+            player.session.live().event_session_vars = vars;
+        }
         if !world_changes.is_empty() {
             let mut vars = self
                 .time
@@ -987,6 +1002,7 @@ impl Run<'_> {
                                 .events
                                 .vars
                                 .iter()
+                                .chain(&self.session_vars)
                                 .map(|(name, &value)| (name.clone(), Value::Int(value)))
                                 .collect(),
                         ),

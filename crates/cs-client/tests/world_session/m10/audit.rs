@@ -40,6 +40,7 @@ fn quest_popup(text: &str, token: u32) -> ServerMessage {
         close_after: None,
         sound: None,
         fallback_title: None,
+        pages: vec![],
     }
 }
 

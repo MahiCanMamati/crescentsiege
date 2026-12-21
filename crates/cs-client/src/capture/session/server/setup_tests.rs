@@ -141,12 +141,25 @@ pub(super) fn replay_release(root: &Path, start: &str, release: &Path) -> Result
 
 /// As [`replay_release`], with `steps` as the setup's `steps.toml` (ending with its `image` mark).
 fn replay_release_steps(root: &Path, start: &str, release: &Path, steps: &str) -> Result<Embedded> {
+    replay_release_capture(root, start, release, steps, "")
+}
+
+/// As [`replay_release_steps`], with `setup` (such as `setup = 'shared'`) among the capture's keys.
+fn replay_release_capture(
+    root: &Path,
+    start: &str,
+    release: &Path,
+    steps: &str,
+    setup: &str,
+) -> Result<Embedded> {
     let folder = root.join("hud/setup");
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("start.toml"), start).unwrap();
     fs::write(folder.join("steps.toml"), steps).unwrap();
-    let capture: cs_engine::capture::model::Capture =
-        toml::from_str("kind = 'screenshot'\nviewport = { width = 1024, height = 768 }").unwrap();
+    let capture: cs_engine::capture::model::Capture = toml::from_str(&format!(
+        "kind = 'screenshot'\nviewport = {{ width = 1024, height = 768 }}\n{setup}"
+    ))
+    .unwrap();
     let recording =
         Recording::read_sidecars(&folder, capture, "setup".into(), Some("image.png".into()), vec![])?;
     let source = Content::open(release)?;
@@ -4802,6 +4815,31 @@ fn q1836_explicit_free_stat_points_win_over_the_level_points() {
     local.shutdown().unwrap();
 }
 
+/// Q-1836 (REF-020A): `level_rewards` sees each stat by its `stats` row key, as the server names it, even where the
+/// creation `ui_key` for the same id differs and sorts after it. Read by the creation names, `strength` would be
+/// missing and every level from 2 to 12 would give 3 points (33).
+#[test]
+fn q1836_level_rewards_names_stats_by_their_stats_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let files: Vec<_> = BASE_STATS_FILES
+        .iter()
+        .map(|&(path, text)| match path {
+            "tables/creation_stats.toml" => (
+                path,
+                "[[row]]\nid = 1\nname = 'stat.strength'\nui_key = 'z_strength'\norder = 1\n\
+                 [[row]]\nid = 2\nname = 'stat.stamina'\nui_key = 'z_stamina'\norder = 2\n\
+                 [[row]]\nid = 3\nname = 'stat.focus'\nui_key = 'z_focus'\norder = 3\n",
+            ),
+            _ => (path, text),
+        })
+        .collect();
+    let start = "[session.start]\n[session.start.character]\nrace = 1\nclass = 2\nlevel = 12\nzone = 1\n\
+                 position = [5, 0, 5]\nheading = 0\n";
+    let local = replay_files(temp.path(), start, (None, "per_level"), &files).unwrap();
+    assert_eq!(stored_stats(&local), [(1, 5), (2, 20), (3, 15), (30, 27)]);
+    local.shutdown().unwrap();
+}
+
 /// Q-1836 (REF-020A): a start with `stats` is seeded as before Q-1836: only the recorded stats, no creation base and
 /// no level points, so its maximums come from those stats alone (no stamina: HP 1).
 #[test]
@@ -5477,6 +5515,135 @@ fn q2054_placed_hp_fraction_and_loot_go_to_the_replay_server() {
     assert_eq!(
         seen,
         BTreeMap::from([("chest", 100), ("half", 50), ("low", 2), ("table", 100)])
+    );
+    local.shutdown().unwrap();
+}
+
+/// Q-2066: `war.start_last_winner` is written into a `profile/war.toml`'s `[war]` table, added when the file has none,
+/// beside the file's other values; a value the file holds is replaced; and a file whose `war` is the `[[war]]` array
+/// of definitions gets the key at its root.
+#[test]
+fn q2066_start_last_winner_is_written_into_the_war_profile() {
+    let written = |text: &str| {
+        let mut doc: toml::Table = toml::from_str(text).unwrap();
+        set_start_last_winner(&mut doc, 2);
+        doc
+    };
+    let expected = |text: &str| toml::from_str::<toml::Table>(text).unwrap();
+    assert_eq!(written(""), expected("[war]\nstart_last_winner = 2\n"));
+    assert_eq!(
+        written("[arena]\nzone = 4\n"),
+        expected("[arena]\nzone = 4\n[war]\nstart_last_winner = 2\n")
+    );
+    assert_eq!(
+        written("[war]\nresults_kept = 100\nnotice_kind = 'war'\n[duel]\nrange = 9\n"),
+        expected(
+            "[war]\nresults_kept = 100\nnotice_kind = 'war'\nstart_last_winner = 2\n[duel]\nrange = 9\n"
+        )
+    );
+    assert_eq!(
+        written("[war]\nstart_last_winner = 1\nresults_kept = 100\n"),
+        expected("[war]\nstart_last_winner = 2\nresults_kept = 100\n")
+    );
+    assert_eq!(
+        written("start_last_winner = 0\n"),
+        expected("start_last_winner = 2\n")
+    );
+    assert_eq!(
+        written("[[war]]\nid = 5\nname = 'war.event'\nzones = [2]\n"),
+        expected("start_last_winner = 2\n[[war]]\nid = 5\nname = 'war.event'\nzones = [2]\n")
+    );
+}
+
+/// The `CharacterList` the replay's server sends the capture's own account after its world ticket.
+fn listed(local: &Embedded) -> cs_proto::CharacterList {
+    let endpoint = &local.endpoint;
+    let pin = STANDARD.encode(endpoint.pin.unwrap());
+    let tls = cs_bot::BotTls::pinned(&[&pin]).unwrap();
+    let realm = endpoint.realm.as_deref().unwrap();
+    let secret = endpoint.password.as_deref().unwrap();
+    let hello = |role| cs_bot::Bot::hello_request("capture", cs_proto::Platform::Other, realm, role);
+    local.runtime.block_on(async {
+        let login_addr = local.server.login_addr().unwrap();
+        let mut login = cs_bot::Bot::connect(login_addr, "127.0.0.1", tls.clone())
+            .await
+            .unwrap();
+        login.hello(hello(cs_proto::Role::Login)).await.unwrap().unwrap();
+        login.login(&local.account_name, secret).await.unwrap().unwrap();
+        let ticket = login.select_server(local.world).await.unwrap();
+        let world_addr = local.server.world_addr(local.world).unwrap();
+        let mut bot = cs_bot::Bot::connect(world_addr, "127.0.0.1", tls).await.unwrap();
+        bot.hello(hello(cs_proto::Role::World)).await.unwrap().unwrap();
+        bot.ticket(&ticket.ticket).await.unwrap()
+    })
+}
+
+/// Q-2064, Q-2066 (REF-035, SES-011): the replay's server for a shared-setup recording starts with
+/// `war.start_last_winner = 2`, so its `CharacterList` names nation 2 as the last war winner, and a setup note says
+/// so; another recording's server keeps the release's 0. A start's own `[server]` value for the key is used instead.
+/// A shared-setup recording on a release with no `profile/war.toml` replays with the release's winner and a note.
+#[test]
+fn q2066_a_shared_setup_replays_server_lists_last_winner_2() {
+    const STEPS: &str = "[[step]]\nt = 0\naction = 'mark'\nname = 'image'\n";
+    const SHARED: &str = "setup = 'shared'\n";
+    const NOTE: &str = "war.start_last_winner = 2 (was 0) in profile/war.toml: the shared setup's last war winner (Q-2066, REF-035)";
+    let temp = tempfile::tempdir().unwrap();
+    let start = war_start("");
+    // The release's wars as an array of definitions, so the key goes at the file's root.
+    let wars = [(
+        "profile/war.toml",
+        "[[war]]\nid = 5\nname = 'war.event'\nkind = 'event'\nzones = [2]\n",
+    )];
+    for (name, setup, winner) in [("other", "", 0), ("shared", SHARED, 2)] {
+        let root = temp.path().join(name);
+        let package = release(&root.join("content"), None, "per_level", &wars, &[]);
+        let local = replay_release_capture(&root, &start, &package, STEPS, setup).unwrap();
+        assert_eq!(listed(&local).last_winner, winner, "{name}");
+        assert_eq!(
+            local.notes.iter().any(|line| line == NOTE),
+            winner == 2,
+            "{name}: {:?}",
+            local.notes
+        );
+        assert_eq!(local.release_hash.is_some(), winner == 2, "{name}");
+        local.shutdown().unwrap();
+    }
+
+    // A release whose `[war]` table sets the key: the start's own value is used, as any `[server]` value is.
+    let root = temp.path().join("explicit");
+    let package = release(
+        &root.join("content"),
+        None,
+        "per_level",
+        &[("profile/war.toml", "[war]\nstart_last_winner = 0\n")],
+        &[],
+    );
+    let explicit = format!(
+        "[session.start.server]\n\"war.start_last_winner\" = 1\nserver_notes = 'a fixture note'\n{start}"
+    );
+    let local = replay_release_capture(&root, &explicit, &package, STEPS, SHARED).unwrap();
+    assert_eq!(listed(&local).last_winner, 1);
+    assert!(
+        !local.notes.iter().any(|line| line.contains("Q-2066")),
+        "{:?}",
+        local.notes
+    );
+    local.shutdown().unwrap();
+
+    let root = temp.path().join("absent");
+    let package = release(&root.join("content"), None, "per_level", &[], &[]);
+    let local = replay_release_capture(&root, &start, &package, STEPS, SHARED).unwrap();
+    assert_eq!(listed(&local).last_winner, 0);
+    assert_eq!(
+        local
+            .notes
+            .iter()
+            .filter(|line| line.contains("Q-2066"))
+            .collect::<Vec<_>>(),
+        [
+            "war.start_last_winner: the release has no profile/war.toml, so the replay's server lists the release's \
+             last war winner, not the shared setup's 2 (Q-2066, REF-035)"
+        ],
     );
     local.shutdown().unwrap();
 }

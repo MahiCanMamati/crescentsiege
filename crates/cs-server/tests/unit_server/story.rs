@@ -127,3 +127,27 @@ async fn bls_020_021_story_scene_audiences_skip_the_dead_and_other_zones() {
     drop((caller, ally, passerby, distant, fallen));
     world.end().await;
 }
+
+/// BLS-020: a scene ordered after a `teleport` to another zone in the same run still reaches the
+/// run's character, through its session, once the move is under way.
+#[tokio::test]
+async fn bls_020_a_scene_after_a_zone_changing_teleport_reaches_the_character() {
+    let _timed = Timed::start("bls_020_after_teleport");
+    let content = Content::new().file(
+        "events/global.csevt",
+        "format = 1
+[[event]]
+id = 5
+do = [
+  {op = 'teleport', zone = 2, position = [4.0, 0.0, 4.0]},
+  {op = 'story_scene', scene = 11},
+]
+",
+    );
+    let world = World::start(content).await;
+    let traveller = world.player(Seed::new("Traveller").gm(GmLevel::GameMaster)).await;
+    let (mut bot, _, _) = world.join("Traveller", traveller).await;
+    bot.gm_command("event 5 Traveller").unwrap();
+    scene(&mut bot, 11).await;
+    world.end().await;
+}

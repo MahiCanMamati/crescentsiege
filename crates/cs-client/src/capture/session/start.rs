@@ -33,6 +33,11 @@ pub(super) struct Start {
     /// [`Start::start_clouds`].
     #[serde(default, deserialize_with = "read_cloud_offset")]
     pub cloud_offset: Option<[[f64; 2]; 2]>,
+    /// Q-2071 (REF-030): every object effect's time (WRN-052) at the session's t = 0, in seconds, as if it had run
+    /// so long, whatever `objects.effect_clock` says; without it each runs from its zone's load, as in the game. See
+    /// [`super::object_effect::StartEffects`].
+    #[serde(default, deserialize_with = "read_object_effect_time")]
+    pub object_effect_time: Option<f32>,
     #[serde(default)]
     pub notices: Vec<String>,
     /// Q-1898 (REF-030): seconds after entry at which `notices` are sent instead of at entry; see
@@ -987,6 +992,16 @@ fn read_cloud_offset<'de, D: Deserializer<'de>>(
             "cloud_offset must be [u1, v1, u2, v2]: four finite numbers (Q-1880)",
         )),
     }
+}
+
+/// Q-2071: `object_effect_time = s`, a finite number of seconds ≥ 0 (one an f32 holds).
+fn read_object_effect_time<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Option<f32>, D::Error> {
+    f64::deserialize(de)
+        .ok()
+        .map(|seconds| seconds as f32)
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        .map(Some)
+        .ok_or_else(|| D::Error::custom("object_effect_time must be a finite number of seconds ≥ 0 (Q-2071)"))
 }
 
 fn read_weather<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Vec<WeatherChange>, D::Error> {
@@ -2444,6 +2459,39 @@ tracker = { quests = [101], minimized = true }
         assert_eq!(start.cloud_offset, Some(offsets));
         assert_eq!(start.start_clouds(), (offsets, None));
         Ok(())
+    }
+
+    /// Q-2071 (REF-030 `[session.start]`): a stated `object_effect_time` is every object effect's time at t = 0 in
+    /// seconds, a whole number or not; without it there is none (nothing changes).
+    #[test]
+    fn q2071_object_effect_time_is_stated_seconds_or_none() -> Result<()> {
+        let start = parse(MACHINE)?;
+        assert_eq!(start.object_effect_time, None);
+        for (text, seconds) in [("12.75", 12.75), ("3", 3.0), ("0", 0.0), ("0.0", 0.0)] {
+            let start = parse(&format!(
+                "object_effect_time = {text}\nobject_effect_time_notes = \"fitted\"\n{MACHINE}"
+            ))?;
+            assert_eq!(start.object_effect_time, Some(seconds), "{text}");
+        }
+        Ok(())
+    }
+
+    /// Q-2071: `object_effect_time` takes a finite number of seconds ≥ 0; a negative, non-finite or non-number value
+    /// is refused, naming the key.
+    #[test]
+    fn q2071_object_effect_time_refuses_negative_or_non_finite_seconds() {
+        for bad in [
+            "-0.5", "-1", "inf", "nan", "-inf", "1e40", "\"12\"", "[1]", "true",
+        ] {
+            let error = parse(&format!("object_effect_time = {bad}\n{MACHINE}"))
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(
+                error.contains("object_effect_time must be a finite number of seconds ≥ 0 (Q-2071)"),
+                "{bad}: {error}"
+            );
+        }
     }
 
     /// Q-1880: `cloud_offset` takes exactly four finite numbers; anything else is refused, naming the key.

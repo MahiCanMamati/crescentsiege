@@ -618,10 +618,7 @@ impl Recording {
         let start: Start = start_fields(folder)?;
         let listed = capture.frames.unwrap_or_default();
         let single_screenshot = capture.sequence.is_none() && listed.is_empty();
-        let chase_stop = capture
-            .sequence
-            .as_ref()
-            .and_then(|sequence| sequence.chase_stop.clone());
+        let chase_stop = capture.chase_stop.clone();
         if let Some(stop) = &chase_stop {
             stop.validate()?;
         }
@@ -632,7 +629,7 @@ impl Recording {
                 .any(|placement| placement.id == stop.target)
         {
             return Err(format!(
-                "sequence.chase_stop.target {:?} names no placement of the start (REF-014, Q-2063)",
+                "chase_stop.target {:?} names no placement of the start (REF-014, Q-2063)",
                 stop.target
             )
             .into());
@@ -3102,7 +3099,7 @@ national_points = 1234
         }
     }
 
-    /// REF-014 (Q-2063): a setup capture's `[sequence] chase_stop` reaches the recording when its target is a
+    /// REF-014 (Q-2063, Q-2069): a setup capture's top-level `chase_stop` reaches the recording when its target is a
     /// placement of the start; a target the start does not place, and a distance that is not above 0, are refused.
     #[test]
     fn q2063_setup_chase_stop_names_a_placement_of_the_start() {
@@ -3120,8 +3117,8 @@ national_points = 1234
             )
             .unwrap();
             let capture = format!(
-                "kind = 'sequence'\nviewport = {{ width = 1024, height = 768 }}\n\
-                 [sequence]\nrate = 10\nstart = 0\ncount = 2\nfiles = 'f%d.png'\n{stop}"
+                "kind = 'sequence'\nviewport = {{ width = 1024, height = 768 }}\n{stop}\n\
+                 [sequence]\nrate = 10\nstart = 0\ncount = 2\nfiles = 'f%d.png'\n"
             );
             let capture: Capture = toml::from_str(&capture).unwrap();
             Recording::read_sidecars(folder.path(), capture, "setup".into(), None, vec![])
@@ -3138,19 +3135,19 @@ national_points = 1234
         for (stop, expected) in [
             (
                 "chase_stop = { target = 'wolf', distance = 2.11 }",
-                "sequence.chase_stop.target \"wolf\" names no placement of the start",
+                "chase_stop.target \"wolf\" names no placement of the start",
             ),
             (
                 "chase_stop = { target = 'character', distance = 2.11 }",
-                "sequence.chase_stop.target \"character\" names no placement of the start",
+                "chase_stop.target \"character\" names no placement of the start",
             ),
             (
                 "chase_stop = { target = 'prey', distance = 0.0 }",
-                "sequence.chase_stop.distance",
+                "chase_stop.distance",
             ),
             (
                 "chase_stop = { target = 'prey', distance = nan }",
-                "sequence.chase_stop.distance",
+                "chase_stop.distance",
             ),
         ] {
             let error = read(stop)

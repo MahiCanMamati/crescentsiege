@@ -49,6 +49,9 @@ pub struct Capture {
     /// REF-035 (Q-1996): `shared` for a capture recorded from the shared setup; absent for one recorded before it.
     pub setup: Option<Setup>,
     pub frames: Option<Vec<Frame>>,
+    /// REF-014 (Q-2063, Q-2069): where the watcher's chase (INP-084) of a placement ends, for a `sequence` capture
+    /// that ends one in view, whichever frame form it uses.
+    pub chase_stop: Option<ChaseStop>,
     pub tolerance: Option<Tolerance>,
     #[serde(default)]
     pub omit: Vec<Omit>,
@@ -734,8 +737,9 @@ pub struct Sequence {
     pub files: String,
     #[serde(default = "default_sequence_step")]
     pub step: f64,
-    /// REF-014 (Q-2063): where the watcher's chase (INP-084) of a placement ends, for a capture that ends one in view.
-    pub chase_stop: Option<ChaseStop>,
+    /// Q-2069: `[sequence].chase_stop` is withdrawn for the top-level [`Capture::chase_stop`]; read only to refuse it.
+    #[serde(default, rename = "chase_stop")]
+    withdrawn_chase_stop: Option<serde::de::IgnoredAny>,
 }
 
 /// REF-014 (Q-2063): `chase_stop = { target, distance }`: the replay ends the watcher's chase of the placement `target`
@@ -753,10 +757,10 @@ impl ChaseStop {
     /// Checks the entry on its own: a nonempty target and a finite, positive distance. Whether the target names a
     /// placement is the reader's check, which knows the start.
     pub fn validate(&self) -> Result<(), String> {
-        nonempty(&self.target, "sequence.chase_stop.target")?;
+        nonempty(&self.target, "chase_stop.target")?;
         if !self.distance.is_finite() || self.distance <= 0.0 {
             return Err(format!(
-                "sequence.chase_stop.distance must be a finite number of metres above 0, got {} (Q-2063)",
+                "chase_stop.distance must be a finite number of metres above 0, got {} (Q-2063)",
                 self.distance
             ));
         }
@@ -1046,6 +1050,12 @@ impl Capture {
     }
 
     fn validate_recording(&self, warnings: &mut Vec<String>) -> Result<(), String> {
+        if let Some(stop) = &self.chase_stop {
+            if self.kind() != Kind::Sequence {
+                return Err("chase_stop belongs to a sequence capture (REF-014, Q-2069)".into());
+            }
+            stop.validate()?;
+        }
         match (self.kind(), &self.sequence, &self.frames, &self.timing) {
             (Kind::Sequence, Some(sequence), frames, None) => {
                 if !sequence.rate.is_finite()
@@ -1061,8 +1071,10 @@ impl Capture {
                 }
                 sequence.tick_at(sequence.start)?;
                 sequence.tick_at(sequence.time(sequence.count - 1))?;
-                if let Some(stop) = &sequence.chase_stop {
-                    stop.validate()?;
+                if sequence.withdrawn_chase_stop.is_some() {
+                    return Err(
+                        "sequence.chase_stop is withdrawn: give chase_stop as a top-level key (REF-014, Q-2069)".into(),
+                    );
                 }
                 let pattern = FilePattern::parse(&sequence.files)?;
                 if let Some(frames) = frames {
@@ -1887,52 +1899,39 @@ columns = ["t", "event", "frame_before", "frame_after"]
         assert_eq!(timing.tolerance, 0.01);
     }
 
-    /// REF-014 (Q-2063): `[sequence] chase_stop = { target, distance }` parses; a missing or empty target and a
-    /// distance that is not a finite number above 0 are refused, naming the key.
+    /// REF-014 (Q-2063, Q-2069): a top-level `chase_stop = { target, distance }` parses beside `[sequence]` and beside
+    /// a timed `[[frames]]` list; a missing or empty target and a distance that is not a finite number above 0 are
+    /// refused, naming the key; so are `[sequence].chase_stop` (withdrawn) and a `chase_stop` on a capture of another kind.
     #[test]
     fn ref_014_chase_stop_parses_and_refuses_bad_entries() {
-        let capture = |stop: &str| {
+        let sequence = |stop: &str| {
             format!(
-                "kind = 'sequence'\n{VIEW}\n[sequence]\nrate = 30\nstart = 0\ncount = 2\nfiles = 'f%d.png'\n{stop}"
+                "kind = 'sequence'\n{stop}\n{VIEW}\n[sequence]\nrate = 30\nstart = 0\ncount = 2\nfiles = 'f%d.png'\n"
             )
         };
-        let (parsed, warnings) =
-            parse(capture("chase_stop = { target = 'prey', distance = 2.11 }").as_bytes()).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(
-            parsed.sequence.unwrap().chase_stop,
-            Some(ChaseStop {
-                target: "prey".into(),
-                distance: 2.11,
-            })
-        );
-        assert_eq!(
-            parse(capture("").as_bytes())
-                .unwrap()
-                .0
-                .sequence
-                .unwrap()
-                .chase_stop,
-            None
-        );
+        let frames = |stop: &str| {
+            format!(
+                "kind = 'sequence'\n{stop}\n{VIEW}\n[[frames]]\nfile = 'f0.png'\nt = 0.0\n\
+                 [[frames]]\nfile = 'f1.png'\nt = 0.5\n"
+            )
+        };
+        let prey = ChaseStop {
+            target: "prey".into(),
+            distance: 2.11,
+        };
+        for capture in [sequence, frames] {
+            let (parsed, warnings) =
+                parse(capture("chase_stop = { target = 'prey', distance = 2.11 }").as_bytes()).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(parsed.chase_stop.as_ref(), Some(&prey));
+            assert_eq!(parse(capture("").as_bytes()).unwrap().0.chase_stop, None);
+        }
         for (stop, error) in [
-            (
-                "{ target = 'prey', distance = 0 }",
-                "sequence.chase_stop.distance",
-            ),
-            (
-                "{ target = 'prey', distance = -1.5 }",
-                "sequence.chase_stop.distance",
-            ),
-            (
-                "{ target = 'prey', distance = nan }",
-                "sequence.chase_stop.distance",
-            ),
-            (
-                "{ target = 'prey', distance = inf }",
-                "sequence.chase_stop.distance",
-            ),
-            ("{ target = ' ', distance = 2.0 }", "sequence.chase_stop.target"),
+            ("{ target = 'prey', distance = 0 }", "chase_stop.distance"),
+            ("{ target = 'prey', distance = -1.5 }", "chase_stop.distance"),
+            ("{ target = 'prey', distance = nan }", "chase_stop.distance"),
+            ("{ target = 'prey', distance = inf }", "chase_stop.distance"),
+            ("{ target = ' ', distance = 2.0 }", "chase_stop.target"),
             ("{ distance = 2.0 }", "missing field `target`"),
             ("{ target = 'prey' }", "missing field `distance`"),
             (
@@ -1940,9 +1939,24 @@ columns = ["t", "event", "frame_before", "frame_after"]
                 "unknown field `at`",
             ),
         ] {
-            let refused = parse(capture(&format!("chase_stop = {stop}")).as_bytes()).unwrap_err();
-            assert!(refused.contains(error), "{stop}: {refused}");
+            for capture in [sequence, frames] {
+                let refused = parse(capture(&format!("chase_stop = {stop}")).as_bytes()).unwrap_err();
+                assert!(refused.contains(error), "{stop}: {refused}");
+            }
         }
+        let withdrawn = format!(
+            "kind = 'sequence'\n{VIEW}\n[sequence]\nrate = 30\nstart = 0\ncount = 2\nfiles = 'f%d.png'\n\
+             chase_stop = {{ target = 'prey', distance = 2.11 }}\n"
+        );
+        let refused = parse(withdrawn.as_bytes()).unwrap_err();
+        assert!(refused.contains("sequence.chase_stop is withdrawn"), "{refused}");
+        let screenshot =
+            format!("kind = 'screenshot'\nchase_stop = {{ target = 'prey', distance = 2.11 }}\n{VIEW}\n");
+        let refused = parse(screenshot.as_bytes()).unwrap_err();
+        assert!(
+            refused.contains("chase_stop belongs to a sequence capture"),
+            "{refused}"
+        );
     }
 
     #[test]

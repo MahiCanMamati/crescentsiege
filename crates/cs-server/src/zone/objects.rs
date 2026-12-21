@@ -130,6 +130,11 @@ impl Zone {
         {
             return Err("character has a pending transaction".into());
         }
+        if let Some(entity) = entity
+            && super::events::is_session_var(&name)
+        {
+            return self.gm_session_variable(entity, name, value);
+        }
         let WorldResponse::Variable(stored) = self
             .simulation
             .storage
@@ -158,6 +163,30 @@ impl Zone {
             }
         }
         Ok(stored)
+    }
+
+    /// GM-002 `var` with a `session.` name (specs/48 NQS-021; Q-2075): reads or writes the character's
+    /// session variable (`LiveSession`), never storage, under the stored names' rules and the 256 limit.
+    fn gm_session_variable(
+        &mut self,
+        entity: EntityId,
+        name: String,
+        value: Option<i64>,
+    ) -> Result<Option<i64>, String> {
+        if !cs_storage::world::valid_variable_name(&name) {
+            return Err("invalid variable name".into());
+        }
+        let player = self.residents.get(&entity).ok_or("character is unavailable")?;
+        let mut live = player.session.live();
+        let vars = &mut live.event_session_vars;
+        let Some(value) = value else {
+            return Ok(vars.get(&name).copied());
+        };
+        if !vars.contains_key(&name) && vars.len() >= 256 {
+            return Err("variable limit reached".into());
+        }
+        vars.insert(name, value);
+        Ok(Some(value))
     }
 
     pub(super) fn object_in_range(&self, player: &Resident, event_id: u32) -> bool {

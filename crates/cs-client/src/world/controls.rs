@@ -326,6 +326,20 @@ impl WorldControls {
         self.chase_stop = stop.filter(|&(_, distance)| distance.is_finite() && distance > 0.0);
     }
 
+    /// REF-014 (Q-2073): the target of the chase that a capture replay's `chase_stop` keeps until its stop point,
+    /// whatever INP-085's conditions say (the target attackable, the `chase_after_swing` wait); INP-084's reach gives
+    /// way to the stop distance in `stop_distance`. `None` without a `chase_stop`, or for a chase of another entity.
+    pub(crate) fn kept_chase(&self) -> Option<EntityId> {
+        #[cfg(feature = "dev")]
+        if let (Some(follow), Some((target, _))) = (self.follow, self.chase_stop)
+            && follow.chase
+            && follow.target == target
+        {
+            return Some(target);
+        }
+        None
+    }
+
     /// The horizontal distance at which `follow` ends, and whether its last step is cut to land there: its own reach,
     /// cut only for a stall's step-in (INP-063, Q-1753), or a capture replay's `chase_stop` for its target (REF-014,
     /// Q-2063). A step-in keeps its own distance, as it moves by exactly its margin.

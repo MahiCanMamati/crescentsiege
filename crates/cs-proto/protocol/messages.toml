@@ -3792,6 +3792,7 @@ fields = [
     { name = "close_after", type = "option<u16>", since = 0 },
     { name = "sound", type = "u32", since = 0, doc = "Popup sound, or zero if none (NQP-025, Q-1154)." },
     { name = "fallback_title", type = "option<StrId>", since = 0, trailing = true, doc = "The NPC's dialogue_title, used only when title is absent (NQS-010, NQP-021, Q-1503)." },
+    { name = "pages", type = "option<list<StrId, 7>>", since = 0, trailing = true, doc = "Further pages of text, sharing its args; absent = none (NQP-029, Q-2070). Follows fallback_title, which is then sent as absent when the NPC has none." },
 ]
 
 [[messages]]

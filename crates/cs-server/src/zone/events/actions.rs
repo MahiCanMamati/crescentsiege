@@ -1,7 +1,8 @@
 use cs_formats::events::{Event, EventSet, FORMAT_VERSION};
 use cs_proto::{
     DialogChoice, DialogQuest, DialogStyle, EntityAction, EntityId, EventEffect, NameChangeKind, Notice,
-    NpcDialog, NpcPrompt, PromptKind, QuestMapOpen, Role, ServerMessage, StoryScene,
+    NpcDialog, NpcPrompt, PromptKind, QuestMapOpen, Role, ServerMessage, StatResetCode, StatResetResult,
+    StoryScene,
 };
 use cs_script::Value as ScriptValue;
 use cs_storage::{EventLog, ItemLogKind};
@@ -102,6 +103,7 @@ impl Run<'_> {
             }),
             "rule" => return self.action_rule(op, depth),
             "name_change" => return self.name_change(op),
+            "reset" => return self.reset(op),
             "showcase" => {
                 let item = integer(op, "item").unwrap_or_default();
                 let delay = op
@@ -188,6 +190,7 @@ impl Run<'_> {
                     .flatten(),
                 sound: integer(op, "sound").unwrap_or_default(),
                 fallback_title: None,
+                pages: pages(op),
             },
             events,
         ));
@@ -241,6 +244,58 @@ impl Run<'_> {
         } else {
             Flow::Fail
         }
+    }
+
+    /// specs/48 `reset` (Q-2074): SKS-023's skill reset or NQS-091's stat reset of the run's character
+    /// at price 0 without an NPC, as the `skillreset` and `statreset` GM commands, failing with their
+    /// refusals. The change and its 0-price log row go into the run's commit; a stat reset also
+    /// answers `StatResetResult { ok }` after the run's `SelfStats`, as the GM command does.
+    fn reset(&mut self, op: &Table) -> Flow {
+        let zone = self.zone;
+        if !self.player.alive() {
+            return Flow::Fail;
+        }
+        let now = crate::login::now();
+        match text(op, "kind") {
+            Some("skills") => {
+                let view = self.player.wars.decorate_rule_value(
+                    self.character.world,
+                    self.character.state.zone,
+                    self.character_view(),
+                );
+                let Ok(next) = zone.free_skill_reset(&view, &self.character.state) else {
+                    return Flow::Fail;
+                };
+                self.character.state = next;
+                self.item_log
+                    .push(log(&self.character, ItemLogKind::Skill, None, 0, false, now));
+            }
+            Some("stats") => {
+                if self.player.inventory.trading() {
+                    return Flow::Fail;
+                }
+                let view = self.character_rule_view().into_value();
+                let Ok((stats, free_points)) = zone.free_stat_reset(&self.character, &view) else {
+                    return Flow::Fail;
+                };
+                self.character.state.stats = stats;
+                self.item_log
+                    .push(log(&self.character, ItemLogKind::Fee, None, 0, false, now));
+                self.effects.push(Effect::Message(
+                    Audience::SelfOnly,
+                    ServerMessage::StatResetResult(StatResetResult {
+                        query: false,
+                        code: StatResetCode::Ok,
+                        price: 0,
+                        free_points,
+                        detail: None,
+                    }),
+                ));
+            }
+            _ => return Flow::Fail,
+        }
+        self.derive();
+        Flow::Next
     }
 
     pub(super) fn plan_item(&self, op: &Table) -> ItemOutcome<crate::inventory::PlacementPlan> {
@@ -453,6 +508,9 @@ impl Run<'_> {
         };
         let (vars, limit) = if world {
             (&mut self.world_vars, 1024)
+        } else if super::conditions::is_session_var(name) {
+            // Q-2074: kept apart from the stored variables, under the same per-character limit.
+            (&mut self.session_vars, 256)
         } else {
             (&mut self.character.state.events.vars, 256)
         };
@@ -816,4 +874,14 @@ impl Zone {
             _ => {}
         }
     }
+}
+
+/// NQS-022's `say`/`menu` `pages` (Q-2070, NQP-029): the further pages' string IDs, sent as `NpcDialog.pages`;
+/// absent or empty sends none. The event format bounds the list at load.
+fn pages(op: &Table) -> Option<Vec<String>> {
+    let pages: Vec<String> = values(op, "pages")
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    (!pages.is_empty()).then_some(pages)
 }

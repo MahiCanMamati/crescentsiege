@@ -10,6 +10,7 @@ mod held;
 pub(super) mod input;
 mod live;
 mod model;
+mod object_effect;
 pub(super) mod pose;
 pub(super) mod preview_phase;
 mod rankings;

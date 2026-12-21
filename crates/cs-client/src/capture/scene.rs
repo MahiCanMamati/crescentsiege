@@ -339,6 +339,48 @@ impl Scene {
             .is_some()
     }
 
+    /// REF-030 `[session.start]` (Q-2071): builds each of the entered zone's object effects for which `time` gives a
+    /// time (by its object's index) again from its start and runs it that many seconds in updates of at most `step`,
+    /// whatever `objects.effect_clock` says; `false`, changing nothing, before a zone is entered.
+    #[cfg(feature = "dev")]
+    pub(super) fn session_object_effect_times(
+        &mut self,
+        time: impl FnMut(usize) -> Option<f32>,
+        step: f32,
+    ) -> Result<bool> {
+        let (Some(world), Some(assets)) = (self.zones.entered_mut(), self.assets.as_ref()) else {
+            return Ok(false);
+        };
+        world.session_object_effect_times(&assets.profile.profile, self.size, time, step)?;
+        Ok(true)
+    }
+
+    /// Q-2071 (REF-035): runs each of the entered zone's object effects that `advance` picks (by its object's index)
+    /// `seconds` more in updates of at most `step`, for the object effect time fit; `false`, changing nothing, before
+    /// a zone is entered.
+    #[cfg(feature = "dev")]
+    pub(super) fn session_advance_object_effects(
+        &mut self,
+        advance: impl FnMut(usize) -> bool,
+        seconds: f32,
+        step: f32,
+    ) -> Result<bool> {
+        let (Some(world), Some(assets)) = (self.zones.entered_mut(), self.assets.as_ref()) else {
+            return Ok(false);
+        };
+        world.session_advance_object_effects(&assets.profile.profile, self.size, advance, seconds, step)?;
+        Ok(true)
+    }
+
+    /// Q-2071: the entered zone's object effects, by their object's index, with the seconds each has run; `None`
+    /// before a zone is entered.
+    #[cfg(feature = "dev")]
+    pub(super) fn session_object_effect_clocks(&self) -> Option<Vec<(usize, f32)>> {
+        self.zones
+            .entered()
+            .map(PlaceholderWorld::session_object_effect_clocks)
+    }
+
     /// Q-2037 (REF-033): the world scene whose sky the frame draws: on the character-selection screen (select and
     /// create) the select scene's zone, elsewhere the entered zone; `None` when the frame draws no sky (no zone
     /// entered, or a select scene on a backdrop).

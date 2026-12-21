@@ -142,6 +142,7 @@ pub(super) fn validate_message(message: &ServerMessage) -> Result<(), String> {
             args,
             choices,
             quest,
+            pages,
             ..
         } => {
             optional_text("NpcDialog.window", window.as_deref(), 32)?;
@@ -156,6 +157,10 @@ pub(super) fn validate_message(message: &ServerMessage) -> Result<(), String> {
             }
             if let Some(DialogQuest { step, variant, .. }) = quest {
                 validate_step(*step, *variant)?;
+            }
+            limit("NpcDialog.pages", pages.len(), 7)?;
+            for page in pages {
+                validate_id(page)?;
             }
         }
         NpcPrompt {
@@ -337,4 +342,37 @@ pub(super) fn limit(field: &str, len: usize, max: usize) -> Result<(), String> {
 
 pub(super) fn check(condition: bool, message: &str) -> Result<(), String> {
     if condition { Ok(()) } else { Err(message.into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::npc::DialogStyle;
+    use cs_formats::strings::StringId;
+
+    /// NQP-029 (Q-2070): `NpcDialog.pages` holds at most 7 string IDs.
+    #[test]
+    fn nqp_029_npc_dialog_takes_at_most_seven_pages() {
+        let dialog = |pages: usize| ServerMessage::NpcDialog {
+            npc: None,
+            token: 1,
+            style: DialogStyle::Talk,
+            window: None,
+            title: None,
+            fallback_title: None,
+            text: StringId("fx.body".into()),
+            args: vec![],
+            portrait: 0,
+            choices: vec![],
+            quest: None,
+            close_after: None,
+            sound: None,
+            pages: (0..pages)
+                .map(|page| StringId(format!("fx.page{page}")))
+                .collect(),
+        };
+        assert_eq!(validate_message(&dialog(0)), Ok(()));
+        assert_eq!(validate_message(&dialog(7)), Ok(()));
+        assert!(validate_message(&dialog(8)).is_err());
+    }
 }

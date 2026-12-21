@@ -8,7 +8,7 @@ use cs_proto::{
     SkillResetCode, SkillResetResult,
 };
 use cs_script::Value;
-use cs_storage::{CharId, Character, ItemLogKind, ItemParty};
+use cs_storage::{CharId, Character, CharacterState, ItemLogKind, ItemParty};
 use tokio::time::Instant;
 
 use super::{SkillPointValues, SpendCode, skill_point_spend};
@@ -243,7 +243,7 @@ impl Zone {
                 next.class = request.class;
                 next.state.money -= price;
                 if pages_reset {
-                    let total = self.skill_points_sum(player);
+                    let total = self.skill_points_sum(&player.character.state);
                     if !self
                         .simulation
                         .stats
@@ -366,18 +366,53 @@ impl Zone {
             .then_some(npc.template)
     }
 
-    fn skill_points_sum(&self, player: &Resident) -> u16 {
-        player.character.state.skill_points.values().copied().fold(
-            self.simulation.stats.free_skill_points(&player.character.state),
+    fn skill_points_sum(&self, state: &CharacterState) -> u16 {
+        state.skill_points.values().copied().fold(
+            self.simulation.stats.free_skill_points(state),
             u16::saturating_add,
         )
     }
 
     pub(in crate::zone) fn reset_skill_total(&self, player: &Resident) -> u16 {
+        self.skill_total(player.inventory_rule_view(), &player.character.state)
+    }
+
+    /// SKS-023's pool after a reset: `skill_points_total(character)`, by default the pool plus every page.
+    fn skill_total(&self, character: Value, state: &CharacterState) -> u16 {
         self.rules
-            .call_override("skill_points_total", &[player.inventory_rule_view()])
+            .call_override("skill_points_total", &[character])
             .and_then(|value| u16::try_from(value.as_int()?).ok())
-            .unwrap_or_else(|| self.skill_points_sum(player))
+            .unwrap_or_else(|| self.skill_points_sum(state))
+    }
+
+    /// SKS-023 at price 0 without an NPC, for the `reset` event action (specs/48 NQS-022, Q-2074) as
+    /// the `skillreset` GM command: its refusals `not_allowed` (`skill_reset_allowed`) and `nothing`
+    /// (no page holds points), else `state` with every page 0 and the pool `skill_points_total`.
+    /// `character` is the rule view of `state`'s character.
+    pub(in crate::zone) fn free_skill_reset(
+        &self,
+        character: &Value,
+        state: &CharacterState,
+    ) -> Result<CharacterState, SkillResetCode> {
+        let args = std::slice::from_ref(character);
+        if self
+            .rules
+            .call_override("skill_reset_allowed", args)
+            .is_some_and(|value| value.as_str() == Some("not_allowed"))
+        {
+            return Err(SkillResetCode::NotAllowed);
+        }
+        if state.skill_points.values().all(|&points| points == 0) {
+            return Err(SkillResetCode::Nothing);
+        }
+        let total = self.skill_total(character.clone(), state);
+        let mut next = state.clone();
+        next.skill_points.clear();
+        if self.simulation.stats.set_free_skill_points(&mut next, total) {
+            Ok(next)
+        } else {
+            Err(SkillResetCode::NotAllowed)
+        }
     }
 
     pub(in crate::zone) fn log_skill_payment(

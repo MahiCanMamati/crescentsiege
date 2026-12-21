@@ -253,10 +253,13 @@ impl Embedded {
             .map(|start| super::held::quests_held(&content, start))
             .transpose()?
             .flatten();
-        if server.is_some() || facings.is_some() || held.is_some() {
+        // Q-2064, Q-2066 (REF-035): a shared-setup recording's server reports nation 2 as the realm's last war winner
+        // in `CharacterList`; the replay's server starts with that `war.start_last_winner` through the same copy.
+        let last_winner = shared_last_winner(recording.is_some_and(|recording| recording.shared), server);
+        if server.is_some() || facings.is_some() || held.is_some() || last_winner.is_some() {
             let copy = server_profile(
                 &content,
-                (server, facings.as_ref(), held.as_ref()),
+                (server, facings.as_ref(), held.as_ref(), last_winner),
                 release,
                 &files.path().join("release"),
                 &config.content.limits,
@@ -2695,10 +2698,10 @@ fn level_stat_points(
     {
         return Ok(Some(0));
     }
-    let names: BTreeMap<_, _> = ids.iter().map(|(key, &id)| (id, key.as_str())).collect();
+    let names = stat_names(content);
     let stats: BTreeMap<_, _> = base
         .iter()
-        .filter_map(|stat| Some(((*names.get(&stat.id)?).to_owned(), i64::from(stat.value))))
+        .filter_map(|stat| Some((names.get(&stat.id)?.clone(), i64::from(stat.value))))
         .collect();
     let mut pools = [0_i64; 2];
     for level in 2..=c.level {
@@ -2744,6 +2747,30 @@ fn level_stat_points(
         }
     }
     Ok(Some(u32::try_from(pools[0]).unwrap_or(0)))
+}
+
+/// Each stat's name as the server's rules see it: its `stats` row key, or its creation `ui_key` when no `stats` row
+/// names it. A creation `ui_key` that differs from the `stats` key (an id with two names) never replaces the key.
+fn stat_names(content: &ContentBundle) -> BTreeMap<u16, String> {
+    let mut names = BTreeMap::new();
+    for (table, column) in [
+        (cs_profile::engine::server::STATS, "key"),
+        ("creation_stats", "ui_key"),
+    ] {
+        for row in content
+            .tables
+            .get(table)
+            .into_iter()
+            .flat_map(|table| table.rows())
+        {
+            if let (KeyRef::U32(id), Some(Value::Str(key) | Value::Text(key))) = (row.key(), row.get(column))
+                && let Ok(id) = u16::try_from(id)
+            {
+                names.entry(id).or_insert_with(|| key.to_owned());
+            }
+        }
+    }
+    names
 }
 
 fn seed_items<'a>(
@@ -3864,13 +3891,15 @@ struct ProfileCopy {
 /// `dir` a copy of `release` whose profile files hold the start's values in place of the release's, and whose other
 /// blobs link to the release's store. Q-1993: with `facings`, the copy's start zone server file holds the start's
 /// `[[npc_facing]]` headings on the spawn rows they match. Q-2002: with `held`, the copy's `quests` table gives each
-/// held quest `auto_offer = none` and its `quest_scripts` table has no row for one.
+/// held quest `auto_offer = none` and its `quest_scripts` table has no row for one. Q-2066: with `last_winner`, the
+/// copy's `profile/war.toml` sets `war.start_last_winner` to it ([`set_start_last_winner`]).
 fn server_profile(
     content: &ContentBundle,
-    (server, facings, held): (
+    (server, facings, held, last_winner): (
         Option<&ServerProfile>,
         Option<&super::facing::Facings>,
         Option<&super::held::Held>,
+        Option<u8>,
     ),
     release: &Path,
     dir: &Path,
@@ -3918,6 +3947,23 @@ fn server_profile(
         files.entry(file.clone()).or_default().push((key, value));
         values.insert(key.clone(), given);
     }
+    if let Some(winner) = last_winner {
+        let given = schema
+            .entry(START_LAST_WINNER)
+            .ok_or("the profile schema has no war.start_last_winner (Q-2066)")?
+            .ty
+            .from_toml(&toml::Value::Integer(winner.into()))
+            .map_err(|problem| format!("war.start_last_winner: {problem} (Q-2066)"))?;
+        let was = content
+            .profile
+            .get(START_LAST_WINNER)
+            .map_or_else(|| "unset".to_owned(), ToString::to_string);
+        notes.push(format!(
+            "{START_LAST_WINNER} = {given} (was {was}) in {WAR_PROFILE}: the shared setup's last war winner \
+             (Q-2066, REF-035)"
+        ));
+        values.insert(START_LAST_WINNER.into(), given);
+    }
 
     let release = release.canonicalize()?;
     let manifest = cs_pack_core::ReleaseManifest::decode_zstd(&fs::read(&release)?, limits)?;
@@ -3944,11 +3990,14 @@ fn server_profile(
     let mut quests_table = held_quests;
     let quests_asset = super::held::asset(super::held::QUESTS);
     let scripts_asset = super::held::asset(super::held::QUEST_SCRIPTS);
+    // Q-2066: the last war winner, until the copy rewrites `profile/war.toml`.
+    let mut war_file = last_winner;
     for package in manifest.packages() {
         let mut package = package.clone();
         let parsed = cs_pack_core::PackageManifest::read(&source, package.manifest_hash)?;
         let mut json: Option<serde_json::Value> = None;
         for (index, asset) in parsed.assets().iter().enumerate() {
+            let war_winner = war_file.take_if(|_| asset.id.as_str() == WAR_PROFILE);
             let bytes = if let Some(edits) = files.remove(asset.id.as_str()) {
                 let mut doc: toml::Table = toml::from_slice(&source.read_asset(asset)?)?;
                 for (key, value) in edits {
@@ -3960,6 +4009,13 @@ fn server_profile(
                         .into());
                     }
                 }
+                if let Some(winner) = war_winner {
+                    set_start_last_winner(&mut doc, winner);
+                }
+                toml::to_string(&doc)?.into_bytes()
+            } else if let Some(winner) = war_winner {
+                let mut doc: toml::Table = toml::from_slice(&source.read_asset(asset)?)?;
+                set_start_last_winner(&mut doc, winner);
                 toml::to_string(&doc)?.into_bytes()
             } else if let Some(edits) = tables.remove(asset.id.as_str()) {
                 client |= matches!(asset.role, cs_pack_core::Role::Both | cs_pack_core::Role::Client);
@@ -4011,6 +4067,16 @@ fn server_profile(
     if quests_table.is_some() {
         return Err(format!("session.start.quests_held: the release has no {quests_asset} (Q-2002)").into());
     }
+    // Q-2066: a release with no `profile/war.toml` keeps its own last war winner; the replay notes it and goes on.
+    if war_file.is_some() {
+        values.remove(START_LAST_WINNER);
+        let set = format!("{START_LAST_WINNER} = ");
+        notes.retain(|note| !note.starts_with(&set));
+        notes.push(format!(
+            "{START_LAST_WINNER}: the release has no {WAR_PROFILE}, so the replay's server lists the release's last \
+             war winner, not the shared setup's 2 (Q-2066, REF-035)"
+        ));
+    }
     notes.extend(
         facings
             .into_iter()
@@ -4056,6 +4122,36 @@ fn set_profile_value(doc: &mut toml::Table, key: &str, value: toml::Value) -> bo
         tail = tail.split_first().map_or(&[], |(_, rest)| rest);
     }
     false
+}
+
+/// Q-2066 (SES-011): the server profile key giving the realm's last war winner while no war has finished.
+const START_LAST_WINNER: &str = cs_profile::engine::server::WAR_START_LAST_WINNER;
+/// Q-2066: the profile file that holds [`START_LAST_WINNER`], in its `[war]` table.
+const WAR_PROFILE: &str = "profile/war.toml";
+
+/// Q-2064, Q-2066 (REF-035): the `war.start_last_winner` the replay's server starts with: nation 2, the last war
+/// winner the shared setup's server reports, for a shared-setup recording; none for another recording, or when the
+/// start's `[server]` sets the key itself (that value is used, as any Q-1905 value is).
+fn shared_last_winner(shared: bool, server: Option<&ServerProfile>) -> Option<u8> {
+    let explicit = server.is_some_and(|server| server.values.contains_key(START_LAST_WINNER));
+    (shared && !explicit).then_some(2)
+}
+
+/// Q-2066: sets `war.start_last_winner` in a `profile/war.toml` to `winner`, keeping the rest of the file: where the
+/// file holds the key, else in its `[war]` table (added when absent). A file whose `war` is the `[[war]]` array of
+/// definitions has no `[war]` table, so the key goes at its root, where the file's group reads it too.
+fn set_start_last_winner(doc: &mut toml::Table, winner: u8) {
+    let value = toml::Value::Integer(winner.into());
+    if set_profile_value(doc, START_LAST_WINNER, value.clone()) {
+        return;
+    }
+    match doc
+        .entry("war")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+    {
+        toml::Value::Table(war) => war.insert("start_last_winner".into(), value),
+        _ => doc.insert("start_last_winner".into(), value),
+    };
 }
 
 /// Q-1905: the server profile loaded from the copy of the release differs from the release's in the start's values

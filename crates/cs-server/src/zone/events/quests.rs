@@ -562,6 +562,7 @@ impl Zone {
                 close_after: None,
                 sound: 0,
                 fallback_title: None,
+                pages: None,
             },
             replies,
         );
@@ -675,6 +676,7 @@ impl Run<'_> {
                         close_after: quest.offer.close,
                         sound: quest.offer.sound,
                         fallback_title: None,
+                        pages: None,
                     },
                     vec![Choice::QuestStart(id), Choice::Close],
                 ));

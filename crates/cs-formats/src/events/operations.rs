@@ -25,12 +25,12 @@ pub(super) fn check(table: &Table, action: bool, depth: usize) -> Checked {
         return Err("any conditions nest at most four deep".into());
     }
 
+    // `random`'s `from` and `to` are not a range to order: WLD-110's `rand` swaps reversed ends (Q-2075).
     for (low, high) in [
         ("min", "max"),
         ("free_min", "free_max"),
         ("step_min", "step_max"),
         ("size_min", "size_max"),
-        ("from", "to"),
     ] {
         if let (Some(low), Some(high)) = (
             table.get(low).and_then(Value::as_integer),
@@ -213,6 +213,8 @@ fn condition_fields(op: &str) -> Option<&'static [(&'static str, &'static str)]>
         "money" => &[("min", "?u64"), ("max", "?u64")],
         "fits" => &[("item", "u32"), ("count", "?count")],
         "weight" => &[("free_min", "?u32"), ("free_max", "?u32")],
+        // specs/48 (Q-2074): the empty places of the bag area.
+        "free_places" => &[("min", "?u16"), ("max", "?u16")],
         "stat" => &[("stat", "symbol"), ("min", "?i64"), ("max", "?i64")],
         "skill_points" => &[("page", "u8"), ("min", "?u16"), ("max", "?u16")],
         "quest" => &[
@@ -260,6 +262,7 @@ fn action_fields(op: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("title", "?text"),
             ("close_after", "?u16"),
             ("sound", "?u32"),
+            ("pages", "?text/7"),
         ],
         "menu" => &[
             ("text", "text"),
@@ -270,6 +273,7 @@ fn action_fields(op: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("title", "?text"),
             ("close_after", "?u16"),
             ("sound", "?u32"),
+            ("pages", "?text/7"),
             ("choices", "choice/12"),
             ("quest", "?u32"),
             ("step", "?u8"),
@@ -314,6 +318,8 @@ fn action_fields(op: &str) -> Option<&'static [(&'static str, &'static str)]> {
         "quest_abandon" => &[("quest", "u32")],
         // specs/48 (Q-1933): starts the character's name-change ticket, with a held source item when given.
         "name_change" => &[("kind", ":character|clan"), ("item", "?u32")],
+        // specs/48 (Q-2074): the skill or stat reset at price 0, without an NPC.
+        "reset" => &[("kind", ":skills|stats")],
         "set_var" | "set_world_var" => &[("name", "variable"), ("value", "?i64"), ("add", "?i64")],
         "teleport" => &[
             ("zone", "?u16"),

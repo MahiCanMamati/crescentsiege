@@ -1798,6 +1798,7 @@ fn hand_in_script() -> WorldScript {
                     close_after: None,
                     sound: None,
                     fallback_title: None,
+                    pages: vec![],
                 },
             )],
         )

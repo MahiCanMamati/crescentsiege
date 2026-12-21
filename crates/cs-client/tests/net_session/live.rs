@@ -171,7 +171,7 @@ async fn world_slots(
         ServerMessage::HelloOk { .. }
     ));
     port.send(WORLD_ROLE, ClientMessage::Ticket { ticket }).unwrap();
-    let ServerMessage::CharacterList { slots } = front(port, WORLD_ROLE).await else {
+    let ServerMessage::CharacterList { slots, .. } = front(port, WORLD_ROLE).await else {
         panic!("expected the character list");
     };
     assert!(!slots.is_empty());
@@ -311,7 +311,7 @@ async fn login_ticket_create_select_and_enter_world() {
     port.send(WORLD_ROLE, ClientMessage::ReturnToCharacterSelect)
         .unwrap();
     assert!(
-        matches!(front(&mut port, WORLD_ROLE).await, ServerMessage::CharacterList { slots }
+        matches!(front(&mut port, WORLD_ROLE).await, ServerMessage::CharacterList { slots, .. }
         if slots.iter().flatten().any(|character| character.name == "NewHero"))
     );
     port.close(WORLD_ROLE);

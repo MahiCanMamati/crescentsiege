@@ -236,6 +236,14 @@ fn spend_level_points(
             view.rule_stats.inventory_profile.as_deref(),
         )
         .for_player_rule(&view.rule_stats);
+        // A failing rule falls back to its default and only logs; this names what the rule saw, without values.
+        tracing::debug!(
+            race = character.race,
+            class = character.class,
+            new_level,
+            base_stats = ?view.rule_stats.base.keys().collect::<Vec<_>>(),
+            "TST-041 levelling calls level_rewards"
+        );
         let rewards = rules
             .level_rewards(&input, new_level, &rng)
             .map_err(|error| format!("level_rewards at level {new_level}: {error}"))?;

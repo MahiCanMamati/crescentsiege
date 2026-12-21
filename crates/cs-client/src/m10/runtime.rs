@@ -629,6 +629,13 @@ impl FrontRuntime {
             return;
         };
         let gap = self.content.profile.int("nqp.dialogue.line_gap").unwrap_or(5) as i32;
+        // NQP-023 (Q-2070): the window's wrap margin, and its text colour in place of the control's when set.
+        let setting = |key| match self.nqp_window_setting(name, key) {
+            Some(cs_profile::ProfileValue::Int(value)) => Some(*value),
+            _ => None,
+        };
+        let margin = setting("wrap_margin").map_or(0, |margin| margin.clamp(0, 255) as u16);
+        let colour = setting("text_colour").and_then(|argb| u32::try_from(argb).ok());
         let Some(window) = self
             .nqp_window(name)
             .and_then(|id| self.ui.windows.window_mut(id))
@@ -642,9 +649,20 @@ impl FrontRuntime {
             state.trim_line_start = true;
             state.cell_pitch = true;
             state.spans = spans;
+            state.wrap_margin = margin;
             spec.line_spacing = gap;
             spec.single_line = false;
+            if let Some(colour) = colour {
+                spec.colour = colour;
+            }
         }
+    }
+
+    /// `nqp.windows.<name>.<key>`, when set.
+    fn nqp_window_setting(&self, name: &str, key: &str) -> Option<&cs_profile::ProfileValue> {
+        let windows = self.content.profile.get("nqp.windows")?;
+        crate::m10::field(crate::m10::field(windows, name)?, key)
+            .filter(|value| !matches!(value, cs_profile::ProfileValue::Unset))
     }
 
     fn nqp_scroll(&mut self, name: &str, role: &str, scroll: &str, frame: &UiFrame) {

@@ -3776,4 +3776,131 @@ mod tests {
             );
         }
     }
+
+    /// GST-150, SES-011 (Q-2066): the last war winner a `CharacterList` from the network carries becomes the known last
+    /// winner, whatever the front knew before, and the next world entry chooses its loading window by it: 2 the
+    /// variant for winner 2, 0 the plain `loading` window.
+    #[test]
+    fn gst_150_ses_011_the_character_lists_last_winner_chooses_the_loading_window() {
+        use cs_profile::MemorySource;
+        use std::collections::VecDeque;
+
+        struct QueuePort(Rc<RefCell<VecDeque<SessionEvent>>>);
+
+        impl SessionPort for QueuePort {
+            fn connect(&mut self, _: SessionRole, _: &str, _: u16) -> Result<(), SessionError> {
+                Ok(())
+            }
+
+            fn send(&mut self, _: SessionRole, _: ClientMessage) -> Result<(), SessionError> {
+                Ok(())
+            }
+
+            fn close(&mut self, _: SessionRole) {}
+
+            fn poll(&mut self) -> Option<SessionEvent> {
+                self.0.borrow_mut().pop_front()
+            }
+        }
+
+        use cs_formats::table::{NoResolver, RowInput, TableBuilder};
+
+        const SCENE: &str = "profile/front/scenes/fixture.toml";
+        let (schema, tables) = (profile_schema().unwrap(), engine_tables().unwrap());
+        // Nations 1 and 2, so that a variant may name winner 2.
+        let mut nations = TableBuilder::new(tables.get("nations").unwrap());
+        for id in [1u32, 2] {
+            nations.push_row(
+                RowInput::new(())
+                    .with("id", id)
+                    .with("name", "front.fixture.nation")
+                    .with("history", "front.fixture.nation")
+                    .with("king_label", "front.fixture.king")
+                    .with("select_scene", SCENE),
+            );
+        }
+        let source = MemorySource::new()
+            .with(
+                cs_profile::MANIFEST_ID,
+                "name='fixture'\nversion='1.0.0'\nprofile_api='3.0'",
+            )
+            .with(
+                SCENE,
+                (0..3)
+                    .map(|index| {
+                        format!(
+                            "[[slots]]\nindex = {index}\nposition = [0, 0, 0]\nheading = 0\ncreate_heading = 0\n\
+                             spot_from = [0, 1, 0]\n"
+                        )
+                    })
+                    .collect::<String>(),
+            )
+            .with(
+                "tables/nations.cstbl",
+                nations.finish(&NoResolver).unwrap().bytes().to_vec(),
+            )
+            .with("profile/ui/windows.toml", "[loading]\n[loading_winner]\n")
+            .with(
+                "profile/front/loading.toml",
+                "[[variants]]\nwindow = 'loading_winner'\nwinner = 2\n",
+            );
+        for (before, listed, window) in [(0, 2, "loading_winner"), (2, 0, "loading")] {
+            let profile = Profile::load(&source, &schema, &tables).unwrap();
+            let events = Rc::new(RefCell::new(VecDeque::new()));
+            let mut front = FrontRuntime::new(
+                FrontOptions::default(),
+                Profile::defaults(&schema, &tables),
+                FrontContent::load(profile, &source),
+                Box::new(QueuePort(Rc::clone(&events))),
+            )
+            .unwrap();
+            // What the front knew before the list, as an earlier `WarState` would give it.
+            front.last_winner = before;
+            let list = cs_proto::ServerMessage::CharacterList(cs_proto::CharacterList {
+                slots: vec![None; 2],
+                last_winner: listed,
+            });
+            events
+                .borrow_mut()
+                .push_back(crate::net::test_wire::received(list).unwrap());
+            front.receive(None);
+            assert_eq!(front.last_winner, listed, "listed {listed}");
+            front.player = Some(WorldPlayer {
+                zone: 1,
+                position: [0.0; 3],
+                heading: 0.0,
+                character: Box::new(CharacterState {
+                    summary: CharacterSummary {
+                        id: 1,
+                        name: "Player".into(),
+                        nation: 1,
+                        race: 1,
+                        class: 1,
+                        level: 1,
+                        zone: 1,
+                        appearance: vec![],
+                        equipment: vec![],
+                    },
+                    hp: 10,
+                    hp_max: 10,
+                    mp: 0,
+                    mp_max: 0,
+                    stats: vec![],
+                    experience: 0,
+                    experience_next: 0,
+                    flags: 0,
+                    social: None,
+                }),
+                time_of_day: 12.0,
+                tick: 0,
+                tick_rate: 20,
+            });
+            front.enter_loading();
+            assert_eq!(
+                front.state().loading.unwrap().window.name,
+                window,
+                "listed {listed}"
+            );
+        }
+    }
 }

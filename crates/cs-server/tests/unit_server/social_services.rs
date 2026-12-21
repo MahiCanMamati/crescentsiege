@@ -1166,7 +1166,7 @@ async fn t_css_16_item_tickets_rename_characters_and_clans() {
 /// on) with a held unit as the source item, consumed only by CSS-142's accepted change; a
 /// non-holder takes the failure flow with no ticket; a CSS-141 refusal (`already_in_clan` under
 /// `names.character_in_clan = false`) sends its `SocialResult` and takes the failure flow; neither
-/// consumes anything.
+/// consumes anything. `kind = "clan"` opens the chief's ticket for its clan's name.
 #[tokio::test]
 async fn nqs_022_name_change_action_opens_a_ticket_with_a_held_source_item() {
     let _timed = Timed::start("nqs_022_name_change");
@@ -1177,6 +1177,9 @@ do=[{op='name_change',kind='character',item=501,on_fail=3},{op='say',text='test.
 [[event]]
 id=3
 do=[{op='say',text='test.fallback'}]
+[[event]]
+id=4
+do=[{op='name_change',kind='clan',on_fail=3},{op='say',text='test.answer'}]
 ";
     let content = super::npc_events::talk_content(events, "return {}", "", "")
         .file(
@@ -1295,6 +1298,17 @@ do=[{op='say',text='test.fallback'}]
         (Code::AlreadyInClan, "test.fallback")
     );
     assert_eq!(held(f.ids[2], 103).await, Some(1));
+
+    // `kind = "clan"`: the chief's ticket is for its clan's name.
+    let chief_npc = entry.npcs().find(|npc| npc.template == 11).unwrap().id;
+    let (seen, text) = talk(&mut c, chief_npc).await;
+    let [ServerMessage::NameChangeOpen(ticket)] = seen.as_slice() else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(
+        (ticket.kind, ticket.reason, text.as_str()),
+        (NameChangeKind::Clan, NameChangeReason::Start, "test.answer")
+    );
     f.world.harness.shutdown().await.unwrap();
 }
 

@@ -1,6 +1,6 @@
 use cs_proto::{EntityId, Role, ServerMessage, StatReset, StatResetCode as Code, StatResetResult};
 use cs_script::Value;
-use cs_storage::{CharId, GmLevel, ItemLogKind};
+use cs_storage::{CharId, Character, GmLevel, ItemLogKind};
 use tokio::sync::oneshot;
 
 use super::{TransferReply, Zone, windows::Window};
@@ -50,7 +50,7 @@ impl Zone {
             .call_override("stat_reset_price", args)
             .and_then(|value| value.as_int().and_then(|price| u64::try_from(price).ok()))
             .unwrap_or(0);
-        result.code = self.stat_reset_code(player, args);
+        result.code = self.stat_reset_code(&player.character, args);
         let state = &player.character.state;
         if !request.query && request.price != result.price {
             result.code = Code::PriceChanged;
@@ -58,7 +58,7 @@ impl Zone {
             result.code = Code::NotEnoughMoney;
         }
         let reset = (!request.query && result.code == Code::Ok)
-            .then(|| self.stat_reset_effect(player, args))
+            .then(|| self.stat_reset_effect(&player.character, args))
             .flatten();
         let plan = if let Some((next, free_points)) = reset {
             result.free_points = free_points;
@@ -106,7 +106,7 @@ impl Zone {
 
     /// NQS-091's check code: `stat_reset_check`'s, or, when it names none, `equipped` while an
     /// item is worn.
-    fn stat_reset_code(&self, player: &Resident, args: &[Value]) -> Code {
+    fn stat_reset_code(&self, character: &Character, args: &[Value]) -> Code {
         let check = self.rules.call_override("stat_reset_check", args);
         match check.as_ref().and_then(Value::as_str) {
             Some("not_enough_money") => Code::NotEnoughMoney,
@@ -117,8 +117,7 @@ impl Zone {
             Some("price_changed") => Code::PriceChanged,
             Some("too_far") => Code::TooFar,
             Some("other") => Code::Other,
-            _ if player
-                .character
+            _ if character
                 .state
                 .inventory
                 .iter()
@@ -134,14 +133,31 @@ impl Zone {
     /// free points; none when the rule's answer cannot be applied.
     fn stat_reset_effect(
         &self,
-        player: &Resident,
+        character: &Character,
         args: &[Value],
     ) -> Option<(Vec<cs_storage::StatValue>, u32)> {
-        let default = self.simulation.creation.creation_base(&player.character);
+        let default = self.simulation.creation.creation_base(character);
         let custom = self.rules.call_override("stat_reset", args);
         self.simulation
             .stats
-            .reset_stats(&player.character.state, default, custom.as_ref())
+            .reset_stats(&character.state, default, custom.as_ref())
+    }
+
+    /// NQS-091 at price 0 with no NPC, as GM-002 `statreset` (Q-1603) and the `reset` event action
+    /// (specs/48 NQS-022, Q-2074) run it: `stat_reset_check` applies except `not_enough_money`, and
+    /// a rule answer that cannot be applied is `other`. The stats after it and the free points.
+    /// `view` is the NQS-091 rule view of `character`.
+    pub(in crate::zone) fn free_stat_reset(
+        &self,
+        character: &Character,
+        view: &Value,
+    ) -> Result<(Vec<cs_storage::StatValue>, u32), Code> {
+        let args = std::slice::from_ref(view);
+        match self.stat_reset_code(character, args) {
+            Code::Ok | Code::NotEnoughMoney => {}
+            code => return Err(code),
+        }
+        self.stat_reset_effect(character, args).ok_or(Code::Other)
     }
 
     /// GM-002 `statreset` (Q-1603): NQS-091 with price 0 and no NPC. `stat_reset_check` applies
@@ -175,19 +191,12 @@ impl Zone {
             let _ = reply.send(Err(error));
             return;
         }
-        let character = stat_reset_view(player);
-        let args = std::slice::from_ref(&character);
-        let code = match self.stat_reset_code(player, args) {
-            Code::NotEnoughMoney => Code::Ok,
-            code => code,
-        };
-        if code != Code::Ok {
-            let _ = reply.send(Err(ZoneError::GmStatReset(code)));
-            return;
-        }
-        let Some((next, free_points)) = self.stat_reset_effect(player, args) else {
-            let _ = reply.send(Err(ZoneError::GmStatReset(Code::Other)));
-            return;
+        let (next, free_points) = match self.free_stat_reset(&player.character, &stat_reset_view(player)) {
+            Ok(reset) => reset,
+            Err(code) => {
+                let _ = reply.send(Err(ZoneError::GmStatReset(code)));
+                return;
+            }
         };
         let entry = log(
             &player.character,

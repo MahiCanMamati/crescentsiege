@@ -1,7 +1,7 @@
 //! Developer facing fit (REF-035, Q-1993): the heading, in 5° steps or those of `--fit-step`, at which the replay
 //! draws an NPC most like the recorded frame of a checkpoint, for a start's `[[npc_facing]]`. The pose fit (Q-2029),
-//! the cloud phase fit (Q-2037, [`super::cloud`]) and the preview phase fit (Q-2040, [`super::preview_phase`]) run from
-//! here too.
+//! the cloud phase fit (Q-2037, [`super::cloud`]), the preview phase fit (Q-2040, [`super::preview_phase`]) and the
+//! object effect time fit (Q-2071, [`super::object_effect`]) run from here too.
 //!
 //! Headings are CS radians (ARCH-111, MAP-203): about +Y, heading 0 facing +Z, positive headings turning
 //! counter-clockwise seen from above; the convention of a spawn's `heading` and of `[[npc_facing]]`'s.
@@ -41,11 +41,14 @@ pub(in crate::capture) enum FitKind {
     CloudPhase,
     /// The time the inventory preview's `idle` clip is drawn at (Q-2040, `--fit-preview-phase`).
     PreviewPhase,
+    /// The time every object effect stands at at the session's t = 0 (Q-2071, `--fit-object-effect-time`).
+    ObjectEffectTime,
 }
 
 /// `--fit-npc-facing <template>[@x,z]` with `--fit-checkpoint <name>` and `--fit-step <degrees>`,
-/// `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`, or `--fit-cloud-phase` or `--fit-preview-phase`
-/// with `--fit-checkpoint <name>` and `--fit-step <seconds>`.
+/// `--fit-npc-pose <template>[@x,z]` with `--fit-checkpoint <name>`, `--fit-cloud-phase` or `--fit-preview-phase`
+/// with `--fit-checkpoint <name>` and `--fit-step <seconds>`, or `--fit-object-effect-time` with those and
+/// `--fit-span <seconds>`.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::capture) struct Request {
     pub kind: FitKind,
@@ -57,8 +60,12 @@ pub(in crate::capture) struct Request {
     /// The step between the headings tried, in degrees ([`STEP_DEGREES`] without `--fit-step`).
     pub step: u32,
     /// Q-2037, Q-2040: the cloud or preview phase fit's step between the times tried, in seconds, from `--fit-step`;
-    /// when absent, the sky's `cloud_scroll_step` or one frame of the preview's `idle` clip.
+    /// when absent, the sky's `cloud_scroll_step` or one frame of the preview's `idle` clip. Q-2071: the object effect
+    /// time fit's, the replay's frame step when absent.
     pub phase_step: Option<f64>,
+    /// Q-2071: the object effect time fit's span of times tried, in seconds, from `--fit-span`; when absent,
+    /// [`super::object_effect::DEFAULT_SPAN`].
+    pub span: Option<f64>,
 }
 
 impl Request {
@@ -102,6 +109,7 @@ impl Request {
             checkpoint,
             step: STEP_DEGREES,
             phase_step: None,
+            span: None,
         })
     }
 
@@ -113,6 +121,11 @@ impl Request {
     /// Q-2040: `--fit-preview-phase`, at `checkpoint` or the first.
     pub fn preview(checkpoint: Option<String>) -> std::result::Result<Self, String> {
         Self::phase(FitKind::PreviewPhase, checkpoint)
+    }
+
+    /// Q-2071: `--fit-object-effect-time`, at `checkpoint` or the first.
+    pub fn object_effect_time(checkpoint: Option<String>) -> std::result::Result<Self, String> {
+        Self::phase(FitKind::ObjectEffectTime, checkpoint)
     }
 
     /// A phase fit (`kind`), at `checkpoint` or the first.
@@ -127,6 +140,7 @@ impl Request {
             checkpoint,
             step: STEP_DEGREES,
             phase_step: None,
+            span: None,
         })
     }
 
@@ -140,15 +154,30 @@ impl Request {
         Self::seconds_step(FitKind::PreviewPhase, text)
     }
 
+    /// Q-2071: `--fit-step <seconds>` of the object effect time fit: a finite, positive number of seconds.
+    pub fn object_effect_step(text: &str) -> std::result::Result<f64, String> {
+        Self::seconds_step(FitKind::ObjectEffectTime, text)
+    }
+
+    /// Q-2071: `--fit-span <seconds>` of the object effect time fit: a finite, positive number of seconds.
+    pub fn span(text: &str) -> std::result::Result<f64, String> {
+        Self::seconds(FitKind::ObjectEffectTime, "--fit-span", text)
+    }
+
     /// Q-2037, Q-2040: `--fit-step <seconds>` of the phase fit `kind`: a finite, positive number of seconds.
     fn seconds_step(kind: FitKind, text: &str) -> std::result::Result<f64, String> {
+        Self::seconds(kind, "--fit-step", text)
+    }
+
+    /// The value of `option` with the fit `kind`: a finite, positive number of seconds.
+    fn seconds(kind: FitKind, option: &str, text: &str) -> std::result::Result<f64, String> {
         text.trim()
             .parse::<f64>()
             .ok()
-            .filter(|step| step.is_finite() && *step > 0.0)
+            .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
             .ok_or_else(|| {
                 format!(
-                    "--fit-step with {} needs a positive number of seconds, not {text:?}",
+                    "{option} with {} needs a positive number of seconds, not {text:?}",
                     kind.flag()
                 )
             })
@@ -177,6 +206,7 @@ impl FitKind {
             Self::Pose => "--fit-npc-pose",
             Self::CloudPhase => "--fit-cloud-phase",
             Self::PreviewPhase => "--fit-preview-phase",
+            Self::ObjectEffectTime => "--fit-object-effect-time",
         }
     }
 
@@ -187,6 +217,7 @@ impl FitKind {
             Self::Pose => "pose fit",
             Self::CloudPhase => "cloud phase fit",
             Self::PreviewPhase => "preview phase fit",
+            Self::ObjectEffectTime => "object effect time fit",
         }
     }
 }
@@ -580,14 +611,16 @@ pub(in crate::capture) fn sweep(
 }
 
 /// Runs `fit` on the frame `live` stands at, drawn at `time` and compared with the recorded `frame`. The facing fit
-/// ([`run_facing`]), the pose fit ([`super::pose::run_fit`]), the cloud phase fit ([`super::cloud::run_fit`]) or the
-/// preview phase fit ([`super::preview_phase::run_fit`]).
+/// ([`run_facing`]), the pose fit ([`super::pose::run_fit`]), the cloud phase fit ([`super::cloud::run_fit`]), the
+/// preview phase fit ([`super::preview_phase::run_fit`]) or the object effect time fit
+/// ([`super::object_effect::run_fit`]).
 pub(super) fn run(live: &mut Live<'_>, fit: &Fit, time: f64, frame: &Path) -> Result<()> {
     match fit.request.kind {
         FitKind::Facing => run_facing(live, fit, time, frame),
         FitKind::Pose => super::pose::run_fit(live, fit, time, frame),
         FitKind::CloudPhase => super::cloud::run_fit(live, fit, time, frame),
         FitKind::PreviewPhase => super::preview_phase::run_fit(live, fit, time, frame),
+        FitKind::ObjectEffectTime => super::object_effect::run_fit(live, fit, time, frame),
     }
 }
 
@@ -742,6 +775,7 @@ mod tests {
                 checkpoint: None,
                 step: STEP_DEGREES,
                 phase_step: None,
+                span: None,
             }
         );
         assert_eq!(
@@ -753,6 +787,7 @@ mod tests {
                 checkpoint: Some("arrival".into()),
                 step: STEP_DEGREES,
                 phase_step: None,
+                span: None,
             }
         );
         for bad in ["", "x", "7@", "7@1", "7@1,z", "7@1,inf", "-1", "7@1,2,3"] {
@@ -774,6 +809,7 @@ mod tests {
                 checkpoint: Some("shop".into()),
                 step: STEP_DEGREES,
                 phase_step: None,
+                span: None,
             }
         );
         assert_eq!(
@@ -799,6 +835,7 @@ mod tests {
                 checkpoint: Some("select".into()),
                 step: STEP_DEGREES,
                 phase_step: None,
+                span: None,
             }
         );
         assert_eq!(Request::cloud(None).unwrap().flag(), "--fit-cloud-phase");
@@ -830,6 +867,7 @@ mod tests {
                 checkpoint: Some("inventory".into()),
                 step: STEP_DEGREES,
                 phase_step: None,
+                span: None,
             }
         );
         assert_eq!(Request::preview(None).unwrap().flag(), "--fit-preview-phase");
@@ -841,6 +879,49 @@ mod tests {
                 Request::preview_step(bad),
                 Err(format!(
                     "--fit-step with --fit-preview-phase needs a positive number of seconds, not {bad:?}"
+                )),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// Q-2071: `--fit-object-effect-time` takes `--fit-checkpoint` as the other fits do; its `--fit-step` and
+    /// `--fit-span` are positive numbers of seconds.
+    #[test]
+    fn q2071_parses_the_object_effect_time_fits_checkpoint_step_and_span() {
+        assert_eq!(
+            Request::object_effect_time(Some("forge".into())).unwrap(),
+            Request {
+                kind: FitKind::ObjectEffectTime,
+                template: 0,
+                near: None,
+                checkpoint: Some("forge".into()),
+                step: STEP_DEGREES,
+                phase_step: None,
+                span: None,
+            }
+        );
+        assert_eq!(
+            Request::object_effect_time(None).unwrap().flag(),
+            "--fit-object-effect-time"
+        );
+        assert_eq!(FitKind::ObjectEffectTime.name(), "object effect time fit");
+        assert!(Request::object_effect_time(Some(String::new())).is_err());
+        assert_eq!(Request::object_effect_step("0.05"), Ok(0.05));
+        assert_eq!(Request::span(" 90 "), Ok(90.0));
+        assert_eq!(Request::span("12.5"), Ok(12.5));
+        for bad in ["0", "-1", "inf", "NaN", "x", ""] {
+            assert_eq!(
+                Request::object_effect_step(bad),
+                Err(format!(
+                    "--fit-step with --fit-object-effect-time needs a positive number of seconds, not {bad:?}"
+                )),
+                "{bad:?}"
+            );
+            assert_eq!(
+                Request::span(bad),
+                Err(format!(
+                    "--fit-span with --fit-object-effect-time needs a positive number of seconds, not {bad:?}"
                 )),
                 "{bad:?}"
             );

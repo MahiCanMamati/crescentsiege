@@ -316,7 +316,7 @@ equipment = [[0, 101], 102]
     };
     assert_eq!(worlds[0].name, "A:World");
     assert_eq!(worlds[0].population, Population::Medium);
-    let ServerMessage::CharacterList { slots } = request(
+    let ServerMessage::CharacterList { slots, .. } = request(
         &mut stub,
         SessionRole::World,
         ClientMessage::ReturnToCharacterSelect,
@@ -458,7 +458,7 @@ equipment = [[4, 9000], 5123, 6000]
         .unwrap()
         .into_port_with_item_slots(3, ":", |item| content.item_slots(item))
         .unwrap();
-    let ServerMessage::CharacterList { slots } = request(
+    let ServerMessage::CharacterList { slots, .. } = request(
         &mut port,
         SessionRole::World,
         ClientMessage::ReturnToCharacterSelect,

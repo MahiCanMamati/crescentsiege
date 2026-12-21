@@ -77,6 +77,11 @@ Options:
                                  recording, over the preview's area, at --fit-checkpoint <name> or the
                                  first checkpoint, in --fit-step <seconds> steps from 0 (default one
                                  frame of the clip)]
+                                [--fit-object-effect-time with --filter: print the match of the object
+                                 effects at each start time (`object_effect_time`) from 0 to
+                                 --fit-span <seconds> (default 60) with the recording, at
+                                 --fit-checkpoint <name> or the first checkpoint, in --fit-step <seconds>
+                                 steps (default the replay's frame step)]
   --dev --capture <file>        render one front capture with --content and --report <dir>
   --report <path>               capture report directory or UI test JSON file
   --set <section.key=value>     override a configuration value (repeatable)
