@@ -217,6 +217,7 @@ pub(crate) fn validate_content(
     }
     record_problem(cloaks::Settings::load(profile, tables), problems);
     record_problem(points::Points::load(profile), problems);
+    record_problem(points::validate_start_points(profile), problems);
     record_problem(board::Settings::load(profile, tables), problems);
     record_problem(battles::Settings::load(profile), problems);
     record_problem(arenas::Settings::load(profile, tables), problems);

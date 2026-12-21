@@ -123,8 +123,9 @@ do=[{op='run',event=53}]
 }
 
 /// NQS-024, NQS-012: a run's messages are sent after its commit; a character that died while the
-/// commit was being written gets the run's other messages, but neither its dialogue nor the window
-/// it opens (here `class_change` without an NPC, Q-1527): death closes them. WLD-094: nor does
+/// commit was being written gets the run's own notice (Q-2081), but neither its dialogue nor the
+/// windows it opens (here `class_change` without an NPC, Q-1527, and the `preview` window sent as
+/// `FeatureOpen`): death closes them. WLD-094: nor does
 /// the run's level refill bring its hp back.
 #[tokio::test]
 async fn nqs_024_a_character_dead_before_the_commit_gets_no_dialogue_from_the_run() {
@@ -135,6 +136,7 @@ id=54
 do=[
   {op='say',text='test.answer'},
   {op='open',window='class_change',arg=0},
+  {op='open',window='preview',arg=1},
   {op='notice',kind='system',text='test.done',to='self'},
   {op='give_money',amount=1},
   {op='give_experience',amount=60},
@@ -167,9 +169,10 @@ do=[
     );
     assert!(!seen.iter().any(dialogue_response), "{seen:?}");
     assert!(
-        !seen
-            .iter()
-            .any(|message| matches!(message, ServerMessage::ClassChangeOffer(_))),
+        !seen.iter().any(|message| matches!(
+            message,
+            ServerMessage::ClassChangeOffer(_) | ServerMessage::FeatureOpen(_)
+        )),
         "{seen:?}"
     );
     assert_eq!(talk.stored().await.money, 1);
@@ -180,6 +183,57 @@ do=[
     talk.world.released("StorySage").await;
     let saved = talk.stored().await;
     assert_eq!((saved.level, saved.hp), (2, 0));
+    talk.end().await;
+}
+
+/// NQS-024, NQS-014 (Q-2081): a run that starts while the character is dead (a GM `event`) sends it
+/// its own notice as for the living, whether the run changes nothing durable (60) or commits (61);
+/// its dialogue and the windows it opens (`class_change` without an NPC, the `preview` window, an
+/// item showcase) are withheld.
+#[tokio::test]
+async fn nqs_024_a_run_started_while_dead_sends_its_notice_but_no_dialogue_or_window() {
+    let _timed = Timed::start("nqs_024_dead_start");
+    let shown = "{op='say',text='test.answer'},\n\
+                 {op='open',window='class_change',arg=0},\n\
+                 {op='open',window='preview',arg=1},\n\
+                 {op='showcase',item=501},\n\
+                 {op='notice',kind='system',text='test.done',to='self'},";
+    let events = format!(
+        "[[event]]\nid=60\ndo=[\n{shown}\n]\n\
+         [[event]]\nid=61\ndo=[\n{shown}\n{{op='give_money',amount=1}},\n]\n"
+    );
+    let content = talk_content(&events, "return {}", "", "").file("tables/classes.toml", CLASSES);
+    let mut talk = Talk::start_as(content, GmLevel::GameMaster).await;
+    let (killed, _) = talk.gm("kill StorySage").await;
+    assert!(killed.ok, "{killed:?}");
+    for event in [60, 61] {
+        // The run's messages are all sent before its GM reply.
+        let (result, seen) = talk.gm(&format!("event {event}")).await;
+        assert_eq!(result.text, "event completed", "event {event}: {result:?}");
+        assert!(
+            seen.iter().any(|message| matches!(message,
+                ServerMessage::Notice(notice) if notice.text.as_deref() == Some("test.done"))),
+            "event {event}: {seen:?}"
+        );
+        // The committing run's update reaches the dead character too.
+        assert_eq!(
+            seen.iter().any(|message| matches!(message,
+                ServerMessage::InventoryUpdate(update) if update.money == Some(1))),
+            event == 61,
+            "event {event}: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|message| dialogue_response(message)
+                || matches!(
+                    message,
+                    ServerMessage::ClassChangeOffer(_)
+                        | ServerMessage::FeatureOpen(_)
+                        | ServerMessage::ItemShowcase(_)
+                )),
+            "event {event}: {seen:?}"
+        );
+    }
+    assert_eq!(talk.stored().await.money, 1);
     talk.end().await;
 }
 
@@ -247,32 +301,64 @@ do=[{op='give_money',amount=1}]
     }
 }
 
-/// NQS-014, NQS-023: a trigger for a dead character starts no run and does not count toward
-/// `dialogue.max_runs`; once respawned, the character gets its full budget in the same second.
+/// NQS-014 (Q-2078): a trigger refused before its run starts uses none of `dialogue.max_runs`: a
+/// dead character's `Interact` (NQS-002) and `NpcAnswer` (NQS-007) start nothing. A run that
+/// starts counts, the character dead or not: two GM `event` runs while dead use the whole budget
+/// of 2, so a third in the same second is dropped, and after the respawn too, until the next second.
 #[tokio::test]
-async fn nqs_014_triggers_while_dead_do_not_count_toward_the_run_budget() {
+async fn nqs_014_runs_that_start_while_dead_count_toward_the_run_budget() {
     let _timed = Timed::start("nqs_014_dead");
-    let events = "[[event]]\nid=57\ndo=[{op='give_money',amount=1}]";
+    let events = "[[event]]\nid=1\ndo=[{op='give_money',amount=100}]\n\
+                  [[event]]\nid=56\ndo=[{op='menu',style='popup',text='test.popup',choices=[{label='test.pick',event=1}]}]\n\
+                  [[event]]\nid=57\ndo=[{op='give_money',amount=1}]";
     let content = talk_content(events, "return {}", "[dialogue]\nmax_runs=2", "");
     let mut talk = Talk::start_as(content, GmLevel::GameMaster).await;
+    // A popup tied to no NPC: death leaves its token live (NQS-007).
+    talk.bot.gm_command("event 56").unwrap();
+    let token = talk.dialogue().await.token;
     let (killed, _) = talk.gm("kill StorySage").await;
     assert!(killed.ok, "{killed:?}");
-    for _ in 0..2 {
-        let (result, _) = talk.gm("event 57").await;
-        assert_eq!(
-            (result.ok, result.text.as_str()),
-            (false, "character is unavailable"),
-            "{result:?}"
-        );
+    talk.second().await;
+    for _ in 0..3 {
+        talk.talk(1);
+        talk.answer(token, 0);
     }
-    talk.bot.respawn_request().unwrap();
-    talk.receive(|message| matches!(message, ServerMessage::Respawn(_)).then_some(()))
-        .await;
+    // TargetHp is not answered for the dead, so the zone's StatReset reply is the barrier.
+    talk.bot
+        .stat_reset(cs_bot::proto::StatReset {
+            npc: talk.npcs[&4],
+            query: true,
+            price: 0,
+        })
+        .unwrap();
+    talk.receive(|message| {
+        assert!(
+            !dialogue_response(message),
+            "a dead character's refused trigger was answered: {message:?}"
+        );
+        matches!(message, ServerMessage::StatResetResult(_)).then_some(())
+    })
+    .await;
     for _ in 0..2 {
         let (result, _) = talk.gm("event 57").await;
         assert_eq!(result.text, "event completed", "{result:?}");
     }
+    let (result, _) = talk.gm("event 57").await;
+    assert_eq!(
+        (result.ok, result.text.as_str()),
+        (false, "event run limit reached"),
+        "{result:?}"
+    );
+    talk.bot.respawn_request().unwrap();
+    talk.receive(|message| matches!(message, ServerMessage::Respawn(_)).then_some(()))
+        .await;
+    let (result, _) = talk.gm("event 57").await;
+    assert_eq!(result.text, "event run limit reached", "{result:?}");
     assert_eq!(talk.stored().await.money, 2);
+    talk.second().await;
+    let (result, _) = talk.gm("event 57").await;
+    assert_eq!(result.text, "event completed", "{result:?}");
+    assert_eq!(talk.stored().await.money, 3);
     talk.end().await;
 }
 

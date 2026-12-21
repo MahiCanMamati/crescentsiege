@@ -1,7 +1,7 @@
 use cs_proto::{EntityId, entity_state_bits::PROTECTED};
 use cs_storage::GmLevel;
 
-use crate::data::{Aggression, NpcFlag};
+use crate::data::{Aggression, GuardTargets, NpcFlag};
 use crate::zone::{Resident, entity::EntityRef};
 
 use cs_formats::walk::WalkGrid;
@@ -173,7 +173,13 @@ pub(super) fn run(id: EntityId, zone: &mut Zone) -> bool {
     }
 
     let settings = &zone.simulation.npc;
-    let mut pick = Pick::new(settings);
+    // Q-2087: the zone row narrows a guard's candidates in both passes.
+    let guards = if guard {
+        zone.simulation.data.guard_targets(zone.map.server.id)
+    } else {
+        GuardTargets::default()
+    };
+    let mut pick = Pick::new(settings, guards);
     let players = || {
         zone.residents
             .iter()
@@ -185,7 +191,7 @@ pub(super) fn run(id: EntityId, zone: &mut Zone) -> bool {
         }
         if pick.target.is_none() {
             // The player pass's distance threshold does not carry over.
-            pick = Pick::new(settings);
+            pick = Pick::new(settings, guards);
             for (&id, candidate) in &zone.npcs.entities {
                 pick.consider(npc, id, EntityRef::Npc(candidate), zone);
             }
@@ -225,10 +231,12 @@ pub(super) fn run(id: EntityId, zone: &mut Zone) -> bool {
 struct Pick {
     target: Option<EntityId>,
     distance: f64,
+    /// The zone's guard narrowing for a guard; the defaults, which narrow nothing, otherwise.
+    guards: GuardTargets,
 }
 
 impl Pick {
-    fn new(settings: &Settings) -> Self {
+    fn new(settings: &Settings, guards: GuardTargets) -> Self {
         Self {
             target: None,
             distance: if settings.farthest {
@@ -236,17 +244,19 @@ impl Pick {
             } else {
                 f64::INFINITY
             },
+            guards,
         }
     }
 
     fn consider(&mut self, npc: &Npc, id: EntityId, entity: EntityRef<'_>, zone: &Zone) {
         let settings = &zone.simulation.npc;
         let enemy = match &entity {
-            EntityRef::Player(player) => player_candidate(npc, player, settings),
+            EntityRef::Player(player) => self.guards.players && player_candidate(npc, player, settings),
             EntityRef::Npc(other) => {
                 let flags = other.tactics.flags;
                 id != npc.id
                     && other.nation != npc.nation
+                    && (!self.guards.npc_nation_zero || other.nation == 0)
                     && !flags.contains(NpcFlag::Object)
                     && ((npc.tactics.flags.contains(NpcFlag::Guard) && other.owner.is_none())
                         || (zone.simulation.familiars.monsters_search && other.owner.is_some()))

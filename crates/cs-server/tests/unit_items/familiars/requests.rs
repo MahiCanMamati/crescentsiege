@@ -315,3 +315,183 @@ async fn msg_093_097_a_held_reply_is_released_when_its_companion_dies() {
     drop(bot);
     world.end().await;
 }
+
+/// FMS-072 with FMS-140: the rule `familiar_food_ok(record, item)` answering false refuses a feed
+/// `not_allowed` with no detail, gain 0 and the current satiety, and eats nothing; answering true
+/// lets the feed through. The rule sees the record (satiety 5,000) and the food item (its id).
+#[tokio::test]
+async fn fms_072_140_a_the_food_rule_refuses_one_food_and_allows_another() {
+    let _timed = Timed::start("fms_072_140_a");
+    let items = format!("{ITEMS}\n[[row]]\nid=607\nname='item.treat'\nstack_max=10\nfamiliar_food=30\n");
+    let world = start(&[
+        ("profile/rules/regen.luau", NO_REGEN),
+        (
+            "profile/rules/food.luau",
+            "return { familiar_food_ok=function(record, item) return record.satiety == 5000 and item.id == 607 end }",
+        ),
+        ("tables/items.toml", &items),
+    ])
+    .await;
+    const TREAT: u64 = 81;
+    let id = owner(
+        &world,
+        "Keeper",
+        GmLevel::Player,
+        holding(vec![
+            worn(FAMILIAR, 600),
+            instance(1, 4, FOOD, 603, 3),
+            instance(1, 5, TREAT, 607, 2),
+        ]),
+    )
+    .await;
+    record(&world, id, FAMILIAR, 1, "Swift", |record| record.satiety = 5_000).await;
+    let (mut bot, _, _) = world.join("Keeper", id).await;
+    summon(&mut bot, 1, 1).await;
+    ticks(&world, 10).await;
+
+    bot.send(feed_of(2, FOOD)).unwrap();
+    let refused = feed_result(&mut bot, 2).await;
+    assert_eq!(
+        (refused.code, refused.detail, refused.gain, refused.satiety),
+        (ItemCode::NotAllowed, None, 0, 5_000)
+    );
+    bot.send(ClientMessage::FamiliarFeed(FamiliarFeed {
+        seq: 3,
+        at: Pos { area: 1, index: 5 },
+        serial: TREAT,
+    }))
+    .unwrap();
+    let seen = until(
+        &mut bot,
+        |message| matches!(message, ServerMessage::FamiliarFeedResult(result) if result.seq == 3),
+    )
+    .await;
+    let used: Vec<_> = seen
+        .iter()
+        .filter_map(|message| match message {
+            ServerMessage::InventoryUpdate(update) if update.reason == InventoryReason::Use => Some(
+                update
+                    .changes
+                    .iter()
+                    .filter_map(|change| change.inst.as_ref().map(|item| (item.serial, item.count)))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(used, [vec![(TREAT, 1)]], "only the allowed feed ate: {seen:#?}");
+    let Some(ServerMessage::FamiliarFeedResult(fed)) = seen.last() else {
+        unreachable!()
+    };
+    assert_eq!((fed.code, fed.gain, fed.satiety), (ItemCode::Ok, 30, 5_030));
+    drop(bot);
+    world.end().await;
+}
+
+/// FMS-047 with MSG-093: a `CompanionCommand` naming another owner's live companion is answered
+/// `none` with no companion and no stance, and leaves that companion as it was: its owner's own
+/// command still finds it in its stance. A companion exactly `companions.command_range` (100 m)
+/// from its owner is within it: the command is `ok`.
+#[tokio::test]
+async fn fms_047_a_another_owners_companion_is_none_and_the_command_range_is_inclusive() {
+    let _timed = Timed::start("fms_047_a");
+    let world = start(&[("profile/rules/regen.luau", NO_REGEN)]).await;
+    let keeper = owner(
+        &world,
+        "Keeper",
+        GmLevel::Player,
+        holding(vec![worn(FAMILIAR, 600)]),
+    )
+    .await;
+    let other = owner(&world, "Other", GmLevel::Player, holding(vec![worn(701, 600)])).await;
+    record(&world, keeper, FAMILIAR, 1, "Swift", |_| ()).await;
+    record(&world, other, 701, 1, "Brisk", |_| ()).await;
+    let (mut bot, _, _) = world.join("Keeper", keeper).await;
+    let (mut other_bot, _, _) = world.join("Other", other).await;
+    let mine = summon(&mut bot, 1, 1).await;
+    let theirs = summon(&mut other_bot, 1, 1).await;
+    ticks(&world, 10).await;
+
+    let reply = command(
+        &mut bot,
+        2,
+        theirs.id,
+        CompanionCommandKind::Stance,
+        Some(Stance::Protect),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        (reply.code, reply.companion, reply.stance),
+        (CompanionCode::None, None, None)
+    );
+    let own = command(
+        &mut other_bot,
+        3,
+        theirs.id,
+        CompanionCommandKind::Stop,
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(own.code, CompanionCode::Ok);
+    assert_ne!(own.stance, Some(Stance::Protect), "{own:?}");
+    run(&world, Command::MoveNpc(mine.id, [104.0, 0.0, 4.0])).await;
+    assert_eq!(
+        order(&mut bot, 4, mine.id, CompanionCommandKind::Stop).await,
+        CompanionCode::Ok
+    );
+    drop((bot, other_bot));
+    world.end().await;
+}
+
+/// FMS-072: food that is not in a carried `bag` area is refused `not_allowed` with no detail, gain 0
+/// and the current satiety, and is not eaten: here the food sits in the familiar places (which
+/// this test lets hold it).
+#[tokio::test]
+async fn fms_072_a_food_in_the_familiar_places_is_refused() {
+    let _timed = Timed::start("fms_072_a");
+    let areas = AREAS.replace(
+        "place_accept=['number = 604', 'number = 605']",
+        "place_accept=['number = 603', 'number = 604', 'number = 605']",
+    );
+    let world = start(&[
+        ("profile/rules/regen.luau", NO_REGEN),
+        ("tables/inventory_areas.toml", &areas),
+    ])
+    .await;
+    let id = owner(
+        &world,
+        "Keeper",
+        GmLevel::Player,
+        holding(vec![worn(FAMILIAR, 600), instance(1, 4, FOOD, 603, 3)]),
+    )
+    .await;
+    record(&world, id, FAMILIAR, 1, "Swift", |record| record.satiety = 5_000).await;
+    let (mut bot, _, _) = world.join("Keeper", id).await;
+    summon(&mut bot, 1, 1).await;
+    ticks(&world, 10).await;
+    move_between(&mut bot, 2, (1, 4), (5, 0), FOOD, ItemCode::Ok).await;
+    bot.send(ClientMessage::FamiliarFeed(FamiliarFeed {
+        seq: 3,
+        at: Pos { area: 5, index: 0 },
+        serial: FOOD,
+    }))
+    .unwrap();
+    let refused = feed_result(&mut bot, 3).await;
+    assert_eq!(
+        (refused.code, refused.detail, refused.gain, refused.satiety),
+        (ItemCode::NotAllowed, None, 0, 5_000)
+    );
+    let kept = places(&world, FAMILIAR).await;
+    assert_eq!(
+        kept.iter()
+            .map(|slot| (slot.item.serial, slot.item.count))
+            .collect::<Vec<_>>(),
+        [(FOOD, 3)]
+    );
+    drop(bot);
+    world.end().await;
+}

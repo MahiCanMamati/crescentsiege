@@ -299,6 +299,15 @@ impl Run<'_> {
     }
 
     pub(super) fn plan_item(&self, op: &Table) -> ItemOutcome<crate::inventory::PlacementPlan> {
+        self.plan_item_in(&self.places, op)
+    }
+
+    /// The plan to put `op`'s `item` × `count` (default 1, with `state`) into `places`.
+    pub(super) fn plan_item_in(
+        &self,
+        places: &crate::inventory::Places,
+        op: &Table,
+    ) -> ItemOutcome<crate::inventory::PlacementPlan> {
         let profile = &self.zone.simulation.inventory;
         let item = integer(op, "item")
             .and_then(|id| profile.catalog.resolve(id))
@@ -312,7 +321,7 @@ impl Run<'_> {
             rules: Some(&self.zone.rules),
         };
         profile.plan_put(
-            &self.places,
+            places,
             &template,
             integer(op, "count").unwrap_or(1),
             &player,

@@ -260,6 +260,15 @@ pub fn register_tables(tables: &mut EngineTables) -> Result<(), DeclareError> {
         u8_column("tax_castle").with_default(0),
         u8_column("tax_town").with_default(0),
         ColumnDef::scalar("vote_picture", asset("texture")).nullable(),
+        // WLD-062 (Q-2087): server-only narrowing of guard search targets.
+        ColumnDef::scalar(
+            "guard_npc_targets",
+            ScalarType::Enum {
+                values: vec!["other_nation".to_owned(), "nation_zero".to_owned()],
+            },
+        )
+        .with_default("other_nation"),
+        flag("guard_players", true),
     ];
     let schema = Schema::new(columns).map_err(|error| DeclareError::Schema {
         table: ZONES.to_owned(),

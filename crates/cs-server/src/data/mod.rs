@@ -29,6 +29,7 @@ pub use tables::{
 
 pub(crate) use shops::{Listing, MAX_ENTRIES, Shop};
 pub(crate) use validate::{check_table_references, reference_targets};
+pub use zones::GuardTargets;
 pub(crate) use zones::{ZoneAssets, read_server_zone};
 
 use cs_profile::engine::skill_server::{
@@ -191,6 +192,11 @@ impl ServerData {
                 combat: self.combat.as_ref()?.row(combat)?,
             },
         })
+    }
+
+    /// WLD-062 (Q-2087): the zone's guard search narrowing; the defaults for an unknown zone.
+    pub fn guard_targets(&self, zone: ZoneId) -> GuardTargets {
+        self.zones.get(&zone).map(|zone| zone.guards).unwrap_or_default()
     }
 
     pub fn walk_grid(&self, zone: ZoneId) -> Option<&WalkGrid> {

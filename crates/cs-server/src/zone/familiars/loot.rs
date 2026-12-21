@@ -146,7 +146,6 @@ impl Zone {
                         ]),
                     ],
                 )
-                .and_then(|value| value.field("wanted"))
                 .and_then(|value| value.as_bool())
                 .unwrap_or(fallback)
         })

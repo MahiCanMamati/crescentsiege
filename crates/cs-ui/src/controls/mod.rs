@@ -1150,17 +1150,37 @@ pub(crate) fn cancel_capture(tree: &mut UiTree, id: NodeId) {
     }
 }
 
-pub(crate) fn reset_for_hide(state: &mut ControlState, visual: ButtonVisual) {
-    match state {
-        ControlState::Button(button) if visual == ButtonVisual::Blinking => {
-            button.held = None;
-            button.hovered = false;
-        }
-        ControlState::Button(button) => *button = button::Button::default(),
+/// A node of a hidden window: its button back to normal ([`reset_button_for_hide`]) and any drag dropped.
+pub(crate) fn reset_for_hide(node: &mut UiNode) {
+    match &mut node.control {
+        ControlState::Button(_) => reset_button_for_hide(node),
         ControlState::Slider(slider) => slider.drag = None,
         ControlState::Entry(entry) => entry.dragging = false,
         ControlState::Tree(tree) => tree.active_button = None,
         _ => {}
+    }
+    if !matches!(node.control, ControlState::Button(_)) && node.button_visual != ButtonVisual::Blinking {
+        node.button_visual = ButtonVisual::Normal;
+    }
+}
+
+/// UIS-030 (Q-2088): a push button inside a hidden window or control goes back to normal: its hover and press end,
+/// so a re-shown button draws normal until a pass reaches it. A checked toggle stays checked and drawn pressed;
+/// disabled and blinking visuals are their behaviour's to change, so they stay.
+pub(crate) fn reset_button_for_hide(node: &mut UiNode) {
+    let ControlState::Button(button) = &mut node.control else {
+        return;
+    };
+    button.reset_for_hide(node.button_visual == ButtonVisual::Blinking);
+    if !matches!(
+        node.button_visual,
+        ButtonVisual::Disabled | ButtonVisual::Blinking
+    ) {
+        node.button_visual = if button.checked() {
+            ButtonVisual::Pressed
+        } else {
+            ButtonVisual::Normal
+        };
     }
 }
 

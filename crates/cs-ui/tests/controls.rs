@@ -3389,6 +3389,178 @@ fn q2043_the_walk_continues_past_a_hover_and_stops_at_an_act() {
     assert!(!events.contains(&UiEvent::Click { node: back }));
 }
 
+#[test] // UIS-030 (Q-2088): hiding the window sets its hovered button back to normal; shown again, it stays normal until a
+// pass reaches it with the cursor inside, and that pass shows hover again whether or not the cursor moved.
+fn uis_030_q2088_a_hidden_window_shows_its_hovered_button_normal_again() {
+    let mut ui = Fixture::new(&uis_030_panel(""));
+    let window = ui.id;
+    let hover = sound("sound/hover.ogg");
+    assert!(ui.step([20.0, 20.0], 0.0, Default::default()).contains(&hover));
+    assert_eq!(ui.create_image(), CREATE_HOVER);
+    // The cursor leaves while the window is hidden, so no pass sees it cross out.
+    assert!(ui.ui.windows.hide(window));
+    ui.step([100.0, 90.0], 0.0, Default::default());
+    assert!(ui.ui.windows.show(window, true));
+    assert_eq!(ui.create_image(), CREATE_NORMAL);
+    ui.step([100.0, 90.0], 0.0, Default::default());
+    assert_eq!(ui.create_image(), CREATE_NORMAL);
+    assert!(ui.step([20.0, 20.0], 0.0, Default::default()).contains(&hover));
+    assert_eq!(ui.create_image(), CREATE_HOVER);
+    // Under a resting cursor: normal once shown again, then hovered by the next pass, with its sound.
+    assert!(ui.ui.windows.hide(window));
+    assert!(ui.ui.windows.show(window, true));
+    assert_eq!(ui.create_image(), CREATE_NORMAL);
+    assert!(ui.step([20.0, 20.0], 0.0, Default::default()).contains(&hover));
+    assert_eq!(ui.create_image(), CREATE_HOVER);
+}
+
+/// UIS-030 (Q-2088): group `outer` holds group `inner`, which holds the push buttons `deep` at [10, 10, 30, 30] and
+/// `held` at [60, 10, 80, 30] and the toggle `toggle` at [110, 10, 130, 30], each drawing normal red, pressed green,
+/// hover blue and disabled grey over its top-left 8 × 8 pixels.
+fn q2088_groups() -> String {
+    let mut source = r#"
+[[root.children]]
+kind = "window"
+id = "outer"
+rect = [0, 0, 200, 120]
+[[root.children.children]]
+kind = "window"
+id = "inner"
+rect = [0, 0, 200, 120]
+"#
+    .to_owned();
+    for (id, left, mode) in [
+        ("deep", 10, "push"),
+        ("held", 60, "push"),
+        ("toggle", 110, "toggle"),
+    ] {
+        source.push_str(&format!(
+            "[[root.children.children.children]]\nkind = 'button'\nid = '{id}'\nrect = [{left}, 10, {}, 30]\n\
+             mode = '{mode}'\nsounds = {{ hover = 'sound/{id}.ogg' }}\n",
+            left + 20
+        ));
+        for (role, asset) in ["red", "green", "blue", "grey"].into_iter().enumerate() {
+            source.push_str(&image_node(
+                "root.children.children.children.children",
+                &format!("{id}_{asset}"),
+                [0, 0, 8, 8],
+                role as u32,
+                asset,
+            ));
+        }
+    }
+    source
+}
+
+impl Fixture {
+    /// The colour a [`q2088_groups`] button draws and its visual.
+    fn q2088_image(&mut self, id: &str) -> (u32, ButtonVisual) {
+        let node = self.find(&format!("outer/inner/{id}"));
+        let left = self.tree().node(node).unwrap().rect[0];
+        let visual = self.visual(node);
+        let list = self.draw();
+        (self.canvas.pixel(&list, [left + 2, 12]), visual)
+    }
+
+    fn checked(&mut self, id: NodeId) -> bool {
+        match &self.tree().node(id).unwrap().control {
+            ControlState::Button(button) => button.checked(),
+            _ => panic!("button"),
+        }
+    }
+}
+
+#[test] // UIS-030 (Q-2088): hiding a group sets every push button inside it, at any depth, back to normal: a hover
+// whose leave was missed and a press both end, and the shown group draws them normal until a pass reaches them.
+fn uis_030_q2088_hiding_a_group_sets_its_buttons_back_to_normal_at_any_depth() {
+    let mut ui = Fixture::new(&q2088_groups());
+    let (outer, held) = (ui.find("outer"), ui.find("outer/inner/held"));
+    ui.step([20.0, 20.0], 0.0, Default::default());
+    // Onto `held` and press in one frame: `held`, asked first, acts, so the pass ends before `deep` sees the leave.
+    assert!(
+        ui.step([70.0, 20.0], 0.0, press())
+            .contains(&UiEvent::Down { node: held })
+    );
+    assert_eq!(ui.q2088_image("deep"), (BLUE, ButtonVisual::Hover));
+    assert_eq!(ui.q2088_image("held"), (GREEN, ButtonVisual::Pressed));
+    ui.tree().set_hidden(outer, true);
+    let [deep, held_node] = ["deep", "held"].map(|id| ui.find(&format!("outer/inner/{id}")));
+    assert_eq!(ui.visual(deep), ButtonVisual::Normal);
+    assert_eq!(ui.visual(held_node), ButtonVisual::Normal);
+    ui.tree().set_hidden(outer, false);
+    // The colours show the hover and the press themselves are gone, not only the visuals.
+    assert_eq!(ui.q2088_image("deep"), CREATE_NORMAL);
+    assert_eq!(ui.q2088_image("held"), CREATE_NORMAL);
+    // The release away from both clicks nothing, and both stay normal.
+    let events = ui.step([150.0, 90.0], 0.0, release());
+    assert!(!events.contains(&UiEvent::Click { node: held }), "{events:?}");
+    assert_eq!(ui.q2088_image("deep"), CREATE_NORMAL);
+    assert_eq!(ui.q2088_image("held"), CREATE_NORMAL);
+    // Back over `deep` at rest: the next pass hovers it, with its sound.
+    assert!(
+        ui.step([20.0, 20.0], 0.0, Default::default())
+            .contains(&sound("sound/deep.ogg"))
+    );
+    assert_eq!(ui.q2088_image("deep"), (BLUE, ButtonVisual::Hover));
+}
+
+#[test] // UIS-030 (Q-2088): the hide rule reaches the buttons inside the hidden control; a button hidden itself keeps
+// its own state (the hidden control's own state aside).
+fn uis_030_q2088_hiding_a_button_itself_leaves_its_own_state() {
+    let mut ui = Fixture::new(&q2088_groups());
+    let deep = ui.find("outer/inner/deep");
+    ui.step([20.0, 20.0], 0.0, Default::default());
+    assert_eq!(ui.visual(deep), ButtonVisual::Hover);
+    ui.tree().set_hidden(deep, true);
+    ui.tree().set_hidden(deep, false);
+    assert_eq!(ui.q2088_image("deep"), (BLUE, ButtonVisual::Hover));
+}
+
+#[test] // UIS-030 (Q-2088): a checked toggle stays checked and drawn pressed across hiding and showing its group or its
+// window.
+fn uis_030_q2088_a_checked_toggle_stays_checked_and_pressed_across_a_hide() {
+    let mut ui = Fixture::new(&q2088_groups());
+    let (window, outer, inner, toggle) = (
+        ui.id,
+        ui.find("outer"),
+        ui.find("outer/inner"),
+        ui.find("outer/inner/toggle"),
+    );
+    ui.step([120.0, 20.0], 0.0, press());
+    assert!(
+        ui.step([120.0, 20.0], 0.0, release())
+            .contains(&UiEvent::Toggled {
+                node: toggle,
+                checked: true
+            })
+    );
+    for hide in ["outer", "inner", "window"] {
+        // Hovered (the cursor rests on it) and resting elsewhere.
+        for point in [[120.0, 20.0], [150.0, 90.0]] {
+            ui.step(point, 0.0, Default::default());
+            assert!(ui.checked(toggle));
+            assert_eq!(ui.q2088_image("toggle"), (GREEN, ButtonVisual::Pressed));
+            match hide {
+                "window" => {
+                    assert!(ui.ui.windows.hide(window));
+                    assert!(ui.ui.windows.show(window, true));
+                }
+                _ => {
+                    let group = if hide == "outer" { outer } else { inner };
+                    ui.tree().set_hidden(group, true);
+                    ui.tree().set_hidden(group, false);
+                }
+            }
+            assert!(ui.checked(toggle), "{hide} {point:?}");
+            assert_eq!(
+                ui.q2088_image("toggle"),
+                (GREEN, ButtonVisual::Pressed),
+                "{hide} {point:?}"
+            );
+        }
+    }
+}
+
 /// UIS-051: a box layout whose `ok` button (normal red, pressed green, hover blue) carries hover and click sounds,
 /// and whose `help` button, after it in drawing order, is asked first. Centred in the 200×120 viewport the box is
 /// at [70, 40, 130, 80], `ok` at [90, 50, 110, 70] and `help` at [112, 50, 128, 70].

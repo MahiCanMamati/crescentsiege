@@ -117,6 +117,8 @@ pub(super) struct Live<'a> {
     /// REF-035 (Q-1993, Q-2029): the developer facing or pose fit the replay runs at its checkpoint's frame, then
     /// ends.
     pub fit: Option<super::fit::Fit>,
+    /// REF-017 (Q-2100): a larger capture's listed windows, checked open at each of its marks.
+    pub listed: Option<ListedWindows>,
     /// Q-2029 (REF-033): the start's `[[npc_pose]]` pins, which the client's NPCs hold from world entry.
     poses: Option<super::pose::Poses>,
     /// Q-2037 (REF-033): the capture's `[[cloud_phase]]` pins, each drawn in its checkpoint's first compared frame.
@@ -174,8 +176,9 @@ impl<'a> Live<'a> {
             font.apply(&mut content);
         }
         let mut store = SettingsStore::in_memory(&profile, true);
+        let viewport = replay_viewport(recording);
         let mut notes = match recording {
-            Some(recording) => apply_settings(&mut store, &recording.manifest.settings)?,
+            Some(recording) => apply_settings(&mut store, &recording.manifest.settings, viewport)?,
             None => Vec::new(),
         };
         if let Target::Embedded(server) = target {
@@ -185,10 +188,8 @@ impl<'a> Live<'a> {
             (Some(realm), _) | (None, Content::Release { realm, .. }) => realm.clone(),
             (None, Content::Folder { .. }) => return Err("loose content needs --realm <server realm>".into()),
         };
-        let size = PixelSize {
-            width: 1024,
-            height: 768,
-        };
+        let [width, height] = viewport;
+        let size = PixelSize { width, height };
         let pins = server.pin.as_slice();
         // Q-2023 (REF-030): the embedded server keeps the replay's virtual clock, which the client's steps run.
         let pump = match target {
@@ -211,7 +212,7 @@ impl<'a> Live<'a> {
                 .hold(&recording.manifest.session.start.quests_held);
         }
         let mut options = FrontOptions {
-            viewport: model::VIEWPORT,
+            viewport,
             scale: UiScale::resolve(store.applied("ui.scale").and_then(Value::as_float), 1.0),
             language: store
                 .applied("interface.language")
@@ -299,6 +300,7 @@ impl<'a> Live<'a> {
             first_session: start.is_some_and(|start| start.character.first_session == Some(true)),
             first_session_boxes: BTreeSet::new(),
             fit: None,
+            listed: None,
             poses,
             clouds,
             previews,
@@ -1891,6 +1893,9 @@ impl<'a> Live<'a> {
                 }
             }
             let mut windows = layout_windows(&self.front);
+            if let Some(listed) = self.listed.as_mut() {
+                listed.check(&clock, tick, &windows)?;
+            }
             let compare = report
                 .as_mut()
                 .map(|report| report.observe(self.front.screen().name(), &windows, tick))
@@ -2275,7 +2280,18 @@ impl<'a> Live<'a> {
     }
 }
 
-fn apply_settings(store: &mut SettingsStore, settings: &BTreeMap<String, Value>) -> Result<Vec<String>> {
+/// The replay window's size: the recording's viewport (1024 × 768 for a REF-030 play session, a setup capture's own
+/// `viewport` for REF-020A), or 1024 × 768 for a run without a recording.
+fn replay_viewport(recording: Option<&Recording>) -> [u32; 2] {
+    recording.map_or(model::VIEWPORT, |recording| recording.manifest.viewport())
+}
+
+/// Applies a recording's `[settings]` to the replay's store, windowed at `viewport`; returns the setup notes.
+fn apply_settings(
+    store: &mut SettingsStore,
+    settings: &BTreeMap<String, Value>,
+    viewport: [u32; 2],
+) -> Result<Vec<String>> {
     fn flatten<'a>(
         settings: &mut BTreeMap<String, &'a Value>,
         schema: &Schema,
@@ -2297,7 +2313,7 @@ fn apply_settings(store: &mut SettingsStore, settings: &BTreeMap<String, Value>)
     for (key, value) in settings {
         flatten(&mut flat, store.schema(), key.clone(), value);
     }
-    let [width, height] = model::VIEWPORT;
+    let [width, height] = viewport;
     let mut flags = vec![
         "video.window_mode='windowed'".into(),
         format!("video.resolution=[{width},{height}]"),
@@ -2314,9 +2330,9 @@ fn apply_settings(store: &mut SettingsStore, settings: &BTreeMap<String, Value>)
             }
             "video.resolution" => {
                 if value.as_array().is_none_or(|size| {
-                    !matches!(size.as_slice(), [Value::Integer(w), Value::Integer(h)] if [*w, *h] == model::VIEWPORT.map(i64::from))
+                    !matches!(size.as_slice(), [Value::Integer(w), Value::Integer(h)] if [*w, *h] == viewport.map(i64::from))
                 }) {
-                    notes.push(format!("Session replay fixes {key} at 1024 × 768"));
+                    notes.push(format!("Session replay fixes {key} at {width} × {height}"));
                 }
                 continue;
             }
@@ -2413,6 +2429,55 @@ fn apply_window_order(windows: &mut WindowManager, names: &[String]) -> Vec<Stri
 }
 
 /// The visible registry windows drawn from a layout: the UI regions the report scores (REF-034).
+/// REF-017 (Q-2100): a larger capture's `windows` list, every entry of which is open at each checkpoint's mark; the
+/// marks still to check, in time order.
+pub(super) struct ListedWindows {
+    names: Vec<String>,
+    marks: std::collections::VecDeque<(String, f64)>,
+}
+
+impl ListedWindows {
+    pub fn new(recording: &Recording) -> Self {
+        let mut marks: Vec<_> = recording
+            .checkpoints
+            .iter()
+            .map(|checkpoint| (checkpoint.name.clone(), checkpoint.t))
+            .collect();
+        marks.sort_by(|a, b| a.1.total_cmp(&b.1));
+        Self {
+            names: recording.manifest.windows.clone().unwrap_or_default(),
+            marks: marks.into(),
+        }
+    }
+
+    /// Checks the windows `open` at `tick` against the list at each mark due by then on `clock`.
+    fn check(&mut self, clock: &arrive::Clock, tick: u64, open: &[Window]) -> Result<()> {
+        while let Some((mark, t)) = self.marks.front()
+            && clock.tick(*t).is_some_and(|due| due <= tick)
+        {
+            if let Some(name) = self
+                .names
+                .iter()
+                .find(|name| !open.iter().any(|window| &window.name == *name))
+            {
+                return Err(
+                    format!("listed window {name:?} is not open at mark {mark:?} (REF-017, Q-2100)").into(),
+                );
+            }
+            self.marks.pop_front();
+        }
+        Ok(())
+    }
+
+    /// Fails for a mark the replay ended before reaching.
+    pub fn finish(&self) -> Result<()> {
+        match self.marks.front() {
+            Some((mark, t)) => Err(format!("the replay ended before mark {mark:?} (t = {t})").into()),
+            None => Ok(()),
+        }
+    }
+}
+
 fn layout_windows(front: &FrontRuntime) -> Vec<Window> {
     front
         .visible_windows()
@@ -2907,6 +2972,53 @@ impl<F: FnOnce(&mut FrontRuntime) -> Result<()>> FrameHost for InputFrame<'_, F>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REF-020A: a setup capture's replay window is its own `viewport`, the `video.resolution` the replay's store
+    /// runs at, whatever the capture's `[settings]` give; a run without a recording keeps 1024 × 768 (REF-030).
+    #[test]
+    fn ref_020a_replay_window_is_the_capture_viewport() -> Result<()> {
+        let profile = cs_profile::Profile::defaults(
+            &cs_profile::engine::profile_schema()?,
+            &cs_profile::engine::engine_tables()?,
+        );
+        let settings: BTreeMap<String, Value> = toml::from_str("[video]\nresolution = [800, 600]\n")?;
+        for viewport in [[1920, 1080], model::VIEWPORT] {
+            let mut store = SettingsStore::in_memory(&profile, true);
+            let notes = apply_settings(&mut store, &settings, viewport)?;
+            let [width, height] = viewport;
+            assert_eq!(
+                store.applied("video.resolution"),
+                Some(&Value::Array(vec![
+                    i64::from(width).into(),
+                    i64::from(height).into()
+                ])),
+                "{viewport:?}"
+            );
+            let fixed = format!("Session replay fixes video.resolution at {width} × {height}");
+            assert!(notes.contains(&fixed), "{notes:?}");
+        }
+        assert_eq!(replay_viewport(None), model::VIEWPORT);
+        let folder = tempfile::tempdir()?;
+        std::fs::write(
+            folder.path().join("start.toml"),
+            "character = { race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }\n",
+        )?;
+        std::fs::write(
+            folder.path().join("steps.toml"),
+            "[[step]]\nt = 0.5\naction = 'mark'\nname = 'image'\n",
+        )?;
+        let capture: cs_engine::capture::model::Capture =
+            toml::from_str("kind = 'screenshot'\nviewport = { width = 1920, height = 1080 }\n")?;
+        let recording = Recording::read_sidecars(
+            folder.path(),
+            capture,
+            "setup".into(),
+            Some("image.png".into()),
+            vec![],
+        )?;
+        assert_eq!(replay_viewport(Some(&recording)), [1920, 1080]);
+        Ok(())
+    }
 
     #[test]
     fn t_ref_02_entry_scene_deadline_uses_first_checkpoint_in_world() {

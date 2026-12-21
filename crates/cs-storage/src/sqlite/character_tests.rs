@@ -703,6 +703,28 @@ fn ref_020a_a_start_seeds_national_points_and_the_gm_level() {
     );
 }
 
+/// CHA-002 (Q-2084): creation stores the standing the new state carries, so a character created with
+/// starting national points loads with them, and the default state loads with none.
+#[test]
+fn cha_002_q_2084_creation_stores_the_starting_national_points() {
+    let clock = ManualClock::new(NOW);
+    let db = storage(&clock);
+    let owner = account(&db, "Pointed");
+    let mut new = character(owner, 1, 0, "Pointed");
+    new.state.standing.points = i64::from(u32::MAX);
+    let created = db.create_character(&new).unwrap();
+    let loaded = db.load_character(created.id).unwrap().unwrap().state;
+    assert_eq!(loaded.standing, created.state.standing);
+    assert_eq!(
+        (loaded.standing.points, loaded.standing.points_month),
+        (i64::from(u32::MAX), 0)
+    );
+
+    let plain = db.create_character(&character(owner, 1, 1, "Plain")).unwrap();
+    let loaded = db.load_character(plain.id).unwrap().unwrap().state;
+    assert_eq!(loaded.standing, crate::WarStanding::default());
+}
+
 /// CHA-005, SRV-020 (engine #96): the state save writes the class it carries, under the same
 /// revision guard as the level; a state that carries no class keeps the stored one, and a stale
 /// revision writes neither the level nor the class.

@@ -834,6 +834,47 @@ async fn cha_006_one_nation_per_account_refuses_creation_in_another_nation() {
     }
 }
 
+/// CHA-002 (Q-2084): a new character starts with `characters.start_points` national points: they
+/// are stored as its standing and its first `SelfStats` carries them as the `points.stat` stat
+/// (WAR-042). Without the key it starts with 0.
+#[tokio::test]
+async fn cha_002_q_2084_new_character_starts_with_start_points() {
+    let _timed = Timed::start("cha_002_start_points");
+    for (characters, points) in [("slots = 2\nstart_points = 250\n", 250), ("slots = 2\n", 0)] {
+        let content = creation(characters).file(
+            "tables/stats.toml",
+            "[[row]]\nid = 1\nkey = 'power'\nbonus = 3\n[[row]]\nid = 3\nkey = 'power_bonus'\n\
+             [[row]]\nid = 4\nkey = 'focus'\n[[row]]\nid = 9\nkey = 'attack'\n\
+             [[row]]\nid = 32\nkey = 'national_points'\n",
+        );
+        let world = World::start(content).await;
+        world.account("Owner", GmLevel::Player).await;
+        let (mut bot, _) = world.world_session("Owner").await;
+        let result = bot
+            .create_character(request(0, "Pointed", (1, 1, 1)))
+            .await
+            .unwrap();
+        assert_eq!(result.result, CreateCharacterReason::Ok);
+        let id = CharId(result.summary.unwrap().id);
+        let saved = world.saved(id).await;
+        assert_eq!(
+            (saved.standing.points, saved.standing.points_month),
+            (points, 0),
+            "{characters}"
+        );
+        let entered = bot.select_character(id.0).await.unwrap();
+        let national: Vec<_> = entered
+            .self_state
+            .stats
+            .iter()
+            .filter(|stat| stat.id == 32)
+            .map(|stat| stat.value)
+            .collect();
+        assert_eq!(national, [i32::try_from(points).unwrap()], "{characters}");
+        world.end().await;
+    }
+}
+
 /// The creation tables of [`creation`] with `characters` and `items` as profile parts, five part
 /// slots in an order unlike the package's (`lower`, `upper`, `head`), three body slots (none for
 /// `face` or `hands`) and the items they hold: row 1 (race 1) wears both hands and two parts and

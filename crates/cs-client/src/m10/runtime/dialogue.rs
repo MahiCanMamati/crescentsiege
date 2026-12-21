@@ -960,7 +960,15 @@ impl FrontRuntime {
                     };
                     active.buttons = buttons(choices.len(), page_size, active.page);
                     let mut last = self.nqp_control(name, "txt_talk");
-                    for index in 0..if talk { 2 } else { 14 } {
+                    let row_count = if talk { 2 } else { 14 };
+                    // NQP-028 (Q-2088): every row and its group are hidden before the page is filled, so each
+                    // relabelled row's button starts normal (UIS-030).
+                    for index in 0..row_count {
+                        let (group, button) = menu_roles(talk, index);
+                        self.nqp_hidden(name, &group, true);
+                        self.nqp_hidden(name, &button, true);
+                    }
+                    for index in 0..row_count {
                         let (group, button) = menu_roles(talk, index);
                         let label = active
                             .buttons
@@ -1123,8 +1131,24 @@ impl FrontRuntime {
             return Default::default();
         };
         let tree = &mut window.tree;
+        // Q-2088: every row is hidden before the page is filled, so each relabelled row's button starts normal
+        // (UIS-030). The copies of the last layout are already gone; new ones copy the templates' shown state.
         for &template in &templates {
+            tree.set_hidden(template, true);
             tree.set_hidden(template, labels.is_empty());
+        }
+        // Q-2092: hiding a control leaves its own state, so a row button that is itself a template, with no template
+        // group around it, is set to normal here; a grouped one was reset by its group's hide.
+        if let Some(button) = button.filter(|button| templates.contains(button)) {
+            let mut grouped = false;
+            let mut parent = tree.node(button).and_then(|node| node.parent());
+            while let Some(id) = parent {
+                grouped |= templates.contains(&id);
+                parent = tree.node(id).and_then(|node| node.parent());
+            }
+            if !grouped {
+                tree.reset_button(button);
+            }
         }
         let mut targets = Vec::new();
         let mut copies = Vec::new();
@@ -2471,6 +2495,135 @@ mod tests {
         assert_eq!(labels(&front), expected);
     }
 
+    use cs_ui::tree::ButtonVisual;
+
+    struct Platform;
+
+    impl cs_ui::UiPlatform for Platform {
+        fn set_ime_allowed(&mut self, _allowed: bool) {}
+        fn set_ime_purpose(&mut self, _purpose: cs_ui::ImePurpose) {}
+        fn set_ime_cursor_area(&mut self, _rect: cs_formats::layout::Rect) {}
+        fn clipboard_text(&mut self) -> Option<String> {
+            None
+        }
+        fn set_clipboard_text(&mut self, _text: &str) {}
+        fn set_cursor_shape(&mut self, _shape: cs_ui::CursorShape) {}
+    }
+
+    /// One frame of mouse passes through the window walk with the cursor at `point`; its clicks reach the dialogue.
+    fn pass(front: &mut FrontRuntime, [x, y]: [f64; 2], left: cs_ui::input::MouseButtonState) -> UiFrame {
+        let input = cs_ui::input::UiInput {
+            cursor: Some(cs_ui::input::CursorPosition { x, y }),
+            left,
+            ..Default::default()
+        };
+        let frame = front.ui.frame_sampled(
+            input,
+            std::time::Duration::ZERO,
+            &mut Platform,
+            &mut front.controls,
+        );
+        front.nqp_dialogue_input(&frame, None);
+        frame
+    }
+
+    const ROW_HOVER: &str = "sound/row.ogg";
+
+    fn row_hover() -> UiEvent {
+        UiEvent::PlaySound {
+            asset: ROW_HOVER.into(),
+        }
+    }
+
+    /// The centre of a node and its visual.
+    fn button_at(front: &FrontRuntime, name: &str, node: NodeId) -> ([f64; 2], ButtonVisual) {
+        let window = front.ui.windows.window(front.nqp_window(name).unwrap()).unwrap();
+        let node = window.tree.node(node).unwrap();
+        let [l, t, r, b] = node.rect;
+        (
+            [f64::from(l + r) / 2.0, f64::from(t + b) / 2.0],
+            node.button_visual,
+        )
+    }
+
+    /// The centre of the menu's `btn_<index>` and its visual.
+    fn menu_row(front: &FrontRuntime, index: usize) -> ([f64; 2], ButtonVisual) {
+        button_at(
+            front,
+            MENU,
+            front.nqp_control(MENU, &format!("btn_{index}")).unwrap(),
+        )
+    }
+
+    /// [`menu_front`] whose row buttons play [`ROW_HOVER`], on page 1 of quests 1 to 35: Previous, Q11 to Q20 and
+    /// Next, as on page 2, so the rows keep their places as the page turns.
+    fn paged_menu() -> FrontRuntime {
+        let layout = menu_layout().replace(
+            "kind='button'\n",
+            &format!("kind='button'\nsounds={{hover='{ROW_HOVER}'}}\n"),
+        );
+        let mut front = menu_front_with(&layout);
+        let quests: Vec<u32> = (1..=35).collect();
+        front.observe_nqp_dialogue(&quest_list(0, &quests, &[]));
+        click(&mut front, 10);
+        assert_eq!(labels(&front)[3], "Q13");
+        front
+    }
+
+    /// NQP-022, NQP-028 (Q-2088): a page turn hides every row and its group before filling the next page, so the
+    /// relabelled row under a resting cursor is normal after the turn; the next pass shows hover again, with its sound.
+    #[test]
+    fn nqp_028_q2088_a_page_turn_resets_the_row_under_a_resting_cursor() {
+        let mut front = paged_menu();
+        let (at, _) = menu_row(&front, 3);
+        assert!(
+            pass(&mut front, at, Default::default())
+                .events
+                .contains(&row_hover())
+        );
+        assert!(
+            !pass(&mut front, at, Default::default())
+                .events
+                .contains(&row_hover())
+        );
+        assert_eq!(menu_row(&front, 3), (at, ButtonVisual::Hover));
+        click(&mut front, 11);
+        assert_eq!(labels(&front)[3], "Q23");
+        assert_eq!(menu_row(&front, 3), (at, ButtonVisual::Normal));
+        assert!(
+            pass(&mut front, at, Default::default())
+                .events
+                .contains(&row_hover())
+        );
+        assert_eq!(menu_row(&front, 3), (at, ButtonVisual::Hover));
+    }
+
+    /// NQP-028, UIS-030 (Q-2041, Q-2088): the cursor goes from a hovered row onto Next and clicks it; Next, asked
+    /// first, acts, so no pass sees the row's leave. The page turn sets the row back to normal all the same.
+    #[test]
+    fn nqp_028_q2088_a_row_whose_leave_was_missed_ends_normal_after_the_turn() {
+        let mut front = paged_menu();
+        let ((at, _), (next, _)) = (menu_row(&front, 3), menu_row(&front, 11));
+        pass(&mut front, at, Default::default());
+        let press = cs_ui::input::MouseButtonState {
+            press: true,
+            held: true,
+            ..Default::default()
+        };
+        let release = cs_ui::input::MouseButtonState {
+            release: true,
+            ..Default::default()
+        };
+        pass(&mut front, next, press);
+        assert_eq!(menu_row(&front, 3).1, ButtonVisual::Hover);
+        pass(&mut front, next, release);
+        assert_eq!(labels(&front)[3], "Q23");
+        for point in [next, [1.0, 1.0]] {
+            pass(&mut front, point, Default::default());
+            assert_eq!(menu_row(&front, 3).1, ButtonVisual::Normal, "{point:?}");
+        }
+    }
+
     /// NQP-027 (Q-1828): a quest whose title is empty in the client's language stays listed, with an empty label.
     #[test]
     fn q1828_an_untitled_quest_is_listed_with_an_empty_label() {
@@ -2757,6 +2910,148 @@ mod tests {
         assert_eq!(row_labels(&front)[1], "C2");
         click_copy(&mut front, 1);
         assert_eq!(answers(&sent), [2]);
+    }
+
+    /// [`ROWS`] whose template row is the image `img_row` and the group `grp_row` holding the label and the button.
+    const ROWS_GROUP: &str = "[nqp.windows.npc_dialogue_menu]\nrows={templates=['img_row','grp_row'],\
+                              button='btn_row',label='txt_row',pitch_from='img_back',grow=['img_back'],follow=['img_end'],max=4}";
+
+    const ROWS_GROUP_LAYOUT: &str = "[[root.children]]\nid='txt_talk'\nkind='text'\nrect=[0,0,200,40]\nfont={role='ui',size=12}\n\
+        [[root.children]]\nid='img_back'\nkind='image'\nrect=[0,40,200,60]\n\
+        [[root.children]]\nid='img_row'\nkind='image'\nrect=[0,40,200,60]\n\
+        [[root.children]]\nid='grp_row'\nkind='window'\nrect=[0,40,200,60]\n\
+        [[root.children.children]]\nid='txt_row'\nkind='text'\nrect=[20,2,180,18]\nfont={role='ui',size=12}\n\
+        [[root.children.children]]\nid='btn_row'\nkind='button'\nrect=[10,0,190,20]\nsounds={hover='sound/row.ogg'}\n\
+        [[root.children]]\nid='img_end'\nkind='image'\nrect=[0,60,200,80]\n";
+
+    /// NQP-028 (Q-2088): a page turn hides every template row before filling the next page, so the button inside the
+    /// row-0 template group is normal after the turn under a resting cursor; the next pass hovers it again.
+    #[test]
+    fn nqp_028_q2088_a_page_turn_resets_the_template_rows_button() {
+        let (mut front, _) = dialog_front(ROWS_GROUP, MENU, ROWS_GROUP_LAYOUT);
+        // Pages 1 and 2 of eight choices both show Previous, two choices and Next.
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 8, &[]));
+        let next = |front: &FrontRuntime| {
+            front
+                .nqp
+                .dialogue
+                .active
+                .as_ref()
+                .unwrap()
+                .targets
+                .iter()
+                .find_map(|&(node, button)| (button == Button::Next).then_some(node))
+        };
+        let target = next(&front).unwrap();
+        click_node(&mut front, target);
+        let button = control(&front, MENU, "btn_row");
+        let (at, _) = button_at(&front, MENU, button);
+        assert!(
+            pass(&mut front, at, Default::default())
+                .events
+                .contains(&row_hover())
+        );
+        assert_eq!(button_at(&front, MENU, button), (at, ButtonVisual::Hover));
+        let target = next(&front).unwrap();
+        click_node(&mut front, target);
+        assert_eq!(front.nqp.dialogue.active.as_ref().unwrap().page, 2);
+        assert_eq!(button_at(&front, MENU, button), (at, ButtonVisual::Normal));
+        assert!(
+            pass(&mut front, at, Default::default())
+                .events
+                .contains(&row_hover())
+        );
+        assert_eq!(button_at(&front, MENU, button), (at, ButtonVisual::Hover));
+    }
+
+    /// The click target of the Next row.
+    fn next_target(front: &FrontRuntime) -> NodeId {
+        front
+            .nqp
+            .dialogue
+            .active
+            .as_ref()
+            .unwrap()
+            .targets
+            .iter()
+            .find_map(|&(node, button)| (button == Button::Next).then_some(node))
+            .unwrap()
+    }
+
+    /// [`ROWS`], whose row button `btn_row` is itself a template with no group around it and plays [`ROW_HOVER`], on
+    /// page 1 of eight choices: Previous, two choices and Next, as on page 2, so the rows keep their places.
+    fn ungrouped_rows() -> (FrontRuntime, NodeId) {
+        let layout = ROWS_LAYOUT.replace(
+            "id='btn_row'\nkind='button'\n",
+            &format!("id='btn_row'\nkind='button'\nsounds={{hover='{ROW_HOVER}'}}\n"),
+        );
+        let (mut front, _) = dialog_front(ROWS, MENU, &layout);
+        front.observe_nqp_dialogue(&npc_dialog(DialogStyle::Menu, 8, &[]));
+        let target = next_target(&front);
+        click_node(&mut front, target);
+        assert_eq!(front.nqp.dialogue.active.as_ref().unwrap().page, 1);
+        let button = control(&front, MENU, "btn_row");
+        (front, button)
+    }
+
+    /// NQP-028 (Q-2092): a row button that is itself a template, with no group around it, is set to normal by the
+    /// page turn; under a resting cursor the next pass hovers it again, with its sound.
+    #[test]
+    fn nqp_028_q2092_a_page_turn_sets_an_ungrouped_template_button_to_normal() {
+        let (mut front, button) = ungrouped_rows();
+        let (at, _) = button_at(&front, MENU, button);
+        assert!(
+            pass(&mut front, at, Default::default())
+                .events
+                .contains(&row_hover())
+        );
+        assert!(
+            !pass(&mut front, at, Default::default())
+                .events
+                .contains(&row_hover())
+        );
+        assert_eq!(button_at(&front, MENU, button), (at, ButtonVisual::Hover));
+        let target = next_target(&front);
+        click_node(&mut front, target);
+        assert_eq!(front.nqp.dialogue.active.as_ref().unwrap().page, 2);
+        assert_eq!(button_at(&front, MENU, button), (at, ButtonVisual::Normal));
+        assert!(
+            pass(&mut front, at, Default::default())
+                .events
+                .contains(&row_hover())
+        );
+        assert_eq!(button_at(&front, MENU, button), (at, ButtonVisual::Hover));
+    }
+
+    /// NQP-028, UIS-030 (Q-2041, Q-2092): the cursor goes from the hovered ungrouped template button onto Next and
+    /// clicks it; Next, asked first, acts, so no pass sees the template button's leave. The turn sets it to normal.
+    #[test]
+    fn nqp_028_q2092_an_ungrouped_template_button_whose_leave_was_missed_ends_normal() {
+        let (mut front, button) = ungrouped_rows();
+        let (at, _) = button_at(&front, MENU, button);
+        let (next, _) = button_at(&front, MENU, next_target(&front));
+        pass(&mut front, at, Default::default());
+        let press = cs_ui::input::MouseButtonState {
+            press: true,
+            held: true,
+            ..Default::default()
+        };
+        let release = cs_ui::input::MouseButtonState {
+            release: true,
+            ..Default::default()
+        };
+        pass(&mut front, next, press);
+        assert_eq!(button_at(&front, MENU, button).1, ButtonVisual::Hover);
+        pass(&mut front, next, release);
+        assert_eq!(front.nqp.dialogue.active.as_ref().unwrap().page, 2);
+        for point in [next, [1.0, 1.0]] {
+            pass(&mut front, point, Default::default());
+            assert_eq!(
+                button_at(&front, MENU, button).1,
+                ButtonVisual::Normal,
+                "{point:?}"
+            );
+        }
     }
 
     /// NQP-028: with no choices the templates are hidden and nothing is copied.

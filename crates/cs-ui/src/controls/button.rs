@@ -26,6 +26,16 @@ impl Button {
         self.checked = checked;
     }
 
+    /// UIS-030 (Q-2088): a hide ends the hover and any press. The checked state stays; a blinking button keeps its
+    /// blink phase.
+    pub(super) fn reset_for_hide(&mut self, blinking: bool) {
+        *self = Self {
+            checked: self.checked,
+            blink_time: if blinking { self.blink_time } else { 0.0 },
+            ..Self::default()
+        };
+    }
+
     pub(super) fn tick(&mut self, dt: f64, period: f64) {
         self.blink_time = (self.blink_time + dt).rem_euclid(period * 2.0);
     }

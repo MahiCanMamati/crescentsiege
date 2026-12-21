@@ -1042,3 +1042,50 @@ fn war_113_typed_schedule_refuses_the_65th_entry_and_invalid_days_and_warnings()
     assert!(super::Schedule::new(7, vec![7], "23:59", "00:00", vec![]).is_err());
     assert!(super::Schedule::new(7, vec![0], "24:00", "00:00", vec![]).is_err());
 }
+
+/// CHA-002 (Q-2084): `characters.start_points` defaults to 0; a start above `points.max` (default
+/// 2,147,483,647, the `SelfStats` width) is refused at start-up, one at or below it is accepted.
+#[test]
+fn cha_002_q_2084_start_points_refused_above_points_max() {
+    use cs_profile::{MANIFEST_ID, MemorySource, Profile, engine};
+    let schema = engine::profile_schema().unwrap();
+    let tables = engine::engine_tables().unwrap();
+    let load = |characters: &str, war: &str| {
+        let source = MemorySource::new()
+            .with(
+                MANIFEST_ID,
+                "name='points_test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['characters', 'war']",
+            )
+            .with("profile/characters.toml", characters)
+            .with("profile/war.toml", war);
+        Profile::load(&source, &schema, &tables).unwrap()
+    };
+    let defaults = load("", "");
+    assert_eq!(super::points::start_points(&defaults), 0);
+    assert!(super::points::validate_start_points(&defaults).is_ok());
+    for (characters, war) in [
+        ("start_points = 250", ""),
+        ("start_points = 2147483647", ""),
+        ("start_points = 65", "[points]\nmax = 65"),
+    ] {
+        let profile = load(characters, war);
+        assert!(
+            super::points::validate_start_points(&profile).is_ok(),
+            "{characters} {war}"
+        );
+    }
+    assert_eq!(super::points::start_points(&load("start_points = 250", "")), 250);
+    for (characters, war) in [
+        ("start_points = 2147483648", ""),
+        ("start_points = 4294967295", ""),
+        ("start_points = 66", "[points]\nmax = 65"),
+    ] {
+        let error = super::points::validate_start_points(&load(characters, war))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("characters.start_points") && error.contains("points.max"),
+            "{error}"
+        );
+    }
+}

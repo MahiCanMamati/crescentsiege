@@ -280,7 +280,11 @@ impl Fixture {
     /// Whether a button, not held, draws down: it is checked or keeps the pressed look (UIS-030).
     fn checked(&self, role: &str) -> bool {
         let ui = &self.ui.windows;
-        let node = self.windows.control(ui, NAME, role).unwrap();
+        let node = self
+            .windows
+            .control(ui, NAME, role)
+            .or_else(|| ui.window(self.id)?.tree.find([role]))
+            .unwrap();
         let node = ui.window(self.id).unwrap().tree.node(node).unwrap();
         match &node.control {
             cs_ui::controls::ControlState::Button(button) => {
@@ -799,4 +803,858 @@ fn t_iwn_021_opening_the_panel_returns_a_hand_only_on_a_change_of_bag() {
         fixture.core.hand.is_none(),
         "the switch to bag 1 returns the hand"
     );
+}
+
+// IWN-026 (Q-2076): the destroy panel parks the dropped icon on `area_samma` and draws above the window's other
+// controls and icons; `base_bag` draws above it (IWN-022).
+
+/// A bag cell with its count string, the destroy area with its panel, then a coin button and `base_bag`, both
+/// listed after the destroy area. Rectangles are relative to the parent.
+const DESTROY_LAYOUT: &str = r"[[root.children]]
+id='cell0'
+kind='area'
+area_kind='bag_cells'
+rect=[10,100,50,140]
+[[root.children]]
+id='cnt0'
+kind='text'
+font={role='ui',size=10}
+rect=[10,125,50,140]
+[[root.children]]
+id='area_samma'
+kind='area'
+area_kind='destroy'
+rect=[140,100,183,143]
+[[root.children.children]]
+id='img_Destroy_top'
+kind='image'
+texture='ui/destroy_back.ktx2'
+rect=[-100,40,40,100]
+[[root.children.children]]
+id='btn_Destroy_ok'
+kind='button'
+rect=[-90,80,-60,95]
+[[root.children.children]]
+id='btn_Destroy_cancel'
+kind='button'
+rect=[-50,80,-20,95]
+[[root.children]]
+id='btn_gold'
+kind='button'
+rect=[60,150,90,180]
+[[root.children.children]]
+kind='image'
+texture='ui/coin.ktx2'
+rect=[0,0,30,30]
+[[root.children]]
+id='base_bag'
+kind='window'
+rect=[20,140,170,200]
+[[root.children.children]]
+kind='image'
+texture='ui/bag_back.ktx2'
+rect=[0,0,150,60]
+";
+const DESTROY_PROFILE: &str = r"[iwn]
+area_kinds = [{kind='bag_cells', role='inv', area='bag', window='inventory'}]
+count_rules = [{when='', show='count'}]
+";
+const ICON: &str = "icons/item.ktx2";
+/// The bag place cell0 shows.
+const PLACE: Place = (1, 0);
+
+/// A press of a named key.
+fn key(named: NamedKey) -> KeyboardEvent {
+    KeyboardEvent::Key(cs_ui::input::KeyEvent {
+        physical: cs_ui::input::PhysicalKey::Unidentified(None),
+        logical: LogicalKey::Named(named),
+        location: cs_platform::input::KeyLocation::Standard,
+        state: ButtonState::Pressed,
+        repeat: false,
+        synthetic: false,
+    })
+}
+
+fn stack() -> ItemInst {
+    ItemInst {
+        serial: 7,
+        item: 100,
+        count: 5,
+        durability: 0,
+        state: 0,
+        expires: None,
+        props: Vec::new(),
+    }
+}
+
+impl Fixture {
+    /// An inventory holding a stack of five in cell0, with the destroy panel and the controls listed after it.
+    fn destroying() -> Self {
+        Self::destroying_with(DESTROY_LAYOUT)
+    }
+
+    /// As [Self::destroying], with `layout` as the window's controls.
+    fn destroying_with(layout: &str) -> Self {
+        let mut fixture = Self::build([150, 140, 290, 300], "", DESTROY_PROFILE, layout);
+        fixture.core.copy.areas.insert(PLACE.0, 4);
+        fixture.core.copy.slots.insert(PLACE, stack());
+        fixture.frame(None);
+        fixture
+    }
+
+    /// Runs `f` with the fixture's item data; any item without its own icon draws [ICON].
+    fn with_data<T>(&mut self, f: impl FnOnce(&mut Self, &Data<'_>) -> T) -> T {
+        let profile = self.profile.clone();
+        let rows = Rows::from_profile(&profile);
+        let tables = std::mem::take(&mut self.tables);
+        let catalog = Catalog::new("en").unwrap();
+        let player = std::mem::take(&mut self.player);
+        let mut options = Options::from_profile(&profile);
+        options.icon_missing = Some(ICON);
+        let data = Data {
+            profile: &profile,
+            item_profile: None,
+            tables: &tables,
+            catalog: &catalog,
+            language: "en",
+            player: &player,
+            rows: &rows,
+            options: &options,
+        };
+        let result = f(self, &data);
+        self.tables = tables;
+        self.player = player;
+        result
+    }
+
+    /// One client frame with the mouse at `point` and the left button in `left`, or a click on `click`; returns
+    /// the inventory's effects.
+    fn step(&mut self, pointer: Option<([i32; 2], MouseButtonState)>, click: Option<&str>) -> Vec<Effect> {
+        let events = click
+            .map(|role| UiEvent::Click {
+                node: self.windows.control(&self.ui.windows, NAME, role).unwrap(),
+            })
+            .into_iter()
+            .collect();
+        self.step_with(pointer, events)
+    }
+
+    /// As [Self::step], with the UI's events of the frame given.
+    fn step_with(
+        &mut self,
+        pointer: Option<([i32; 2], MouseButtonState)>,
+        events: Vec<UiEvent>,
+    ) -> Vec<Effect> {
+        self.with_data(|fixture, data| {
+            let ui = &mut fixture.ui.windows;
+            let mut effects = fixture
+                .inventory
+                .before_input(&mut fixture.core, ui, &fixture.windows, data);
+            let frame = UiFrame {
+                events,
+                input: UiInput {
+                    cursor: pointer.map(|([x, y], _)| CursorPosition {
+                        x: f64::from(x),
+                        y: f64::from(y),
+                    }),
+                    left: pointer.map(|(_, left)| left).unwrap_or_default(),
+                    ..UiInput::default()
+                },
+                ..UiFrame::default()
+            };
+            let merchants = Merchants::new(&fixture.profile);
+            let input = Input {
+                frame: &frame,
+                target: None,
+                merchants: &merchants,
+            };
+            effects.extend(
+                fixture
+                    .inventory
+                    .input(&mut fixture.core, ui, &fixture.windows, data, input),
+            );
+            fixture
+                .inventory
+                .refresh(&fixture.core, ui, &fixture.windows, data);
+            effects
+        })
+    }
+
+    /// The centre of a control, in screen pixels.
+    fn centre(&self, role: &str) -> [i32; 2] {
+        let [l, t, r, b] = self.shape().control(role);
+        [(l + r) / 2, (t + b) / 2]
+    }
+
+    /// Presses the left button on one control and releases it on another.
+    fn drag_icon(&mut self, from: &str, to: &str) {
+        let press = MouseButtonState {
+            press: true,
+            held: true,
+            ..MouseButtonState::default()
+        };
+        let release = MouseButtonState {
+            release: true,
+            ..MouseButtonState::default()
+        };
+        let (from, to) = (self.centre(from), self.centre(to));
+        self.step(Some((from, press)), None);
+        self.step(Some((to, release)), None);
+    }
+
+    /// Drops cell0's icon on `area_samma`, opening the destroy panel.
+    fn park(&mut self) {
+        self.drag_icon("cell0", "area_samma");
+        assert!(self.visible("btn_Destroy_ok"), "the destroy panel shows");
+        assert!(self.core.hand.is_none(), "the icon left the hand");
+    }
+
+    /// The text of cell0's count string.
+    fn count_text(&self) -> String {
+        let ui = &self.ui.windows;
+        let bindings = self.windows.bindings(NAME).unwrap();
+        let path = bindings
+            .cells
+            .iter()
+            .find_map(|cell| cell.count.as_ref())
+            .unwrap();
+        let node = self.windows.node(ui, NAME, path).unwrap();
+        ui.window(self.id)
+            .unwrap()
+            .tree
+            .node(node)
+            .unwrap()
+            .text
+            .clone()
+            .unwrap_or_default()
+    }
+
+    /// The window's draw list as (texture asset, rectangle) pairs, glyphs left out.
+    fn drawn(&mut self) -> Vec<(String, Rect)> {
+        self.quads()
+            .iter()
+            .filter_map(|quad| {
+                let id = quad.texture.asset_id()?;
+                Some((id.to_owned(), quad.rect.map(|n| n as i32)))
+            })
+            .collect()
+    }
+
+    /// The window's draw list.
+    fn quads(&mut self) -> Vec<cs_ui::draw::UiQuad> {
+        let font = std::sync::Arc::<[u8]>::from(
+            &include_bytes!("../../../../cs-testdata/fixtures/captures/regular.ttf")[..],
+        );
+        let roles = cs_formats::font::roles::read(b"[roles.ui]\nregular='fonts/fixture.ttf'").unwrap();
+        let text = cs_ui::text::TextEngine::new(roles, |_| Some(font.clone())).unwrap();
+        let mut controls = cs_ui::controls::Controls::new(text, Default::default());
+        let mut list = cs_ui::draw::UiDrawList::default();
+        self.with_data(|fixture, data| {
+            let ui = &fixture.ui.windows;
+            let tree = &ui.window(fixture.id).unwrap().tree;
+            fixture
+                .inventory
+                .draw(
+                    &fixture.core,
+                    (ui, &fixture.windows),
+                    data,
+                    &mut controls,
+                    tree,
+                    &mut list,
+                )
+                .unwrap();
+        });
+        list.quads
+    }
+
+    /// Sends the pending destroy request as the host does: it locks the window until the reply.
+    fn send(&mut self, effects: Vec<Effect>) -> u16 {
+        let sent: Vec<_> = effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Request {
+                    message: message @ ClientMessage::ItemDestroy { .. },
+                    seq,
+                    ..
+                } => Some((message, seq)),
+                _ => None,
+            })
+            .collect();
+        let [(ClientMessage::ItemDestroy { at, serial, .. }, seq)] = sent.as_slice() else {
+            panic!("one ItemDestroy: {sent:?}");
+        };
+        assert_eq!((core::place(*at), *serial), (PLACE, 7));
+        let ui = &mut self.ui.windows;
+        self.core
+            .lock(ui, *seq, vec![self.id], 10.0, Changes::new(), None);
+        *seq
+    }
+
+    /// A server message, observed as the session does: the shared copy first, then the inventory.
+    fn receive(&mut self, message: ServerMessage) {
+        self.with_data(|fixture, data| {
+            let ui = &mut fixture.ui.windows;
+            fixture.core.observe(ui, data, &message, Some("item_destroy"));
+            fixture
+                .inventory
+                .observe(&mut fixture.core, ui, &fixture.windows, data, &message);
+            fixture
+                .inventory
+                .refresh(&fixture.core, ui, &fixture.windows, data);
+        });
+    }
+
+    /// The icons drawn at cell0 and at `area_samma`.
+    fn icons(&mut self) -> (usize, usize) {
+        let (cell, area) = (self.shape().control("cell0"), self.shape().control("area_samma"));
+        let drawn = self.drawn();
+        let at = |rect| drawn.iter().filter(|(id, at)| id == ICON && *at == rect).count();
+        (at(cell), at(area))
+    }
+}
+
+#[test]
+fn q2076_iwn_026_dropped_icon_is_parked_on_the_destroy_area() {
+    let mut fixture = Fixture::destroying();
+    assert_eq!(fixture.icons(), (1, 0), "before: the icon is in its cell");
+    fixture.park();
+    assert_eq!(
+        fixture.icons(),
+        (0, 1),
+        "the icon draws in area_samma's rectangle and its source cell draws none"
+    );
+    // The parked icon and its source cell cannot be picked up.
+    for role in ["area_samma", "cell0"] {
+        let point = fixture.centre(role);
+        fixture.step(
+            Some((
+                point,
+                MouseButtonState {
+                    press: true,
+                    held: true,
+                    ..MouseButtonState::default()
+                },
+            )),
+            None,
+        );
+        assert!(fixture.core.hand.is_none(), "a press on {role} picks nothing up");
+    }
+    assert_eq!(fixture.icons(), (0, 1), "still parked");
+}
+
+#[test]
+fn q2076_iwn_006_count_string_shows_while_its_icon_is_parked() {
+    let mut fixture = Fixture::destroying();
+    assert_eq!(fixture.count_text(), "5");
+    let press = MouseButtonState {
+        press: true,
+        held: true,
+        ..MouseButtonState::default()
+    };
+    let point = fixture.centre("cell0");
+    fixture.step(Some((point, press)), None);
+    assert!(fixture.core.hand.is_some());
+    assert_eq!(fixture.count_text(), "", "hidden while the icon is in the hand");
+    let point = fixture.centre("area_samma");
+    fixture.step(
+        Some((
+            point,
+            MouseButtonState {
+                release: true,
+                ..MouseButtonState::default()
+            },
+        )),
+        None,
+    );
+    assert!(fixture.visible("btn_Destroy_ok"));
+    assert_eq!(
+        fixture.count_text(),
+        "5",
+        "a parked icon leaves its count showing"
+    );
+}
+
+#[test]
+fn q2076_iwn_026_ok_keeps_the_icon_parked_until_a_success_reply() {
+    let mut fixture = Fixture::destroying();
+    fixture.park();
+    let effects = fixture.step(None, Some("btn_Destroy_ok"));
+    assert!(!fixture.visible("btn_Destroy_ok"), "OK closes the panel at once");
+    let seq = fixture.send(effects);
+    fixture.step(None, None);
+    assert_eq!(fixture.icons(), (0, 1), "parked until the reply");
+    assert_eq!(
+        fixture.count_text(),
+        "5",
+        "the count string stays until the reply"
+    );
+    fixture.receive(ServerMessage::InventoryUpdate {
+        reason: crate::session::messages::InventoryReason::Destroy,
+        changes: vec![crate::session::messages::SlotChange {
+            pos: pos(PLACE),
+            inst: None,
+        }],
+        money: None,
+        weight: None,
+        areas: None,
+        notice: None,
+    });
+    assert_eq!(
+        fixture.icons(),
+        (0, 1),
+        "parked until the reply, after the place's update too"
+    );
+    fixture.receive(ServerMessage::ItemResult {
+        seq,
+        code: ItemCode::Ok,
+        detail: None,
+    });
+    fixture.step(None, None);
+    assert_eq!(fixture.icons(), (0, 0), "1: the item is removed");
+    assert_eq!(fixture.count_text(), "");
+}
+
+#[test]
+fn q2076_iwn_026_enter_and_a_refusal_return_the_icon_to_its_cell() {
+    let mut fixture = Fixture::destroying();
+    fixture.park();
+    let ui = &mut fixture.ui.windows;
+    let mut effects = Vec::new();
+    assert!(fixture.inventory.key(
+        &mut fixture.core,
+        ui,
+        &fixture.windows,
+        &key(NamedKey::Enter),
+        &mut effects,
+    ));
+    let effects = fixture.step(None, None);
+    assert!(
+        !fixture.visible("btn_Destroy_ok"),
+        "Enter closes the panel at once"
+    );
+    let seq = fixture.send(effects);
+    fixture.step(None, None);
+    assert_eq!(fixture.icons(), (0, 1), "parked until the reply");
+    assert_eq!(fixture.count_text(), "5");
+    fixture.receive(ServerMessage::ItemResult {
+        seq,
+        code: ItemCode::NotAllowed,
+        detail: None,
+    });
+    fixture.step(None, None);
+    assert_eq!(fixture.icons(), (1, 0), "0: the icon returns to its cell");
+    assert_eq!(fixture.count_text(), "5");
+    assert!(fixture.core.hand.is_none());
+}
+
+#[test]
+fn q2076_iwn_026_cancel_returns_the_icon() {
+    let mut fixture = Fixture::destroying();
+    fixture.park();
+    let effects = fixture.step(None, Some("btn_Destroy_cancel"));
+    assert!(effects.is_empty(), "cancel sends nothing: {effects:?}");
+    assert!(!fixture.visible("btn_Destroy_ok"), "cancel closes the panel");
+    assert_eq!(fixture.icons(), (1, 0), "the icon is back in its cell");
+    assert!(fixture.core.hand.is_none());
+    // Escape does the same.
+    fixture.park();
+    let ui = &mut fixture.ui.windows;
+    let mut effects = Vec::new();
+    assert!(fixture.inventory.key(
+        &mut fixture.core,
+        ui,
+        &fixture.windows,
+        &key(NamedKey::Escape),
+        &mut effects,
+    ));
+    fixture.step(None, None);
+    assert!(!fixture.visible("btn_Destroy_ok"));
+    assert_eq!(fixture.icons(), (1, 0), "Escape returns the icon too");
+}
+
+#[test]
+fn q2076_iwn_026_destroy_panel_draws_above_later_controls_and_icons() {
+    let mut fixture = Fixture::destroying();
+    fixture.park();
+    let area = fixture.shape().control("area_samma");
+    let drawn = fixture.drawn();
+    let index = |what: &str, rect: Option<Rect>| {
+        drawn
+            .iter()
+            .position(|(id, at)| id == what && rect.is_none_or(|rect| *at == rect))
+            .unwrap_or_else(|| panic!("{what} is drawn: {drawn:?}"))
+    };
+    let coin = index("ui/coin.ktx2", None);
+    let parked = index(ICON, Some(area));
+    let panel = index("ui/destroy_back.ktx2", None);
+    assert!(
+        coin < panel && parked < panel,
+        "btn_gold, listed after area_samma, and the parked icon draw before the panel: {drawn:?}"
+    );
+}
+
+#[test]
+fn q2076_iwn_022_base_bag_draws_above_the_destroy_panel() {
+    let mut fixture = Fixture::destroying();
+    fixture.park();
+    // Both groups shown at once, so their order shows.
+    let ui = &mut fixture.ui.windows;
+    let bag = fixture.windows.control(ui, NAME, "base_bag").unwrap();
+    ui.window_mut(fixture.id).unwrap().tree.set_hidden(bag, false);
+    let drawn = fixture.drawn();
+    let index = |what: &str| drawn.iter().position(|(id, _)| id == what).unwrap();
+    let (coin, panel, back) = (
+        index("ui/coin.ktx2"),
+        index("ui/destroy_back.ktx2"),
+        index("ui/bag_back.ktx2"),
+    );
+    assert!(
+        coin < panel && panel < back,
+        "base_bag draws after the panel and after the controls listed before it: {drawn:?}"
+    );
+    let icon = drawn.iter().rposition(|(id, _)| id == ICON).unwrap();
+    assert!(icon < back, "base_bag draws above the icons: {drawn:?}");
+}
+
+// IWN-026 (Q-2085): while the destroy panel shows, `img_Destroy_middle` stretches from `img_Destroy_top`'s top to
+// `img_Destroy_bottom`'s bottom, and that span is the panel's hit area.
+
+/// The destroy panel's three images, text and buttons; the span they make reaches left of the window's region.
+/// `btn_gold`, listed after the destroy area, lies inside the span and under both panel buttons; `btn_toggle` lies
+/// outside the span. Rectangles are relative to the parent.
+const PANEL_LAYOUT: &str = r"[[root.children]]
+id='cell0'
+kind='area'
+area_kind='bag_cells'
+rect=[10,100,50,140]
+[[root.children]]
+id='cnt0'
+kind='text'
+font={role='ui',size=10}
+rect=[10,125,50,140]
+[[root.children]]
+id='btn_toggle'
+kind='button'
+mode='toggle'
+rect=[130,30,160,50]
+[[root.children]]
+id='area_samma'
+kind='area'
+area_kind='destroy'
+rect=[140,100,183,143]
+[[root.children.children]]
+id='img_Destroy_bottom'
+kind='image'
+texture='ui/destroy_bottom.ktx2'
+uv=[0,40,64,48]
+rect=[-160,75,4,85]
+[[root.children.children]]
+id='img_Destroy_middle'
+kind='image'
+texture='ui/destroy_middle.ktx2'
+uv=[0,8,64,40]
+rect=[-160,2,4,75]
+[[root.children.children]]
+id='img_Destroy_top'
+kind='image'
+texture='ui/destroy_top.ktx2'
+uv=[0,0,64,8]
+rect=[-160,-11,4,2]
+[[root.children.children]]
+id='string_Destroy'
+kind='text'
+font={role='ui',size=10}
+rect=[-140,10,-20,25]
+[[root.children.children]]
+id='btn_Destroy_ok'
+kind='button'
+rect=[-100,50,-70,65]
+[[root.children.children]]
+id='btn_Destroy_cancel'
+kind='button'
+rect=[-60,50,-30,65]
+[[root.children]]
+id='btn_gold'
+kind='button'
+rect=[60,150,90,180]
+";
+/// Screen points: inside the span but left of the window's region; on `btn_Destroy_ok` and on
+/// `btn_Destroy_cancel` where `btn_gold` lies under them; in the window, outside the span and every control.
+const LEFT_OF_REGION: [i32; 2] = [290, 230];
+const ON_OK: [i32; 2] = [365, 257];
+const ON_CANCEL: [i32; 2] = [385, 257];
+const BARE: [i32; 2] = [490, 380];
+const PRESS: MouseButtonState = MouseButtonState {
+    press: true,
+    release: false,
+    held: true,
+    double: false,
+};
+const HELD: MouseButtonState = MouseButtonState {
+    press: false,
+    release: false,
+    held: true,
+    double: false,
+};
+const RELEASE: MouseButtonState = MouseButtonState {
+    press: false,
+    release: true,
+    held: false,
+    double: false,
+};
+
+impl Fixture {
+    /// A control by its role, or by its layout id for one the profile does not name.
+    fn node(&self, role: &str) -> NodeId {
+        let ui = &self.ui.windows;
+        self.windows
+            .control(ui, NAME, role)
+            .or_else(|| ui.window(self.id)?.tree.find([role]))
+            .unwrap()
+    }
+
+    /// Mouse frames through the UI's window walk with the control behaviour (UIS-020, UIS-030): the events of
+    /// all of them and whether a window used any.
+    fn walk(&mut self, frames: &[([i32; 2], MouseButtonState)]) -> (Vec<UiEvent>, bool) {
+        let text = cs_ui::text::TextEngine::new(Default::default(), |_| None).unwrap();
+        let mut controls = cs_ui::controls::Controls::new(text, Default::default());
+        let mut events = Vec::new();
+        let mut used = false;
+        for &([x, y], left) in frames {
+            let input = UiInput {
+                cursor: Some(CursorPosition {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                }),
+                left,
+                ..UiInput::default()
+            };
+            let frame = self
+                .ui
+                .frame_sampled(input, Duration::ZERO, &mut Platform, &mut controls);
+            used |= frame.mouse_used;
+            events.extend(frame.events);
+        }
+        (events, used)
+    }
+
+    /// A left click at `point` through the UI's walk, its events then given to the inventory; returns the UI's
+    /// events, whether a window used the mouse and the inventory's effects.
+    fn click_at(&mut self, point: [i32; 2]) -> (Vec<UiEvent>, bool, Vec<Effect>) {
+        // The cursor moves there first: the window it left keeps the frame it leaves in (UIS-020).
+        self.walk(&[(point, MouseButtonState::default())]);
+        let (events, used) = self.walk(&[(point, PRESS), (point, RELEASE)]);
+        let effects = self.step_with(Some((point, RELEASE)), events.clone());
+        (events, used, effects)
+    }
+
+    /// Whether `events` hold a click, press or right click on `role`.
+    fn acted(&self, events: &[UiEvent], role: &str) -> bool {
+        let node = self.node(role);
+        events.iter().any(|event| {
+            matches!(event, UiEvent::Click { node: at } | UiEvent::Down { node: at } | UiEvent::RightClick { node: at }
+                if *at == node)
+        })
+    }
+
+    /// Presses at `from`, drags by `delta` and releases; returns the window's region afterwards.
+    fn drag_window(&mut self, from: [i32; 2], [dx, dy]: [i32; 2]) -> Rect {
+        let to = [from[0] + dx, from[1] + dy];
+        self.walk(&[(from, MouseButtonState::default())]);
+        self.walk(&[(from, PRESS), (to, HELD), (to, RELEASE)]);
+        self.step(None, None);
+        self.shape().region
+    }
+}
+
+#[test]
+fn q2085_iwn_026_middle_image_stretches_from_top_to_bottom() {
+    let mut fixture = Fixture::destroying_with(PANEL_LAYOUT);
+    fixture.park();
+    let shape = fixture.shape();
+    let (top, middle, bottom) = (
+        shape.control("img_Destroy_top"),
+        shape.control("img_Destroy_middle"),
+        shape.control("img_Destroy_bottom"),
+    );
+    let quads = fixture.quads();
+    let index = |asset: &str| {
+        quads
+            .iter()
+            .position(|quad| quad.texture.asset_id() == Some(asset))
+            .unwrap_or_else(|| panic!("{asset} is drawn: {quads:?}"))
+    };
+    let (b, m, t) = (
+        index("ui/destroy_bottom.ktx2"),
+        index("ui/destroy_middle.ktx2"),
+        index("ui/destroy_top.ktx2"),
+    );
+    assert!(
+        b < m && m < t,
+        "drawn in layout order bottom, middle, top: {quads:?}"
+    );
+    let rect = |quad: &cs_ui::draw::UiQuad| quad.rect.map(|n| n as i32);
+    assert_eq!(
+        rect(&quads[m]),
+        [middle[0], top[1], middle[2], bottom[3]],
+        "the middle spans from the top image's top to the bottom image's bottom"
+    );
+    assert_eq!(
+        (rect(&quads[t]), rect(&quads[b])),
+        (top, bottom),
+        "top and bottom keep their rectangles"
+    );
+    let tree = &fixture.ui.windows.window(fixture.id).unwrap().tree;
+    let authored = tree
+        .image_quad(fixture.node("img_Destroy_middle"), quads[m].colour)
+        .unwrap();
+    assert_eq!(quads[m].uv, authored.uv, "the same texture rectangle, stretched");
+    assert_eq!(quads[m].texture, authored.texture);
+}
+
+#[test]
+fn q2085_iwn_026_inside_the_span_only_the_panel_takes_the_mouse() {
+    let mut fixture = Fixture::destroying_with(PANEL_LAYOUT);
+    fixture.park();
+    let point = fixture.centre("btn_gold");
+    let (events, used, effects) = fixture.click_at(point);
+    assert!(used, "the panel takes the click");
+    assert!(
+        !fixture.acted(&events, "btn_gold"),
+        "btn_gold, under the panel's span, takes no click: {events:?}"
+    );
+    assert!(effects.is_empty(), "{effects:?}");
+    let point = fixture.centre("cell0");
+    let (events, used, effects) = fixture.click_at(point);
+    assert!(used && effects.is_empty());
+    assert!(!fixture.acted(&events, "cell0"), "{events:?}");
+    let (events, used, effects) = fixture.click_at(LEFT_OF_REGION);
+    assert!(
+        used,
+        "the span left of the window's region is the panel's hit area too"
+    );
+    assert!(effects.is_empty(), "{effects:?} {events:?}");
+    assert!(fixture.visible("btn_Destroy_ok"), "the panel still shows");
+    assert_eq!(fixture.icons(), (0, 1), "the icon stays parked");
+    assert!(fixture.core.hand.is_none());
+}
+
+#[test]
+fn q2085_iwn_026_outside_the_span_the_window_swallows_the_mouse() {
+    let mut fixture = Fixture::destroying_with(PANEL_LAYOUT);
+    fixture.park();
+    let point = fixture.centre("btn_toggle");
+    let (events, used, effects) = fixture.click_at(point);
+    assert!(used, "the window takes the click");
+    assert!(!fixture.acted(&events, "btn_toggle"), "{events:?}");
+    assert!(!fixture.checked("btn_toggle"), "the toggle does not change");
+    assert!(effects.is_empty(), "{effects:?}");
+    let region = fixture.shape().region;
+    fixture.walk(&[(BARE, MouseButtonState::default())]);
+    let (_, used) = fixture.walk(&[(BARE, PRESS), (BARE, RELEASE)]);
+    assert!(used, "a press on the window's bare background is swallowed");
+    assert_eq!(
+        fixture.drag_window(BARE, [30, 20]),
+        region,
+        "the window does not move"
+    );
+    assert!(fixture.visible("btn_Destroy_ok"), "the panel still shows");
+    assert_eq!(fixture.icons(), (0, 1));
+}
+
+#[test]
+fn q2085_iwn_026_panel_buttons_take_the_mouse_over_later_controls() {
+    let mut fixture = Fixture::destroying_with(PANEL_LAYOUT);
+    fixture.park();
+    let (events, _, effects) = fixture.click_at(ON_OK);
+    assert!(
+        fixture.acted(&events, "btn_Destroy_ok"),
+        "OK takes the click: {events:?}"
+    );
+    assert!(!fixture.acted(&events, "btn_gold"), "{events:?}");
+    assert!(!fixture.visible("btn_Destroy_ok"), "OK closes the panel");
+    fixture.send(effects);
+
+    let mut fixture = Fixture::destroying_with(PANEL_LAYOUT);
+    fixture.park();
+    let (events, _, effects) = fixture.click_at(ON_CANCEL);
+    assert!(
+        fixture.acted(&events, "btn_Destroy_cancel"),
+        "cancel takes the click: {events:?}"
+    );
+    assert!(!fixture.acted(&events, "btn_gold"), "{events:?}");
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(!fixture.visible("btn_Destroy_ok"), "cancel closes the panel");
+    assert_eq!(fixture.icons(), (1, 0), "the icon is back in its cell");
+}
+
+#[test]
+fn q2085_iwn_026_hidden_panel_changes_nothing() {
+    fn unchanged(fixture: &mut Fixture, when: &str) {
+        assert!(
+            !fixture.visible("img_Destroy_middle"),
+            "{when}: the panel is hidden"
+        );
+        let point = fixture.centre("btn_gold");
+        let (events, _, _) = fixture.click_at(point);
+        assert!(
+            fixture.acted(&events, "btn_gold"),
+            "{when}: btn_gold takes its click: {events:?}"
+        );
+        let (_, used, _) = fixture.click_at(LEFT_OF_REGION);
+        assert!(
+            !used,
+            "{when}: left of the window's region nothing takes the mouse"
+        );
+        let point = fixture.centre("btn_toggle");
+        fixture.click_at(point);
+        assert!(fixture.checked("btn_toggle"), "{when}: the toggle toggles");
+        fixture.click_at(point);
+        assert!(!fixture.checked("btn_toggle"), "{when}: and back");
+        let region = fixture.shape().region;
+        let moved = fixture.drag_window(BARE, [30, 20]);
+        assert_eq!(
+            moved,
+            Fixture::shift(region, [30, 20]),
+            "{when}: the window drags"
+        );
+        let back = [BARE[0] + 30, BARE[1] + 20];
+        assert_eq!(fixture.drag_window(back, [-30, -20]), region, "{when}: and back");
+        let tree = &fixture.ui.windows.window(fixture.id).unwrap().tree;
+        let middle = tree.node(fixture.node("img_Destroy_middle")).unwrap();
+        assert_eq!(
+            (middle.hit, middle.click_on_press, middle.right_click),
+            (None, false, false),
+            "{when}: the middle image keeps its authored hit"
+        );
+        assert_eq!(
+            fixture.shape().control("img_Destroy_middle"),
+            Fixture::shift(
+                tree.layout_rect(fixture.node("img_Destroy_middle")).unwrap(),
+                [region[0], region[1]]
+            ),
+            "{when}: the middle image keeps its rectangle"
+        );
+    }
+    let mut fixture = Fixture::destroying_with(PANEL_LAYOUT);
+    unchanged(&mut fixture, "never shown");
+    fixture.park();
+    fixture.step(None, Some("btn_Destroy_cancel"));
+    unchanged(&mut fixture, "after a cancel");
+    fixture.park();
+    let effects = fixture.step(None, Some("btn_Destroy_ok"));
+    let seq = fixture.send(effects);
+    fixture.receive(ServerMessage::ItemResult {
+        seq,
+        code: ItemCode::NotAllowed,
+        detail: None,
+    });
+    fixture.step(None, None);
+    unchanged(&mut fixture, "after a refused destroy");
+}
+
+impl Fixture {
+    fn shift([l, t, r, b]: Rect, [x, y]: [i32; 2]) -> Rect {
+        [l + x, t + y, r + x, b + y]
+    }
 }

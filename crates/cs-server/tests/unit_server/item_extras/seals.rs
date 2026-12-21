@@ -947,6 +947,68 @@ async fn ixs_044_045_default_rule_refuses_leader_office_and_level() {
     f.end().await;
 }
 
+/// CSS-157, CSS-032, CSS-045, IXS-045: a sealed chief leaves its clan as a chief leaving under
+/// `transfer`: the other member, online, becomes chief and gets its `chief` entry from storage
+/// (`other` = its own name), and the clan is released for its next request.
+#[tokio::test]
+async fn css_157_a_sealed_chief_hands_its_clan_on_and_releases_it() {
+    let _timed = Timed::start("css_157_sealed_chief");
+    let mut f = Fixture::build(
+        Options::new(true, true, false).rules(SEAL_RULES).social(""),
+        |db, [first, _, finch]| {
+            super::super::clans::seed_clan(db, &[finch, first], "Wings");
+        },
+    )
+    .await;
+    let (at, serial) = scroll();
+    f.a.seal_character(SealCharacter {
+        seq: 60,
+        at,
+        serial,
+        character: f.target.0,
+        name: "Finch".into(),
+        code: "open-sesame".into(),
+    })
+    .unwrap();
+    let (mut chief, mut sealed) = (None, false);
+    timeout(WATCHDOG, async {
+        while chief.is_none() || !sealed {
+            match f.a.recv().await.unwrap() {
+                ServerMessage::ClanEvent(event) if event.kind == cs_bot::proto::ClanEventKind::Chief => {
+                    chief = Some(event);
+                }
+                ServerMessage::ItemResult(result) if result.seq == 60 => {
+                    assert_eq!(result.code, ItemCode::Ok, "{result:?}");
+                    sealed = true;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let chief = chief.unwrap();
+    assert_eq!(
+        (chief.name.as_deref(), chief.other.as_deref()),
+        (None, Some("Kestrel"))
+    );
+    let clans = f.world.server().clans(WORLD).unwrap();
+    assert!(clans.membership(f.target).is_none());
+    assert_eq!(clans.membership(f.first).map(|member| member.duty), Some(1));
+    f.a.clan_notice_set(cs_bot::proto::ClanNoticeSet { text: "Ours".into() })
+        .unwrap();
+    let ServerMessage::SocialResult(answer) = receive(&mut f.a, |message| {
+        matches!(message, ServerMessage::SocialResult(result)
+            if result.action == cs_bot::proto::SocialAction::ClanNotice)
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(answer.code, cs_bot::proto::SocialCode::Ok);
+    f.end().await;
+}
+
 /// IXS-045, NQS-064: a character sealed while its party holds it offline in the disconnect grace
 /// leaves the party at the seal: Falcon hears `PartyRemoved { left }` for it at once, not an
 /// `offline` removal when the grace ends.

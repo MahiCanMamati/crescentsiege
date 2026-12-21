@@ -472,22 +472,43 @@ impl UiTree {
             .filter(|&id| self.is_visible(id) && self.node(id).is_some_and(|node| !node.disabled))
     }
 
-    /// Hides a control or group and clears any entry focus inside it.
+    /// Hides a control or group and clears any entry focus inside it. Hiding a shown control sets every push button
+    /// inside it, at any depth, back to normal (UIS-030, Q-2088); the hidden control's own state is not part of that
+    /// rule, so a button hidden itself keeps it.
     pub fn set_hidden(&mut self, id: NodeId, hidden: bool) {
-        if let Some(node) = self.node_mut(id) {
-            node.hidden = hidden;
+        let Some(node) = self.node_mut(id) else {
+            self.entry_focus = self.focused_entry();
+            return;
+        };
+        let hides = hidden && !node.hidden;
+        node.hidden = hidden;
+        if hides {
+            let mut pending = node.children.clone();
+            while let Some(child) = pending.pop() {
+                if let Some(node) = self.nodes.get_mut(&child) {
+                    pending.extend_from_slice(&node.children);
+                    controls::reset_button_for_hide(node);
+                }
+            }
         }
         self.entry_focus = self.focused_entry();
     }
 
+    /// Sets one push button back to normal by UIS-030's hide rule: hover and press cleared, `checked`, disabled and
+    /// blinking kept (Q-2092). For a button a behaviour resets itself, such as a row button template with no group
+    /// around it on NQP-028's page turn. Other nodes are left as they are.
+    pub fn reset_button(&mut self, id: NodeId) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            controls::reset_button_for_hide(node);
+        }
+    }
+
+    /// A hidden window's nodes: every push button back to normal (UIS-030, Q-2088) and any drag dropped.
     pub(crate) fn reset_for_hide(&mut self) {
         self.pointer_suspended = false;
         self.focus_entry(None);
         for node in self.nodes.values_mut() {
-            controls::reset_for_hide(&mut node.control, node.button_visual);
-            if node.button_visual != ButtonVisual::Blinking {
-                node.button_visual = ButtonVisual::Normal;
-            }
+            controls::reset_for_hide(node);
         }
     }
 

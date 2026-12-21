@@ -183,6 +183,7 @@ seconds unless the key name specifies days.
 | `characters.purge_days` | integer, 0–65,535 days | `30` | CHA-004 |
 | `social.pending_days` (in `profile/social.toml`, `[social]`; server) | integer, 0–65,535 days. The daily maintenance drops pending clan entries older than this; `0` keeps them forever | `30` | OPS-033, CSS-170 |
 | `characters.start` | list of 0–8 placement records | `[]` | CHA-011 |
+| `characters.start_points` | integer, 0–4,294,967,295 national points a new character starts with; the server refuses a value above `points.max` at start-up | `0` | CHA-002 |
 | `logout.combat_delay` | integer, 0–65,535 s | `0` | SES-015 |
 | `move.tolerance` | float, 1–2 | `1.2` | WLD-010 |
 | `move.slack` | float, 0–10 m | `0.5` | WLD-010 |

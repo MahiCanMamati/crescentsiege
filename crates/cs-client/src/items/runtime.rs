@@ -584,11 +584,14 @@ impl FrontRuntime {
                 )
             })
         };
+        // A pending inventory confirmation keeps the mouse from the world, the destroy panel's too, whose icon is
+        // parked out of the hand (IWN-026).
         if hotkey_mouse
             || window_mouse
             || held
             || hud.items.core.hand.is_some()
             || hud.items.core.count.is_some()
+            || !hud.items.inventory.draws_hand()
         {
             frame.mouse_used = true;
             self.input.frame.mouse.left = Default::default();
@@ -712,7 +715,10 @@ impl FrontRuntime {
         );
         let name = ui.window(window)?.name();
         let drawn = match name {
-            inventory::NAME => core.drawn_counts(&hud.items.inventory.cells(ui, windows, &data, core)),
+            inventory::NAME => {
+                let inventory = &hud.items.inventory;
+                inventory.drawn_counts(core, &inventory.cells(ui, windows, &data, core))
+            }
             trade::NAME => core.drawn_counts(&trade::Trade::cells(ui, windows, &data, core)),
             "shop" | "storage" => {
                 core.drawn_counts(&hud.items.npc_windows.npc_cells(core, ui, windows, &data, name))

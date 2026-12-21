@@ -1787,8 +1787,12 @@ tested = [
 
 [id."ZON-010"]
 file = "17-zones.md"
-implemented = ["crates/cs-profile/src/engine/zone.rs"]
-tested = ["cs-world/tests/zone_table.rs::t_zon_02_all_columns_compile_from_both_sources_and_are_readable"]
+implemented = ["crates/cs-profile/src/engine/zone.rs", "crates/cs-server/src/data/zones.rs::GuardTargets"]
+tested = [
+    "cs-world/tests/zone_table.rs::t_zon_02_all_columns_compile_from_both_sources_and_are_readable",
+    "cs-world/tests/zone_table.rs::t_zon_02_bad_refs_ranges_and_lists_include_source_locations",
+    "cs-world/tests/zone_table.rs::t_zon_02_profile_adds_a_column_and_row_defaults_are_used",
+]
 source = "auto"
 
 [id."ZON-011"]
@@ -8219,8 +8223,12 @@ tested = ["cs-ui/tests/core_windows.rs::t_uis_01_copies_of_ordinary_registry_win
 
 [id."UIS-028"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/clone.rs", "crates/cs-ui/src/windows.rs::instantiate_layout"]
-tested = ["cs-ui/tests/controls.rs::copied_button_text_draw_and_hit_order", "cs-client/tests/front_login.rs::q1535_world_entries_keep_authored_order_and_optional_roles_are_silent"]
+implemented = ["crates/cs-ui/src/clone.rs", "crates/cs-ui/src/windows.rs::instantiate_layout", "crates/cs-client/src/m10/scenes/event_strip.rs"]
+tested = [
+    "cs-ui/tests/controls.rs::copied_button_text_draw_and_hit_order",
+    "cs-client/tests/front_login.rs::q1535_world_entries_keep_authored_order_and_optional_roles_are_silent",
+    "cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_items_keep_layout_child_order_when_copies_reverse", # Q-2089
+]
 
 [id."UIS-030"]
 file = "26-ui-system.md"
@@ -8230,6 +8238,11 @@ implemented = [
     # Q-2043: each button keeps its own hover; a message box's answer buttons are push buttons too.
     "crates/cs-ui/src/controls/mod.rs::push_button",
     "crates/cs-ui/src/message_box.rs::mouse_answer",
+    # Q-2088: hiding a window or control sets the push buttons inside it back to normal.
+    "crates/cs-ui/src/tree.rs::set_hidden",
+    "crates/cs-ui/src/tree.rs::reset_for_hide",
+    "crates/cs-ui/src/controls/mod.rs::reset_button_for_hide",
+    "crates/cs-client/src/front/screens/world_list.rs::refresh_world_selection",
 ]
 tested = [
     "cs-ui/tests/controls.rs::t_uis_011_button_edges_and_visuals",
@@ -8244,6 +8257,11 @@ tested = [
     "cs-ui/tests/controls.rs::uis_051_box_buttons_show_hover_and_pressed_images_and_play_their_sounds",
     "cs-ui/tests/controls.rs::uis_051_box_button_leave_is_edge_triggered",
     "cs-client/tests/front_create.rs::gst_011_q2047_create_keeps_its_hover_from_its_box_to_the_end",
+    "cs-ui/tests/controls.rs::uis_030_q2088_a_hidden_window_shows_its_hovered_button_normal_again",
+    "cs-ui/tests/controls.rs::uis_030_q2088_hiding_a_group_sets_its_buttons_back_to_normal_at_any_depth",
+    "cs-ui/tests/controls.rs::uis_030_q2088_hiding_a_button_itself_leaves_its_own_state",
+    "cs-ui/tests/controls.rs::uis_030_q2088_a_checked_toggle_stays_checked_and_pressed_across_a_hide",
+    "cs-client::front::screens::world_list::tests::gst_056_q2088_a_hidden_group_mark_sets_its_buttons_back_to_normal",
 ]
 
 [id."UIS-031"]
@@ -8315,8 +8333,16 @@ tested = [
 
 [id."UIS-038"]
 file = "26-ui-system.md"
-implemented = ["crates/cs-ui/src/controls/scrollbar.rs"]
-tested = ["cs-ui/tests/controls.rs::t_uis_011_list_row_edges_and_scrollbar"]
+implemented = [
+    "crates/cs-ui/src/controls/scrollbar.rs",
+    "crates/cs-ui/src/controls/slider.rs::set", # Q-2077: the bar only clamps the owner's range and position
+    "crates/cs-client/src/hud/chat/output.rs::render", # Q-2077: the chat and information outputs set range and position
+]
+tested = [
+    "cs-ui/tests/controls.rs::t_uis_011_list_row_edges_and_scrollbar",
+    "cs-client::hud::chat::output::tests::hud_106_q2077_one_display_line_keeps_the_layout_thumb_and_two_put_it_at_the_bottom",
+    "cs-client::hud::chat::output::tests::hud_106_q2077_a_scrolled_up_view_holds_while_the_range_grows_and_bar_and_wheel_scroll_by_lines",
+]
 
 [id."UIS-039"]
 file = "26-ui-system.md"
@@ -9775,7 +9801,10 @@ tested = [
 [id."GST-056"]
 file = "28-game-states.md"
 implemented = ["crates/cs-client/src/front/screens/world_list.rs"]
-tested = ["cs-client/tests/front_login.rs::t_gst_06_list_placement_gauges_controls_and_notices"]
+tested = [
+    "cs-client/tests/front_login.rs::t_gst_06_list_placement_gauges_controls_and_notices",
+    "cs-client::front::screens::world_list::tests::gst_056_q2088_a_hidden_group_mark_sets_its_buttons_back_to_normal",
+]
 
 [id."GST-057"]
 file = "28-game-states.md"
@@ -11114,7 +11143,14 @@ tested = ["cs-client/tests/hud_core/chat_acceptance.rs::t_hud_10_receive_pipelin
 [id."HUD-106"]
 file = "29-hud.md"
 implemented = ["crates/cs-profile/src/engine/ui_bindings/hud.rs", "crates/cs-client/src/hud/chat/output.rs", "crates/cs-client/src/hud/chat/window.rs::render", "crates/cs-ui/src/controls/text.rs::plain_line_ranges"]
-tested = ["cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_output_views_resize_filters_history_and_repeat", "cs-client::hud::chat::output::tests::chat_wrap_uses_control_policy_and_caps_the_message_at_two_rows"]
+tested = [
+    "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_output_views_resize_filters_history_and_repeat",
+    "cs-client::hud::chat::output::tests::chat_wrap_uses_control_policy_and_caps_the_message_at_two_rows",
+    "cs-client::hud::chat::output::tests::hud_106_q2077_one_display_line_keeps_the_layout_thumb_and_two_put_it_at_the_bottom", # Q-2077: range 0 ..= 0 below two display lines
+    "cs-client::hud::chat::output::tests::hud_106_q2077_following_puts_position_at_the_last_display_line_and_a_wrapped_line_counts_two",
+    "cs-client::hud::chat::output::tests::hud_106_q2077_a_scrolled_up_view_holds_while_the_range_grows_and_bar_and_wheel_scroll_by_lines",
+    "cs-client::hud::chat::output::tests::hud_106_q2077_a_resize_keeps_the_position_clamped",
+]
 
 [id."HUD-107"]
 file = "29-hud.md"
@@ -12843,10 +12879,13 @@ implemented = [
     "crates/cs-client/src/items/core.rs::count_total",
     "crates/cs-client/src/items/core.rs::refresh_cell",
     "crates/cs-client/src/hud/mod.rs::set_text_effect",
+    # Q-2076: a parked icon is not in the hand, so its cell's count string stays.
+    "crates/cs-client/src/items/inventory.rs::drop_inside",
 ]
 tested = [
     "cs-client/tests/world_session/item_windows.rs::t_iwn_02_scripted_inventory_draw_lists",
     "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_006_shop_bag_counts_survive_the_merchant_no_count_rule",
+    "cs-client::q2076_iwn_006_count_string_shows_while_its_icon_is_parked",
 ]
 
 [id."IWN-007"]
@@ -12986,8 +13025,14 @@ implemented = [
     "crates/cs-client/src/items/inventory.rs::send_move",
     "crates/cs-client/src/items/moves.rs",
     "crates/cs-client/src/items/npc/interaction.rs::npc_drop",
+    # Q-2076: `base_bag` draws above the window's other controls and icons.
+    "crates/cs-client/src/items/inventory.rs::top_controls",
 ]
-tested = ["cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_storage_right_click_and_occupied_drop_policy", "cs-client/tests/world_session/item_windows.rs::t_iwn_03_drag_reverts_and_resynchronises"]
+tested = [
+    "cs-client/tests/world_session/item_windows/npc_windows.rs::t_iwn_08_storage_right_click_and_occupied_drop_policy",
+    "cs-client/tests/world_session/item_windows.rs::t_iwn_03_drag_reverts_and_resynchronises",
+    "cs-client::q2076_iwn_022_base_bag_draws_above_the_destroy_panel",
+]
 
 [id."IWN-023"]
 file = "2C-item-windows.md"
@@ -13069,8 +13114,34 @@ tested = ["cs-client/tests/world_session/item_windows.rs::t_iwn_04_inventory_act
 
 [id."IWN-026"]
 file = "2C-item-windows.md"
-implemented = ["crates/cs-client/src/items/inventory.rs::drop_inside", "crates/cs-client/src/items/inventory.rs::confirm"]
-tested = ["cs-client/tests/world_session/item_windows.rs::t_iwn_04_inventory_actions_and_ground_policy"]
+implemented = [
+    "crates/cs-client/src/items/inventory.rs::drop_inside",
+    "crates/cs-client/src/items/inventory.rs::confirm",
+    # Q-2076: the icon parked on `area_samma` until the panel is cancelled or the request answered.
+    "crates/cs-client/src/items/inventory.rs::settle_parked",
+    "crates/cs-client/src/items/inventory.rs::cancel",
+    "crates/cs-client/src/items/inventory.rs::drawn_counts",
+    # Q-2076: the parked icon, and the panel drawn above the window's other controls and icons.
+    "crates/cs-client/src/items/inventory.rs::draw",
+    "crates/cs-client/src/items/inventory.rs::draw_parked",
+    "crates/cs-client/src/items/inventory.rs::top_controls",
+    # Q-2085: the middle image stretched over the panel's span, which is its hit area.
+    "crates/cs-client/src/items/inventory.rs::sync_panel_pointer",
+    "crates/cs-client/src/items/inventory.rs::destroy_span",
+]
+tested = [
+    "cs-client/tests/world_session/item_windows.rs::t_iwn_04_inventory_actions_and_ground_policy",
+    "cs-client::q2076_iwn_026_dropped_icon_is_parked_on_the_destroy_area",
+    "cs-client::q2076_iwn_026_ok_keeps_the_icon_parked_until_a_success_reply",
+    "cs-client::q2076_iwn_026_enter_and_a_refusal_return_the_icon_to_its_cell",
+    "cs-client::q2076_iwn_026_cancel_returns_the_icon",
+    "cs-client::q2076_iwn_026_destroy_panel_draws_above_later_controls_and_icons",
+    "cs-client::q2085_iwn_026_middle_image_stretches_from_top_to_bottom",
+    "cs-client::q2085_iwn_026_inside_the_span_only_the_panel_takes_the_mouse",
+    "cs-client::q2085_iwn_026_outside_the_span_the_window_swallows_the_mouse",
+    "cs-client::q2085_iwn_026_panel_buttons_take_the_mouse_over_later_controls",
+    "cs-client::q2085_iwn_026_hidden_panel_changes_nothing",
+]
 
 [id."IWN-027"]
 file = "2C-item-windows.md"
@@ -14229,6 +14300,8 @@ implemented = [
     "crates/cs-client/src/m10/runtime/dialogue.rs::place_nqp_window",
     "crates/cs-client/src/m10/runtime/dialogue.rs::remove_nqp_copies",
     "crates/cs-client/src/m10/runtime/dialogue.rs::nqp_rows",
+    # Q-2092: a page turn sets a row button template with no group around it to normal.
+    "crates/cs-ui/src/tree.rs::reset_button",
     "crates/cs-profile/src/engine/c6_client/profile/quests_party.rs::register",
     "crates/cs-profile/src/engine/c6_client/profile/check.rs::check_window_tables",
 ]
@@ -14238,6 +14311,11 @@ tested = [
     "cs-client::front::nqp_runtime::dialogue::tests::nqp_028_grow_follow_and_height_restart_from_the_loaded_rects",
     "cs-client::front::nqp_runtime::dialogue::tests::nqp_028_rows_past_max_page_with_max_minus_two_choices",
     "cs-client::front::nqp_runtime::dialogue::tests::nqp_028_no_choices_hide_the_templates",
+    "cs-client::front::nqp_runtime::dialogue::tests::nqp_028_q2088_a_page_turn_resets_the_row_under_a_resting_cursor",
+    "cs-client::front::nqp_runtime::dialogue::tests::nqp_028_q2088_a_row_whose_leave_was_missed_ends_normal_after_the_turn",
+    "cs-client::front::nqp_runtime::dialogue::tests::nqp_028_q2088_a_page_turn_resets_the_template_rows_button",
+    "cs-client::front::nqp_runtime::dialogue::tests::nqp_028_q2092_a_page_turn_sets_an_ungrouped_template_button_to_normal",
+    "cs-client::front::nqp_runtime::dialogue::tests::nqp_028_q2092_an_ungrouped_template_button_whose_leave_was_missed_ends_normal",
     "cs-profile::engine::c6_client::profile::quests_party::tests::nqp_028_029_window_rows_pager_margin_and_colour_load_within_their_limits",
     "cs-profile::engine::c6_client::profile::quests_party::tests::nqp_028_029_window_keys_refuse_values_outside_their_limits",
 ]
@@ -15303,7 +15381,7 @@ tested = ["cs-client/tests/world_session/m12_wave_a.rs::t_wkc_02_timers_follow_l
 [id."WKC-021"]
 file = "2G-war-king-siege.md"
 implemented = ["crates/cs-client/src/m12/overlay.rs", "crates/cs-client/src/hud/minimap.rs::draw_minimap", "crates/cs-client/src/m12/war_status.rs::observe", "crates/cs-client/src/m12/war_status.rs::war_map_war", "crates/cs-profile/src/engine/c6_client/profile/war.rs"]
-tested = ["cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_gate_projections_capture_flags_and_sparse_scores", "cs-client/tests/world_session/m10/helper.rs::t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_full_view_draws_its_own_image", "cs-profile/tests/c6_client.rs::wkc_130_wkc_keys_default_and_bound_as_specified", "cs-client::m12::war_status::tests::q1944_war_map_war_is_the_first_listing_war_with_objectives_in_the_zone"]
+tested = ["cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_gate_projections_capture_flags_and_sparse_scores", "cs-client/tests/world_session/m10/helper.rs::t_hlp_08_minimap_notes_use_zoom_and_the_whole_zone_view", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_war_map_full_view_draws_its_own_image", "cs-client/tests/world_session/m10/helper.rs::t_wkc_03_q2088_a_layer_groups_button_keeps_its_hover_under_a_resting_cursor", "cs-profile/tests/c6_client.rs::wkc_130_wkc_keys_default_and_bound_as_specified", "cs-client::m12::war_status::tests::q1944_war_map_war_is_the_first_listing_war_with_objectives_in_the_zone"]
 
 [id."WKC-022"]
 file = "2G-war-king-siege.md"
@@ -15388,12 +15466,19 @@ implemented = ["crates/cs-profile/src/engine/ui_bindings/foundation.rs", "crates
 tested = [
     "cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_order_panel_fold_join_and_quest_ownership",
     "cs-client::front::nqp_runtime::notices::tests::wkc_050_server_items_stack_above_client_feature_items_at_equal_order", # Q-1796
+    "cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_items_keep_layout_child_order_when_copies_reverse", # Q-2089
 ]
 
 [id."WKC-051"]
 file = "2G-war-king-siege.md"
 implemented = ["crates/cs-client/src/m10/scenes/event_strip.rs"]
-tested = ["cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_order_panel_fold_join_and_quest_ownership"]
+tested = [
+    "cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_strip_order_panel_fold_join_and_quest_ownership",
+    # Q-2089: the panel draws above the items; only its scroll takes the mouse.
+    "cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_press_over_open_panel_text_selects_item_beneath",
+    "cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_press_on_open_panel_scroll_scrolls_without_reaching_item",
+    "cs-client/tests/world_session/m10/scenes.rs::t_wkc_06_second_click_on_own_item_closes_panel",
+]
 
 [id."WKC-052"]
 file = "2G-war-king-siege.md"
@@ -15806,9 +15891,22 @@ tested = [
 
 [id."HLP-014"]
 file = "2H-helper-guide.md"
-implemented = ["crates/cs-profile/src/engine/ui_bindings/foundation.rs", "crates/cs-client/src/m10/helper/help_tab.rs", "crates/cs-client/src/settings/window.rs"]
-tested = ["cs-client/tests/settings_window.rs::t_set_07_template_pages_reopen_and_clear_a_shared_topic_tree"]
-source = "auto"
+implemented = [
+    "crates/cs-profile/src/engine/ui_bindings/foundation.rs",
+    "crates/cs-client/src/m10/helper/help_tab.rs",
+    "crates/cs-client/src/settings/window.rs",
+    "crates/cs-client/src/m10/runtime/journal.rs::tree_heading_buttons", # Q-2086
+    "crates/cs-ui/src/controls/tree.rs::rows", # Q-2086
+]
+tested = [
+    "cs-client/tests/settings_window.rs::t_set_07_template_pages_reopen_and_clear_a_shared_topic_tree",
+    "cs-client::front::screens::helper::views::tests::hlp_014_help_and_faq_templates_are_hidden_at_load",
+    "cs-client::front::screens::helper::views::tests::hlp_014_tree_help_entries_copy_the_row_template",
+    "cs-client::front::screens::helper::views::tests::hlp_014_heading_shows_plus_then_minus_and_lists_children_35_right_26_below",
+    "cs-client::front::screens::helper::views::tests::hlp_014_tree_help_pitch_and_gap_after_an_open_heading",
+    "cs-client::front::screens::helper::views::tests::hlp_014_tree_help_text_starts_after_the_button_or_the_item_gap",
+    "cs-client::front::screens::helper::views::tests::hlp_014_childless_entries_hide_the_expand_button",
+]
 
 [id."HLP-015"]
 file = "2H-helper-guide.md"
@@ -17918,6 +18016,7 @@ tested = [
     "cs-server/tests/zone/familiars/combat.rs::t_fms_05_stance_reactions_and_command_refusals",
     "cs-server/tests/unit_items/familiars/requests.rs::msg_093_each_command_and_feed_gets_one_result_after_its_changes",
     "cs-server/tests/unit_items/familiars/requests.rs::msg_093_097_a_held_reply_is_released_when_its_companion_dies",
+    "cs-server/tests/unit_items/familiars/requests.rs::fms_047_a_another_owners_companion_is_none_and_the_command_range_is_inclusive",
 ]
 
 [id."MSG-094"]
@@ -18446,8 +18545,8 @@ tested = ["cs-server/tests/world/network.rs::t_cha_01_and_03_creation_tables_sta
 
 [id."CHA-002"]
 file = "42-characters.md"
-implemented = ["crates/cs-server/src/world/characters.rs", "crates/cs-server/src/world/stats.rs", "crates/cs-profile/src/engine/server.rs::validate_world_values"]
-tested = ["cs-server/tests/world/network.rs::cha_002_packaged_derive_stats_controls_created_and_entered_vitals", "cs-server/tests/world/network.rs::t_cha_01_and_03_creation_tables_stats_ids_and_placement_fallbacks", "cs-server/tests/world/network.rs::cha_002_q_1334_new_character_starting_values", "cs-profile/tests/server_profile.rs::cha_002_q_1334_start_money_default_bounds_and_refusal"]
+implemented = ["crates/cs-server/src/world/characters.rs", "crates/cs-server/src/world/stats.rs", "crates/cs-profile/src/engine/server.rs::validate_world_values", "crates/cs-server/src/war/points.rs::validate_start_points", "crates/cs-storage/src/sqlite.rs"]
+tested = ["cs-server/tests/world/network.rs::cha_002_packaged_derive_stats_controls_created_and_entered_vitals", "cs-server/tests/world/network.rs::t_cha_01_and_03_creation_tables_stats_ids_and_placement_fallbacks", "cs-server/tests/world/network.rs::cha_002_q_1334_new_character_starting_values", "cs-profile/tests/server_profile.rs::cha_002_q_1334_start_money_default_bounds_and_refusal", "cs-profile/tests/server_profile.rs::cha_002_q_2084_start_points_default_bounds_and_refusal", "cs-server/tests/unit_server/sessions.rs::cha_002_q_2084_new_character_starts_with_start_points", "cs-server::war::tests::cha_002_q_2084_start_points_refused_above_points_max", "cs-storage::sqlite::character_tests::cha_002_q_2084_creation_stores_the_starting_national_points"]
 
 [id."CHA-003"]
 file = "42-characters.md"
@@ -18737,7 +18836,9 @@ implemented = [
     "crates/cs-server/src/zone/npc/search.rs",
     "crates/cs-server/src/zone/npc/search.rs::player_candidate",
     "crates/cs-server/src/zone/npc/search.rs::run",
+    "crates/cs-server/src/zone/npc/search.rs::consider",
     "crates/cs-server/src/zone/npc/settings.rs",
+    "crates/cs-server/src/data/zones.rs::GuardTargets",
 ]
 tested = [
     "cs-server/tests/zone/npc_ai.rs::t_wld_08_activity_refresh_and_guard_exception",
@@ -18745,6 +18846,8 @@ tested = [
     "cs-server/tests/zone/npc_ai.rs::wld_062_guard_search_prioritizes_players_and_falls_back_to_npcs",
     "cs-server/tests/zone/npc_ai.rs::t_wld_09_q1455_horizontal_npc_distance_finds_a_player_below",
     "cs-server/tests/unit_world/npc.rs::wld_062_search_candidates_and_searchers_follow_their_conditions",
+    "cs-server/tests/unit_world/npc.rs::wld_062_q2087_zone_guard_columns_narrow_npc_and_player_candidates",
+    "cs-server::data::zones::tests::wld_062_q2087_guard_targets_read_the_zone_row_or_default",
 ]
 source = "auto"
 
@@ -20261,8 +20364,10 @@ tested = ["cs-server::t_nqs_02_replaced_invalid_late_and_replayed_tokens", "cs-s
 
 [id."NQS-014"]
 file = "48-npc-quest-party-server.md"
-implemented = ["crates/cs-proto/protocol/messages.toml", "crates/cs-server/src/zone/events/mod.rs::queue_event", "crates/cs-server/src/zone/events/dialogue.rs"]
-tested = ["cs-server::t_nqs_02_popup_eviction_and_run_budget", "cs-server::nqs_014_runs_per_second_are_bounded", "cs-server/tests/unit_server/event_runs.rs::nqs_014_triggers_while_dead_do_not_count_toward_the_run_budget"]
+# Q-2078: a trigger refused before its run starts (NQS-002, NQS-007) is refused by its caller and uses none of
+# `dialogue.max_runs`; every run that starts counts and runs, the character dead or not.
+implemented = ["crates/cs-proto/protocol/messages.toml", "crates/cs-server/src/zone/events/mod.rs::queue_event", "crates/cs-server/src/zone/events/mod.rs::start_event_with_reply", "crates/cs-server/src/zone/events/mod.rs::execute_event", "crates/cs-server/src/zone/events/dialogue.rs"]
+tested = ["cs-server::t_nqs_02_popup_eviction_and_run_budget", "cs-server::nqs_014_runs_per_second_are_bounded", "cs-server::nqs_014_runs_that_start_while_dead_count_toward_the_run_budget", "cs-server::nqs_024_a_run_started_while_dead_sends_its_notice_but_no_dialogue_or_window"]
 
 [id."NQS-020"]
 file = "48-npc-quest-party-server.md"
@@ -20277,8 +20382,10 @@ file = "48-npc-quest-party-server.md"
 # written to storage, kept over zone changes, empty at each entry to the world; unset reads 0.
 # Q-2075: `random` is `rng.rand(from, to) < lt` (WLD-110), one draw per evaluation, reversed ends swapped; an
 # event set with `from` above `to` loads.
-implemented = ["crates/cs-server/src/zone/events/conditions.rs::random_condition", "crates/cs-formats/src/events/operations.rs::check", "crates/cs-server/src/zone/events/conditions.rs::condition", "crates/cs-server/src/zone/events/mod.rs::conditions", "crates/cs-formats/src/events/mod.rs", "crates/cs-server/src/zone/events/conditions.rs::is_session_var", "crates/cs-server/src/inventory/profile.rs::bag_kind_free_places", "crates/cs-server/src/zone/simulation.rs::LiveSession"]
-tested = ["cs-server::t_nqs_04_conditions_actions_and_failure_routes", "cs-server::t_nqs_04_party_condition_and_event_recipients", "cs-server::t_nqs_04_every_condition_and_action_at_its_bounds", "cs-server::nqs_021_025_every_condition_at_its_bounds", "cs-storage::sqlite::world_tests::nqs_021_111_variables_are_stored_per_owner_within_their_limits", "cs-server::nqs_021_q2074_free_places_counts_empty_bag_places_at_min_and_max", "cs-server::nqs_021_022_q2074_session_variables_live_in_the_session_only", "cs-formats::events::tests::q2074_free_places_reset_and_session_variables", "cs-server::nqs_021_q2075_random_swaps_reversed_ends", "cs-formats::events::tests::q2075_random_accepts_reversed_ends", "cs-server::nqs_021_gm_002_q2075_gm_var_with_a_session_name_sets_the_session_variable"]
+# Q-2079: `fits { items }` (at most 8 `{ item, count }`) puts each in turn into the places the previous left,
+# existing stacks counted and each place used once.
+implemented = ["crates/cs-server/src/zone/events/conditions.rs::random_condition", "crates/cs-formats/src/events/operations.rs::check", "crates/cs-server/src/zone/events/conditions.rs::condition", "crates/cs-server/src/zone/events/mod.rs::conditions", "crates/cs-formats/src/events/mod.rs", "crates/cs-server/src/zone/events/conditions.rs::is_session_var", "crates/cs-server/src/inventory/profile.rs::bag_kind_free_places", "crates/cs-server/src/zone/simulation.rs::LiveSession", "crates/cs-server/src/zone/events/conditions.rs::fits"]
+tested = ["cs-server::t_nqs_04_conditions_actions_and_failure_routes", "cs-server::t_nqs_04_party_condition_and_event_recipients", "cs-server::t_nqs_04_every_condition_and_action_at_its_bounds", "cs-server::nqs_021_025_every_condition_at_its_bounds", "cs-storage::sqlite::world_tests::nqs_021_111_variables_are_stored_per_owner_within_their_limits", "cs-server::nqs_021_q2074_free_places_counts_empty_bag_places_at_min_and_max", "cs-server::nqs_021_022_q2074_session_variables_live_in_the_session_only", "cs-formats::events::tests::q2074_free_places_reset_and_session_variables", "cs-server::nqs_021_q2075_random_swaps_reversed_ends", "cs-formats::events::tests::q2075_random_accepts_reversed_ends", "cs-server::nqs_021_gm_002_q2075_gm_var_with_a_session_name_sets_the_session_variable", "cs-formats::events::tests::q2079_fits_takes_one_item_or_a_list_of_items", "cs-server::nqs_021_q2079_fits_checks_items_together"]
 
 [id."NQS-022"]
 file = "48-npc-quest-party-server.md"
@@ -20299,12 +20406,14 @@ tested = ["cs-server::t_nqs_04_conditions_actions_and_failure_routes", "cs-serve
 [id."NQS-023"]
 file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-server/src/zone/events/mod.rs::event", "crates/cs-server/src/zone/events/mod.rs::conditions"]
-tested = ["cs-server::t_nqs_05_depth_steps_partial_success_and_commit_failure", "cs-server::nqs_022_023_025_every_action_at_its_bounds_and_control_flow", "cs-server::nqs_023_024_run_bounds_and_one_transaction_per_run", "cs-server/tests/unit_server/quest_runs.rs::nqs_023_026_a_request_hook_counts_as_the_first_nesting_level", "cs-server/tests/unit_server/event_runs.rs::nqs_023_a_run_past_its_bound_logs_the_event_character_and_bound", "cs-server/tests/unit_server/event_runs.rs::nqs_014_triggers_while_dead_do_not_count_toward_the_run_budget", "cs-server/tests/unit_server/event_runs.rs::nqs_022_023_else_and_on_fail_chains_stop_at_the_depth_limit", "cs-server/tests/unit_server/event_runs.rs::nqs_023_run_outcomes_name_the_step_limit_and_a_missing_event"]
+tested = ["cs-server::t_nqs_05_depth_steps_partial_success_and_commit_failure", "cs-server::nqs_022_023_025_every_action_at_its_bounds_and_control_flow", "cs-server::nqs_023_024_run_bounds_and_one_transaction_per_run", "cs-server/tests/unit_server/quest_runs.rs::nqs_023_026_a_request_hook_counts_as_the_first_nesting_level", "cs-server/tests/unit_server/event_runs.rs::nqs_023_a_run_past_its_bound_logs_the_event_character_and_bound", "cs-server/tests/unit_server/event_runs.rs::nqs_022_023_else_and_on_fail_chains_stop_at_the_depth_limit", "cs-server/tests/unit_server/event_runs.rs::nqs_023_run_outcomes_name_the_step_limit_and_a_missing_event"]
 
 [id."NQS-024"]
 file = "48-npc-quest-party-server.md"
-implemented = ["crates/cs-server/src/zone/events/mod.rs::execute_event", "crates/cs-server/src/zone/events/mod.rs::complete_events", "crates/cs-server/src/zone/events/mod.rs::event_failed", "crates/cs-storage/src/sqlite/events.rs"]
-tested = ["cs-server::t_nqs_05_depth_steps_partial_success_and_commit_failure", "cs-server::t_bls_06_story_scene_audiences_and_committed_order", "cs-server::t_nqs_07_killed_server_cannot_leave_a_partial_hand_in", "cs-server::nqs_023_024_run_bounds_and_one_transaction_per_run", "cs-server/tests/unit_server/event_runs.rs::nqs_024_a_run_sends_skill_points_with_the_class_or_level_reason", "cs-server/tests/unit_server/event_runs.rs::nqs_024_a_character_dead_before_the_commit_gets_no_dialogue_from_the_run", "cs-server/tests/unit_server/event_runs.rs::nqs_045_121_kill_credit_waiting_behind_a_commit_survives_a_logout", "cs-server/tests/unit_server/event_runs.rs::nqs_024_a_refill_that_changes_only_hp_or_only_mp_reaches_the_character", "cs-server/tests/unit_server/event_runs.rs::nqs_024_a_run_triggered_at_a_commit_waits_behind_the_queued_runs", "cs-server/tests/unit_server/event_runs.rs::nqs_024_a_waiting_talk_run_needs_its_npc_session"]
+# Q-2081: a character dead before the commit, or a run started while dead, gets the run's own notices and
+# updates; its dialogues and windows (including FeatureOpen, QuestMapOpen and ItemShowcase) are withheld.
+implemented = ["crates/cs-server/src/zone/events/mod.rs::execute_event", "crates/cs-server/src/zone/events/mod.rs::complete_events", "crates/cs-server/src/zone/events/mod.rs::event_failed", "crates/cs-storage/src/sqlite/events.rs", "crates/cs-server/src/zone/events/mod.rs::install_event", "crates/cs-server/src/zone/events/mod.rs::without_dialogues_or_windows"]
+tested = ["cs-server::t_nqs_05_depth_steps_partial_success_and_commit_failure", "cs-server::t_bls_06_story_scene_audiences_and_committed_order", "cs-server::t_nqs_07_killed_server_cannot_leave_a_partial_hand_in", "cs-server::nqs_023_024_run_bounds_and_one_transaction_per_run", "cs-server/tests/unit_server/event_runs.rs::nqs_024_a_run_sends_skill_points_with_the_class_or_level_reason", "cs-server/tests/unit_server/event_runs.rs::nqs_024_a_character_dead_before_the_commit_gets_no_dialogue_from_the_run", "cs-server/tests/unit_server/event_runs.rs::nqs_045_121_kill_credit_waiting_behind_a_commit_survives_a_logout", "cs-server/tests/unit_server/event_runs.rs::nqs_024_a_refill_that_changes_only_hp_or_only_mp_reaches_the_character", "cs-server/tests/unit_server/event_runs.rs::nqs_024_a_run_triggered_at_a_commit_waits_behind_the_queued_runs", "cs-server/tests/unit_server/event_runs.rs::nqs_024_a_waiting_talk_run_needs_its_npc_session", "cs-server::nqs_024_a_run_started_while_dead_sends_its_notice_but_no_dialogue_or_window"]
 
 [id."NQS-025"]
 file = "48-npc-quest-party-server.md"
@@ -20362,8 +20471,10 @@ tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs
 
 [id."NQS-047"]
 file = "48-npc-quest-party-server.md"
-implemented = ["crates/cs-server/src/zone/events/quests/run.rs::quest_complete", "crates/cs-server/src/zone/events/quests/run.rs::quest_payment", "crates/cs-server/src/zone/events/mod.rs::execute_event", "crates/cs-server/src/zone/events/mod.rs::install_event", "crates/cs-server/src/war/points.rs::apply_quest_points", "crates/cs-server/src/war/points.rs::plan_quest_share", "crates/cs-storage/src/sqlite/events.rs::write_event"]
-tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_07_killed_server_cannot_leave_a_partial_hand_in", "cs-server::q_1498_national_points_reward_applies_war_042_and_is_reported", "cs-server::q_1498_national_points_and_clan_share_commit_with_the_completion", "cs-storage::q_1498_event_commit_stores_standing_and_clan_share_in_one_transaction", "cs-server::nqs_046_047_048_052_requirements_hand_in_and_quest_dialogues", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_a_hand_in_takes_bag_places_first_then_other_carried_areas", "cs-server/tests/unit_server/quest_runs.rs::nqs_022_047_a_choice_event_completes_with_the_answer_pick", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_a_national_points_reward_reaches_the_stored_standing", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_a_locked_place_the_reward_leaves_unchanged_does_not_refuse_it", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_point_rewards_add_to_the_free_point_pools", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_a_hand_in_npc_in_range_needs_an_open_session", "cs-server/tests/unit_server/quest_runs.rs::nqs_046_047_a_complete_hook_sees_the_readiness_the_reward_caused", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_a_need_held_only_in_a_locked_place_is_answered_requirements"]
+# Q-2081: consumed items are taken in ISV-034's order (bag-kind areas by ascending id, then extra, then worn),
+# through the inventory's own carried_places, with the locked and enabling-place skips.
+implemented = ["crates/cs-server/src/inventory/moves.rs::carried_places", "crates/cs-server/src/zone/events/quests/run.rs::quest_complete", "crates/cs-server/src/zone/events/quests/run.rs::quest_payment", "crates/cs-server/src/zone/events/mod.rs::execute_event", "crates/cs-server/src/zone/events/mod.rs::install_event", "crates/cs-server/src/war/points.rs::apply_quest_points", "crates/cs-server/src/war/points.rs::plan_quest_share", "crates/cs-storage/src/sqlite/events.rs::write_event"]
+tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_07_killed_server_cannot_leave_a_partial_hand_in", "cs-server::q_1498_national_points_reward_applies_war_042_and_is_reported", "cs-server::q_1498_national_points_and_clan_share_commit_with_the_completion", "cs-storage::q_1498_event_commit_stores_standing_and_clan_share_in_one_transaction", "cs-server::nqs_046_047_048_052_requirements_hand_in_and_quest_dialogues", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_a_hand_in_takes_bag_places_first_then_other_carried_areas", "cs-server/tests/unit_server/quest_runs.rs::nqs_022_047_a_choice_event_completes_with_the_answer_pick", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_a_national_points_reward_reaches_the_stored_standing", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_a_locked_place_the_reward_leaves_unchanged_does_not_refuse_it", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_point_rewards_add_to_the_free_point_pools", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_a_hand_in_npc_in_range_needs_an_open_session", "cs-server/tests/unit_server/quest_runs.rs::nqs_046_047_a_complete_hook_sees_the_readiness_the_reward_caused", "cs-server/tests/unit_server/quest_runs.rs::nqs_047_a_need_held_only_in_a_locked_place_is_answered_requirements", "cs-server::nqs_047_a_hand_in_takes_bag_areas_by_ascending_id_then_extra_then_worn"]
 
 [id."NQS-048"]
 file = "48-npc-quest-party-server.md"
@@ -20587,7 +20698,7 @@ side = "server"
 [id."CSS-010"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-profile/src/engine/c6/clan_duties.toml", "crates/cs-server/src/clans/settings.rs::load_with_diagnostics"]
-tested = ["cs-server::t_css_01_clan_profile_defaults_and_bounds", "cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::t_css_01_clan_profile_defaults_bounds_and_tier_limit", "cs-server::t_css_04_duty_changes_checks_and_capacity"]
+tested = ["cs-server::t_css_01_clan_profile_defaults_and_bounds", "cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::t_css_01_clan_profile_defaults_bounds_and_tier_limit", "cs-server::t_css_04_duty_changes_checks_and_capacity", "cs-server::css_035_transfer_respects_the_old_duty_max", "cs-server::css_010_030_the_join_duty_max_counts_pending_invites"]
 
 [id."CSS-011"]
 file = "49-clans-social-server.md"
@@ -20602,12 +20713,12 @@ tested = ["cs-server::t_css_05_disband_online_and_offline_members", "cs-server::
 [id."CSS-013"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::create", "crates/cs-server/src/clans/settings.rs::load_with_diagnostics", "crates/cs-storage/src/sqlite/clans.rs"]
-tested = ["cs-server::t_css_01_clan_profile_defaults_and_bounds", "cs-server::t_css_03_invitation_owner_reservation_blocks_and_tag", "cs-server::t_css_06_notice_cleaning_and_clan_chat_audiences", "cs-storage/tests/storage_heavy.rs::css_013_clan_count_and_pending_entry_limits", "cs-server::t_css_01_clan_profile_defaults_bounds_and_tier_limit"]
+tested = ["cs-server::t_css_01_clan_profile_defaults_and_bounds", "cs-server::t_css_03_invitation_owner_reservation_blocks_and_tag", "cs-server::t_css_06_notice_cleaning_and_clan_chat_audiences", "cs-storage/tests/storage_heavy.rs::css_013_clan_count_and_pending_entry_limits", "cs-server::t_css_01_clan_profile_defaults_bounds_and_tier_limit", "cs-server::css_050_a_notice_of_exactly_notice_max_bytes_is_kept"]
 
 [id."CSS-020"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/settings.rs::clan_name", "crates/cs-server/src/clans/requests.rs::create", "crates/cs-storage/src/sqlite/clans.rs"]
-tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::t_css_02_name_matrix_for_each_character_mode_and_filtered_words", "cs-server::t_css_02_creation_checks_payment_fold_and_hold", "cs-server::t_css_02_name_matrix_for_each_character_mode_and_blocked_words"]
+tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::t_css_02_name_matrix_for_each_character_mode_and_filtered_words", "cs-server::t_css_02_creation_checks_payment_fold_and_hold", "cs-server::t_css_02_name_matrix_for_each_character_mode_and_blocked_words", "cs-server::css_022_a_taken_or_held_name_is_refused_before_any_write", "cs-server::css_020_a_zero_name_hold_frees_the_name_at_once"]
 
 [id."CSS-021"]
 file = "49-clans-social-server.md"
@@ -20617,32 +20728,32 @@ tested = ["cs-server::t_css_02_npc_create_requires_an_open_offering", "cs-server
 [id."CSS-022"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::create", "crates/cs-server/src/clans/settings.rs::clan_name"]
-tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::t_css_02_npc_create_requires_an_open_offering", "cs-server::t_css_02_creation_checks_payment_fold_and_hold", "cs-storage::sqlite::clan_tests::css_023_041_160_creation_disband_hold_restore_and_purge"]
+tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::t_css_02_npc_create_requires_an_open_offering", "cs-server::t_css_02_creation_checks_payment_fold_and_hold", "cs-storage::sqlite::clan_tests::css_023_041_160_creation_disband_hold_restore_and_purge", "cs-server::css_022_150_create_rule_codes_refuse_in_order_and_other_is_logged", "cs-server::css_022_156_a_name_being_created_is_busy", "cs-server::css_022_a_taken_or_held_name_is_refused_before_any_write", "cs-server::css_022_156_a_paid_creation_waits_for_the_inventory", "cs-server::css_020_a_zero_name_hold_frees_the_name_at_once"]
 
 [id."CSS-023"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::create", "crates/cs-server/src/clans/requests.rs::notify", "crates/cs-server/src/zone/clans.rs::complete_clan_writes", "crates/cs-storage/src/sqlite/clans.rs"]
-tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::t_css_17_slow_and_failed_clan_writes_keep_the_zone_live", "cs-server::t_css_02_creation_checks_payment_fold_and_hold", "cs-server::msg_053_054_clan_creation_pays_then_informs_then_answers_once", "cs-storage::sqlite::clan_tests::css_023_041_160_creation_disband_hold_restore_and_purge"]
+tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::t_css_17_slow_and_failed_clan_writes_keep_the_zone_live", "cs-server::t_css_02_creation_checks_payment_fold_and_hold", "cs-server::msg_053_054_clan_creation_pays_then_informs_then_answers_once", "cs-storage::sqlite::clan_tests::css_023_041_160_creation_disband_hold_restore_and_purge", "cs-server::css_022_a_taken_or_held_name_is_refused_before_any_write"]
 
 [id."CSS-030"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::invite", "crates/cs-server/src/clans/requests.rs::check_invite"]
-tested = ["cs-server::t_css_03_invitation_owner_reservation_blocks_and_tag", "cs-server::t_css_03_invite_blocks_reservation_and_join_tag", "cs-server::t_css_03_decline_and_invite_timeout"]
+tested = ["cs-server::t_css_03_invitation_owner_reservation_blocks_and_tag", "cs-server::t_css_03_invite_blocks_reservation_and_join_tag", "cs-server::t_css_03_decline_and_invite_timeout", "cs-server::css_030_an_invite_finds_its_target_in_the_interest_area", "cs-server::css_030_156_an_invite_to_a_reserved_or_pending_target_is_busy", "cs-server::css_010_030_the_join_duty_max_counts_pending_invites", "cs-server::css_031_an_acceptance_after_the_inviter_lost_its_permission_fails", "cs-server::css_031_an_acceptance_after_the_inviter_moved_away_is_not_found"]
 
 [id."CSS-031"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::answer", "crates/cs-server/src/clans/requests.rs::check_invite", "crates/cs-server/src/clans/requests.rs::notify"]
-tested = ["cs-server::t_css_03_invitation_owner_reservation_blocks_and_tag", "cs-server::t_css_03_invite_blocks_reservation_and_join_tag", "cs-server::t_css_03_decline_and_invite_timeout"]
+tested = ["cs-server::t_css_03_invitation_owner_reservation_blocks_and_tag", "cs-server::t_css_03_invite_blocks_reservation_and_join_tag", "cs-server::t_css_03_decline_and_invite_timeout", "cs-server::css_041_a_disband_drops_only_its_own_pending_invites", "cs-server::css_031_an_acceptance_while_pending_ends_the_invite_busy_for_both", "cs-server::css_031_an_acceptance_after_the_inviter_lost_its_permission_fails", "cs-server::css_031_an_acceptance_after_the_inviter_moved_away_is_not_found"]
 
 [id."CSS-032"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::existing", "crates/cs-server/src/clans/requests.rs::notify", "crates/cs-server/src/clans/points.rs::finish_refunds"]
-tested = ["cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::t_css_07_national_points_donate_share_and_refund", "cs-server::t_css_04_leaving_in_each_chief_leave_mode", "cs-server::t_css_04_chief_leave_modes_and_action_zones"]
+tested = ["cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::t_css_07_national_points_donate_share_and_refund", "cs-server::t_css_04_leaving_in_each_chief_leave_mode", "cs-server::t_css_04_chief_leave_modes_and_action_zones", "cs-server::css_157_a_sealed_chief_hands_its_clan_on_and_releases_it", "cs-server::css_162_a_deleted_chief_is_the_logged_actor_of_its_departure", "cs-server::css_032_035_transfer_to_limits_candidates_not_the_leaving_chiefs_successor"]
 
 [id."CSS-033"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::existing", "crates/cs-server/src/clans/requests.rs::add_pending", "crates/cs-server/src/clans/points.rs::finish_refunds"]
-tested = ["cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::css_045_disconnect_during_slow_removal_delivers_once", "cs-server::t_css_07_national_points_donate_share_and_refund", "cs-server::t_css_04_member_list_transfer_and_offline_removal", "cs-server::t_css_04_duty_changes_checks_and_capacity"]
+tested = ["cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::css_045_disconnect_during_slow_removal_delivers_once", "cs-server::t_css_07_national_points_donate_share_and_refund", "cs-server::t_css_04_member_list_transfer_and_offline_removal", "cs-server::t_css_04_duty_changes_checks_and_capacity", "cs-server::css_065_removal_and_join_regrade_the_clan"]
 
 [id."CSS-034"]
 file = "49-clans-social-server.md"
@@ -20652,7 +20763,7 @@ tested = ["cs-server::t_css_04_set_duty_checks_capacity_and_updates", "cs-server
 [id."CSS-035"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::candidates", "crates/cs-server/src/clans/requests.rs::existing", "crates/cs-server/src/clans/requests.rs::notify"]
-tested = ["cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::t_css_04_member_list_transfer_and_offline_removal"]
+tested = ["cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::t_css_04_member_list_transfer_and_offline_removal", "cs-server::css_035_transfer_respects_the_old_duty_max", "cs-server::css_035_a_zero_transfer_interval_lets_transfers_follow_at_once", "cs-server::css_032_035_transfer_to_limits_candidates_not_the_leaving_chiefs_successor"]
 
 [id."CSS-036"]
 file = "49-clans-social-server.md"
@@ -20672,7 +20783,7 @@ tested = ["cs-server::t_css_05_disband_online_and_offline_members", "cs-server::
 [id."CSS-041"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::disband", "crates/cs-server/src/clans/requests.rs::notify", "crates/cs-server/src/clans/alliances.rs::detach_alliance", "crates/cs-storage/src/sqlite/clans.rs"]
-tested = ["cs-server::t_css_05_disband_online_and_offline_members", "cs-server::t_css_18_clan_and_mail_cli_live_and_stopped", "cs-server::t_css_05_disband_reaches_online_and_offline_members", "cs-storage::sqlite::clan_tests::css_023_041_160_creation_disband_hold_restore_and_purge"]
+tested = ["cs-server::t_css_05_disband_online_and_offline_members", "cs-server::t_css_18_clan_and_mail_cli_live_and_stopped", "cs-server::t_css_05_disband_reaches_online_and_offline_members", "cs-storage::sqlite::clan_tests::css_023_041_160_creation_disband_hold_restore_and_purge", "cs-server::css_157_deleting_a_clan_at_war_waits_for_the_opposing_clan", "cs-server::css_041_a_disband_drops_only_its_own_pending_invites"]
 
 [id."CSS-042"]
 file = "49-clans-social-server.md"
@@ -20682,12 +20793,12 @@ tested = ["cs-server::t_css_05_disband_refunds_only_under_refund_on_disband", "c
 [id."CSS-045"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/mod.rs::deliver_pending", "crates/cs-server/src/clans/mod.rs::pending_message", "crates/cs-server/src/clans/requests.rs::add_pending", "crates/cs-storage/src/sqlite/clans.rs"]
-tested = ["cs-storage/tests/storage_tests.rs::css_045_a_character_keeps_its_newest_32_pending_entries", "cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::css_045_disconnect_during_slow_removal_delivers_once", "cs-server::t_css_05_disband_online_and_offline_members", "cs-server::t_css_04_member_list_transfer_and_offline_removal", "cs-server::t_css_05_disband_reaches_online_and_offline_members", "cs-storage::sqlite::clan_tests::css_045_060_086_counters_symbols_alliances_and_pending_entries", "cs-storage::sqlite::clan_tests::css_023_041_160_creation_disband_hold_restore_and_purge"]
+tested = ["cs-storage/tests/storage_tests.rs::css_045_a_character_keeps_its_newest_32_pending_entries", "cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::css_045_disconnect_during_slow_removal_delivers_once", "cs-server::t_css_05_disband_online_and_offline_members", "cs-server::t_css_04_member_list_transfer_and_offline_removal", "cs-server::t_css_05_disband_reaches_online_and_offline_members", "cs-storage::sqlite::clan_tests::css_045_060_086_counters_symbols_alliances_and_pending_entries", "cs-storage::sqlite::clan_tests::css_023_041_160_creation_disband_hold_restore_and_purge", "cs-server::css_157_a_sealed_chief_hands_its_clan_on_and_releases_it"]
 
 [id."CSS-050"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::existing", "crates/cs-server/src/clans/requests.rs::notify"]
-tested = ["cs-server::t_css_06_notice_cleaning_and_clan_chat_audiences", "cs-server::t_css_06_notice_limits_and_chat_scopes"]
+tested = ["cs-server::t_css_06_notice_cleaning_and_clan_chat_audiences", "cs-server::t_css_06_notice_limits_and_chat_scopes", "cs-server::css_050_a_notice_of_exactly_notice_max_bytes_is_kept"]
 
 [id."CSS-051"]
 file = "49-clans-social-server.md"
@@ -20702,7 +20813,7 @@ tested = ["cs-server::t_css_07_points_windows_donation_method_and_grade", "cs-st
 [id."CSS-061"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/points.rs::finish_refunds", "crates/cs-server/src/clans/requests.rs::allows_refund", "crates/cs-server/src/clans/points.rs::has_refunds"]
-tested = ["cs-server::t_css_07_national_points_donate_share_and_refund", "cs-server::t_css_07_refunds_on_leave_and_removal", "cs-server::css_061_stat_counter_refunds_on_leave", "cs-server::css_061_stat_counter_refunds_on_removal_online_and_offline", "cs-server::css_061_national_points_refund_on_leave", "cs-storage::sqlite::clan_tests::css_045_060_086_counters_symbols_alliances_and_pending_entries"]
+tested = ["cs-server::t_css_07_national_points_donate_share_and_refund", "cs-server::t_css_07_refunds_on_leave_and_removal", "cs-server::css_061_stat_counter_refunds_on_leave", "cs-server::css_061_stat_counter_refunds_on_removal_online_and_offline", "cs-server::css_061_national_points_refund_on_leave", "cs-storage::sqlite::clan_tests::css_045_060_086_counters_symbols_alliances_and_pending_entries", "cs-server::css_065_071_a_refunded_leave_that_demotes_the_clan_dissolves_its_alliance", "cs-server::css_156_a_refunded_leave_holds_its_character_until_written"]
 
 [id."CSS-062"]
 file = "49-clans-social-server.md"
@@ -20712,7 +20823,7 @@ tested = ["cs-server::t_css_07_points_windows_donation_method_and_grade", "cs-se
 [id."CSS-063"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/api.rs::spend_points", "crates/cs-server/src/clans/api.rs::wire_spend", "crates/cs-server/src/clans/requests.rs::notify"]
-tested = ["cs-server::points_used_wire_boundary", "cs-server::t_war_12_cloak_money_points_palette_repaint_and_free_colour", "cs-server::t_css_07_points_windows_donation_method_grade_and_spending"]
+tested = ["cs-server::points_used_wire_boundary", "cs-server::t_war_12_cloak_money_points_palette_repaint_and_free_colour", "cs-server::t_css_07_points_windows_donation_method_grade_and_spending", "cs-server::css_063_cloak_points_spent_reach_the_members"]
 
 [id."CSS-064"]
 file = "49-clans-social-server.md"
@@ -20722,32 +20833,32 @@ tested = ["cs-server::t_css_07_points_windows_donation_method_and_grade", "cs-se
 [id."CSS-065"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::regrade", "crates/cs-server/src/clans/rankings.rs::ranking_clan_changes", "crates/cs-server/src/clans/requests.rs::notify"]
-tested = ["cs-server::t_css_07_points_windows_donation_method_and_grade", "cs-server::t_css_12_rankings_use_live_and_stored_war_standing", "cs-server::t_css_07_member_demotion_loses_alliance_and_auto_method", "cs-server::t_css_07_points_windows_donation_method_grade_and_spending", "cs-server::t_css_07_demotion_drops_the_led_alliance_and_auto_method", "cs-server::t_css_12_clan_places_reach_the_tags"]
+tested = ["cs-server::t_css_07_points_windows_donation_method_and_grade", "cs-server::t_css_12_rankings_use_live_and_stored_war_standing", "cs-server::t_css_07_member_demotion_loses_alliance_and_auto_method", "cs-server::t_css_07_points_windows_donation_method_grade_and_spending", "cs-server::t_css_07_demotion_drops_the_led_alliance_and_auto_method", "cs-server::t_css_12_clan_places_reach_the_tags", "cs-server::css_065_removal_and_join_regrade_the_clan", "cs-server::css_065_071_a_refunded_leave_that_demotes_the_clan_dissolves_its_alliance"]
 
 [id."CSS-070"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/alliances.rs::invite_alliance", "crates/cs-server/src/clans/alliances.rs::answer_alliance", "crates/cs-server/src/clans/alliances.rs::alliance_checks"]
-tested = ["cs-server::t_css_08_alliance_create_capacity_remove_and_dissolve", "cs-server::t_css_08_alliance_invites_capacity_removal_and_leave", "cs-storage::sqlite::clan_tests::css_045_060_086_counters_symbols_alliances_and_pending_entries"]
+tested = ["cs-server::t_css_08_alliance_create_capacity_remove_and_dissolve", "cs-server::t_css_08_alliance_invites_capacity_removal_and_leave", "cs-storage::sqlite::clan_tests::css_045_060_086_counters_symbols_alliances_and_pending_entries", "cs-server::css_070_080_a_cloak_change_reaches_the_clan_and_sharing_allies"]
 
 [id."CSS-071"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/alliances.rs::leave_alliance", "crates/cs-server/src/clans/alliances.rs::detach_alliance"]
-tested = ["cs-server::t_css_08_alliance_create_capacity_remove_and_dissolve", "cs-server::t_css_05_disband_online_and_offline_members", "cs-server::t_css_05_disband_reaches_online_and_offline_members", "cs-server::t_css_08_alliance_invites_capacity_removal_and_leave"]
+tested = ["cs-server::t_css_08_alliance_create_capacity_remove_and_dissolve", "cs-server::t_css_05_disband_online_and_offline_members", "cs-server::t_css_05_disband_reaches_online_and_offline_members", "cs-server::t_css_08_alliance_invites_capacity_removal_and_leave", "cs-server::css_065_071_a_refunded_leave_that_demotes_the_clan_dissolves_its_alliance", "cs-server::css_156_writes_touching_a_pending_clan_ally_or_member_answer_busy", "cs-server::css_156_a_refunded_demotion_waits_for_the_pending_ally"]
 
 [id."CSS-072"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/alliances.rs::alliance_list", "crates/cs-server/src/clans/alliances.rs::alliance_invite_result", "crates/cs-server/src/clans/requests.rs::notify"]
-tested = ["cs-server::t_css_08_alliance_create_capacity_remove_and_dissolve", "cs-server::t_css_08_alliance_invites_capacity_removal_and_leave"]
+tested = ["cs-server::t_css_08_alliance_create_capacity_remove_and_dissolve", "cs-server::t_css_08_alliance_invites_capacity_removal_and_leave", "cs-server::css_156_failed_alliance_symbol_and_war_writes_answer_other"]
 
 [id."CSS-075"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/conflicts.rs::declare", "crates/cs-server/src/clans/conflicts.rs::answer_war", "crates/cs-server/src/clans/conflicts.rs::withdraw_war"]
-tested = ["cs-server::t_css_09_war_challenge_surrender_and_hook_results", "cs-server::t_css_09_challenges_timeout_surrender_and_interface_wars"]
+tested = ["cs-server::t_css_09_war_challenge_surrender_and_hook_results", "cs-server::t_css_09_challenges_timeout_surrender_and_interface_wars", "cs-server::css_075_a_refused_battle_withdraw_is_answered_as_clan_battle", "cs-server::css_075_a_refused_battle_surrender_is_answered_as_clan_battle"]
 
 [id."CSS-076"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/conflicts.rs::start_plan", "crates/cs-server/src/clans/conflicts.rs::end_plan", "crates/cs-server/src/clans/conflicts.rs::surrender", "crates/cs-server/src/clans/conflicts.rs::tick_conflicts"]
-tested = ["cs-server::t_css_09_war_challenge_surrender_and_hook_results", "cs-server::t_war_10_arena_clan_refusals_and_empty_room_timeout", "cs-server::t_css_09_challenges_timeout_surrender_and_interface_wars", "cs-storage::sqlite::clan_tests::css_076_clan_wars_start_once_end_once_and_count_wins_and_losses", "cs-storage::sqlite::clan_tests::css_076_a_war_the_first_clan_wins_reads_back_as_its_win"]
+tested = ["cs-server::t_css_09_war_challenge_surrender_and_hook_results", "cs-server::t_war_10_arena_clan_refusals_and_empty_room_timeout", "cs-server::t_css_09_challenges_timeout_surrender_and_interface_wars", "cs-storage::sqlite::clan_tests::css_076_clan_wars_start_once_end_once_and_count_wins_and_losses", "cs-storage::sqlite::clan_tests::css_076_a_war_the_first_clan_wins_reads_back_as_its_win", "cs-server::css_156_failed_alliance_symbol_and_war_writes_answer_other"]
 
 [id."CSS-077"]
 file = "49-clans-social-server.md"
@@ -20762,7 +20873,7 @@ tested = ["cs-server::relation_distinguishes_absent_same_allied_and_conflict_kin
 [id."CSS-080"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/mod.rs::tag", "crates/cs-server/src/zone/live.rs"]
-tested = ["cs-server::t_css_10_spawn_self_state_and_coalesced_cloak_updates", "cs-server::t_css_10_spawn_self_state_and_cloak_updates"]
+tested = ["cs-server::t_css_10_spawn_self_state_and_coalesced_cloak_updates", "cs-server::t_css_10_spawn_self_state_and_cloak_updates", "cs-server::css_070_080_a_cloak_change_reaches_the_clan_and_sharing_allies"]
 
 [id."CSS-081"]
 file = "49-clans-social-server.md"
@@ -20777,7 +20888,7 @@ tested = ["cs-server::dimensions_and_rgba_lengths_are_bounded", "cs-server::quan
 [id."CSS-086"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/symbols.rs::symbol_check", "crates/cs-server/src/clans/symbols.rs::symbol_upload", "crates/cs-storage/src/sqlite/clans.rs"]
-tested = ["cs-server::t_css_11_symbol_normalization_payment_distribution_and_clear", "cs-server::t_css_11_symbol_upload_pixels_versions_payment_and_clear", "cs-storage::sqlite::clan_tests::css_045_060_086_counters_symbols_alliances_and_pending_entries"]
+tested = ["cs-server::t_css_11_symbol_normalization_payment_distribution_and_clear", "cs-server::t_css_11_symbol_upload_pixels_versions_payment_and_clear", "cs-storage::sqlite::clan_tests::css_045_060_086_counters_symbols_alliances_and_pending_entries", "cs-server::css_156_failed_alliance_symbol_and_war_writes_answer_other"]
 
 [id."CSS-087"]
 file = "49-clans-social-server.md"
@@ -20892,7 +21003,7 @@ tested = ["cs-server::css_134_room_member_attacks_and_skills_are_dropped", "cs-s
 [id."CSS-140"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-proto/protocol/messages.toml", "crates/cs-server/src/clans/requests.rs::social_code"]
-tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::t_css_11_symbol_normalization_payment_distribution_and_clear", "cs-server::t_css_16_item_and_gm_renames_follow_character_ids_and_hold_old_names", "cs-server::t_css_02_creation_checks_payment_fold_and_hold"]
+tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::t_css_11_symbol_normalization_payment_distribution_and_clear", "cs-server::t_css_16_item_and_gm_renames_follow_character_ids_and_hold_old_names", "cs-server::t_css_02_creation_checks_payment_fold_and_hold", "cs-server::css_140_rule_code_names_read_as_their_social_codes", "cs-server::css_022_150_create_rule_codes_refuse_in_order_and_other_is_logged", "cs-server::css_156_a_failed_clan_write_answers_other_under_its_action"]
 
 [id."CSS-141"]
 file = "49-clans-social-server.md"
@@ -20907,7 +21018,7 @@ tested = ["cs-server::t_css_16_item_and_gm_renames_follow_character_ids_and_hold
 [id."CSS-143"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::notify", "crates/cs-server/src/zone/social.rs::complete_social_request", "crates/cs-server/src/zone/social/mail.rs::finish_mail", "crates/cs-server/src/zone/names.rs::complete_names"]
-tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::t_css_14_mail_postage_transfers_read_and_ordered_delete", "cs-server::t_css_16_item_and_gm_renames_follow_character_ids_and_hold_old_names", "cs-server::t_css_09_war_challenge_surrender_and_hook_results", "cs-server::t_css_02_creation_checks_payment_fold_and_hold", "cs-server::msg_053_054_clan_creation_pays_then_informs_then_answers_once", "cs-server::t_css_14_mail_checks_postage_transfer_read_take_and_delete"]
+tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::t_css_14_mail_postage_transfers_read_and_ordered_delete", "cs-server::t_css_16_item_and_gm_renames_follow_character_ids_and_hold_old_names", "cs-server::t_css_09_war_challenge_surrender_and_hook_results", "cs-server::t_css_02_creation_checks_payment_fold_and_hold", "cs-server::msg_053_054_clan_creation_pays_then_informs_then_answers_once", "cs-server::t_css_14_mail_checks_postage_transfer_read_take_and_delete", "cs-server::css_156_a_failed_clan_write_answers_other_under_its_action", "cs-server::css_156_failed_alliance_symbol_and_war_writes_answer_other", "cs-server::css_075_a_refused_battle_withdraw_is_answered_as_clan_battle", "cs-server::css_075_a_refused_battle_surrender_is_answered_as_clan_battle"]
 
 [id."CSS-144"]
 file = "49-clans-social-server.md"
@@ -20917,7 +21028,7 @@ tested = ["cs-server::css_144_dead_characters_requests_and_dead_targets", "cs-se
 [id."CSS-150"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-profile/src/rules/c6.rs::signatures", "crates/cs-server/src/clans/api.rs::install_rules", "crates/cs-server/src/clans/requests.rs::rule_clan", "crates/cs-server/src/clans/requests.rs::regrade"]
-tested = ["cs-profile::c6_signatures_are_unique_and_registered_with_typed_defaults", "cs-server::t_css_07_points_windows_donation_method_and_grade", "cs-server::t_css_07_national_points_donate_share_and_refund", "cs-server::t_css_14_mail_postage_transfers_read_and_ordered_delete"]
+tested = ["cs-profile::c6_signatures_are_unique_and_registered_with_typed_defaults", "cs-server::t_css_07_points_windows_donation_method_and_grade", "cs-server::t_css_07_national_points_donate_share_and_refund", "cs-server::t_css_14_mail_postage_transfers_read_and_ordered_delete", "cs-server::css_140_rule_code_names_read_as_their_social_codes", "cs-server::css_022_150_create_rule_codes_refuse_in_order_and_other_is_logged"]
 
 [id."CSS-155"]
 file = "49-clans-social-server.md"
@@ -20927,12 +21038,12 @@ tested = ["cs-storage/tests/storage_tests.rs::css_155_migration_010_upgrades_exi
 [id."CSS-156"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::begin", "crates/cs-server/src/clans/requests.rs::finish_outcome", "crates/cs-server/src/zone/clans.rs::complete_clan_writes", "crates/cs-server/src/zone/social.rs::complete_social_request", "crates/cs-server/src/zone/names.rs::complete_names"]
-tested = ["cs-server::t_css_17_slow_and_failed_clan_writes_keep_the_zone_live", "cs-server::t_css_17_social_queued_writes_leave_ticks_live_and_rollback", "cs-server::t_css_17_mail_busy_while_pending_and_a_failed_write_changes_nothing", "cs-storage::task::handle_tests::arch_081_world_requests_answer_through_the_storage_task"]
+tested = ["cs-server::t_css_17_slow_and_failed_clan_writes_keep_the_zone_live", "cs-server::t_css_17_social_queued_writes_leave_ticks_live_and_rollback", "cs-server::t_css_17_mail_busy_while_pending_and_a_failed_write_changes_nothing", "cs-storage::task::handle_tests::arch_081_world_requests_answer_through_the_storage_task", "cs-server::css_156_a_failed_clan_write_answers_other_under_its_action", "cs-server::css_156_a_refunded_leave_holds_its_character_until_written", "cs-server::css_156_writes_touching_a_pending_clan_ally_or_member_answer_busy", "cs-server::css_156_a_refunded_demotion_waits_for_the_pending_ally", "cs-server::css_156_failed_alliance_symbol_and_war_writes_answer_other", "cs-server::css_157_deleting_a_clan_at_war_waits_for_the_opposing_clan", "cs-server::css_031_an_acceptance_while_pending_ends_the_invite_busy_for_both", "cs-server::css_156_a_member_with_a_pending_write_still_gets_its_list", "cs-server::css_022_156_a_name_being_created_is_busy", "cs-server::css_022_156_a_paid_creation_waits_for_the_inventory", "cs-server::css_030_156_an_invite_to_a_reserved_or_pending_target_is_busy"]
 
 [id."CSS-157"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/requests.rs::delete_member", "crates/cs-storage/src/sqlite/social.rs", "crates/cs-storage/src/sqlite/seals.rs::apply", "crates/cs-server/src/clans/requests.rs::departure", "crates/cs-server/src/clans/requests.rs::seal_departure", "crates/cs-server/src/clans/api.rs::SealDeparture", "crates/cs-server/src/zone/inventory/seals.rs::plan_seal", "crates/cs-storage/src/sqlite/seals.rs::leave_clan"]
-tested = ["cs-server::t_css_13_friends_blocks_and_world_whispers", "cs-server::t_ixs_06_07_08_trade_sealed_character_info_and_release", "cs-server::css_157_sealed_chief_leaves_by_chief_leave", "cs-server::css_157_deleted_chief_leaves_by_chief_leave", "cs-storage/tests/storage_tests.rs::css_157_seal_commits_the_chief_departure_atomically", "cs-server::t_css_13_friend_status_list_and_removal", "cs-server::css_157_deleted_character_leaves_clan_friends_and_keeps_sent_letters"]
+tested = ["cs-server::t_css_13_friends_blocks_and_world_whispers", "cs-server::t_ixs_06_07_08_trade_sealed_character_info_and_release", "cs-server::css_157_sealed_chief_leaves_by_chief_leave", "cs-server::css_157_deleted_chief_leaves_by_chief_leave", "cs-storage/tests/storage_tests.rs::css_157_seal_commits_the_chief_departure_atomically", "cs-server::t_css_13_friend_status_list_and_removal", "cs-server::css_157_deleted_character_leaves_clan_friends_and_keeps_sent_letters", "cs-server::css_157_deleting_a_clan_at_war_waits_for_the_opposing_clan", "cs-server::css_157_a_sealed_chief_hands_its_clan_on_and_releases_it", "cs-server::css_162_a_deleted_chief_is_the_logged_actor_of_its_departure"]
 
 [id."CSS-158"]
 file = "49-clans-social-server.md"
@@ -20952,7 +21063,7 @@ tested = ["cs-server::t_css_18_clan_and_mail_cli_live_and_stopped", "cs-server::
 [id."CSS-162"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/gm/social.rs", "crates/cs-server/src/clans/requests.rs::notify", "crates/cs-server/src/clans/symbols.rs::clear_symbol", "crates/cs-server/src/zone/names.rs::complete_names"]
-tested = ["cs-server::t_css_18_social_gm_levels_effects_and_audit", "cs-storage/tests/storage_tests.rs::css_142_css_155_fresh_011_records_each_rename_source", "cs-server::t_css_18_player_clan_changes_are_logged_with_actor_and_time", "cs-server::t_css_18_stopped_server_clan_commands_and_mail_purge_are_logged"]
+tested = ["cs-server::t_css_18_social_gm_levels_effects_and_audit", "cs-storage/tests/storage_tests.rs::css_142_css_155_fresh_011_records_each_rename_source", "cs-server::t_css_18_player_clan_changes_are_logged_with_actor_and_time", "cs-server::t_css_18_stopped_server_clan_commands_and_mail_purge_are_logged", "cs-server::css_162_a_deleted_chief_is_the_logged_actor_of_its_departure"]
 
 [id."CSS-170"]
 file = "49-clans-social-server.md"
@@ -21314,7 +21425,7 @@ tested = ["cs-server::t_war_12_cloak_money_points_palette_repaint_and_free_colou
 [id."WAR-106"]
 file = "4A-war-server.md"
 implemented = ["crates/cs-server/src/war/castles.rs::castle_at_npc", "crates/cs-server/src/war/castles.rs::monument_standing", "crates/cs-server/src/war/castles.rs::broadcast_siege_standings", "crates/cs-server/src/war/siege.rs::refund", "crates/cs-server/src/war/cloaks.rs::cloak_points"]
-tested = ["cs-server::t_war_12_registration_siege_ownership_and_tariff", "cs-server::t_war_12_full_registration_gm_open_assault_and_owner_only_cloak", "cs-server::t_war_12_cloak_money_points_palette_repaint_and_free_colour", "cs-server/tests/unit_server/war_siege.rs::war_100_to_104_106_registration_siege_ownership_and_administration", "cs-server/tests/unit_server/war_siege.rs::war_105_106_cloak_money_points_palette_repaint_and_free_colour", "cs-server/tests/unit_server/war_siege.rs::war_104_105_106_full_registration_assault_and_owner_only_cloak"]
+tested = ["cs-server::t_war_12_registration_siege_ownership_and_tariff", "cs-server::t_war_12_full_registration_gm_open_assault_and_owner_only_cloak", "cs-server::t_war_12_cloak_money_points_palette_repaint_and_free_colour", "cs-server/tests/unit_server/war_siege.rs::war_100_to_104_106_registration_siege_ownership_and_administration", "cs-server/tests/unit_server/war_siege.rs::war_105_106_cloak_money_points_palette_repaint_and_free_colour", "cs-server/tests/unit_server/war_siege.rs::war_104_105_106_full_registration_assault_and_owner_only_cloak", "cs-server::css_063_cloak_points_spent_reach_the_members"]
 
 [id."WAR-110"]
 file = "4A-war-server.md"
@@ -21529,7 +21640,7 @@ tested = ["cs-server::t_fms_04_running_follow_teleport_monster_search_retaliatio
 [id."FMS-031"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/zone/familiars/behaviour.rs::think_companion"]
-tested = ["cs-server::t_fms_04_running_follow_teleport_monster_search_retaliation_and_no_rewards", "cs-server/tests/unit_items/familiars/combat.rs::fms_030_031_032_running_follow_teleport_retaliation_and_no_rewards", "cs-server::fms_031_current_speed_is_the_mode_speed_times_the_factor", "cs-server/tests/unit_items/familiars/combat.rs::fms_031_032_a_fainting_or_stunned_companion_waits_and_the_leash_is_strictly_farther", "cs-server/tests/unit_items/familiars/combat.rs::fms_040_049_stance_reactions_and_command_codes"]
+tested = ["cs-server::t_fms_04_running_follow_teleport_monster_search_retaliation_and_no_rewards", "cs-server/tests/unit_items/familiars/combat.rs::fms_030_031_032_running_follow_teleport_retaliation_and_no_rewards", "cs-server::fms_031_current_speed_is_the_mode_speed_times_the_factor", "cs-server/tests/unit_items/familiars/combat.rs::fms_031_032_a_fainting_or_stunned_companion_waits_and_the_leash_is_strictly_farther", "cs-server/tests/unit_items/familiars/combat.rs::fms_040_049_stance_reactions_and_command_codes", "cs-server/tests/unit_items/familiars/loot.rs::fms_031_081_a_a_trip_outweighs_following_until_the_stance_changes"]
 
 [id."FMS-032"]
 file = "4C-familiars-server.md"
@@ -21584,7 +21695,7 @@ tested = ["cs-server::t_fms_05_stance_reactions_and_command_refusals", "cs-serve
 [id."FMS-047"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/zone/familiars/requests.rs::command_companion", "crates/cs-server/src/zone/familiars/requests.rs::apply_command", "crates/cs-server/src/zone/skills/statuses.rs::cancel_companion_status"]
-tested = ["cs-server::t_fms_05_stance_reactions_and_command_refusals", "cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_feed_refusals", "cs-server/tests/unit_items/familiars/combat.rs::fms_040_049_stance_reactions_and_command_codes"]
+tested = ["cs-server::t_fms_05_stance_reactions_and_command_refusals", "cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_feed_refusals", "cs-server/tests/unit_items/familiars/combat.rs::fms_040_049_stance_reactions_and_command_codes", "cs-server/tests/unit_items/familiars/requests.rs::fms_047_a_another_owners_companion_is_none_and_the_command_range_is_inclusive"]
 
 [id."FMS-048"]
 file = "4C-familiars-server.md"
@@ -21624,22 +21735,22 @@ tested = ["cs-server::fms_045_054_regeneration_after_ten_quiet_seconds_and_doubl
 [id."FMS-055"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/zone/familiars/progress.rs::companion_died", "crates/cs-server/src/zone/familiars/mod.rs::validate_familiar_effect", "crates/cs-server/src/zone/familiars/behaviour.rs::tick_companions"]
-tested = ["cs-server::t_fms_06_cast_refusals_owner_buff_scaled_stats_and_death_loss", "cs-server::t_fms_04_06_11_familiar_leash_death_revival_and_speech", "cs-server/tests/unit_items/familiars/progress.rs::fms_003_050_055_cast_refusals_owner_buff_scaled_stats_and_death_loss", "cs-server/tests/unit_items/familiars/lifecycle.rs::fms_032_055_120_leash_speech_interval_and_revive_delay", "cs-server/tests/unit_items/familiars/combat.rs::fms_041_042_055_071_reactions_by_stance_side_and_hunger_vitals_window_and_corpse", "cs-server/tests/unit_items/familiars/combat.rs::fms_045_054_regeneration_after_ten_quiet_seconds_and_doubled_at_rest", "cs-server/tests/unit_items/familiars/lifecycle.rs::fms_020_055_a_a_stored_death_rests_out_the_revive_delay"]
+tested = ["cs-server::t_fms_06_cast_refusals_owner_buff_scaled_stats_and_death_loss", "cs-server::t_fms_04_06_11_familiar_leash_death_revival_and_speech", "cs-server/tests/unit_items/familiars/progress.rs::fms_003_050_055_cast_refusals_owner_buff_scaled_stats_and_death_loss", "cs-server/tests/unit_items/familiars/lifecycle.rs::fms_032_055_120_leash_speech_interval_and_revive_delay", "cs-server/tests/unit_items/familiars/combat.rs::fms_041_042_055_071_reactions_by_stance_side_and_hunger_vitals_window_and_corpse", "cs-server/tests/unit_items/familiars/combat.rs::fms_045_054_regeneration_after_ten_quiet_seconds_and_doubled_at_rest", "cs-server/tests/unit_items/familiars/lifecycle.rs::fms_020_055_a_a_stored_death_rests_out_the_revive_delay", "cs-server/tests/unit_items/familiars/progress.rs::fms_140_a_the_familiar_rules_set_the_gain_the_levels_and_the_death_loss"]
 
 [id."FMS-060"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/zone/familiars/progress.rs::gain_familiar_experience"]
-tested = ["cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_feed_refusals", "cs-server/tests/unit_items/familiars/progress.rs::fms_013_060_072_kill_share_levels_hunger_distance_decay_and_feeding"]
+tested = ["cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_feed_refusals", "cs-server/tests/unit_items/familiars/progress.rs::fms_013_060_072_kill_share_levels_hunger_distance_decay_and_feeding", "cs-server/tests/unit_items/familiars/progress.rs::fms_060_061_062_a_exact_level_steps_leash_edge_and_the_cap"]
 
 [id."FMS-061"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/zone/familiars/progress.rs::gain_familiar_experience", "crates/cs-server/src/zone/familiars/progress.rs::experience_next"]
-tested = ["cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_feed_refusals", "cs-server/tests/unit_items/familiars/progress.rs::fms_013_060_072_kill_share_levels_hunger_distance_decay_and_feeding"]
+tested = ["cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_feed_refusals", "cs-server/tests/unit_items/familiars/progress.rs::fms_013_060_072_kill_share_levels_hunger_distance_decay_and_feeding", "cs-server/tests/unit_items/familiars/progress.rs::fms_140_a_the_familiar_rules_set_the_gain_the_levels_and_the_death_loss", "cs-server/tests/unit_items/familiars/progress.rs::fms_060_061_062_a_exact_level_steps_leash_edge_and_the_cap"]
 
 [id."FMS-062"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/zone/familiars/progress.rs::send_familiar_progress", "crates/cs-server/src/zone/familiars/progress.rs::companion_died"]
-tested = ["cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_feed_refusals", "cs-server::t_fms_06_cast_refusals_owner_buff_scaled_stats_and_death_loss", "cs-server/tests/unit_items/familiars/progress.rs::fms_013_060_072_kill_share_levels_hunger_distance_decay_and_feeding", "cs-server/tests/unit_items/familiars/progress.rs::fms_003_050_055_cast_refusals_owner_buff_scaled_stats_and_death_loss"]
+tested = ["cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_feed_refusals", "cs-server::t_fms_06_cast_refusals_owner_buff_scaled_stats_and_death_loss", "cs-server/tests/unit_items/familiars/progress.rs::fms_013_060_072_kill_share_levels_hunger_distance_decay_and_feeding", "cs-server/tests/unit_items/familiars/progress.rs::fms_003_050_055_cast_refusals_owner_buff_scaled_stats_and_death_loss", "cs-server/tests/unit_items/familiars/progress.rs::fms_060_061_062_a_exact_level_steps_leash_edge_and_the_cap"]
 
 [id."FMS-070"]
 file = "4C-familiars-server.md"
@@ -21654,22 +21765,22 @@ tested = ["cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_fe
 [id."FMS-072"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/zone/familiars/requests.rs::feed_familiar"]
-tested = ["cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_feed_refusals", "cs-server/tests/unit_items/familiars/progress.rs::fms_013_060_072_kill_share_levels_hunger_distance_decay_and_feeding", "cs-server/tests/unit_items/familiars/places.rs::fms_011_043_052_090_091_places_casts_cooldown_and_supply_fallback"]
+tested = ["cs-server::t_fms_07_kill_share_carry_cap_hunger_distance_decay_and_feed_refusals", "cs-server/tests/unit_items/familiars/progress.rs::fms_013_060_072_kill_share_levels_hunger_distance_decay_and_feeding", "cs-server/tests/unit_items/familiars/places.rs::fms_011_043_052_090_091_places_casts_cooldown_and_supply_fallback", "cs-server/tests/unit_items/familiars/requests.rs::fms_072_140_a_the_food_rule_refuses_one_food_and_allows_another", "cs-server/tests/unit_items/familiars/requests.rs::fms_072_a_food_in_the_familiar_places_is_refused"]
 
 [id."FMS-080"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/zone/familiars/requests.rs::companion_request", "crates/cs-server/src/zone/familiars/loot.rs::tick_companion_loot"]
-tested = ["cs-server::t_fms_08_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server/tests/unit_items/familiars/loot.rs::fms_080_081_082_walk_tie_break_strict_range_money_filter_weight_and_owner_notice"]
+tested = ["cs-server::t_fms_08_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server/tests/unit_items/familiars/loot.rs::fms_080_081_082_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server/tests/unit_items/familiars/loot.rs::fms_081_082_a_no_trip_while_the_filter_is_off_or_the_owner_trades"]
 
 [id."FMS-081"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/zone/familiars/loot.rs::tick_companion_loot", "crates/cs-server/src/zone/familiars/behaviour.rs::think_companion"]
-tested = ["cs-server::t_fms_08_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server/tests/unit_items/familiars/loot.rs::fms_080_081_082_walk_tie_break_strict_range_money_filter_weight_and_owner_notice"]
+tested = ["cs-server::t_fms_08_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server/tests/unit_items/familiars/loot.rs::fms_080_081_082_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server/tests/unit_items/familiars/loot.rs::fms_081_082_a_no_trip_while_the_filter_is_off_or_the_owner_trades", "cs-server/tests/unit_items/familiars/loot.rs::fms_081_a_an_abandoned_bundle_waits_out_its_twenty_seconds", "cs-server/tests/unit_items/familiars/loot.rs::fms_081_b_a_bundle_exactly_owner_range_away_is_not_chosen", "cs-server/tests/unit_items/familiars/loot.rs::fms_031_081_a_a_trip_outweighs_following_until_the_stance_changes"]
 
 [id."FMS-082"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/zone/familiars/loot.rs::tick_companion_loot", "crates/cs-server/src/zone/familiars/loot.rs::consume_loot_supply"]
-tested = ["cs-server::t_fms_08_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server::t_fms_08_loot_respects_private_claim_full_bag_and_party_distribution", "cs-server/tests/unit_items/familiars/loot.rs::fms_080_081_082_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server/tests/unit_items/familiars/loot.rs::fms_082_loot_respects_private_claim_full_bag_and_party_distribution"]
+tested = ["cs-server::t_fms_08_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server::t_fms_08_loot_respects_private_claim_full_bag_and_party_distribution", "cs-server/tests/unit_items/familiars/loot.rs::fms_080_081_082_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server/tests/unit_items/familiars/loot.rs::fms_082_loot_respects_private_claim_full_bag_and_party_distribution", "cs-server/tests/unit_items/familiars/loot.rs::fms_082_140_a_the_loot_rule_chooses_the_entries_taken", "cs-server/tests/unit_items/familiars/loot.rs::fms_081_082_a_no_trip_while_the_filter_is_off_or_the_owner_trades", "cs-server/tests/unit_items/familiars/loot.rs::fms_082_a_a_dead_owners_familiar_takes_nothing", "cs-server/tests/unit_items/familiars/loot.rs::fms_082_b_the_supply_is_consumed_across_places_until_the_count_is_met"]
 
 [id."FMS-090"]
 file = "4C-familiars-server.md"
@@ -21719,7 +21830,7 @@ tested = ["cs-server::t_fms_11_gm_permission_matrix", "cs-server/tests/unit_item
 [id."FMS-140"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-profile/src/rules/c7.rs::signatures", "crates/cs-server/src/zone/familiars/progress.rs::companion_stats", "crates/cs-server/src/zone/familiars/requests.rs::command_companion", "crates/cs-server/src/zone/familiars/loot.rs::tick_companion_loot"]
-tested = ["cs-profile::c7_rules_are_registered_with_the_spec_argument_order", "cs-server::t_fms_05_stance_reactions_and_command_refusals"]
+tested = ["cs-profile::c7_rules_are_registered_with_the_spec_argument_order", "cs-server::t_fms_05_stance_reactions_and_command_refusals", "cs-server/tests/unit_items/familiars/progress.rs::fms_140_a_the_familiar_rules_set_the_gain_the_levels_and_the_death_loss", "cs-server/tests/unit_items/familiars/requests.rs::fms_072_140_a_the_food_rule_refuses_one_food_and_allows_another", "cs-server/tests/unit_items/familiars/loot.rs::fms_082_140_a_the_loot_rule_chooses_the_entries_taken"]
 
 [id."FMS-150"]
 file = "4C-familiars-server.md"
@@ -21982,7 +22093,7 @@ tested = ["cs-server::t_ixs_06_07_08_trade_sealed_character_info_and_release", "
 [id."IXS-045"]
 file = "4E-item-extras-server.md"
 implemented = ["crates/cs-storage/src/sqlite/world.rs", "crates/cs-storage/src/sqlite/seals.rs", "crates/cs-server/src/world/characters.rs", "crates/cs-storage/src/sqlite/seals.rs::leave_clan"]
-tested = ["cs-server::t_ixs_06_07_08_trade_sealed_character_info_and_release", "cs-storage::t_ixs_06_07_seal_transfer_rolls_back_and_releases_to_another_account", "cs-server::ses_014_rejects_foreign_sealed_deleted_and_banned_selections", "cs-storage/tests/storage_tests.rs::css_157_seal_commits_the_chief_departure_atomically", "cs-server::css_157_sealed_chief_leaves_by_chief_leave", "cs-server::ixs_041_to_048_seal_trade_information_and_release", "cs-server::ixs_044_045_default_rule_refuses_leader_office_and_level", "cs-server/tests/unit_server/item_extras/seals.rs::ixs_045_a_sealed_character_leaves_its_party_at_the_seal"]
+tested = ["cs-server::t_ixs_06_07_08_trade_sealed_character_info_and_release", "cs-storage::t_ixs_06_07_seal_transfer_rolls_back_and_releases_to_another_account", "cs-server::ses_014_rejects_foreign_sealed_deleted_and_banned_selections", "cs-storage/tests/storage_tests.rs::css_157_seal_commits_the_chief_departure_atomically", "cs-server::css_157_sealed_chief_leaves_by_chief_leave", "cs-server::ixs_041_to_048_seal_trade_information_and_release", "cs-server::ixs_044_045_default_rule_refuses_leader_office_and_level", "cs-server/tests/unit_server/item_extras/seals.rs::ixs_045_a_sealed_character_leaves_its_party_at_the_seal", "cs-server::css_157_a_sealed_chief_hands_its_clan_on_and_releases_it"]
 
 [id."IXS-046"]
 file = "4E-item-extras-server.md"
@@ -22912,8 +23023,29 @@ tested = ["cs-client::capture::session::model::tests::t_ref_02_uses_sparse_frame
 
 [id."REF-017"]
 file = "61-reference-captures.md"
-implemented = ["crates/cs-ui/src/placement.rs::place_root"]
-tested = ["cs-ui/tests/core_placement.rs::t_lay_03_places_every_rule_at_each_viewport_and_scale"]
+implemented = [
+    "crates/cs-ui/src/placement.rs::place_root",
+    # Q-2098: a larger capture with start.toml/steps.toml replays its steps at its own viewport and compares no pixel
+    "crates/cs-client/src/capture/runner.rs::placement_viewport",
+    "crates/cs-client/src/capture/session/mod.rs::execute_recording",
+    # Q-2098: away from 1024 × 768 an acting pointer step names a control or an entity; a plain move keeps its pixel
+    "crates/cs-client/src/capture/session/model.rs::acts_at_a_pixel",
+    # Q-2100: a larger capture reports `replayed` (steps ran, every listed window open at each mark) or fails; never
+    # scored by pixels; a wheel takes an optional control, turned where CS placed it
+    "crates/cs-client/src/capture/runner.rs::Replayed",
+    "crates/cs-client/src/capture/runner.rs::run_captures",
+    "crates/cs-client/src/capture/session/live.rs::ListedWindows",
+    "crates/cs-client/src/capture/session/input.rs::Gestures",
+]
+tested = [
+    "cs-ui/tests/core_placement.rs::t_lay_03_places_every_rule_at_each_viewport_and_scale",
+    "cs-client/tests/net_session/reference.rs::ref_017_larger_setup_capture_is_replayed_with_its_listed_windows_open", # Q-2098, Q-2100
+    "cs-client/tests/fidelity_ui.rs::t_gst_16_large_viewport_replays_named_action_and_reports_placement", # Q-2100
+    "cs-client/tests/fidelity_ui.rs::ref_017_large_front_capture_fails_when_a_listed_window_is_closed", # Q-2100
+    "cs-client::capture::session::input::tests::ref_017_wheel_turns_at_its_named_control_or_at_its_pixel", # Q-2100
+    "cs-client::capture::session::model::tests::ref_017_acting_steps_at_another_viewport_name_a_control_or_an_entity", # Q-2098
+    "cs-client::capture::session::input::tests::ref_017_plain_move_replays_at_its_recorded_pixel", # Q-2098
+]
 
 [id."REF-018"]
 file = "61-reference-captures.md"
@@ -23004,6 +23136,8 @@ implemented = [
     "crates/cs-client/src/capture/session/setup.rs",
     "crates/cs-client/src/capture/session/mod.rs",
     "crates/cs-client/src/capture/session/model.rs::start_fields",
+    "crates/cs-client/src/capture/session/live.rs::replay_viewport", # REF-017: a setup replays at its own viewport
+    "crates/cs-client/src/capture/session/input.rs::press_point", # the step's pixel within the replay's viewport
     "crates/cs-client/src/capture/session/server.rs::seed_storage",
     "crates/cs-client/src/capture/session/server.rs::seed_social",
     "crates/cs-client/src/capture/session/server.rs::experience_change",
@@ -23230,6 +23364,10 @@ tested = [
     "cs-client::capture::session::setup::tests::t_ref_02_refuses_malformed_scenario_fields",
     "cs-client::capture::session::model::tests::q1726_reads_session_start_root_and_start_forms",
     "cs-client::capture::session::model::tests::ref_020a_setup_marks_give_their_frames_kind_and_settle",
+    "cs-client::capture::session::model::tests::ref_020a_setup_replays_at_its_own_viewport", # REF-017: a setup at another viewport than 1024 × 768
+    "cs-client::capture::session::model::tests::ref_020a_setup_step_pixels_are_within_its_own_viewport",
+    "cs-client::capture::session::live::tests::ref_020a_replay_window_is_the_capture_viewport",
+    "cs-client::capture::session::input::tests::ref_020a_named_control_is_pressed_within_the_replay_viewport",
     "cs-client::capture::session::model::tests::q1726_ignores_notes_and_names_the_file_and_unknown_key",
     "cs-client::capture::session::start::tests::q1726_validates_new_start_fields",
     "cs-client::capture::session::server::setup_tests::q1726_session_start_setup_seeds_every_new_field",
@@ -23477,6 +23615,7 @@ implemented = [
     "crates/cs-client/src/capture/session/traffic.rs::follow", # Q-2028: at each step boundary and wait, the client's clock follows the server's
 ]
 tested = [
+    "cs-client::capture::session::model::tests::ref_030_session_viewport_must_be_1024_by_768", # play sessions only, not REF-020A setups
     "cs-client::capture::session::server::rank_mark_tests::q1987_seeded_midnight_ranking_mark_survives_the_start_date", # Q-1987, Q-1988: the seeded mark survives the start date
     "cs-client::capture::session::model::tests::q1931_menu_server_is_accepted_on_a_click_naming_an_npc_placement", # Q-1931
     "cs-client::capture::session::live::tests::q1931_server_menu_click_presses_nothing", # Q-1931

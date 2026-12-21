@@ -58,14 +58,13 @@ impl Run<'_> {
             }
             "money" => range(state.money, op, "min", "max"),
             "fits" => self
-                .plan_item(op)
-                .is_ok_and(|plan| check_weight(profile.weight(&plan.places, false), self.capacity()).is_ok()),
+                .fits(op)
+                .is_some_and(|places| check_weight(profile.weight(&places, false), self.capacity()).is_ok()),
             "weight" => {
                 let free = u64::from(self.capacity()).saturating_sub(profile.weight(&self.places, false));
                 range(free, op, "free_min", "free_max")
             }
-            // Q-2074: the empty places of the bag areas (ISV §0: kind `bag`, then `extra`), as
-            // ISV-014's free-place rule walks them.
+            // Q-2074, Q-2075: the empty places of the areas of kind `bag` only (ISV §0; not `extra`).
             "free_places" => range(profile.bag_kind_free_places(&self.places), op, "min", "max"),
             "stat" => text(op, "stat")
                 .and_then(|stat| self.rule_stats.base.get(stat))
@@ -147,6 +146,19 @@ impl Run<'_> {
             };
             (allowed && entry.item == item && profile.exists(place, places, false)).then_some((place, entry))
         })
+    }
+
+    /// NQS-021 `fits` (ISV-014): the places after putting `item` × `count`, or each of `items` in turn so that a
+    /// place taken by one is not free for the next (Q-2079); None when the free-place rule refuses any of them.
+    fn fits(&self, op: &Table) -> Option<crate::inventory::Places> {
+        let Some(items) = op.get("items") else {
+            return self.plan_item(op).ok().map(|plan| plan.places);
+        };
+        let mut places = self.places.clone();
+        for entry in items.as_array()? {
+            places = self.plan_item_in(&places, entry.as_table()?).ok()?.places;
+        }
+        Some(places)
     }
 
     pub(super) fn capacity(&self) -> u32 {

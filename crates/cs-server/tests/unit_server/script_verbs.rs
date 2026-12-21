@@ -553,3 +553,71 @@ async fn nqs_021_gm_002_q2075_gm_var_with_a_session_name_sets_the_session_variab
     assert_eq!(var(&state, "seen"), Some(1));
     talk.end().await;
 }
+
+/// `fits { items }` cases (Q-2079) for a bag of 3 places holding a stack of 5 of item 501 (stacks to 99); 502 does
+/// not stack. Each place taken by one entry is not free for the next, and an existing stack is counted.
+const FITS_CASES: &[(&str, bool)] = &[
+    ("item=502,count=2", true),
+    ("item=502,count=3", false),
+    ("items=[{item=502,count=1},{item=502,count=1}]", true),
+    (
+        "items=[{item=502,count=1},{item=502,count=1},{item=502,count=1}]",
+        false,
+    ),
+    (
+        "items=[{item=501,count=94},{item=502,count=1},{item=502,count=1}]",
+        true,
+    ),
+    (
+        "items=[{item=501,count=95},{item=502,count=1},{item=502,count=1}]",
+        false,
+    ),
+    ("items=[{item=502,count=2},{item=501,count=10}]", true),
+];
+
+/// specs/48 NQS-021 `fits` (Q-2079): `items` are checked together by the free-place rule, existing stacks counted
+/// and each place used once; a lone `item` keeps its meaning.
+#[tokio::test]
+async fn nqs_021_q2079_fits_checks_items_together() {
+    let _timed = Timed::start("nqs_021_fits_items");
+    let mut events = String::new();
+    for (index, (fields, _)) in FITS_CASES.iter().enumerate() {
+        writeln!(
+            events,
+            "[[event]]\nid={}\nwhen=[{{op='fits',{fields}}}]\ndo=[{{op='set_var',name='f{index}',value=1}}]",
+            300 + index
+        )
+        .unwrap();
+    }
+    let areas = "[[row]]\nid=0\nkey='equipment'\nkind='worn'\n\
+                 [[row]]\nid=1\nkey='bag'\nkind='bag'\nsize=3\n";
+    let content = talk_content(&events, "return {}", "[dialogue]\nmax_runs=100", "")
+        .file(
+            "tables/items.toml",
+            "[[row]]\nid=501\nname='test.item'\nweight=0\nstack_max=99\n\
+             [[row]]\nid=502\nname='test.item'\nweight=0",
+        )
+        .file("tables/inventory_areas.toml", areas);
+    let world = Talk::world(content).await;
+    let sage = world
+        .player(
+            Seed::new("StorySage")
+                .at(4.0, 4.0)
+                .gm(GmLevel::GameMaster)
+                .items(vec![instance(1, 0, (1 << 48) + 900, 501, 5)]),
+        )
+        .await;
+    let mut talk = Talk::enter(world, "StorySage", sage).await;
+    for index in 0..FITS_CASES.len() {
+        assert_eq!(run(&mut talk, 300 + index as u32).await.0, "event completed");
+    }
+    let state = talk.stored().await;
+    let wrong: Vec<_> = FITS_CASES
+        .iter()
+        .enumerate()
+        .filter(|(index, (_, expected))| var(&state, &format!("f{index}")).is_some() != *expected)
+        .map(|(_, (case, expected))| format!("fits {{{case}}} should be {expected}"))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    talk.end().await;
+}

@@ -314,6 +314,48 @@ mod tests {
         }
     }
 
+    /// specs/48 (Q-2079): `fits` takes one `item` with an optional `count`, or `items`, a list of 1 to 8
+    /// `{ item, count }` tables, never both.
+    #[test]
+    fn q2079_fits_takes_one_item_or_a_list_of_items() {
+        let event = |when: &str| format!("format = 1\n[[event]]\nid = 1\nwhen = [{when}]\ndo = []");
+        let eight = (1..=8)
+            .map(|item| format!("{{item = {item}, count = 2}}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        for when in [
+            "{op = 'fits', item = 7}".to_owned(),
+            "{op = 'fits', item = 7, count = 3}".to_owned(),
+            "{op = 'fits', items = [{item = 7, count = 1}]}".to_owned(),
+            "{op = 'fits', items = [{item = 7, count = 9000}, {item = 8, count = 1}], not = true}".to_owned(),
+            format!("{{op = 'fits', items = [{eight}]}}"),
+        ] {
+            let text = event(&when);
+            let set = EventSet::from_slice(text.as_bytes()).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            assert_eq!(
+                EventSet::from_slice(set.to_toml().unwrap().as_bytes()).unwrap(),
+                set,
+                "{text}"
+            );
+        }
+        for when in [
+            "{op = 'fits'}".to_owned(),
+            "{op = 'fits', count = 3}".to_owned(),
+            "{op = 'fits', items = []}".to_owned(),
+            "{op = 'fits', item = 7, items = [{item = 8, count = 1}]}".to_owned(),
+            "{op = 'fits', items = [{item = 7, count = 1}], count = 2}".to_owned(),
+            "{op = 'fits', items = [{item = 7}]}".to_owned(),
+            "{op = 'fits', items = [{item = 7, count = 0}]}".to_owned(),
+            "{op = 'fits', items = [{item = -1, count = 1}]}".to_owned(),
+            "{op = 'fits', items = [{item = 7, count = 1, slot = 2}]}".to_owned(),
+            "{op = 'fits', items = [7]}".to_owned(),
+            format!("{{op = 'fits', items = [{eight}, {{item = 9, count = 1}}]}}"),
+        ] {
+            let text = event(&when);
+            assert!(validate(text.as_bytes()).is_err(), "{text}");
+        }
+    }
+
     /// specs/48 (Q-1933): `name_change` takes `kind` (`character` or `clan`) and an optional `item` (u32).
     #[test]
     fn name_change_takes_a_kind_and_an_optional_item() {

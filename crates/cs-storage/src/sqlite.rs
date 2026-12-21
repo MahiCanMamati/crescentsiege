@@ -913,11 +913,13 @@ impl Storage for SqliteStorage {
             "INSERT INTO characters (
                 world, account_id, slot, name, name_folded, nation, race, class,
                 appearance, level, experience, zone, pos_x, pos_y, pos_z, heading,
-                hp, mp, stats, money, deleted_at, created_at, last_saved_at, last_death_loss, last_killer_player, bind_zone, bind_id
+                hp, mp, stats, money, deleted_at, created_at, last_saved_at, last_death_loss, last_killer_player, bind_zone, bind_id,
+                points, points_month, points_month_period, title, standing_flags
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                 ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20, NULL, ?21, ?21, ?22, ?23, ?24, ?25
+                ?17, ?18, ?19, ?20, NULL, ?21, ?21, ?22, ?23, ?24, ?25,
+                ?26, ?27, ?28, ?29, ?30
             )",
             params![
                 i64::from(character.world),
@@ -945,6 +947,13 @@ impl Storage for SqliteStorage {
                 character.state.last_killer_player,
                 character.state.events.bind.map(|(zone, _)| zone),
                 character.state.events.bind.map(|(_, id)| id),
+                // CHA-002 (Q-2084): the starting national points; the standing is stored as given,
+                // so the returned character matches its row.
+                character.state.standing.points,
+                character.state.standing.points_month,
+                character.state.standing.month_period,
+                character.state.standing.title,
+                character.state.standing.standing_flags,
             ],
         );
         if let Err(err) = insert_res {

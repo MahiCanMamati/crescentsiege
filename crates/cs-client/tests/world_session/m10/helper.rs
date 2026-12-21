@@ -2825,6 +2825,114 @@ fn t_wkc_03_war_map_default_owner_and_toggle_shown_in_listed_zone() {
     }
 }
 
+struct WarMapPlatform;
+
+impl cs_ui::UiPlatform for WarMapPlatform {
+    fn set_ime_allowed(&mut self, _: bool) {}
+    fn set_ime_purpose(&mut self, _: cs_ui::ImePurpose) {}
+    fn set_ime_cursor_area(&mut self, _: cs_formats::layout::Rect) {}
+    fn clipboard_text(&mut self) -> Option<String> {
+        None
+    }
+    fn set_clipboard_text(&mut self, _: &str) {}
+    fn set_cursor_shape(&mut self, _: cs_ui::CursorShape) {}
+}
+
+/// Runs the session's frames and keeps the UI sounds each frame asks for.
+struct WarMapSounds<'a> {
+    front: &'a mut FrontRuntime,
+    sounds: Vec<String>,
+}
+
+impl cs_engine::frame::FrameHost for WarMapSounds<'_> {
+    fn step(&mut self, step: cs_engine::frame::FrameStep, time: cs_engine::clock::FrameTime) {
+        if step == cs_engine::frame::FrameStep::Ui {
+            let frame = self.front.run_ui(&mut WarMapPlatform);
+            self.sounds
+                .extend(frame.events.into_iter().filter_map(|event| match event {
+                    cs_ui::UiEvent::PlaySound { asset } => Some(asset),
+                    _ => None,
+                }));
+        } else {
+            self.front.step(step, time);
+        }
+    }
+}
+
+// WKC-021, UIS-030 (Q-2088): with the layer on in a listed zone, a push button inside a group that `show` lists keeps
+// its hover under a resting cursor from frame to frame, and its hover sound plays once: the layer's controls are
+// hidden and shown only when their state changes, so UIS-030's hide rule never resets the button.
+#[test]
+fn t_wkc_03_q2088_a_layer_groups_button_keeps_its_hover_under_a_resting_cursor() {
+    const HOVER: &str = "sound/layer-hover.ogg";
+    let mut minimap = children(&[
+        ("Img_MiniMap", "image", [0, 0, 160, 130]),
+        ("whole", "image", [170, 0, 350, 130]),
+        ("Btn_WarMap", "button", [0, 132, 30, 154]),
+        ("grp_layer", "window", [40, 132, 160, 154]),
+    ]);
+    minimap += &node("root.children.children", "btn_layer", "button", [0, 0, 40, 22]);
+    minimap += &format!("sounds={{hover='{HOVER}'}}\n");
+    minimap += &node(
+        "root.children",
+        "Img_MiniMapBackground",
+        "image",
+        [0, 0, 350, 130],
+    );
+    let profile = "[[wkc.war_map]]\nwindow='minimap'\nzones=[14]\nfull_view='whole'\ntoggle='Btn_WarMap'\n\
+                   show=['grp_layer']\n";
+    let source = guide_source(&[("minimap", &minimap)], MAP_PROFILE, "", "bind=[{action='wkc.war_map',keys=['F10']}]")
+        .with(cs_profile::MANIFEST_ID, "name='war-map-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','helper_ui','quests_party_ui','wkc']")
+        .with("profile/wkc.toml", profile);
+    use cs_profile::ProfileSource;
+    let hud_path = cs_profile::engine::hud::FILE;
+    let bytes = source.read(hud_path, cs_profile::MAX_FILE_BYTES).unwrap();
+    let mut hud: toml::Table = std::str::from_utf8(&bytes).unwrap().parse().unwrap();
+    hud.insert(
+        "minimap".into(),
+        toml::Value::Table("zoom=1.0\nzoom_step=4.0".parse().unwrap()),
+    );
+    let source = source.with(hud_path, toml::to_string(&hud).unwrap());
+    let script = WorldScript::new(OWN).at(
+        0,
+        ServerMessage::WarState {
+            war: 8,
+            state: cs_client::session::war::WarPhase::Open,
+            zones: vec![14],
+            seconds: None,
+            winner: None,
+            last_winner: None,
+        },
+    );
+    let (mut front, mut clock, _) = movement_session_from(script, &source, map_with_minimap);
+    let mut zone = crate::linked_zone("fixture");
+    zone.header.map_min = [-100.0, -50.0];
+    zone.header.map_max = [100.0, 50.0];
+    front.update_hud_zone(14, &zone, [0.0; 3]);
+    show(&mut front, &mut clock, "minimap");
+    for _ in 0..3 {
+        clock.run(&mut front);
+    }
+    // The layer is on in a listed zone: the group and its button show.
+    assert!(visible_control(&front, "minimap", "grp_layer/btn_layer"));
+    let [x, y] = point(&front, "minimap", "grp_layer/btn_layer", [0.5, 0.5]);
+    front.queue_input(InputEvent::CursorMoved(CursorPosition { x, y }));
+    let mut probe = WarMapSounds {
+        front: &mut front,
+        sounds: Vec::new(),
+    };
+    for frame in 0..4 {
+        clock.run(&mut probe);
+        assert_eq!(
+            kind_node(probe.front, "minimap", "grp_layer/btn_layer").button_visual,
+            cs_ui::tree::ButtonVisual::Hover,
+            "frame {frame}"
+        );
+    }
+    let hovers = probe.sounds.iter().filter(|sound| *sound == HOVER).count();
+    assert_eq!(hovers, 1, "{:?}", probe.sounds);
+}
+
 // WKC-021 (Q-1928): while the layer shows the whole-zone view, the `full_view` image draws its own texture and texel
 // `uv` over its rectangle (LAY-022) with HUD-153's alpha, before the background image, and the zone's `minimap`
 // picture is not drawn; an image with no texture is filled by the whole zone picture. Hiding the layer returns to

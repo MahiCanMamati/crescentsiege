@@ -2,15 +2,13 @@ use cs_proto::{
     QuestAction, QuestCode, QuestCounter, QuestResult, QuestReward, QuestRewardEntry, QuestRewardKind,
     QuestUpdateReason, ServerMessage,
 };
-use cs_storage::{ItemLogKind, QuestRecord, QuestStatus};
+use cs_storage::{ItemLogKind, ItemPlace, QuestRecord, QuestStatus};
 use toml::Table;
 
 use super::{Work, state};
 use crate::{
     data::quests::{Quest, Reward, Step},
-    inventory::{
-        AreaKind, ItemError, ItemOutcome, ItemPlayer, balance, check_weight, initial_item, log, take,
-    },
+    inventory::{ItemError, ItemOutcome, ItemPlayer, balance, check_weight, initial_item, log, take},
     zone::events::{Audience, Effect, Flow, Program, Run, Trigger, boolean, integer, text, values},
 };
 
@@ -389,30 +387,29 @@ impl Run<'_> {
                 continue;
             };
             let mut remaining = need.count;
-            for bag in [true, false] {
-                for (&place, _) in self.places.iter().rev().filter(|(place, slot)| {
-                    slot.item == item
-                        && profile
-                            .areas
-                            .get(&place.area)
-                            .is_some_and(|area| area.kind.carried() && (area.kind == AreaKind::Bag) == bag)
-                }) {
-                    if remaining == 0 {
-                        break;
-                    }
-                    if self.player.inventory.place_locked(place) || !profile.exists(place, &places, false) {
-                        continue;
-                    }
-                    let Some(slot) = places.get(&place) else { continue };
-                    let count = u32::try_from(remaining.min(u64::from(slot.count))).unwrap_or(slot.count);
-                    if count == slot.count && !profile.can_remove(place, &places) {
-                        continue;
-                    }
-                    let serial = slot.serial;
-                    let removed = take(&mut places, place, serial, count)?;
-                    remaining -= u64::from(removed.count);
-                    logs.push(entry(Some(removed), 0, false));
+            // NQS-047 (Q-2081): ISV-034's order, the carried non-worn places in bag-area order, then the
+            // worn places, lowest index first within each area.
+            let held: Vec<ItemPlace> = profile
+                .carried_places(&self.places)
+                .filter(|(_, slot)| slot.item == item)
+                .map(|(place, _)| place)
+                .collect();
+            for place in held {
+                if remaining == 0 {
+                    break;
                 }
+                if self.player.inventory.place_locked(place) || !profile.exists(place, &places, false) {
+                    continue;
+                }
+                let Some(slot) = places.get(&place) else { continue };
+                let count = u32::try_from(remaining.min(u64::from(slot.count))).unwrap_or(slot.count);
+                if count == slot.count && !profile.can_remove(place, &places) {
+                    continue;
+                }
+                let serial = slot.serial;
+                let removed = take(&mut places, place, serial, count)?;
+                remaining -= u64::from(removed.count);
+                logs.push(entry(Some(removed), 0, false));
             }
             if remaining != 0 {
                 return Err(ItemError::Requirements);

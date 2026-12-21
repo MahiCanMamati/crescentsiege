@@ -5,5 +5,6 @@ delete_max_level = 20
 name_hold_days = 3
 purge_days = 14
 start_money = 250
+start_points = 300
 start_equipment = "none"
 start = [{ nation = 1, zone = 5, position = [12.5, -8] }, { nation = 2, zone = 7 }]

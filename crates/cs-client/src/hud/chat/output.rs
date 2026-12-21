@@ -26,8 +26,11 @@ struct Message {
 pub(super) struct Output {
     messages: VecDeque<Message>,
     serial: u64,
-    // None follows the live end. A scrolled position stays on its message when new lines arrive.
+    // None follows the live end. A scrolled-up position stays on the display line at the output's bottom when new
+    // lines arrive.
     anchor: Option<(u64, usize)>,
+    // The position the last render set, kept by number when the lines are wrapped again (HUD-106, HUD-108).
+    position: usize,
     layout: Option<(Font, f32, f32)>,
     hits: Vec<Option<String>>,
     cell: f32,
@@ -106,7 +109,8 @@ impl Output {
         let scale = tree.scale().factor() as f32;
         let width = right.saturating_sub(left).max(0) as f32;
         let layout = (font.clone(), scale, width);
-        if self.layout.as_ref() != Some(&layout) {
+        let rewrapped = self.layout.as_ref() != Some(&layout);
+        if rewrapped {
             for message in &mut self.messages {
                 message.rows.clear();
             }
@@ -149,34 +153,46 @@ impl Output {
                 }
             }
         }
-        let max = rows.len().saturating_sub(count);
-        let current = self.anchor.map_or(max, |anchor| {
-            rows.partition_point(|(key, ..)| *key < anchor).min(max)
-        });
+        // HUD-106 (Q-2077): the range is 0 ..= max(D - 1, 0) over all D display lines, whether or not they fit, and
+        // position p puts display line p on the output's bottom display line.
+        let max = rows.len().saturating_sub(1);
+        let current = match self.anchor {
+            None => max,
+            // A resize wraps the lines again: a scrolled-up view keeps its position by number, clamped.
+            Some(_) if rewrapped => self.position.min(max),
+            Some(anchor) => rows.partition_point(|(key, ..)| *key < anchor).min(max),
+        };
         if wheel.is_finite() {
             self.wheel -= wheel;
         }
         let delta = self.wheel.trunc();
         self.wheel = self.wheel.fract();
-        let first = slider_value
+        let position = slider_value
             .map_or(current, |value| value.max(0) as usize)
             .saturating_add_signed(delta as isize)
             .min(max);
-        self.anchor = (first < max)
-            .then(|| rows.get(first).map(|(key, ..)| *key))
+        self.position = position;
+        self.anchor = (position < max)
+            .then(|| rows.get(position).map(|(key, ..)| *key))
             .flatten();
         if let Some(ControlState::Slider(state)) = slider
             .and_then(|id| tree.node_mut(id))
             .map(|node| &mut node.control)
         {
+            // UIS-038: the bar only clamps; with D <= 1 the range is 0 ..= 0 and the thumb stays put (UIS-037).
             state.page = count.min(i32::MAX as usize) as i32;
             state.set(
                 0,
                 max.min(i32::MAX as usize) as i32,
-                first.min(i32::MAX as usize) as i32,
+                position.min(i32::MAX as usize) as i32,
             );
         }
-        let shown = rows.into_iter().skip(first).take(count).collect::<Vec<_>>();
+        let first = (position + 1).saturating_sub(count);
+        let shown = rows
+            .into_iter()
+            .take(position + 1)
+            .skip(first)
+            .collect::<Vec<_>>();
         self.hits = shown
             .iter()
             .map(|(_, _, _, who)| who.map(str::to_owned))
@@ -227,7 +243,12 @@ pub(in crate::hud) fn wrap(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cs_ui::text::{TextMeasurement, WrapMode};
+    use cs_ui::{
+        controls::Controls,
+        draw::UiDrawList,
+        placement::UiScale,
+        text::{TextEngine, TextMeasurement, WrapMode},
+    };
 
     struct Width(WrapMode);
     impl TextMetrics for Width {
@@ -259,5 +280,220 @@ mod tests {
         };
         assert_eq!(rows(WrapMode::Plain), ["one", "two"]);
         assert_eq!(rows(WrapMode::Carry), ["one ", "two "]);
+    }
+
+    /// Ten pixels a character and a ten-pixel display line.
+    struct Cells;
+    impl TextMetrics for Cells {
+        fn measure(&mut self, _: &Font, _: f32, text: &str) -> TextMeasurement {
+            TextMeasurement {
+                width: text.chars().count() as f32 * 10.0,
+                line_height: 10.0,
+                ..Default::default()
+            }
+        }
+        fn wrap_mode(&self) -> WrapMode {
+            WrapMode::Plain
+        }
+    }
+
+    /// An output three display lines high and ten characters wide, beside a vertical slider whose 8 px thumb the
+    /// layout draws halfway down its 40 px track.
+    const LAYOUT: &str = "format=1\ndesign_size=[200,100]\n[root]\nkind='window'\nrect=[0,0,200,100]\n\
+        [[root.children]]\nid='text0'\nkind='text'\nfont={role='ui',size=12}\nrect=[0,0,100,30]\n\
+        [[root.children]]\nid='scroll'\nkind='slider'\nrect=[100,0,108,40]\nvertical=true\n\
+        [[root.children.children]]\nkind='image'\nid='track'\nrect=[0,0,8,40]\nrole=0\ntexture='ui/track.png'\nuv=[0,0,8,8]\n\
+        [[root.children.children]]\nkind='image'\nid='thumb'\nrect=[0,16,8,24]\nrole=1\ntexture='ui/thumb.png'\nuv=[0,0,8,8]\n";
+    const LAYOUT_THUMB: [f32; 4] = [100.0, 16.0, 108.0, 24.0];
+    const BOTTOM_THUMB: [f32; 4] = [100.0, 32.0, 108.0, 40.0];
+
+    struct Fixture {
+        tree: UiTree,
+        text: NodeId,
+        slider: NodeId,
+        output: Output,
+        only: Option<String>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let layout = cs_formats::layout::read(LAYOUT.as_bytes()).unwrap();
+            let tree = UiTree::new(&layout.root, UiScale::default());
+            let [text, slider] = ["text0", "scroll"].map(|id| tree.find([id]).unwrap());
+            Self {
+                tree,
+                text,
+                slider,
+                output: Output::default(),
+                only: None,
+            }
+        }
+
+        fn push(&mut self, text: &str) {
+            self.output.push(
+                None,
+                Some(text.to_owned()),
+                Line {
+                    text: text.to_owned(),
+                    colour: 0xffffffff,
+                },
+                0.0,
+                255,
+            );
+        }
+
+        fn lines(&mut self, texts: impl IntoIterator<Item = String>) {
+            for text in texts {
+                self.push(&text);
+            }
+        }
+
+        /// Renders one frame with a scroll bar value and wheel notches, and returns the rows shown, top to bottom.
+        fn render(&mut self, bar: Option<i32>, wheel: f32) -> Vec<String> {
+            let only = self.only.clone();
+            let shown = |channel: Option<usize>| only.is_none() || channel.is_some();
+            self.output.render(
+                &mut self.tree,
+                self.text,
+                Some(self.slider),
+                &mut Cells,
+                0.0,
+                None,
+                shown,
+                bar,
+                wheel,
+            );
+            let ControlState::Text(state) = &self.tree.node(self.text).unwrap().control else {
+                panic!("text output")
+            };
+            state
+                .rows
+                .iter()
+                .flatten()
+                .map(|(text, _)| text.clone())
+                .collect()
+        }
+
+        fn value(&self) -> i32 {
+            let ControlState::Slider(state) = &self.tree.node(self.slider).unwrap().control else {
+                panic!("slider")
+            };
+            state.value()
+        }
+
+        /// Where the slider draws its thumb.
+        fn thumb(&self) -> [f32; 4] {
+            let text = TextEngine::new(Default::default(), |_| None).unwrap();
+            let mut controls = Controls::new(text, Default::default());
+            let mut list = UiDrawList::default();
+            controls
+                .draw_control_tree(&self.tree, self.slider, &[], &mut list)
+                .unwrap();
+            list.quads
+                .iter()
+                .find(|quad| quad.texture.asset_id() == Some("ui/thumb.png"))
+                .unwrap()
+                .rect
+        }
+
+        fn resize(&mut self, width: i32) {
+            self.tree.node_mut(self.text).unwrap().rect = [0, 0, width, 30];
+        }
+    }
+
+    fn numbered(range: Range<usize>) -> impl Iterator<Item = String> {
+        range.map(|i| format!("l{i}"))
+    }
+
+    // HUD-106, UIS-037, UIS-038 (Q-2077): with no line or one display line the range is 0 ..= 0 and the thumb stays
+    // where the layout draws it; from the second display line the range is 0 ..= D - 1 and the newest line, at the
+    // bottom, puts the thumb at the bottom of its track even while every line fits. Position 0 then puts the oldest
+    // line on the bottom display line. With no display line shown again the thumb keeps its last place.
+    #[test]
+    fn hud_106_q2077_one_display_line_keeps_the_layout_thumb_and_two_put_it_at_the_bottom() {
+        let mut ui = Fixture::new();
+        assert!(ui.render(None, 0.0).is_empty());
+        assert_eq!((ui.value(), ui.thumb()), (0, LAYOUT_THUMB));
+        ui.push("l0");
+        assert_eq!(ui.render(None, 0.0), ["l0"]);
+        assert_eq!((ui.value(), ui.thumb()), (0, LAYOUT_THUMB));
+        ui.push("l1");
+        assert_eq!(ui.render(None, 0.0), ["l0", "l1"]);
+        assert_eq!((ui.value(), ui.thumb()), (1, BOTTOM_THUMB));
+        assert_eq!(ui.render(Some(0), 0.0), ["l0"]);
+        assert_eq!((ui.value(), ui.thumb()), (0, [100.0, 0.0, 108.0, 8.0]));
+        assert_eq!(ui.render(Some(1), 0.0), ["l0", "l1"]);
+        ui.only = Some("none".into());
+        assert!(ui.render(None, 0.0).is_empty());
+        assert_eq!((ui.value(), ui.thumb()), (0, BOTTOM_THUMB));
+    }
+
+    // HUD-106 (Q-2077): following, the position is D - 1 with D counting every kept display line, not only those
+    // that fit, and a line wider than the output counts two.
+    #[test]
+    fn hud_106_q2077_following_puts_position_at_the_last_display_line_and_a_wrapped_line_counts_two() {
+        let mut ui = Fixture::new();
+        ui.lines(numbered(0..10));
+        assert_eq!(ui.render(None, 0.0), ["l7", "l8", "l9"]);
+        assert_eq!((ui.value(), ui.thumb()), (9, BOTTOM_THUMB));
+        ui.push("long line wraps");
+        assert_eq!(ui.render(None, 0.0), ["l9", "long line", "wraps"]);
+        assert_eq!((ui.value(), ui.thumb()), (11, BOTTOM_THUMB));
+        assert_eq!(ui.render(Some(10), 0.0), ["l8", "l9", "long line"]);
+        assert_eq!(ui.render(Some(9), 0.0), ["l7", "l8", "l9"]);
+    }
+
+    // HUD-106, UIS-038 (Q-2077): a scrolled-up view holds its position and rows when lines arrive while the range
+    // grows; the bar and the wheel move it by display lines, and reaching the maximum follows new lines again.
+    #[test]
+    fn hud_106_q2077_a_scrolled_up_view_holds_while_the_range_grows_and_bar_and_wheel_scroll_by_lines() {
+        let mut ui = Fixture::new();
+        ui.lines(numbered(0..10));
+        ui.render(None, 0.0);
+        assert_eq!(ui.render(Some(4), 0.0), ["l2", "l3", "l4"]);
+        assert_eq!((ui.value(), ui.thumb()), (4, [100.0, 14.0, 108.0, 22.0]));
+        ui.lines(numbered(10..12));
+        assert_eq!(ui.render(None, 0.0), ["l2", "l3", "l4"]);
+        assert_eq!((ui.value(), ui.thumb()), (4, [100.0, 12.0, 108.0, 20.0]));
+        assert_eq!(ui.render(None, 1.0), ["l1", "l2", "l3"]);
+        assert_eq!(ui.value(), 3);
+        assert_eq!(ui.render(None, -2.0), ["l3", "l4", "l5"]);
+        assert_eq!(ui.value(), 5);
+        assert_eq!(ui.render(None, 10.0), ["l0"]);
+        assert_eq!(ui.value(), 0);
+        assert_eq!(ui.render(Some(11), 0.0), ["l9", "l10", "l11"]);
+        ui.push("l12");
+        assert_eq!(ui.render(None, 0.0), ["l10", "l11", "l12"]);
+        assert_eq!((ui.value(), ui.thumb()), (12, BOTTOM_THUMB));
+    }
+
+    // HUD-106, HUD-108 (Q-2077): a resize wraps the lines again and a scrolled-up view keeps its position by number,
+    // clamped to the new range. A following view keeps following.
+    #[test]
+    fn hud_106_q2077_a_resize_keeps_the_position_clamped() {
+        let mut ui = Fixture::new();
+        ui.lines((0..5).map(|i| format!("line{i} wraps")));
+        assert_eq!(ui.render(None, 0.0), ["wraps", "line4", "wraps"]);
+        assert_eq!(ui.value(), 9);
+        assert_eq!(ui.render(Some(3), 0.0), ["wraps", "line1", "wraps"]);
+        ui.resize(200);
+        assert_eq!(
+            ui.render(None, 0.0),
+            ["line1 wraps", "line2 wraps", "line3 wraps"]
+        );
+        assert_eq!((ui.value(), ui.thumb()), (3, [100.0, 24.0, 108.0, 32.0]));
+        ui.resize(100);
+        assert_eq!(ui.render(None, 0.0), ["wraps", "line1", "wraps"]);
+        assert_eq!(ui.value(), 3);
+        assert_eq!(ui.render(Some(8), 0.0), ["line3", "wraps", "line4"]);
+        ui.resize(200);
+        assert_eq!(
+            ui.render(None, 0.0),
+            ["line2 wraps", "line3 wraps", "line4 wraps"]
+        );
+        assert_eq!((ui.value(), ui.thumb()), (4, BOTTOM_THUMB));
+        ui.resize(100);
+        assert_eq!(ui.render(None, 0.0), ["wraps", "line4", "wraps"]);
+        assert_eq!((ui.value(), ui.thumb()), (9, BOTTOM_THUMB));
     }
 }

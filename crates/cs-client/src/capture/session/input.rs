@@ -201,7 +201,7 @@ fn position(
         mapped(profile, tables, window, tree, root, path).and_then(visible)
     });
     if let Some(node) = node {
-        return press_point(name, node.rect, pixel);
+        return press_point(name, node.rect, pixel, windows.viewport());
     }
     // Registry recordings can name a leaf by ID when it is unique in the visible layout.
     let mut candidates = tree
@@ -213,13 +213,19 @@ fn position(
     if candidates.next().is_some() {
         return Err(format!("control {name:?} is ambiguous; use its layout path").into());
     }
-    press_point(name, node.rect, pixel)
+    press_point(name, node.rect, pixel, windows.viewport())
 }
 
-/// The step's pixel when it lies inside `rect` and the viewport, else the rectangle's centre (REF-033, Q-1809).
-fn press_point(name: &str, rect: [i32; 4], pixel: Option<[i32; 2]>) -> Result<CursorPosition> {
+/// The step's pixel when it lies inside `rect` and the replay's `viewport`, else the rectangle's centre (REF-033,
+/// Q-1809).
+fn press_point(
+    name: &str,
+    rect: [i32; 4],
+    pixel: Option<[i32; 2]>,
+    viewport: [u32; 2],
+) -> Result<CursorPosition> {
     let [left, top, right, bottom] = rect;
-    let [width, height] = super::model::VIEWPORT;
+    let [width, height] = viewport;
     let in_viewport = |value: i32, size: u32| u32::try_from(value).is_ok_and(|value| value < size);
     match pixel {
         Some([x, y])
@@ -230,7 +236,7 @@ fn press_point(name: &str, rect: [i32; 4], pixel: Option<[i32; 2]>) -> Result<Cu
         {
             Ok(point(x, y))
         }
-        _ => centre(name, rect),
+        _ => centre_in(name, rect, viewport),
     }
 }
 
@@ -260,8 +266,14 @@ fn mapped(
     tree.find(ids)
 }
 
-pub(super) fn centre(name: &str, [x, y, right, bottom]: [i32; 4]) -> Result<CursorPosition> {
-    let [width, height] = super::model::VIEWPORT;
+/// The centre of a control's rectangle in the 1024 × 768 viewport the smoke run plays at.
+pub(super) fn centre(name: &str, rect: [i32; 4]) -> Result<CursorPosition> {
+    centre_in(name, rect, super::model::VIEWPORT)
+}
+
+/// The centre of a control's rectangle, which must lie in `viewport`.
+fn centre_in(name: &str, [x, y, right, bottom]: [i32; 4], viewport: [u32; 2]) -> Result<CursorPosition> {
+    let [width, height] = viewport;
     let result = point(x.midpoint(right), y.midpoint(bottom));
     if right <= x
         || bottom <= y
@@ -407,7 +419,7 @@ impl Gestures {
                 position(windows, messages, ids, name, Some([x, y])).or_else(|error| {
                     let not_shown = error.downcast::<NotShown>()?;
                     let inside = |value: i32, size: u32| u32::try_from(value).is_ok_and(|value| value < size);
-                    let [width, height] = super::model::VIEWPORT;
+                    let [width, height] = windows.viewport();
                     if !inside(x, width) || !inside(y, height) {
                         return Err(format!(
                             "{not_shown}, and the step's pixel [{x}, {y}] is outside the viewport"
@@ -474,8 +486,15 @@ impl Gestures {
                 }
             }
             Action::Move { x, y } => emit(0, InputEvent::CursorMoved(point(*x, *y))),
-            Action::Wheel { x, y, clicks } => {
-                emit(0, InputEvent::CursorMoved(point(*x, *y)));
+            Action::Wheel {
+                x,
+                y,
+                clicks,
+                control,
+            } => {
+                // REF-017 (Q-2100): a named control turns the wheel where CS placed it, as a click is pressed there.
+                let position = resolve(*x, *y, control, &None)?;
+                emit(0, InputEvent::CursorMoved(position));
                 emit(
                     0,
                     InputEvent::Wheel(WheelSteps {
@@ -624,6 +643,96 @@ mod tests {
     use super::*;
 
     const RATE: f64 = 20.0;
+
+    /// REF-017 (Q-2100): a `wheel` naming a control turns at that control's placed position, as a click does
+    /// (REF-033); one without a control turns at its `x`, `y`, as at 1024 × 768.
+    #[test]
+    fn ref_017_wheel_turns_at_its_named_control_or_at_its_pixel() {
+        let source = cs_testdata::hud::source(cs_testdata::hud::HUD, false).unwrap();
+        let registry = registry::read(
+            &source
+                .read(registry::ASSET_ID, cs_profile::MAX_FILE_BYTES)
+                .unwrap(),
+        )
+        .unwrap();
+        let mut windows = WindowManager::new(registry, [1920, 1080], UiScale::default()).unwrap();
+        let asset = "ui/hud/task_bar.cslayout";
+        windows.insert_layout(
+            asset.into(),
+            layout::read(&source.read(asset, cs_profile::MAX_FILE_BYTES).unwrap()).unwrap(),
+        );
+        let id = windows.create("task_bar", 1).unwrap();
+        windows.show(id, true);
+        let none = MessageBoxes::default();
+        let path = "task_bar.base_task00/base_right/btn_00";
+        let placed = position(&windows, &none, None, path, None).unwrap();
+        assert_ne!(placed, point(5, 5));
+        let turns = |step: &str| {
+            let step: super::super::model::Step = toml::from_str(step).unwrap();
+            let mut gestures = Gestures::default();
+            gestures
+                .schedule(
+                    &step.action,
+                    Controls {
+                        windows: &windows,
+                        messages: &none,
+                        ids: None,
+                    },
+                    |_| unreachable!("a wheel names no entity"),
+                    0,
+                    RATE,
+                )
+                .unwrap();
+            let events = gestures.take(0, None);
+            assert!(gestures.is_empty());
+            match events.as_slice() {
+                [InputEvent::CursorMoved(cursor), InputEvent::Wheel(wheel)] => {
+                    assert!((wheel.y - 2.0).abs() < f32::EPSILON, "{wheel:?}");
+                    *cursor
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            turns(&format!(
+                "t = 0\naction = 'wheel'\nx = 5\ny = 5\nclicks = 2\ncontrol = '{path}'"
+            )),
+            placed
+        );
+        assert_eq!(
+            turns("t = 0\naction = 'wheel'\nx = 300\ny = 200\nclicks = 2"),
+            point(300, 200)
+        );
+    }
+
+    /// REF-017 (Q-2098): at a viewport other than 1024 × 768 a plain `move` replays at its recorded window pixel.
+    #[test]
+    fn ref_017_plain_move_replays_at_its_recorded_pixel() {
+        let windows =
+            WindowManager::new(registry::read(b"").unwrap(), [1920, 1080], UiScale::default()).unwrap();
+        let step: super::super::model::Step =
+            toml::from_str("t = 0\naction = 'move'\nx = 1500\ny = 900").unwrap();
+        let mut gestures = Gestures::default();
+        let hidden = gestures
+            .schedule(
+                &step.action,
+                Controls {
+                    windows: &windows,
+                    messages: &MessageBoxes::default(),
+                    ids: None,
+                },
+                |_| unreachable!("a plain move names no entity"),
+                0,
+                RATE,
+            )
+            .unwrap();
+        assert!(hidden.is_empty());
+        assert!(matches!(
+            gestures.take(0, None).as_slice(),
+            [InputEvent::CursorMoved(cursor)] if *cursor == point(1500, 900)
+        ));
+        assert!(gestures.is_empty());
+    }
 
     #[test]
     fn t_ref_03_clicks_hold_each_press_for_the_requested_ticks() {
@@ -965,32 +1074,56 @@ mod tests {
 
     #[test] // REF-033 (Q-1809): a named control is pressed at the step's pixel inside it, else at its centre.
     fn t_ref_02_named_control_takes_the_step_pixel_inside_it() {
+        const VIEWPORT: [u32; 2] = super::super::model::VIEWPORT;
         let rect = [100, 200, 300, 260];
         let centre = point(200, 230);
         // Inside: a list or tree gets the entry the recorded press was on.
         assert_eq!(
-            press_point("w.tree", rect, Some([120, 205])).unwrap(),
+            press_point("w.tree", rect, Some([120, 205]), VIEWPORT).unwrap(),
             point(120, 205)
         );
         assert_eq!(
-            press_point("w.tree", rect, Some([100, 200])).unwrap(),
+            press_point("w.tree", rect, Some([100, 200]), VIEWPORT).unwrap(),
             point(100, 200)
         );
         // Outside (the right and bottom edges are outside), or no pixel: the centre.
         for pixel in [[300, 230], [200, 260], [99, 230], [5, 5]] {
             assert_eq!(
-                press_point("w.tree", rect, Some(pixel)).unwrap(),
+                press_point("w.tree", rect, Some(pixel), VIEWPORT).unwrap(),
                 centre,
                 "{pixel:?}"
             );
         }
-        assert_eq!(press_point("w.tree", rect, None).unwrap(), centre);
+        assert_eq!(press_point("w.tree", rect, None, VIEWPORT).unwrap(), centre);
         // A pixel off the viewport is never pressed, even inside an oversized control.
-        let [width, _] = super::super::model::VIEWPORT;
+        let [width, _] = VIEWPORT;
         let wide = [0, 0, width as i32 + 100, 100];
         assert_eq!(
-            press_point("w.tree", wide, Some([width as i32 + 10, 50])).unwrap(),
-            press_point("w.tree", wide, None).unwrap()
+            press_point("w.tree", wide, Some([width as i32 + 10, 50]), VIEWPORT).unwrap(),
+            press_point("w.tree", wide, None, VIEWPORT).unwrap()
+        );
+    }
+
+    /// REF-020A, REF-033: a setup replayed at its own viewport presses a named control placed past 1024 × 768 at the
+    /// step's pixel inside it, else at its centre; a pixel or centre off that viewport is still refused.
+    #[test]
+    fn ref_020a_named_control_is_pressed_within_the_replay_viewport() {
+        let wide = [1920, 1080];
+        let rect = [1700, 1000, 1900, 1060];
+        assert_eq!(
+            press_point("w.button", rect, Some([1710, 1050]), wide).unwrap(),
+            point(1710, 1050)
+        );
+        assert_eq!(
+            press_point("w.button", rect, None, wide).unwrap(),
+            point(1800, 1030)
+        );
+        assert!(press_point("w.button", rect, None, super::super::model::VIEWPORT).is_err());
+        let past = [1900, 1000, 2100, 1060];
+        assert!(press_point("w.button", past, None, wide).is_err());
+        assert_eq!(
+            press_point("w.button", past, Some([1910, 1050]), wide).unwrap(),
+            point(1910, 1050)
         );
     }
 

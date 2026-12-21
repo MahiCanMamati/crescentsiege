@@ -1109,6 +1109,97 @@ async fn wld_062_search_candidates_and_searchers_follow_their_conditions() {
     arena.stop().await;
 }
 
+/// WLD-062 (Q-2087): the zone's `guard_npc_targets` and `guard_players` narrow a guard's
+/// candidates in both passes, in either order of `npc.guard_players_first`. Two guards of
+/// nation 2, 50 m apart, each with an NPC of nation 1, a monster of nation 0 and a player of
+/// nation 1 in range: the first has the nation-1 NPC nearest (2 m, then the player at 4 m and
+/// the monster at 6 m), the second the player (2 m, then the NPC at 4 m and the monster at 6 m).
+#[tokio::test]
+async fn wld_062_q2087_zone_guard_columns_narrow_npc_and_player_candidates() {
+    let _timed = Timed::start("wld_062 guard zones");
+    let zones = String::from_utf8(
+        cs_testdata::build_files()
+            .unwrap()
+            .remove("tables/zones.toml")
+            .unwrap(),
+    )
+    .unwrap();
+    let guard = "search_range = 16.0\naggression = 'aggressive'\nattack_range = 0.0\nflags = ['guard']";
+    let idle = "aggression = 'peaceful'";
+    // (guard_npc_targets, guard_players, guard_players_first) and the templates each guard picks:
+    // 3 is the nation-1 NPC, 4 the nation-0 monster, and 0 the player.
+    for (npc_targets, players, first, expected) in [
+        (None, None, false, [3, 0]),
+        (None, None, true, [0, 0]),
+        (Some("nation_zero"), None, false, [0, 0]),
+        (Some("nation_zero"), None, true, [0, 0]),
+        (None, Some(false), false, [3, 3]),
+        (None, Some(false), true, [3, 3]),
+        (Some("nation_zero"), Some(false), false, [4, 4]),
+        (Some("nation_zero"), Some(false), true, [4, 4]),
+    ] {
+        let mut row = String::from("id = 1\n");
+        if let Some(targets) = npc_targets {
+            row.push_str(&format!("guard_npc_targets = '{targets}'\n"));
+        }
+        if let Some(players) = players {
+            row.push_str(&format!("guard_players = {players}\n"));
+        }
+        let content = ai()
+            .part("npc", &format!("guard_players_first = {first}\n"))
+            .file("tables/zones.toml", &zones.replacen("id = 1\n", &row, 1))
+            .templates(&rows(&[
+                (1, "nation = 2\nrun_speed = 0.0"),
+                (2, "nation = 2\nrun_speed = 0.0"),
+                (3, "nation = 1\nrun_speed = 0.0"),
+                (4, "nation = 0\nrun_speed = 0.0"),
+                (5, "nation = 1\nrun_speed = 0.0"),
+                (6, "nation = 0\nrun_speed = 0.0"),
+            ]))
+            .combat(&rows(&[
+                (1, guard),
+                (2, guard),
+                (3, idle),
+                (4, idle),
+                (5, idle),
+                (6, idle),
+            ]))
+            .zone(&spawns(&[
+                (1, 10.0, 10.0),
+                (3, 12.0, 10.0),
+                (4, 16.0, 10.0),
+                (2, 10.0, 60.0),
+                (5, 14.0, 60.0),
+                (6, 16.0, 60.0),
+            ]));
+        let arena = Arena::start(
+            content,
+            &[player("Near", 14.0, 10.0), player("Nearer", 12.0, 60.0)],
+        )
+        .await;
+        arena.tick(2).await;
+        let case = format!("{npc_targets:?} {players:?} first = {first}");
+        // The second guard's NPC and monster are templates 5 and 6.
+        for (guard, (pick, (npc, monster))) in [(1, 0), (2, 1)]
+            .into_iter()
+            .zip(expected.into_iter().zip([(3, 4), (5, 6)]))
+        {
+            let want = match pick {
+                3 => arena.npcs[&npc],
+                4 => arena.npcs[&monster],
+                _ => arena.ids[guard.1],
+            };
+            assert_eq!(
+                arena.brain(guard.0).await.target,
+                Some(want),
+                "guard {}: {case}",
+                guard.0
+            );
+        }
+        arena.stop().await;
+    }
+}
+
 /// Four searchers that never move: an aggressive one at (10, 10) with a 16 m range, one at
 /// (50, 30) with 3 m, a `passive` one at (70, 10) and a `passive_family` one at (70, 12).
 fn pick_content(pick: &str, late: bool) -> Content {

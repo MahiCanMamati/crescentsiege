@@ -22,17 +22,18 @@ fn held(state: &CharacterState) -> Vec<(u8, u16, u32, u32)> {
         .collect()
 }
 
-/// NQS-047: a hand-in takes its consumed item needs from the bag areas first, latest places
-/// first, then from the other carried areas; a storage area is never touched, though it holds the
-/// item; a locked place (ISV's item restrictions) is passed over for the next one, and so is a
-/// place the hand-in would empty that may not be removed (the item enabling a non-empty area).
+/// NQS-047 (Q-2078): a hand-in takes its consumed item needs from the bag areas first, then from
+/// the other carried areas, the lowest-index place first within each area; a storage area is
+/// never touched, though it holds the item; a locked place (ISV's item restrictions) is passed
+/// over for the next one, and so is a place the hand-in would empty that may not be removed (the
+/// item enabling a non-empty area).
 #[tokio::test]
 async fn nqs_047_a_hand_in_takes_bag_places_first_then_other_carried_areas() {
     let _timed = Timed::start("nqs_047_order");
     let areas = "[[row]]\nid=0\nkey='equipment'\nkind='worn'\n\
                  [[row]]\nid=1\nkey='bag'\nkind='bag'\nsize=8\n\
                  [[row]]\nid=2\nkey='storage'\nkind='storage'\nsize=8\n\
-                 [[row]]\nid=5\nkey='pouch'\nkind='extra'\nsize=2\nenabled_by={area=1, index=7}\n";
+                 [[row]]\nid=5\nkey='pouch'\nkind='extra'\nsize=2\nenabled_by={area=1, index=5}\n";
     let quests = "[[row]]\nid=70\ntitle='test.quest'\n[[row]]\nid=71\ntitle='test.quest'\n\
                   [[row]]\nid=72\ntitle='test.quest'";
     let steps = "[[row]]\nquest=70\nstep=1\nvariant=0\nneeds=[{kind='item',item=501,count=3}]\n\
@@ -54,9 +55,12 @@ async fn nqs_047_a_hand_in_takes_bag_places_first_then_other_carried_areas() {
             instance(2, 0, (1 << 48) + 902, 501, 5),
             instance(1, 2, (1 << 48) + 904, 502, 1),
             instance(1, 3, (1 << 48) + 905, 502, 1),
-            instance(1, 6, (1 << 48) + 906, 503, 1),
-            instance(1, 7, (1 << 48) + 907, 503, 1),
-            instance(5, 0, (1 << 48) + 903, 501, 2),
+            instance(1, 4, (1 << 48) + 908, 502, 1),
+            instance(1, 5, (1 << 48) + 906, 503, 1),
+            instance(1, 6, (1 << 48) + 907, 503, 1),
+            instance(1, 7, (1 << 48) + 909, 503, 1),
+            instance(5, 0, (1 << 48) + 903, 501, 1),
+            instance(5, 1, (1 << 48) + 910, 501, 1),
         ]))
         .await;
     let (mut bot, entity, _) = world.join("QuestSage", id).await;
@@ -66,24 +70,26 @@ async fn nqs_047_a_hand_in_takes_bag_places_first_then_other_carried_areas() {
     result(&mut bot, Some(2), QuestCode::Ok).await;
     let saved = world.saved(id).await;
     assert_eq!(saved.events.quests[&70].status, StoredStatus::Done);
-    // Both bag places, then one of the pouch's two; the storage's five stay.
+    // Both bag places, then the pouch's lower place; the storage's five stay.
     assert_eq!(
         held(&saved),
         [
             (1, 2, 502, 1),
             (1, 3, 502, 1),
+            (1, 4, 502, 1),
+            (1, 5, 503, 1),
             (1, 6, 503, 1),
             (1, 7, 503, 1),
             (2, 0, 501, 5),
-            (5, 0, 501, 1)
+            (5, 1, 501, 1)
         ]
     );
 
-    // The latest place is locked: the one before it is taken.
+    // The lowest place is locked: the next one is taken, not the highest.
     world
         .zone(CombatTestCommand::ItemRestrictions {
             entity,
-            locked: Some(ItemPlace { area: 1, index: 3 }),
+            locked: Some(ItemPlace { area: 1, index: 2 }),
         })
         .await;
     request(&bot, 3, 71, QuestAction::Start, None, None);
@@ -93,23 +99,93 @@ async fn nqs_047_a_hand_in_takes_bag_places_first_then_other_carried_areas() {
     assert_eq!(
         held(&world.saved(id).await),
         [
-            (1, 3, 502, 1),
+            (1, 2, 502, 1),
+            (1, 4, 502, 1),
+            (1, 5, 503, 1),
             (1, 6, 503, 1),
             (1, 7, 503, 1),
             (2, 0, 501, 5),
-            (5, 0, 501, 1)
+            (5, 1, 501, 1)
         ]
     );
 
-    // The latest place enables the pouch, which still holds an item: the one before it is taken.
+    // The lowest place enables the pouch, which still holds an item: the next one is taken.
     request(&bot, 5, 72, QuestAction::Start, None, None);
     result(&mut bot, Some(5), QuestCode::Ok).await;
     request(&bot, 6, 72, QuestAction::Complete, None, None);
     result(&mut bot, Some(6), QuestCode::Ok).await;
     assert_eq!(
         held(&world.saved(id).await),
-        [(1, 3, 502, 1), (1, 7, 503, 1), (2, 0, 501, 5), (5, 0, 501, 1)]
+        [
+            (1, 2, 502, 1),
+            (1, 4, 502, 1),
+            (1, 5, 503, 1),
+            (1, 7, 503, 1),
+            (2, 0, 501, 5),
+            (5, 1, 501, 1)
+        ]
     );
+    world.end().await;
+}
+
+/// NQS-047 (Q-2081): a hand-in takes consumed items in ISV-034's order: the `bag` areas by
+/// ascending id (1 before 6), then the `extra` areas (3, though its id lies between the bags),
+/// then the worn places last (area 7, though its id is the highest), lowest index first within
+/// each area. Each completion takes one, so the order is seen place by place.
+#[tokio::test]
+async fn nqs_047_a_hand_in_takes_bag_areas_by_ascending_id_then_extra_then_worn() {
+    let _timed = Timed::start("nqs_047_area_order");
+    let areas = "[[row]]\nid=1\nkey='bag'\nkind='bag'\nsize=4\n\
+                 [[row]]\nid=2\nkey='storage'\nkind='storage'\nsize=4\n\
+                 [[row]]\nid=3\nkey='pouch'\nkind='extra'\nsize=2\n\
+                 [[row]]\nid=6\nkey='sack'\nkind='bag'\nsize=4\n\
+                 [[row]]\nid=7\nkey='equipment'\nkind='worn'\n";
+    let quests = (80..84)
+        .map(|id| format!("[[row]]\nid={id}\ntitle='test.quest'\n"))
+        .collect::<String>();
+    let steps = (80..84)
+        .map(|id| {
+            format!("[[row]]\nquest={id}\nstep=1\nvariant=0\nneeds=[{{kind='item',item=501,count=1}}]\n")
+        })
+        .collect::<String>();
+    let content = small_content("", "", &quests, &steps)
+        .file("tables/inventory_areas.toml", areas)
+        .file(
+            "tables/items.toml",
+            "[[row]]\nid=501\nname='test.item'\nweight=0\nstack_max=99",
+        );
+    let world = quest_world(content).await;
+    let id = world
+        .player(Seed::new("QuestSage").at(4.0, 4.0).items(vec![
+            instance(1, 2, (1 << 48) + 920, 501, 1),
+            instance(2, 0, (1 << 48) + 921, 501, 5),
+            instance(3, 1, (1 << 48) + 922, 501, 1),
+            instance(6, 0, (1 << 48) + 923, 501, 1),
+            instance(7, 0, (1 << 48) + 924, 501, 1),
+        ]))
+        .await;
+    let (mut bot, _, _) = world.join("QuestSage", id).await;
+    let mut expected = vec![
+        (1, 2, 501, 1),
+        (2, 0, 501, 5),
+        (3, 1, 501, 1),
+        (6, 0, 501, 1),
+        (7, 0, 501, 1),
+    ];
+    // Bag 1, then bag 6, then the pouch, then the worn place; the storage's five stay.
+    for (quest, taken) in (80..84).zip([(1, 2), (6, 0), (3, 1), (7, 0)]) {
+        let tag = u16::try_from(quest - 80).unwrap() * 2;
+        request(&bot, tag + 1, quest, QuestAction::Start, None, None);
+        result(&mut bot, Some(tag + 1), QuestCode::Ok).await;
+        request(&bot, tag + 2, quest, QuestAction::Complete, None, None);
+        result(&mut bot, Some(tag + 2), QuestCode::Ok).await;
+        expected.retain(|&(area, index, _, _)| (area, index) != taken);
+        assert_eq!(
+            held(&world.saved(id).await),
+            expected,
+            "quest {quest} took {taken:?}"
+        );
+    }
     world.end().await;
 }
 

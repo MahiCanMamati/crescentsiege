@@ -1791,6 +1791,74 @@ pub(crate) fn social_code(name: &str) -> SocialCode {
         "price_changed" => PriceChanged,
         "expired" => Expired,
         "unavailable" => Unavailable,
+        // CSS-140 (Q-2097): every listed rule code name maps to its own code.
+        "no_target" => NoTarget,
         _ => Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CSS-140, CSS-150: every code name a rule such as `clan_create_allowed` may return reads
+    /// as its `SocialCode`; `other` and an unknown name read as `other`.
+    #[test]
+    fn css_140_rule_code_names_read_as_their_social_codes() {
+        use SocialCode as C;
+        let named = [
+            ("ok", C::Ok),
+            ("not_found", C::NotFound),
+            ("offline", C::Offline),
+            ("dead", C::Dead),
+            ("other_nation", C::OtherNation),
+            ("already_in_clan", C::AlreadyInClan),
+            ("already_allied", C::AlreadyAllied),
+            ("not_in_clan", C::NotInClan),
+            ("not_member", C::NotMember),
+            ("no_permission", C::NoPermission),
+            ("clan_full", C::ClanFull),
+            ("self", C::SelfTarget),
+            ("declined", C::Declined),
+            ("wrong_zone", C::WrongZone),
+            ("wrong_place", C::WrongPlace),
+            ("level_too_low", C::LevelTooLow),
+            ("not_enough_money", C::NotEnoughMoney),
+            ("money_limit", C::MoneyLimit),
+            ("name_taken", C::NameTaken),
+            ("name_invalid", C::NameInvalid),
+            ("too_long", C::TooLong),
+            ("name_too_long", C::NameTooLong),
+            ("too_soon", C::TooSoon),
+            ("limit", C::Limit),
+            ("duplicate", C::Duplicate),
+            ("too_far", C::TooFar),
+            ("busy", C::Busy),
+            ("not_allowed", C::NotAllowed),
+            ("tier_too_low", C::TierTooLow),
+            ("points_too_low", C::PointsTooLow),
+            ("amount_too_high", C::AmountTooHigh),
+            ("amount_too_low", C::AmountTooLow),
+            ("in_progress", C::InProgress),
+            ("not_in_progress", C::NotInProgress),
+            ("password", C::Password),
+            ("full", C::Full),
+            ("mailbox_full", C::MailboxFull),
+            ("item_not_allowed", C::ItemNotAllowed),
+            ("no_space", C::NoSpace),
+            ("too_heavy", C::TooHeavy),
+            ("stale", C::Stale),
+            ("price_changed", C::PriceChanged),
+            ("expired", C::Expired),
+            ("unavailable", C::Unavailable),
+            ("no_target", C::NoTarget),
+        ];
+        for (name, code) in named {
+            assert_eq!(social_code(name), code, "{name}");
+            assert_ne!(code, C::Other, "{name}");
+        }
+        for name in ["other", "Ok", "", "unknown"] {
+            assert_eq!(social_code(name), C::Other, "{name}");
+        }
     }
 }

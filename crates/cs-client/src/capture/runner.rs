@@ -46,11 +46,21 @@ use super::{
     timeline::{self, CURRENT_MILESTONE, Run, Sample},
 };
 
-const STOCK_VIEWPORT: [u32; 2] = [1024, 768];
+const REFERENCE_VIEWPORT: [u32; 2] = [1024, 768];
 
+/// REF-017 (Q-2100): a capture larger than 1024 × 768 whose replay ran and showed every window its `windows` lists at
+/// each mark: reported as `replayed`, apart from passed, skipped and failed, and never scored by pixels.
 #[derive(Debug, thiserror::Error)]
-#[error("REF-017 uses layout placement for this viewport")]
-struct PlacementOnly;
+#[error("larger viewport: replayed with every listed window open, not scored by pixels (REF-017, Q-2100)")]
+pub(super) struct Replayed;
+
+/// REF-017: a viewport larger than 1024 × 768, at which a capture is replayed and no pixel is compared (Q-2098: a
+/// capture with `start.toml` and `steps.toml` too).
+pub(super) fn placement_viewport(viewport: [u32; 2]) -> bool {
+    let [width, height] = viewport;
+    let [design_width, design_height] = REFERENCE_VIEWPORT;
+    width >= design_width && height >= design_height && viewport != REFERENCE_VIEWPORT
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -659,6 +669,11 @@ fn run_captures(
                 entry.status = "passed";
                 report.passed += 1;
             }
+            Err(error) if error.is::<Replayed>() => {
+                entry.status = "replayed";
+                report.replayed += 1;
+                entry.reason = Some(error.to_string());
+            }
             Err(error) => {
                 if missing(error.as_ref()) {
                     entry.status = "skipped";
@@ -696,7 +711,6 @@ fn missing(mut error: &(dyn std::error::Error + 'static)) -> bool {
     loop {
         if error.is::<PrerequisiteMissing>()
             || error.is::<NoSetup>()
-            || error.is::<PlacementOnly>()
             || error.is::<LaterMilestone>()
             || error.is::<NeedsSession>()
             || error.is::<client_version::OtherClient>()
@@ -727,6 +741,8 @@ struct Report {
     passed: usize,
     failed: usize,
     skipped: usize,
+    /// REF-017 (Q-2100): larger captures whose replay ran with every listed window open.
+    replayed: usize,
     captures: Vec<EntryReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_skip_reason: Option<&'static str>,
@@ -901,7 +917,7 @@ impl Setup<'_> {
     }
 
     fn session(&self, appearance: &BTreeMap<u8, [u16; 2]>) -> Result<Run<'_>> {
-        let raw_input = [self.size.width, self.size.height] == STOCK_VIEWPORT;
+        let raw_input = [self.size.width, self.size.height] == REFERENCE_VIEWPORT;
         Run::new(self.runtime(appearance)?, &self.script, raw_input, self.step)
     }
 }
@@ -1123,9 +1139,7 @@ fn run_one(
         );
         return Err(PrerequisiteMissing("no frame was compared".into()).into());
     }
-    let [stock_width, stock_height] = STOCK_VIEWPORT;
-    let placement_only =
-        !render_only && width >= stock_width && height >= stock_height && [width, height] != STOCK_VIEWPORT;
+    let placement_only = !render_only && placement_viewport([width, height]);
     let font_override = reference_root
         .filter(|_| !placement_only)
         .map(|root| FontOverride::load(root, capture.text_face.as_ref()))
@@ -1217,6 +1231,7 @@ fn run_one(
     entry.loading_window = trial.loading_window;
     let mut compared = 0;
     let mut failures = 0;
+    let mut closed_window = None;
     for (index, result) in trial.frames.into_iter().enumerate() {
         let mut report = result.report;
         if report.status == "not_compared" {
@@ -1234,8 +1249,24 @@ fn run_one(
                 .image;
             images::write_png(&out.join(&report.file), &image)?;
         } else if placement_only {
-            report.status = "not_compared";
-            report.reason = Some("REF-017 placement viewport".into());
+            // REF-017 (Q-2100): no pixel is compared; every window the capture lists is open at the frame.
+            let open = report.position.as_ref().map(|position| &position.windows);
+            let closed = capture
+                .windows
+                .iter()
+                .flatten()
+                .find(|name| !open.is_some_and(|open| open.contains_key(name.as_str())));
+            if let Some(name) = closed {
+                let reason = format!(
+                    "listed window {name:?} is not open at frame {:?} (REF-017, Q-2100)",
+                    report.file
+                );
+                report.status = "failed";
+                report.reason = Some(reason.clone());
+                closed_window.get_or_insert(reason);
+            } else {
+                report.status = "replayed";
+            }
         } else if let Some(rendered) = result.actual {
             let artifact_dir = out.join(format!("frame-{index:04}"));
             let source = folder.join(&report.file);
@@ -1252,7 +1283,7 @@ fn run_one(
         entry.frames.push(report);
     }
     if placement_only {
-        return Err(PlacementOnly.into());
+        return Err(closed_window.map_or_else(|| Replayed.into(), Into::into));
     }
     if compared == 0 {
         return Err("no frame was compared".into());

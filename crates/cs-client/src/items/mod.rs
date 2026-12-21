@@ -233,10 +233,7 @@ impl ItemUi {
         tree: &cs_ui::tree::UiTree,
         list: &mut cs_ui::draw::UiDrawList,
     ) -> Result<(), cs_ui::text::TextError> {
-        use cs_ui::{
-            UiBehaviour,
-            draw::{UiFilter, UiQuad, UiTexture},
-        };
+        use cs_ui::UiBehaviour;
         let Some(root) = tree.root() else { return Ok(()) };
         let owns = |name| {
             windows.id(name).is_some_and(|id| {
@@ -244,7 +241,6 @@ impl ItemUi {
                     .is_some_and(|window| window.tree.root() == Some(root))
             })
         };
-        let inventory = owns(inventory::NAME);
         if self
             .service
             .window()
@@ -254,32 +250,13 @@ impl ItemUi {
             self.service.draw(&self.core, ui, windows, data, controls, list)?;
         } else if owns(hotkey::NAME) {
             self.hotkey.draw(&self.core, ui, windows, data, controls, list)?;
-        } else if inventory || owns(trade::NAME) {
-            let cells = if inventory {
-                self.inventory.cells(ui, windows, data, &self.core)
-            } else {
-                trade::Trade::cells(ui, windows, data, &self.core)
-            };
+        } else if owns(inventory::NAME) {
+            self.inventory
+                .draw(&self.core, (ui, windows), data, controls, tree, list)?;
+        } else if owns(trade::NAME) {
+            let cells = trade::Trade::cells(ui, windows, data, &self.core);
             let counts: Vec<_> = cells.iter().filter_map(|cell| cell.count).collect();
-            let model = inventory
-                .then(|| self.inventory.preview_control(ui, windows))
-                .flatten();
-            // IWN-023: the model shows exactly in `area_char`, drawn at that control's place in the layout's
-            // drawing order (LAY-002), so layout controls after it (slot frames) draw over it.
-            let model = model.map(|(node, rect)| {
-                let quad = UiQuad {
-                    texture: UiTexture::MappedAsset {
-                        id: preview::TEXTURE.into(),
-                        angle: 0.0,
-                    },
-                    rect: rect.map(|n| n as f32),
-                    uv: [0.0, 0.0, 1.0, 1.0],
-                    colour: 0xffffffff,
-                    filter: UiFilter::Linear,
-                };
-                (node, quad)
-            });
-            preview::draw_with_model(controls, tree, (root, &counts), model, list)?;
+            controls.draw_control_tree(tree, root, &counts, list)?;
             for cell in &cells {
                 self.core.draw_cell(ui, data, cell, list);
             }

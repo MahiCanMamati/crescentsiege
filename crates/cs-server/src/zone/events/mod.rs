@@ -115,6 +115,31 @@ pub(super) enum Effect {
     Offer(EntityId, u32),
 }
 
+/// NQS-024 (Q-2081): `effects` less the dialogues and windows a run shows, for a character that is
+/// dead (or whose NPC session closed) when they would be sent. The windows include those sent as
+/// messages (`FeatureOpen`, `QuestMapOpen`, and `ItemShowcase`, specs/2K's showcase window); a fortune
+/// checks the living itself (`check_fortune_open`).
+fn without_dialogues_or_windows(effects: Vec<Effect>) -> Vec<Effect> {
+    effects
+        .into_iter()
+        .filter(|effect| {
+            !matches!(
+                effect,
+                Effect::Dialogue(..)
+                    | Effect::Prompt(..)
+                    | Effect::Open(..)
+                    | Effect::Offer(..)
+                    | Effect::Message(
+                        Audience::SelfOnly,
+                        ServerMessage::FeatureOpen(_)
+                            | ServerMessage::QuestMapOpen(_)
+                            | ServerMessage::ItemShowcase(_)
+                    )
+            )
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Window {
     Shop,
@@ -213,11 +238,9 @@ impl Zone {
             }
         };
         let now = self.protection_clock();
-        let Some(player) = self
-            .residents
-            .get(&entity)
-            .filter(|player| player.alive() && !player.frozen)
-        else {
+        // NQS-014 (Q-2078): triggers refused before their run starts (NQS-002, NQS-007) are refused by
+        // their callers and never reach here; every run that starts counts, the character dead or not.
+        let Some(player) = self.residents.get(&entity).filter(|player| !player.frozen) else {
             refuse(result, "character is unavailable");
             return;
         };
@@ -318,12 +341,9 @@ impl Zone {
 
     fn execute_event(&mut self, entity: EntityId, invocation: Invocation) {
         let quest = matches!(invocation.program, Program::Quest(_));
-        let recommendation = matches!(invocation.program, Program::Recommend(_));
-        let Some(player) = self
-            .residents
-            .get(&entity)
-            .filter(|player| !player.frozen && (player.alive() || quest || recommendation))
-        else {
+        // NQS-014 (Q-2078): a run starts for a dead character too; one tied to an NPC is dropped below,
+        // death having closed its session (NQS-003, NQS-024).
+        let Some(player) = self.residents.get(&entity).filter(|player| !player.frozen) else {
             invocation.finish(Err("character is unavailable"));
             return;
         };
@@ -483,7 +503,13 @@ impl Zone {
             && run.item_log.is_empty()
             && run.world_changes.is_empty()
         {
-            let effects = run.effects;
+            // NQS-024, NQS-014 (Q-2081): a run that started while dead sends its own notices and updates,
+            // but not its dialogues and windows.
+            let effects = if player.alive() {
+                run.effects
+            } else {
+                without_dialogues_or_windows(run.effects)
+            };
             if let Some(vars) = session_vars {
                 player.session.live().event_session_vars = vars;
             }
@@ -746,18 +772,12 @@ impl Zone {
             let same_session = self.residents.get(&entity).is_some_and(|player| {
                 player.alive() && (invocation.npc.is_none() || player.dialogue.npc == invocation.npc)
             });
+            // NQS-024 (Q-2081): dead before the commit, or the run's NPC session closed: its own notices
+            // and updates still go, its dialogues and windows do not.
             let effects = if same_session {
                 effects
             } else {
-                effects
-                    .into_iter()
-                    .filter(|effect| {
-                        !matches!(
-                            effect,
-                            Effect::Dialogue(..) | Effect::Prompt(..) | Effect::Open(..) | Effect::Offer(..)
-                        )
-                    })
-                    .collect()
+                without_dialogues_or_windows(effects)
             };
             self.publish_event_effects(entity, effects);
         }

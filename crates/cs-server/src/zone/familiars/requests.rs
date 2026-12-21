@@ -278,7 +278,6 @@ impl Zone {
                 "familiar_food_ok",
                 &[record_view(&record), profile.item_view(item, food)],
             )
-            .and_then(|value| value.field("allowed"))
             .and_then(|value| value.as_bool())
             == Some(false)
         {

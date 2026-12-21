@@ -780,6 +780,38 @@ async fn war_105_106_cloak_money_points_palette_repaint_and_free_colour() {
     }
 }
 
+/// CSS-063, WAR-106: a cloak bought with clan points tells the online members `ClanEvent {
+/// points_used, value }` with the points spent; one paid with money alone spends no points and
+/// sends none.
+#[tokio::test]
+async fn css_063_cloak_points_spent_reach_the_members() {
+    let _timed = Timed::start("css_063_cloak_points");
+    let players: [Player; 3] = [("Admin", 1, 1), ("Chief", 1, 1), ("Member", 1, 1)];
+    let (social, _) = launch(content("[]", SIEGE), &players, None, |db, ids| {
+        clan(db, &[ids[1], ids[2]], "Falcons", 0, 2, 40);
+    })
+    .await;
+    let (mut chief, npcs) = join(&social, "Chief", 1).await;
+    let (mut member, _) = join(&social, "Member", 2).await;
+    let npc = npcs[&9];
+    chief.interact(npc).unwrap();
+    next(&mut chief, |m| matches!(m, S::CloakList(_))).await;
+    // Money only, then 12 points and 4 for the colour.
+    buy(&mut chief, npc, 1, 0, Code::Ok).await;
+    buy(&mut chief, npc, 2, 0x0a_bcde, Code::Ok).await;
+    let S::ClanEvent(spent) = next(
+        &mut member,
+        |m| matches!(m, S::ClanEvent(event) if event.kind == p::ClanEventKind::PointsUsed),
+    )
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(spent.value, Some(16));
+    drop((chief, member));
+    social.world.end().await;
+}
+
 /// WAR-104, WAR-106: registration beyond 64 applicants is `full` with no charge; `apply` while
 /// the castle's war is open is `not_open` and `assault` `busy`; with `castle.assault` and the
 /// rule `siege_assault` agreeing, `assault` opens the war at once with the asking clan as the only

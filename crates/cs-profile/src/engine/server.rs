@@ -23,6 +23,8 @@ pub const COMBAT_STALL_INTERVALS: &str = "combat.stall_intervals";
 const START: &str = "characters.start";
 /// CHA-002 (Q-1334): money a new character carries, 0 – `inventory.money_max`.
 pub const START_MONEY: &str = "characters.start_money";
+/// CHA-002 (Q-2084): national points a new character starts with, a u32.
+pub const START_POINTS: &str = "characters.start_points";
 /// TST-041: highest monster level at which a damageability failure is an error.
 pub const DAMAGE_LEVEL_MAX: &str = "check.damage_level_max";
 /// NQS-110: the world clock's first date and hour.
@@ -122,6 +124,12 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
             ValueType::int(0, super::item_server::EXACT_INTEGER_MAX),
             0,
             "Money a new character carries, at most inventory.money_max.",
+        ),
+        Entry::constant(
+            START_POINTS,
+            ValueType::int(0, i64::from(u32::MAX)),
+            0,
+            "National points a new character starts with.",
         ),
         Entry::switch(
             "characters.start_equipment",

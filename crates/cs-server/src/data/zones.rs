@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cs_formats::{
-    table::Table,
+    table::{Table, Value},
     terrain,
     walk::WalkGrid,
     zone_server::{self, Spawn, SpawnArea, Start, ZoneServer},
@@ -99,6 +99,46 @@ pub(super) struct ZoneData {
     pub(super) spawn_rows: Arc<[Option<(usize, usize)>]>,
     pub(super) grid: Option<Arc<WalkGrid>>,
     pub(super) bounds: Option<TerrainBounds>,
+    pub(super) guards: GuardTargets,
+}
+
+/// WLD-062 (Q-2087): the zone row's narrowing of guard search, from `guard_npc_targets` and
+/// `guard_players` (ZON-010).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuardTargets {
+    /// `nation_zero`: a guard's NPC candidates are only NPCs of nation 0. False is
+    /// `other_nation`, the default.
+    pub npc_nation_zero: bool,
+    /// False: guards take no player candidates.
+    pub players: bool,
+}
+
+impl Default for GuardTargets {
+    fn default() -> Self {
+        Self {
+            npc_nation_zero: false,
+            players: true,
+        }
+    }
+}
+
+impl GuardTargets {
+    /// The zone's row; a missing row or column keeps the defaults.
+    fn load(zones: Option<&Arc<Table>>, zone: ZoneId) -> Self {
+        let Some(row) = zones.and_then(|table| table.get(u32::from(zone))) else {
+            return Self::default();
+        };
+        Self {
+            npc_nation_zero: matches!(
+                row.get("guard_npc_targets"),
+                Some(Value::Enum {
+                    name: "nation_zero",
+                    ..
+                })
+            ),
+            players: !matches!(row.get("guard_players"), Some(Value::Bool(false))),
+        }
+    }
 }
 
 pub(super) fn load(
@@ -155,6 +195,7 @@ pub(super) fn load(
 
     let ContentDiagnostics { problems, warnings } = diagnostics;
     let margin = TerrainSettings::from_profile(profile).edge_margin;
+    let zone_rows = tables.get("zones");
     hosted
         .iter()
         .map(|(&zone, hosted)| {
@@ -192,6 +233,7 @@ pub(super) fn load(
                     spawn_rows: resolved.get(&hosted.asset_id).cloned().unwrap_or_default(),
                     grid: grids.get(&hosted.asset_id).cloned(),
                     bounds,
+                    guards: GuardTargets::load(zone_rows, zone),
                 },
             )
         })
@@ -319,5 +361,42 @@ impl TerrainBounds {
                 (x - x.clamp(min_x, max_x)).hypot(z - z.clamp(min_z, max_z)) <= radius
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cs_formats::table::{NoResolver, source};
+
+    use super::*;
+
+    /// WLD-062 (Q-2087): a row's `guard_npc_targets` and `guard_players` are read; a row
+    /// without them, a missing row and a missing table keep today's behaviour.
+    #[test]
+    fn wld_062_q2087_guard_targets_read_the_zone_row_or_default() {
+        let tables = cs_profile::engine::engine_tables().unwrap();
+        let rows = "[[row]]\nid = 1\nname = 'a'\nlabel = 'a'\nzone = 'z/a.cszone'\nenvironment = 'e/a.csenv'\n\
+                    guard_npc_targets = 'nation_zero'\nguard_players = false\n\
+                    [[row]]\nid = 2\nname = 'b'\nlabel = 'b'\nzone = 'z/a.cszone'\nenvironment = 'e/a.csenv'\n";
+        let compiled = source::compile_with_schema(
+            tables.get("zones").unwrap(),
+            "tables/zones.toml",
+            rows.as_bytes(),
+            &NoResolver,
+            &Default::default(),
+        )
+        .unwrap();
+        let zones = Arc::new(Table::from_bytes(&compiled.bytes).unwrap());
+        assert_eq!(
+            GuardTargets::load(Some(&zones), 1),
+            GuardTargets {
+                npc_nation_zero: true,
+                players: false,
+            }
+        );
+        for (table, zone) in [(Some(&zones), 2), (Some(&zones), 3), (None, 1)] {
+            assert_eq!(GuardTargets::load(table, zone), GuardTargets::default());
+        }
+        assert!(GuardTargets::default().players && !GuardTargets::default().npc_nation_zero);
     }
 }

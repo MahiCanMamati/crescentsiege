@@ -225,6 +225,17 @@ fn execute_recording(
         writer.finish(live.link.borrow().rows(), &live.notes)?;
         return Ok(true);
     }
+    // REF-017 (Q-2098): a capture larger than 1024 × 768 replays its steps at its own viewport and, as a front-end
+    // capture there, compares no frame.
+    // Q-2100: it reports `replayed` once its steps ran with every window its `windows` lists open at each mark.
+    if fit.is_none() && super::runner::placement_viewport(recording.manifest.viewport()) {
+        live.listed = Some(live::ListedWindows::new(&recording));
+        let run = live.drive(&recording, None, None);
+        warnings.append(&mut live.warnings);
+        run?;
+        live.listed.take().map_or(Ok(()), |listed| listed.finish())?;
+        return Err(super::runner::Replayed.into());
+    }
     if let Some(request) = fit {
         live.fit = Some(fit::Fit::new(request, &recording, &output)?);
     }

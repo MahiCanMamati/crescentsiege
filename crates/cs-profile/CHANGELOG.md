@@ -4,6 +4,11 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Profile API 3.0: the engine columns of `zones` gain `guard_npc_targets` (enum `other_nation` or `nation_zero`,
+  default `other_nation`) and `guard_players` (bool, default true), read by the server only: per zone, a guard's NPC
+  candidates are only NPCs of nation 0 with `nation_zero`, and guards take no player candidates when
+  `guard_players` is false (WLD-062, ZON-010, Q-2087). A profile that restates the `zones` schema must add both
+  columns (TBL-011).
 - Profile API 3.0: `war.start_last_winner` (u8, 0–255, default 0; `profile/war.toml` `[war]`), the realm's last war
   winner, a nation ID or 0 for none, while no war has finished in the world (SES-011, Q-2066).
   `server::WAR_START_LAST_WINNER` names it.

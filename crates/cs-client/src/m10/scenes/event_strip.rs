@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 
 use cs_formats::layout::NodeKind;
-use cs_ui::{UiEvent, UiFrame, windows::WindowId};
+use cs_ui::{
+    UiEvent, UiFrame,
+    windows::{WindowId, WindowPointer},
+};
 
 use crate::{
     front::FrontRuntime,
@@ -324,9 +327,10 @@ impl FrontRuntime {
             };
             let key = &entry.key;
             let existing = self.nqp.notices.windows.get(key).copied();
+            // UIS-028 (Q-2089): each item is loaded from its layout as authored, never reversed as a copy is.
             let id = existing
                 .or_else(|| self.nqp.notices.spare.get_mut(&entry.notice.style)?.pop())
-                .or_else(|| self.ui.windows.instantiate_copy(&name, nation));
+                .or_else(|| self.ui.windows.instantiate_layout(&name, nation));
             let Some(id) = id else { continue };
             self.nqp.notices.windows.insert(key.clone(), id);
             let shown = !hidden_by_fold(index, style);
@@ -497,6 +501,42 @@ impl FrontRuntime {
         if let Some(window) = self.ui.windows.window(panel) {
             let [l, _, r, _] = window.rect();
             self.ui.windows.move_to(panel, [right - (r - l), bottom]);
+        }
+        self.front_nqp_notice_panel(panel);
+    }
+
+    /// WKC-051 (Q-2089): the shown panel is the strip's first child, drawn above the items and hit-tested before them,
+    /// but only its `scroll` acts on the mouse: a press anywhere else over it falls through to the item beneath. Set
+    /// again whenever the panel is placed, as a rebuilt layout gets new control ids.
+    fn front_nqp_notice_panel(&mut self, panel: WindowId) {
+        let pointer = match self.nqp_control("event_content", "scroll") {
+            Some(scroll) => WindowPointer {
+                hit: Some(scroll),
+                ..WindowPointer::default()
+            },
+            // Without a scroll nothing in the panel takes the mouse.
+            None => WindowPointer {
+                pass_through: self
+                    .ui
+                    .windows
+                    .window(panel)
+                    .and_then(|window| window.tree.root())
+                    .into_iter()
+                    .collect(),
+                ..WindowPointer::default()
+            },
+        };
+        self.ui.windows.set_window_pointer(panel, pointer);
+        // A click on an item raises its window; the panel goes back in front of the items, not of other windows.
+        let items = &self.nqp.notices.windows;
+        let front = self
+            .ui
+            .windows
+            .visible()
+            .map(|(id, _)| id)
+            .find(|&id| id == panel || items.values().any(|&item| item == id));
+        if front != Some(panel) {
+            self.ui.windows.bring_to_front(&[panel]);
         }
     }
 

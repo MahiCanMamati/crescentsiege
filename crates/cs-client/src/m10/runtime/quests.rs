@@ -1,6 +1,8 @@
 #[path = "journal.rs"]
 mod journal;
 
+pub(in crate::front) use journal::{heading_min_pitch, tree_heading_buttons};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use cs_formats::{

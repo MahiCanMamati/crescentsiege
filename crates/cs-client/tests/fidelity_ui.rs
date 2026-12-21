@@ -373,6 +373,9 @@ mod dev {
         );
     }
 
+    /// REF-017 (Q-2100): a front-end capture larger than 1024 × 768 runs its actions and reports `replayed`, counted
+    /// apart from passed, skipped and failed, when every window its `windows` lists is open at its frame; it is never
+    /// scored by pixels.
     #[test]
     fn t_gst_16_large_viewport_replays_named_action_and_reports_placement() {
         let root = tempfile::tempdir().unwrap();
@@ -381,17 +384,62 @@ mod dev {
         let report = root.path().join("report");
         fixture::write_content(&content).unwrap();
         fs::create_dir_all(&references).unwrap();
-        fs::write(references.join("capture.toml"), fixture::PLACEMENT).unwrap();
+        let manifest = format!("windows = ['login']\n{}", fixture::PLACEMENT);
+        fs::write(references.join("capture.toml"), manifest).unwrap();
 
         let output = command("--run-captures", &references, &content, &report);
         assert!(output.status.success(), "{}", describe(&output));
         let result = load_report(&report);
+        assert_eq!(
+            (
+                result["replayed"].as_u64(),
+                result["passed"].as_u64(),
+                result["skipped"].as_u64(),
+                result["failed"].as_u64()
+            ),
+            (Some(1), Some(0), Some(0), Some(0)),
+            "{result:#}"
+        );
         let entry = &result["captures"][0];
-        assert_eq!(entry["status"], "skipped");
+        assert_eq!(entry["status"], "replayed");
         let frame = &entry["frames"][0];
-        assert_eq!(frame["status"], "not_compared");
+        assert_eq!(frame["status"], "replayed");
+        assert!(frame["comparison"].is_null(), "{frame:#}");
         assert_eq!(frame["screen"], "login");
         assert_eq!(frame["windows"]["login"], serde_json::json!([0, 0, 32, 24]));
+    }
+
+    /// REF-017 (Q-2100): a larger front-end capture fails when a window its `windows` lists is not open at its frame,
+    /// the failure naming the window and the frame.
+    #[test]
+    fn ref_017_large_front_capture_fails_when_a_listed_window_is_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let content = root.path().join("content");
+        let references = root.path().join("reference");
+        let report = root.path().join("report");
+        fixture::write_content(&content).unwrap();
+        fs::create_dir_all(&references).unwrap();
+        let manifest = format!("windows = ['login', 'inventory']\n{}", fixture::PLACEMENT);
+        fs::write(references.join("capture.toml"), manifest).unwrap();
+
+        let output = command("--run-captures", &references, &content, &report);
+        assert!(!output.status.success(), "{}", describe(&output));
+        let result = load_report(&report);
+        assert_eq!(
+            (result["replayed"].as_u64(), result["failed"].as_u64()),
+            (Some(0), Some(1)),
+            "{result:#}"
+        );
+        let entry = &result["captures"][0];
+        assert_eq!(entry["status"], "failed");
+        let reason = entry["reason"].as_str().unwrap();
+        let file = entry["frames"][0]["file"].as_str().unwrap();
+        assert_eq!(
+            reason,
+            format!("listed window \"inventory\" is not open at frame {file:?} (REF-017, Q-2100)"),
+            "{result:#}"
+        );
+        assert_eq!(entry["frames"][0]["status"], "failed", "{result:#}");
     }
 
     #[test]

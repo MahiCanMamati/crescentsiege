@@ -50,6 +50,8 @@ mod boards;
 mod clan_features;
 #[path = "unit_server/clan_refunds.rs"]
 mod clan_refunds;
+#[path = "unit_server/clan_requests.rs"]
+mod clan_requests;
 #[path = "unit_server/clans.rs"]
 mod clans;
 #[path = "unit_server/content.rs"]

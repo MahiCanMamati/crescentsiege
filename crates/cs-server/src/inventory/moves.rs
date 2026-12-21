@@ -108,8 +108,9 @@ impl InventoryProfile {
     }
 
     /// ISV-034's places in consumption order: the bag areas in bag order, then the worn area.
-    /// `has`, `take_number` and `carried_counts` all count through here so they cannot disagree.
-    fn carried_places<'a>(
+    /// `has`, `take_number`, `carried_counts` and a quest hand-in (specs/48 NQS-047) all count through here so
+    /// they cannot disagree.
+    pub(crate) fn carried_places<'a>(
         &'a self,
         places: &'a Places,
     ) -> impl Iterator<Item = (ItemPlace, &'a ItemInstance)> {

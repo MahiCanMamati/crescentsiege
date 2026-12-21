@@ -13,6 +13,7 @@ mod party;
 mod party_board;
 #[path = "runtime/quests.rs"]
 mod quests;
+pub(in crate::front) use quests::{heading_min_pitch, tree_heading_buttons};
 #[path = "helper/recommendations.rs"]
 mod recommendations;
 #[path = "runtime/services.rs"]

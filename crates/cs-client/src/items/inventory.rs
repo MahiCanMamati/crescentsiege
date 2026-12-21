@@ -12,13 +12,15 @@ use cs_ui::{
     controls::ControlState,
     input::{ButtonState, CursorPosition, KeyboardEvent, LogicalKey, NamedKey},
     tree::ButtonVisual,
-    windows::{WindowId, WindowManager},
+    windows::{WindowId, WindowManager, WindowPointer},
 };
 
 use super::{
     Windows,
     core::{self, Cell, Changes, Core, CountPrompt, Data, Gesture, Hand, Place, Source, pos},
     moves::{self, AreaKind, Refusal},
+    preview,
+    tooltip::DrawnCell,
 };
 use crate::{
     m13::Merchants,
@@ -53,6 +55,27 @@ pub struct Inventory {
     repair: Option<Repair>,
     repair_press: Option<(NodeId, u64)>,
     confirm_pressed: bool,
+    /// IWN-026 (Q-2076): the icon dropped on `area_samma`, out of the hand, from the destroy panel's opening
+    /// until it is cancelled or the destroy request is answered.
+    parked: Option<Parked>,
+    /// IWN-026 (Q-2085): what the shown destroy panel changed in the window's mouse routing, undone when it hides.
+    panel_pointer: Option<PanelPointer>,
+}
+
+/// The destroy panel's mouse routing (IWN-026, Q-2085): the controls outside the panel it disabled, and
+/// `img_Destroy_middle` with its own `click_on_press` and `right_click`.
+#[derive(Debug, Default)]
+struct PanelPointer {
+    disabled: Vec<NodeId>,
+    middle: Option<(NodeId, bool, bool)>,
+}
+
+/// An icon parked on `area_samma` (IWN-026): its source cell draws no icon while it is parked.
+#[derive(Debug)]
+struct Parked {
+    hand: Hand,
+    /// The destroy request awaiting its reply; none while the panel still asks.
+    seq: Option<u16>,
 }
 
 /// Pixels added on the left of the window's region and of its root drag area. Only these edges change, so
@@ -235,7 +258,8 @@ impl Inventory {
             }
             _ => {}
         }
-        if self.pending.is_some() && core.hand.is_none() {
+        self.settle_parked(core);
+        if self.pending.is_some() && !self.holds_icon(core) {
             return self.cancel(core, ui);
         }
         Vec::new()
@@ -252,6 +276,7 @@ impl Inventory {
         let Some(id) = windows.id(NAME) else {
             return Vec::new();
         };
+        self.sync_panel_pointer(ui, windows, id);
         let companions: BTreeSet<_> = data
             .options
             .inventory_with_windows
@@ -301,12 +326,56 @@ impl Inventory {
             }
             return effects;
         }
-        if (self.pending.is_some() && core.hand.is_none())
+        self.settle_parked(core);
+        if (self.pending.is_some() && !self.holds_icon(core))
             || (matches!(self.pending, Some(Confirmation::DropCount)) && core.count.is_none())
         {
             return self.cancel(core, ui);
         }
         Vec::new()
+    }
+
+    /// Whether the pending confirmation still has its icon: the parked icon for the destroy panel, the hand
+    /// for the others.
+    fn holds_icon(&self, core: &Core) -> bool {
+        match self.pending {
+            Some(Confirmation::Destroy) => self.parked.is_some(),
+            _ => core.hand.is_some(),
+        }
+    }
+
+    /// IWN-026 (Q-2076): the parked icon returns to its cell once its destroy request is answered (or expires,
+    /// or was never sent), and, while the panel still asks, when its place changes, as a held icon does.
+    fn settle_parked(&mut self, core: &Core) {
+        let Some(parked) = &self.parked else { return };
+        let keep = match parked.seq {
+            Some(seq) => core.pending(seq),
+            None => {
+                matches!(self.pending, Some(Confirmation::Destroy))
+                    && core.item(parked.hand.cell.source).as_ref() == Some(&parked.hand.item)
+            }
+        };
+        if !keep {
+            self.parked = None;
+        }
+    }
+
+    /// The source cell of the parked icon (IWN-026), which draws no icon and shows no item until the reply.
+    pub(crate) fn parked_cell(&self) -> Option<NodeId> {
+        self.parked.as_ref().map(|parked| parked.hand.cell.node)
+    }
+
+    /// IWN-050 (Q-1909) for the inventory: the units each cell draws, none for the parked icon's source cell.
+    pub(crate) fn drawn_counts(&self, core: &Core, cells: &[Cell]) -> Vec<DrawnCell> {
+        let mut drawn = core.drawn_counts(cells);
+        if let Some(node) = self.parked_cell() {
+            for (cell, count) in &mut drawn {
+                if *cell == node {
+                    *count = None;
+                }
+            }
+        }
+        drawn
     }
 
     pub fn cells(&self, ui: &WindowManager, windows: &Windows, data: &Data<'_>, core: &Core) -> Vec<Cell> {
@@ -366,6 +435,7 @@ impl Inventory {
 
     pub fn refresh(&mut self, core: &Core, ui: &mut WindowManager, windows: &Windows, data: &Data<'_>) {
         let Some(id) = windows.id(NAME) else { return };
+        self.sync_panel_pointer(ui, windows, id);
         if !core::visible(ui, id) {
             if let Some(tip) = windows.id("repair_tip") {
                 ui.hide(tip);
@@ -547,6 +617,8 @@ impl Inventory {
         match self.pending.take() {
             None => Vec::new(),
             Some(pending) => {
+                // IWN-026: cancelling the destroy panel returns the parked icon to its cell.
+                self.parked = None;
                 core.return_hand();
                 core.close_count(ui, true);
                 if matches!(pending, Confirmation::Drop(_)) {
@@ -729,7 +801,8 @@ impl Inventory {
             {
                 core.line(data, "items.cannot_destroy", data.fail_colour());
             } else if windows.control(ui, NAME, "btn_Destroy_ok").is_some() {
-                core.hand = Some(hand);
+                // IWN-026 (Q-2076): the icon leaves the hand and is parked on `area_samma`.
+                self.parked = Some(Parked { hand, seq: None });
                 self.pending = Some(Confirmation::Destroy);
             }
             return Vec::new();
@@ -1032,7 +1105,11 @@ impl Inventory {
         action: Confirmed,
     ) -> Vec<Effect> {
         self.pending = None;
-        let Some(hand) = core.hand.take() else {
+        let hand = match action {
+            Confirmed::Destroy => self.parked.take().map(|parked| parked.hand),
+            _ => core.hand.take(),
+        };
+        let Some(hand) = hand else {
             return Vec::new();
         };
         let Source::Place(at) = hand.cell.source else {
@@ -1048,12 +1125,21 @@ impl Inventory {
                 core.fail(data, ItemCode::Dead);
                 Vec::new()
             }
-            Confirmed::Destroy => request(core, id, |seq| ClientMessage::ItemDestroy {
-                seq,
-                at: pos(at),
-                serial,
-                count: 0,
-            }),
+            Confirmed::Destroy => {
+                // IWN-026 (Q-2076): the panel closes at once; the icon stays parked until the reply.
+                let effects = request(core, id, |seq| ClientMessage::ItemDestroy {
+                    seq,
+                    at: pos(at),
+                    serial,
+                    count: 0,
+                });
+                let seq = effects.iter().find_map(|effect| match effect {
+                    Effect::Request { seq, .. } => Some(*seq),
+                    _ => None,
+                });
+                self.parked = Some(Parked { hand, seq });
+                effects
+            }
             Confirmed::Equip(to) => Self::send_move(core, ui, data, id, at, to),
             Confirmed::Drop(count) => {
                 let seq = core.sequence();
@@ -1091,6 +1177,192 @@ impl Inventory {
 
     pub fn draws_hand(&self) -> bool {
         self.pending.is_none()
+    }
+
+    /// Draws the inventory: its controls in the layout's order with the preview model in place (IWN-023), the
+    /// cell icons, the parked icon and the count strings; then, above all of them, the destroy panel and last
+    /// `base_bag` (IWN-022, IWN-026, Q-2076). Only the hand icon and the tooltip, drawn later, go over these.
+    pub(crate) fn draw(
+        &self,
+        core: &Core,
+        (ui, windows): (&WindowManager, &Windows),
+        data: &Data<'_>,
+        controls: &mut cs_ui::controls::Controls,
+        tree: &cs_ui::tree::UiTree,
+        list: &mut cs_ui::draw::UiDrawList,
+    ) -> Result<(), cs_ui::text::TextError> {
+        let Some(root) = tree.root() else { return Ok(()) };
+        let cells = self.cells(ui, windows, data, core);
+        let counts: Vec<_> = cells.iter().filter_map(|cell| cell.count).collect();
+        let top = Self::top_controls(ui, windows, tree);
+        let skip: Vec<_> = counts.iter().chain(&top).copied().collect();
+        // IWN-023: the model shows exactly in `area_char`, drawn at that control's place in the layout's
+        // drawing order (LAY-002), so layout controls after it (slot frames) draw over it.
+        let model = self.preview_control(ui, windows).map(|(node, rect)| {
+            let quad = cs_ui::draw::UiQuad {
+                texture: cs_ui::draw::UiTexture::MappedAsset {
+                    id: preview::TEXTURE.into(),
+                    angle: 0.0,
+                },
+                rect: rect.map(|n| n as f32),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                colour: 0xffffffff,
+                filter: cs_ui::draw::UiFilter::Linear,
+            };
+            (node, quad)
+        });
+        preview::draw_with_model(controls, tree, (root, &skip), model, list)?;
+        let parked = self.parked_cell();
+        for cell in cells.iter().filter(|cell| Some(cell.node) != parked) {
+            core.draw_cell(ui, data, cell, list);
+        }
+        self.draw_parked(ui, windows, data, tree, list);
+        for count in counts.into_iter().filter(|count| tree.is_visible(*count)) {
+            controls.draw_control_tree(tree, count, &[], list)?;
+        }
+        // IWN-026 (Q-2085): `img_Destroy_middle` draws stretched over the panel's span, its texture rectangle
+        // unchanged, in its own place in the panel's order (bottom, middle, top).
+        let span = destroy_span(ui, windows, tree).and_then(|(middle, rect)| {
+            let texture = tree.image_quad(middle, 0)?.texture;
+            Some((middle, rect, texture))
+        });
+        for node in top.into_iter().filter(|node| tree.is_visible(*node)) {
+            let from = list.quads.len();
+            controls.draw_control_tree(tree, node, &[], list)?;
+            if let Some((middle, rect, texture)) = &span
+                && node == *middle
+            {
+                for quad in list
+                    .quads
+                    .iter_mut()
+                    .skip(from)
+                    .filter(|quad| quad.texture == *texture)
+                {
+                    quad.rect = rect.map(|n| n as f32);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// IWN-026 (Q-2085): while the destroy panel shows, the span of [`destroy_span`] is its hit area. There only
+    /// the panel's children take the mouse, `img_Destroy_middle` taking the presses that none of the others take,
+    /// even where the span reaches outside the window's region. Elsewhere in the window the mouse is swallowed:
+    /// every control outside `area_samma` is disabled and the window has no drag area. All of it is undone when
+    /// the panel hides.
+    fn sync_panel_pointer(&mut self, ui: &mut WindowManager, windows: &Windows, id: WindowId) {
+        let shown = matches!(self.pending, Some(Confirmation::Destroy)) && core::visible(ui, id);
+        if !shown {
+            if let Some(saved) = self.panel_pointer.take() {
+                if let Some(window) = ui.window_mut(id) {
+                    for node in saved.disabled {
+                        if let Some(node) = window.tree.node_mut(node) {
+                            node.disabled = false;
+                        }
+                    }
+                    if let Some((middle, click, right)) = saved.middle
+                        && let Some(node) = window.tree.node_mut(middle)
+                    {
+                        // An image has no authored hit rectangle (LAY-002): only buttons do.
+                        node.hit = None;
+                        node.click_on_press = click;
+                        node.right_click = right;
+                    }
+                }
+                ui.set_window_pointer(id, WindowPointer::default());
+            }
+            return;
+        }
+        let Some(tree) = ui.window(id).map(|window| &window.tree) else {
+            return;
+        };
+        let span = destroy_span(ui, windows, tree);
+        let panel = windows.control(ui, NAME, "area_samma");
+        let mut outside = Vec::new();
+        let mut pending: Vec<_> = tree
+            .root()
+            .and_then(|root| tree.node(root))
+            .map(|root| root.children().to_vec())
+            .unwrap_or_default();
+        while let Some(node) = pending.pop() {
+            if Some(node) == panel {
+                continue;
+            }
+            if let Some(control) = tree.node(node) {
+                if !control.disabled {
+                    outside.push(node);
+                }
+                pending.extend_from_slice(control.children());
+            }
+        }
+        let first = self.panel_pointer.is_none();
+        let saved = self.panel_pointer.get_or_insert_with(PanelPointer::default);
+        let Some(window) = ui.window_mut(id) else { return };
+        for node in outside {
+            if let Some(control) = window.tree.node_mut(node) {
+                control.disabled = true;
+                saved.disabled.push(node);
+            }
+        }
+        if let Some((middle, rect)) = span
+            && let Some(node) = window.tree.node_mut(middle)
+        {
+            if saved.middle.is_none() {
+                saved.middle = Some((middle, node.click_on_press, node.right_click));
+            }
+            node.hit = Some(rect);
+            node.click_on_press = true;
+            node.right_click = true;
+        }
+        if first {
+            ui.set_window_pointer(
+                id,
+                WindowPointer {
+                    drag_handles: Some(Vec::new()),
+                    ..WindowPointer::default()
+                },
+            );
+        }
+    }
+
+    /// The controls drawn above the window's others and its icons, in order (Q-2076): the destroy panel
+    /// (`area_samma`'s children, IWN-026), then `base_bag` (IWN-022).
+    fn top_controls(ui: &WindowManager, windows: &Windows, tree: &cs_ui::tree::UiTree) -> Vec<NodeId> {
+        let panel = windows
+            .control(ui, NAME, "area_samma")
+            .and_then(|area| tree.node(area))
+            .map(|area| area.children().to_vec())
+            .unwrap_or_default();
+        panel
+            .into_iter()
+            .chain(windows.control(ui, NAME, "base_bag"))
+            .collect()
+    }
+
+    /// IWN-026 (Q-2076): the parked icon draws in `area_samma`'s rectangle as a worn cell's icon does.
+    fn draw_parked(
+        &self,
+        ui: &WindowManager,
+        windows: &Windows,
+        data: &Data<'_>,
+        tree: &cs_ui::tree::UiTree,
+        list: &mut cs_ui::draw::UiDrawList,
+    ) {
+        if let Some(parked) = &self.parked
+            && let Some(area) = windows
+                .control(ui, NAME, "area_samma")
+                .filter(|&area| tree.is_visible(area))
+                .and_then(|area| tree.node(area))
+        {
+            data.draw_cell_icon(
+                list,
+                &parked.hand.item,
+                NAME,
+                Some(parked.hand.cell.role),
+                area.rect.map(|n| n as f32),
+                false,
+            );
+        }
     }
 
     pub fn preview_rect(&self, ui: &WindowManager, windows: &Windows) -> Option<Rect> {
@@ -1275,6 +1547,19 @@ fn request(core: &mut Core, window: WindowId, make: impl FnOnce(u16) -> ClientMe
         preview: Changes::new(),
         sound: None,
     }]
+}
+
+/// IWN-026 (Q-2085): `img_Destroy_middle` and the destroy panel's span: the middle image's left and right, from
+/// `img_Destroy_top`'s top to `img_Destroy_bottom`'s bottom, as placed.
+fn destroy_span(ui: &WindowManager, windows: &Windows, tree: &cs_ui::tree::UiTree) -> Option<(NodeId, Rect)> {
+    let placed = |role| {
+        let node = windows.control(ui, NAME, role)?;
+        Some((node, tree.node(node)?.rect))
+    };
+    let (middle, [left, _, right, _]) = placed("img_Destroy_middle")?;
+    let (_, [_, top, _, _]) = placed("img_Destroy_top")?;
+    let (_, [_, _, _, bottom]) = placed("img_Destroy_bottom")?;
+    (top < bottom).then_some((middle, [left, top, right, bottom]))
 }
 
 fn set_hidden(ui: &mut WindowManager, windows: &Windows, role: &str, hidden: bool) {

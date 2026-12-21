@@ -1130,6 +1130,210 @@ btn_item='entry'
     );
 }
 
+/// Q-2089: a panel whose `scroll` is a working vertical slider, over a background image that covers the panel.
+const SCROLL_PANEL: &str = r#"
+[[root.children]]
+kind='image'
+id='img_back'
+rect=[0,0,300,70]
+[[root.children]]
+kind='text'
+id='text_content'
+rect=[0,0,270,60]
+font={role='ui',size=12}
+[[root.children]]
+kind='slider'
+vertical=true
+id='scroll'
+rect=[270,0,295,60]
+[[root.children.children]]
+kind='image'
+id='thumb'
+role=1
+rect=[270,0,295,10]
+"#;
+
+/// Q-2089's strip: three notice items whose `btn_item` spans the whole item, with the fold buttons authored after it
+/// over its right end (as a converted notice layout has them), and the panel above. The profile reverses copied
+/// controls (UIS-028), which must not touch the strip's windows. The panel is shown under `Alpha` when `open`.
+fn q2089_strip(open: bool) -> (FrontRuntime, FrameLoop, f64) {
+    let item = ITEM.replacen("rect=[0,0,100,20]", "rect=[0,0,150,20]", 1);
+    let mut fixture = source(
+        &[("event_strip_notice", &item), ("event_content", SCROLL_PANEL)],
+        "",
+        r#"
+[wkc.strip]
+styles=['quest','notice']
+[wkc.windows.event_strip_notice.ids]
+btn_item='entry'
+"#,
+    );
+    fixture.insert(
+        cs_profile::MANIFEST_ID,
+        "name='scene-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','boards_ui','wkc','ui']",
+    );
+    fixture.insert("profile/ui.toml", "copy_reverses_children = true");
+    for (window, rect) in [
+        ("event_strip_notice", "[0,0,150,20]"),
+        ("event_content", "[0,0,300,70]"),
+    ] {
+        let asset = format!("ui/m10/{window}.cslayout");
+        let raw = String::from_utf8(fixture.read(&asset, cs_profile::MAX_FILE_BYTES).unwrap()).unwrap();
+        fixture.insert(asset, raw.replace("[100,100,500,400]", rect));
+    }
+    let item = |key: &str, order, body: &str| StripItem {
+        text: Text::Literal { text: body.into() },
+        ..strip_item(key, 1, order, key)
+    };
+    let script = WorldScript::new(OWN).at(
+        0,
+        ServerMessage::StripItems {
+            op: StripOp::Set,
+            items: vec![
+                item("Alpha", 1, "A1|A2|A3|A4|A5|A6|A7|A8|A9|A10"),
+                item("Beta", 2, "Beta body"),
+                item("Gamma", 3, "Gamma body"),
+            ],
+            keys: vec![],
+        },
+    );
+    let (mut front, mut clock, _) = movement_session_from(script, &fixture, |content| {
+        assert_eq!(content.profile.bool("ui.copy_reverses_children"), Some(true));
+    });
+    tick(&mut front, &mut clock, 1);
+    let right = f64::from(front.ui.windows.viewport()[0]);
+    assert_eq!(
+        strip_rows(&front),
+        vec![
+            (0, "Alpha".into(), true, false),
+            (20, "Beta".into(), false, false),
+            (40, "Gamma".into(), false, false),
+        ]
+    );
+    if open {
+        strip_press(&mut front, &mut clock, [right - 100.0, 8.0]);
+        assert_eq!(visible_rect(&front, "event_content").get(1), Some(&20));
+        assert!(text_control(&front, "event_content", "text_content").starts_with("A1\nA2"));
+    }
+    (front, clock, right)
+}
+
+/// A left click at `point`, after a frame that brings the cursor there.
+fn strip_press(front: &mut FrontRuntime, clock: &mut FrameLoop, [x, y]: [f64; 2]) {
+    front.queue_input(InputEvent::CursorMoved(CursorPosition { x, y }));
+    clock.run(front);
+    pointer(front, clock, [x, y], MouseButton::Left);
+}
+
+/// WKC-051: the shown panel is drawn above (and hit-tested before) every strip item.
+fn assert_panel_in_front(front: &FrontRuntime) {
+    let names: Vec<_> = front
+        .ui
+        .windows
+        .visible()
+        .map(|(_, window)| window.name().to_owned())
+        .filter(|name| name == "event_content" || name.starts_with("event_strip_"))
+        .collect();
+    assert_eq!(
+        names.first().map(String::as_str),
+        Some("event_content"),
+        "{names:?}"
+    );
+}
+
+fn panel_first_line(front: &FrontRuntime) -> usize {
+    let panel = front.ui.windows.named_window("event_content").unwrap();
+    let tree = &front.ui.windows.window(panel).unwrap().tree;
+    let body = tree.node(tree.find(["text_content"]).unwrap()).unwrap();
+    let cs_ui::controls::ControlState::Text(text) = &body.control else {
+        unreachable!()
+    };
+    text.first_line
+}
+
+// T-WKC-06 for UIS-028 and WKC-050 (Q-2089): strip items are built from their layout as authored even when the
+// profile reverses copied controls, so the fold button authored after `btn_item` draws above it and a press where
+// they overlap folds the strip rather than opening the panel.
+#[test]
+fn t_wkc_06_strip_items_keep_layout_child_order_when_copies_reverse() {
+    let (mut front, mut clock, right) = q2089_strip(false);
+    let items: Vec<_> = front
+        .ui
+        .windows
+        .visible()
+        .filter(|(_, window)| window.name().starts_with("event_strip_"))
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(items.len(), 3);
+    for id in items {
+        let tree = &front.ui.windows.window(id).unwrap().tree;
+        let children: Vec<_> = tree
+            .node(tree.root().unwrap())
+            .unwrap()
+            .children()
+            .iter()
+            .map(|&child| tree.node(child).unwrap().control_id.clone())
+            .collect();
+        assert_eq!(children, ["entry", "btn_fold", "btn_unfold"]);
+    }
+    strip_press(&mut front, &mut clock, [right - 20.0, 8.0]);
+    assert!(!visible(&front, "event_content"));
+    assert_eq!(strip_rows(&front), vec![(0, "Alpha".into(), false, true)]);
+}
+
+// T-WKC-06 for WKC-051 (Q-2089): the open panel draws above the items, but a press over its text falls through to the
+// item beneath, whose button takes it: the panel moves under that item and shows its text.
+#[test]
+fn t_wkc_06_press_over_open_panel_text_selects_item_beneath() {
+    let (mut front, mut clock, right) = q2089_strip(true);
+    assert_panel_in_front(&front);
+    // Over the panel's text (y 20 to 80) and `Beta`'s button (y 20 to 40).
+    strip_press(&mut front, &mut clock, [right - 100.0, 28.0]);
+    assert!(visible(&front, "event_content"));
+    assert_eq!(visible_rect(&front, "event_content").get(1), Some(&40));
+    assert_eq!(text_control(&front, "event_content", "text_content"), "Beta body");
+    assert_panel_in_front(&front);
+    // Over the panel's background image right of its scroll (x right-5 to right) and `Gamma`'s button (y 40 to 60):
+    // the panel moves again.
+    strip_press(&mut front, &mut clock, [right - 2.0, 48.0]);
+    assert_eq!(visible_rect(&front, "event_content").get(1), Some(&60));
+    assert_eq!(
+        text_control(&front, "event_content", "text_content"),
+        "Gamma body"
+    );
+    assert_panel_in_front(&front);
+}
+
+// T-WKC-06 for WKC-051 (Q-2089): the panel's `scroll` still acts on the mouse; a press on it scrolls the text and does
+// not reach the item beneath.
+#[test]
+fn t_wkc_06_press_on_open_panel_scroll_scrolls_without_reaching_item() {
+    let (mut front, mut clock, right) = q2089_strip(true);
+    assert_eq!(panel_first_line(&front), 0);
+    // On the scroll track below the thumb (x right-30 to right-5, y 20 to 80), over `Gamma`'s button (y 40 to 60).
+    strip_press(&mut front, &mut clock, [right - 15.0, 50.0]);
+    assert!(visible(&front, "event_content"));
+    assert_eq!(visible_rect(&front, "event_content").get(1), Some(&20));
+    assert!(text_control(&front, "event_content", "text_content").starts_with("A1\nA2"));
+    assert!(panel_first_line(&front) > 0);
+    assert_panel_in_front(&front);
+}
+
+// T-WKC-06 for WKC-051 (Q-2089): with the panel open, a second click on the item's own button still closes it, also
+// after a press through the panel moved it.
+#[test]
+fn t_wkc_06_second_click_on_own_item_closes_panel() {
+    let (mut front, mut clock, right) = q2089_strip(true);
+    strip_press(&mut front, &mut clock, [right - 100.0, 8.0]);
+    assert!(!visible(&front, "event_content"));
+    strip_press(&mut front, &mut clock, [right - 100.0, 8.0]);
+    assert_eq!(visible_rect(&front, "event_content").get(1), Some(&20));
+    strip_press(&mut front, &mut clock, [right - 100.0, 28.0]);
+    assert_eq!(visible_rect(&front, "event_content").get(1), Some(&40));
+    strip_press(&mut front, &mut clock, [right - 100.0, 28.0]);
+    assert!(!visible(&front, "event_content"));
+}
+
 #[test]
 fn t_wkc_06_countdown_rebuilds_on_click_while_clock_updates_open_panel() {
     let mut fixture = source(

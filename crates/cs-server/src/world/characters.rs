@@ -34,6 +34,8 @@ pub(crate) struct Characters {
     pub(crate) one_nation: bool,
     /// CHA-002 (Q-1334): the money a new character carries.
     start_money: u64,
+    /// CHA-002 (Q-2084): the national points a new character starts with.
+    start_points: i64,
     delete: bool,
     delete_max_level: u16,
     rules: NameRule,
@@ -74,6 +76,7 @@ impl Characters {
                 .int(cs_profile::engine::server::START_MONEY)
                 .and_then(|money| u64::try_from(money).ok())
                 .unwrap_or(0),
+            start_points: crate::war::points::start_points(profile),
             delete: profile.bool("characters.delete").unwrap_or(true),
             delete_max_level: profile
                 .int("characters.delete_max_level")
@@ -306,10 +309,15 @@ impl Characters {
             }
         }
         // CHA-002: level 1, experience 0, hp and mp at the first derivation's maxima, the free pools
-        // empty (only the creation stats are stored), every counter 0 and the profile's starting money.
+        // empty (only the creation stats are stored), every counter 0, the profile's starting money and
+        // its starting national points (Q-2084).
         let mut state = CharacterState {
             stats,
             money: self.start_money,
+            standing: cs_storage::WarStanding {
+                points: self.start_points,
+                ..Default::default()
+            },
             inventory: equipment.into(),
             ..CharacterState::default()
         };

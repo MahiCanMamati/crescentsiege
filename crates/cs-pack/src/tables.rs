@@ -503,7 +503,7 @@ mod tests {
             ),
             (
                 "zones",
-                "b599497a5d710f1ca46a8973dfd8634d2e7888e7fa36ca55f9a70741165a82a3",
+                "2dd099571527b9b6e3bcf97a8ffb93e373ebd9c84c7bbcfb61fb205f8d2df276",
             ),
         ];
         let mut compared = 0;

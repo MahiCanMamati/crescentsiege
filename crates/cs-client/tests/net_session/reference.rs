@@ -1153,6 +1153,90 @@ viewport = { width = 1024, height = 768 }";
     );
 }
 
+/// REF-017 (Q-2098, Q-2100): a capture larger than 1024 × 768 with `start.toml` and `steps.toml` replays its steps at
+/// its own viewport, a plain `move` at its recorded pixel, and is never scored by pixels: it reports `replayed`, counted
+/// apart from passed, skipped and failed, when every window its `windows` lists is open at each mark, though every
+/// pixel of its reference differs; a listed window closed at a mark fails it, naming the window and the mark.
+#[tokio::test]
+async fn ref_017_larger_setup_capture_is_replayed_with_its_listed_windows_open() {
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(&content, |files| fixture_files(files, false), &BTreeMap::new());
+    let root = fixture.path().join("reference");
+    for (id, windows) in [
+        ("wide-open", "['task_bar']"),
+        ("wide-closed", "['task_bar', 'inventory']"),
+    ] {
+        let folder = root.join("hud").join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("capture.toml"),
+            format!(
+                "id = '{id}'\nkind = 'screenshot'\nwindows = {windows}\nviewport = {{ width = 1920, height = 1080 }}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("start.toml"),
+            "character = { name = 'WideWalker', race = 1, class = 1, level = 1, zone = 1, position = [12, 0, 12], heading = 0 }\n",
+        )
+        .unwrap();
+        fs::write(
+            folder.join("steps.toml"),
+            "[[step]]\nt = 0.2\naction = 'move'\nx = 1500\ny = 900\n[[step]]\nt = 0.5\naction = 'mark'\nname = 'image'\n",
+        )
+        .unwrap();
+        // Every pixel far from anything the client draws.
+        image::RgbaImage::from_fn(1920, 1080, |x, y| {
+            let on = (x / 3 + y / 5) % 2 == 0;
+            image::Rgba(if on { [255, 0, 255, 255] } else { [0, 255, 0, 255] })
+        })
+        .save(folder.join("image.png"))
+        .unwrap();
+    }
+    let report = fixture.path().join("report");
+    let output = capture_cli(
+        "--run-captures",
+        &root,
+        &content.join("channels/live.release"),
+        &report,
+        &[],
+    )
+    .await;
+    assert!(!output.status.success(), "{}", describe(&output));
+    let suite: serde_json::Value =
+        serde_json::from_slice(&fs::read(report.join("report.json")).unwrap()).unwrap();
+    assert_eq!(
+        (
+            suite["replayed"].as_u64(),
+            suite["passed"].as_u64(),
+            suite["failed"].as_u64(),
+            suite["skipped"].as_u64()
+        ),
+        (Some(1), Some(0), Some(1), Some(0)),
+        "{suite}"
+    );
+    let entry = |id: &str| {
+        suite["captures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap_or_else(|| panic!("{id}: {suite}"))
+            .clone()
+    };
+    assert_eq!(entry("wide-open")["status"], "replayed", "{suite}");
+    let closed = entry("wide-closed");
+    assert_eq!(closed["status"], "failed", "{suite}");
+    assert_eq!(
+        closed["reason"], "listed window \"inventory\" is not open at mark \"image\" (REF-017, Q-2100)",
+        "{suite}"
+    );
+    for id in ["wide-open", "wide-closed"] {
+        assert!(!report.join(id).join("summary.json").exists(), "{suite}");
+    }
+}
+
 #[tokio::test]
 async fn t_ref_02_replays_timed_setup_and_each_listed_still() {
     let fixture = tempfile::tempdir().unwrap();

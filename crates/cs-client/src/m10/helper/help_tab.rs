@@ -13,11 +13,26 @@ use cs_formats::{
     table::{KeyRef, Table, Value},
 };
 use cs_profile::engine::helper::{HelpMenu, TOPICS};
-use cs_ui::{NodeId, UiEvent, UiFrame, controls::ControlState, tree::UiTree, windows::WindowId};
+use cs_ui::{
+    NodeId, UiEvent, UiFrame,
+    controls::{
+        ControlState,
+        tree::{ListMetrics, RowMetrics},
+    },
+    tree::UiTree,
+    windows::WindowId,
+};
 
-use crate::front::{FrontContent, FrontRuntime, Screen};
+use crate::front::{
+    FrontContent, FrontRuntime, Screen,
+    nqp_runtime::{heading_min_pitch, tree_heading_buttons},
+};
 
 const WINDOW: &str = "helper";
+/// `tree_help`'s item gap, line gap and indent (Q-2086).
+const ITEM_GAP: i32 = 3;
+const LINE_GAP: i32 = 3;
+const INDENT: i32 = 35;
 
 #[derive(Default)]
 pub(in crate::front) struct HelpTab {
@@ -83,6 +98,10 @@ struct Controls {
     body: Option<NodeId>,
     search: Option<NodeId>,
     back: Option<NodeId>,
+    /// `tree_help`'s entry template: the `txt_default` beside it (HLP-014, Q-2086).
+    row: Option<NodeId>,
+    /// `tree_help`'s template buttons for an entry with children, the expanded one first (Q-1807).
+    heading: Vec<LayoutNode>,
 }
 
 impl Controls {
@@ -95,13 +114,30 @@ impl Controls {
                 crate::m10::resolve_control_for_nation(&content.profile, tree, WINDOW, role, nation)
             })
         };
+        let tree_help = resolve("tree_help");
         Self {
-            tree: resolve("tree_help"),
+            tree: tree_help,
             body: resolve("txt_help"),
             search: resolve("edit_find"),
             back: resolve("txt_back"),
+            row: row_template(tree, tree_help),
+            heading: Vec::new(),
         }
     }
+
+    /// Hides the entry template at load: only its copies draw (HLP-014, Q-2086). The views' own templates are
+    /// hidden by [Config::new].
+    fn hide_templates(&self, tree: &mut UiTree) {
+        if let Some(id) = self.row {
+            tree.set_hidden(id, true);
+        }
+    }
+}
+
+/// The `txt_default` in the group holding `tree` (HLP-014, Q-2086).
+fn row_template(tree: &UiTree, tree_help: Option<NodeId>) -> Option<NodeId> {
+    let group = tree.node(tree_help?)?.parent()?;
+    tree.find_from(group, ["txt_default"])
 }
 
 impl HelpTab {
@@ -218,28 +254,81 @@ impl HelpTab {
     ) {
         self.clear_rows(tree, controls);
         let Some(tree_id) = controls.tree else { return };
-        let query = query.map(str::to_ascii_lowercase);
-        let descendants = query
-            .as_ref()
-            .and_then(|_| self.current.map(|root| descendants(topics, root)));
+        if let Some(ControlState::Tree(state)) = tree.node_mut(tree_id).map(|node| &mut node.control) {
+            // Q-2086: Q-1807's tree rule with item gap 3, line gap 3 and indent 35.
+            state.metrics = RowMetrics {
+                min_pitch: heading_min_pitch(&controls.heading),
+                button_gap: ITEM_GAP,
+            };
+            state.lists = Some(ListMetrics {
+                indent: INDENT,
+                item_gap: ITEM_GAP,
+                line_gap: LINE_GAP,
+            });
+        }
+        let Some(query) = query.map(str::to_ascii_lowercase) else {
+            let mut listed = BTreeSet::new();
+            self.add_entries(
+                tree,
+                controls,
+                topics,
+                resolve,
+                tree_id,
+                self.current,
+                &mut listed,
+            );
+            return;
+        };
+        let descendants = self.current.map(|root| descendants(topics, root));
         for topic in topics.iter().filter(|topic| {
             descendants
                 .as_ref()
                 .map_or(topic.parent == self.current, |ids| ids.contains(&topic.id))
         }) {
             let caption = resolve(topic.title);
-            if query
-                .as_ref()
-                .is_some_and(|query| !caption.to_ascii_lowercase().contains(query))
-            {
+            if !caption.to_ascii_lowercase().contains(&query) {
                 continue;
             }
-            if let Some(row) = add_row(tree, tree_id, topic.id.to_string(), caption) {
+            if let Some(row) = add_entry(tree, controls, tree_id, topic.id.to_string(), caption, false) {
                 self.rows.push((row, topic.id));
             }
         }
-        if self.rows.is_empty() && query.is_some() {
-            add_row(tree, tree_id, "empty".into(), resolve("quests.help.none"));
+        if self.rows.is_empty() {
+            add_entry(
+                tree,
+                controls,
+                tree_id,
+                "empty".into(),
+                resolve("quests.help.none"),
+                false,
+            );
+        }
+    }
+
+    /// Adds the children of topic `of` under `parent`, each with its own children below it, folded (Q-2086).
+    #[allow(clippy::too_many_arguments)]
+    fn add_entries(
+        &mut self,
+        tree: &mut UiTree,
+        controls: &Controls,
+        topics: &[Topic<'_>],
+        resolve: &impl Fn(&str) -> String,
+        parent: NodeId,
+        of: Option<u32>,
+        listed: &mut BTreeSet<u32>,
+    ) {
+        for topic in topics.iter().filter(|topic| topic.parent == of) {
+            if !listed.insert(topic.id) {
+                continue;
+            }
+            let children = topics.iter().any(|child| child.parent == Some(topic.id));
+            let caption = resolve(topic.title);
+            if let Some(row) = add_entry(tree, controls, parent, topic.id.to_string(), caption, children) {
+                self.rows.push((row, topic.id));
+                if children {
+                    self.add_entries(tree, controls, topics, resolve, row, Some(topic.id), listed);
+                }
+            }
         }
     }
 
@@ -325,7 +414,16 @@ fn descendants(topics: &[Topic<'_>], root: u32) -> BTreeSet<u32> {
     visited
 }
 
-fn add_row(tree: &mut UiTree, parent: NodeId, id: String, caption: String) -> Option<NodeId> {
+/// A `tree_help` entry (HLP-014, Q-2086): a copy of the row template showing `caption` (the caption on the row
+/// itself without a template), and copies of the tree template's buttons, hidden unless the entry has children.
+fn add_entry(
+    tree: &mut UiTree,
+    controls: &Controls,
+    parent: NodeId,
+    id: String,
+    caption: String,
+    children: bool,
+) -> Option<NodeId> {
     let row = tree.append_layout(
         parent,
         &LayoutNode {
@@ -341,7 +439,23 @@ fn add_row(tree: &mut UiTree, parent: NodeId, id: String, caption: String) -> Op
             children: vec![],
         },
     )?;
-    tree.node_mut(row)?.text = Some(caption);
+    match controls
+        .row
+        .and_then(|template| tree.copy_subtree(template, row, [0, 0]))
+    {
+        Some(text) => {
+            let node = tree.node_mut(text)?;
+            // The window must still resolve the authored template while copies are present.
+            node.control_id.clear();
+            node.text = Some(caption);
+        }
+        None => tree.node_mut(row)?.text = Some(caption),
+    }
+    for button in &controls.heading {
+        if let Some(copy) = tree.append_layout(row, button) {
+            tree.set_hidden(copy, !children);
+        }
+    }
     Some(row)
 }
 
@@ -376,12 +490,25 @@ impl FrontRuntime {
         }
         let focused = self.ui.windows.focused() == window && self.ui.messages.focused().is_none();
         let nation = self.nqp_nation();
-        let Some(window) = window.and_then(|id| self.ui.windows.window_mut(id)) else {
+        let Some(window) = window else { return };
+        let Some(live) = self.ui.windows.window(window) else {
+            return;
+        };
+        let mut controls = Controls::find(&self.content, &live.tree, self.hud.as_deref(), nation);
+        // Q-1807: the tree template's buttons come from the authored layout, as the live template goes with the rows.
+        if let Some(tree_id) = controls.tree
+            && let Some(layout) = live
+                .layout_asset()
+                .and_then(|asset| self.ui.windows.layout(asset))
+        {
+            controls.heading = tree_heading_buttons(&live.tree, &layout.root, tree_id);
+        }
+        let Some(window) = self.ui.windows.window_mut(window) else {
             return;
         };
         let tree = &mut window.tree;
-        let controls = Controls::find(&self.content, tree, self.hud.as_deref(), nation);
         let config = Config::new(&self.content.profile, tree).with_image_sizes(&self.content.image_sizes);
+        controls.hide_templates(tree);
         let active_help =
             active.filter(|&index| helper.tabs.get(index).is_some_and(|tab| tab.name == "help"));
         if active_help.is_none() {

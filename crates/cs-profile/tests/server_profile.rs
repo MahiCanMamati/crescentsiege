@@ -770,6 +770,36 @@ fn cha_002_q_1334_start_money_default_bounds_and_refusal() {
     }
 }
 
+/// CHA-002 (Q-2084): `characters.start_points` is a u32, default 0.
+#[test]
+fn cha_002_q_2084_start_points_default_bounds_and_refusal() {
+    let schema = profile_schema().unwrap();
+    let tables = engine_tables().unwrap();
+    let defaults = load(&MemorySource::new().with(MANIFEST_ID, manifest("3.0", &[], &[]))).unwrap();
+    assert_eq!(defaults.int(server::START_POINTS), Some(0));
+    let entry = schema.entry(server::START_POINTS).unwrap();
+    assert_eq!(entry.ty, ValueType::int(0, i64::from(u32::MAX)));
+    let with = |characters: &str| {
+        MemorySource::new()
+            .with(MANIFEST_ID, manifest("3.0", &["characters"], &[]))
+            .with("profile/characters.toml", characters)
+    };
+    for points in [0, 250, i64::from(u32::MAX)] {
+        let profile = Profile::load(&with(&format!("start_points = {points}")), &schema, &tables).unwrap();
+        assert_eq!(profile.int(server::START_POINTS), Some(points));
+    }
+    for characters in [
+        "start_points = -1",
+        "start_points = 4294967296",
+        "start_points = 1.5",
+    ] {
+        let error = Profile::load(&with(characters), &schema, &tables)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("start_points"), "{characters}: {error}");
+    }
+}
+
 #[test]
 fn war_006_hostility_rows_accept_not_team() {
     let tables = engine_tables().unwrap();

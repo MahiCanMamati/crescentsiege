@@ -47,6 +47,25 @@ impl Points {
     }
 }
 
+/// CHA-002 (Q-2084): the national points a new character starts with, `characters.start_points`.
+pub(crate) fn start_points(profile: &cs_profile::Profile) -> i64 {
+    profile.int(cs_profile::engine::server::START_POINTS).unwrap_or(0)
+}
+
+/// CHA-002 (Q-2084, Q-2094): refuses at start-up a `characters.start_points` above `points.max`, as a
+/// content problem. A start below a positive `points.min` is stored as given and clamped at its first change
+/// (WAR-042).
+pub(crate) fn validate_start_points(profile: &cs_profile::Profile) -> Result<(), ContentError> {
+    let start = start_points(profile);
+    let max = profile.int("points.max").unwrap_or(i64::from(i32::MAX));
+    if start > max {
+        return Err(ContentError::Profile(format!(
+            "characters.start_points ({start}) exceeds points.max ({max})"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn counter_name(profile: &cs_profile::Profile) -> &str {
     profile.str("points.stat").unwrap_or("national_points")
 }

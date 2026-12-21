@@ -25,8 +25,6 @@ use super::setup::{Event, Placement, PlacementKind};
 use super::start::{LegacyWeather, START_NOTES, Start, StartScreen, WeatherChange, Zone};
 
 pub(super) const VIEWPORT: [u32; 2] = [1024, 768];
-const WIDTH: i32 = 1024;
-const HEIGHT: i32 = 768;
 const VIDEO: &str = "frames/frame-%05d.png";
 const CSV_LIMIT: usize = 64 * MAX_CAPTURE_BYTES;
 
@@ -67,6 +65,10 @@ pub(super) struct Manifest {
     /// checkpoint's compared frame (IWN-023).
     #[serde(default)]
     pub preview_phase: Vec<PreviewPhase>,
+    /// REF-020A: built from an ordinary capture's `start.toml` and `steps.toml` (`Recording::read_sidecars`), which
+    /// replays at its own `viewport`, rather than read from a REF-030 play session's `capture.toml`.
+    #[serde(skip)]
+    from_setup: bool,
 }
 
 #[derive(Deserialize)]
@@ -241,6 +243,10 @@ pub(super) enum Action {
         x: i32,
         y: i32,
         clicks: i32,
+        /// REF-017 (Q-2100): the control the wheel turns over, where CS placed it; at 1024 × 768 without one it turns at
+        /// `x`, `y`, and at other sizes it is required.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        control: Option<String>,
     },
     Wait {},
     Mark {
@@ -559,7 +565,7 @@ impl Recording {
         }
         manifest.validate()?;
         let steps = Script::read(folder, &manifest)?;
-        let marks = validate_steps(&steps, manifest.session.rate)?;
+        let marks = validate_steps(&steps, manifest.session.rate, manifest.viewport())?;
         validate_entities(&steps, &manifest.session.start.placements)?;
         let session = &manifest.session;
         let checkpoints = read_checkpoints(folder, session.checkpoints(), &marks, session.rate)?;
@@ -689,6 +695,7 @@ impl Recording {
             setup: capture.setup,
             cloud_phase: capture.cloud_phase,
             preview_phase: capture.preview_phase,
+            from_setup: true,
         };
         let mut manifest = manifest;
         let start = &mut manifest.session.start;
@@ -700,7 +707,7 @@ impl Recording {
         }
         manifest.validate()?;
         let steps = Script::read(folder, &manifest)?;
-        let marks = validate_steps(&steps, RATE)?;
+        let marks = validate_steps(&steps, RATE, manifest.viewport())?;
         validate_entities(&steps, &manifest.session.start.placements)?;
         let shared = manifest.setup == Some(Setup::Shared);
         let arrivals = validate_arrivals(&steps, &manifest.session.start, &[], shared)?;
@@ -812,17 +819,22 @@ impl Manifest {
         self.id.strip_prefix("session/").unwrap_or(&self.id)
     }
 
+    /// The replay's window size in pixels: the capture's `viewport`, else 1024 × 768.
+    pub fn viewport(&self) -> [u32; 2] {
+        self.viewport
+            .as_ref()
+            .map_or(VIEWPORT, |viewport| [viewport.width, viewport.height])
+    }
+
     fn validate(&self) -> Result<()> {
         let Self {
             kind: SessionKind::Session,
             ..
         } = self;
         identifier(self.name(), "session id")?;
-        if self
-            .viewport
-            .as_ref()
-            .is_some_and(|v| [v.width, v.height] != VIEWPORT)
-        {
+        // REF-030: a play session is recorded at 1024 × 768; an ordinary capture's setup replays at its own viewport
+        // (REF-020A), whose size the capture model has checked.
+        if !self.from_setup && self.viewport() != VIEWPORT {
             return Err("session viewport must be 1024 × 768".into());
         }
         let session = &self.session;
@@ -1153,13 +1165,35 @@ fn missing_arrivals(steps: &[Step], start: &Start, traffic: &[Traffic]) -> Vec<(
     findings
 }
 
-fn validate_steps(steps: &[Step], rate: f64) -> Result<BTreeMap<&str, Mark>> {
+/// REF-017 (Q-2098, Q-2100): whether a pointer step acts at a raw window pixel, naming neither a control nor an entity
+/// (a drag at either end; a wheel names only a control). A plain `move` does not act.
+fn acts_at_a_pixel(action: &Action) -> bool {
+    match action {
+        Action::Click { control, entity, .. }
+        | Action::Dclick { control, entity, .. }
+        | Action::Rclick { control, entity, .. } => control.is_none() && entity.is_none(),
+        Action::Drag {
+            control,
+            target,
+            from_entity,
+            to_entity,
+            ..
+        } => (control.is_none() && from_entity.is_none()) || (target.is_none() && to_entity.is_none()),
+        Action::Wheel { control, .. } => control.is_none(),
+        _ => false,
+    }
+}
+
+/// Checks a script's steps; a step's pixels are window pixels of the replay's `viewport` (REF-030, REF-020A).
+fn validate_steps(steps: &[Step], rate: f64, viewport: [u32; 2]) -> Result<BTreeMap<&str, Mark>> {
     let mut previous = 0.0;
     let mut cause = None;
     let mut marks = BTreeMap::new();
-    let point = |x, y| -> Result<()> {
-        if !(0..WIDTH).contains(&x) || !(0..HEIGHT).contains(&y) {
-            return Err("pointer position is outside 1024 × 768".into());
+    let [width, height] = viewport;
+    let point = |x: i32, y: i32| -> Result<()> {
+        let inside = |value: i32, size: u32| u32::try_from(value).is_ok_and(|value| value < size);
+        if !inside(x, width) || !inside(y, height) {
+            return Err(format!("pointer position is outside {width} × {height}").into());
         }
         Ok(())
     };
@@ -1176,6 +1210,15 @@ fn validate_steps(steps: &[Step], rate: f64) -> Result<BTreeMap<&str, Mark>> {
     };
     for (index, step) in steps.iter().enumerate() {
         let validate = || -> Result<()> {
+            // REF-017 (Q-2098): away from 1024 × 768 the runner acts on a control or an entity where CS placed it.
+            if viewport != VIEWPORT && acts_at_a_pixel(&step.action) {
+                return Err(format!(
+                    "{} step acts at a raw pixel; at a {width} × {height} viewport an acting step names a control \
+                     or an entity (REF-017, Q-2098)",
+                    action_name(&step.action)
+                )
+                .into());
+            }
             if index > 0 && step.t < previous {
                 // Q-1726: name the step that goes back in time, and both times.
                 return Err(format!(
@@ -1231,8 +1274,14 @@ fn validate_steps(steps: &[Step], rate: f64) -> Result<BTreeMap<&str, Mark>> {
                     }
                 }
                 Action::Move { x, y } => point(*x, *y)?,
-                Action::Wheel { x, y, clicks } => {
-                    point(*x, *y)?;
+                Action::Wheel {
+                    x,
+                    y,
+                    clicks,
+                    control,
+                    ..
+                } => {
+                    target_point(*x, *y, control, &None)?;
                     if *clicks == 0 {
                         return Err("wheel clicks must be nonzero".into());
                     }
@@ -1858,7 +1907,7 @@ mod tests {
         };
         let decoded: Script = toml::from_str(&script(&actions)).unwrap();
         assert_eq!(decoded.steps.len(), actions.len());
-        let mark = validate_steps(&decoded.steps, 30.0).unwrap()["screen"];
+        let mark = validate_steps(&decoded.steps, 30.0, VIEWPORT).unwrap()["screen"];
         assert_eq!((mark.t, mark.cause), (11.0, Some(9)));
         for input in [
             "action = 'click'\nx = 1024\ny = 8",
@@ -1879,7 +1928,10 @@ mod tests {
             "action = 'wait'\nseconds = 1",
         ] {
             if let Ok(decoded) = toml::from_str::<Script>(&script(&[input])) {
-                assert!(validate_steps(&decoded.steps, 30.0).is_err(), "accepted {input}");
+                assert!(
+                    validate_steps(&decoded.steps, 30.0, VIEWPORT).is_err(),
+                    "accepted {input}"
+                );
             }
         }
     }
@@ -2044,6 +2096,151 @@ national_points = 1234
                 ("frame-0014".to_owned(), Kind::Motion, 0.0)
             ]
         );
+    }
+
+    /// Reads a one-image setup (REF-020A) recorded at `viewport` whose `steps.toml` is `steps`.
+    fn ref_020a_setup_at(viewport: &str, steps: &str) -> Result<Recording> {
+        let folder = tempfile::tempdir().unwrap();
+        let start = format!("[session.start]\n[session.start.character]\n{Q1726_CHARACTER}");
+        std::fs::write(folder.path().join("start.toml"), start).unwrap();
+        std::fs::write(folder.path().join("steps.toml"), steps).unwrap();
+        let capture: Capture =
+            toml::from_str(&format!("kind = 'screenshot'\nviewport = {viewport}")).unwrap();
+        Recording::read_sidecars(
+            folder.path(),
+            capture,
+            "setup".into(),
+            Some("image.png".into()),
+            vec![],
+        )
+    }
+
+    const REF_020A_MARK: &str = "[[step]]\nt = 2.0\naction = 'mark'\nname = 'image'\n";
+
+    /// REF-020A, REF-017: a capture with `start.toml` and `steps.toml` recorded at another viewport than 1024 × 768
+    /// replays at its own viewport; only REF-030's play sessions are held to 1024 × 768.
+    #[test]
+    fn ref_020a_setup_replays_at_its_own_viewport() {
+        let wide = ref_020a_setup_at("{ width = 1920, height = 1080 }", REF_020A_MARK).unwrap();
+        assert_eq!(wide.manifest.viewport(), [1920, 1080]);
+        let standard = ref_020a_setup_at("{ width = 1024, height = 768 }", REF_020A_MARK).unwrap();
+        assert_eq!(standard.manifest.viewport(), VIEWPORT);
+    }
+
+    /// REF-020A: a setup's step pixels are window pixels of the capture's own viewport (a plain `move` at a larger
+    /// one, REF-017).
+    #[test]
+    fn ref_020a_setup_step_pixels_are_within_its_own_viewport() {
+        let steps =
+            |x: u32, y: u32| format!("[[step]]\nt = 1.0\naction = 'move'\nx = {x}\ny = {y}\n{REF_020A_MARK}");
+        let wide = "{ width = 1920, height = 1080 }";
+        ref_020a_setup_at(wide, &steps(1919, 1079)).unwrap();
+        for (x, y) in [(1920, 500), (500, 1080)] {
+            let error = ref_020a_setup_at(wide, &steps(x, y)).err().unwrap().to_string();
+            assert!(
+                error.contains("pointer position is outside 1920 × 1080"),
+                "{error}"
+            );
+        }
+        let standard = "{ width = 1024, height = 768 }";
+        let error = ref_020a_setup_at(standard, &steps(1500, 900))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("pointer position is outside 1024 × 768"),
+            "{error}"
+        );
+    }
+
+    /// REF-017 (Q-2098): at a viewport other than 1024 × 768 a step that acts at a pointer position names a control or
+    /// an entity, and one naming neither is refused as a setup error naming the step; a plain `move` keeps its recorded
+    /// pixel. At 1024 × 768 raw pixels are replayed as before.
+    #[test]
+    fn ref_017_acting_steps_at_another_viewport_name_a_control_or_an_entity() {
+        let steps = |step: &str| format!("[[step]]\nt = 1.0\n{step}\n{REF_020A_MARK}");
+        let (wide, standard) = (
+            "{ width = 1920, height = 1080 }",
+            "{ width = 1024, height = 768 }",
+        );
+        for (action, step) in [
+            ("click", "action = 'click'\nx = 10\ny = 10"),
+            ("dclick", "action = 'dclick'\nx = 10\ny = 10"),
+            ("rclick", "action = 'rclick'\nx = 10\ny = 10"),
+            ("drag", "action = 'drag'\nx1 = 1\ny1 = 1\nx2 = 5\ny2 = 5"),
+            (
+                "drag",
+                "action = 'drag'\nx1 = 1\ny1 = 1\nx2 = 5\ny2 = 5\ncontrol = 'bag.slot_00'",
+            ),
+            (
+                "drag",
+                "action = 'drag'\nx1 = 1\ny1 = 1\nx2 = 5\ny2 = 5\ntarget = 'bag.slot_01'",
+            ),
+            ("wheel", "action = 'wheel'\nx = 10\ny = 10\nclicks = 1"),
+        ] {
+            let error = ref_020a_setup_at(wide, &steps(step)).err().unwrap().to_string();
+            assert_eq!(
+                error,
+                format!(
+                    "steps.toml step 1: {action} step acts at a raw pixel; at a 1920 × 1080 viewport an acting \
+                     step names a control or an entity (REF-017, Q-2098)"
+                ),
+                "{step}"
+            );
+            ref_020a_setup_at(standard, &steps(step)).unwrap();
+        }
+        for step in [
+            "action = 'click'\nx = 0\ny = 0\ncontrol = 'task_bar.btn_00'",
+            "action = 'rclick'\nx = 0\ny = 0\ncontrol = 'bag.slot_00'",
+            "action = 'drag'\nx1 = 0\ny1 = 0\nx2 = 0\ny2 = 0\ncontrol = 'bag.slot_00'\ntarget = 'bag.slot_01'",
+            "action = 'move'\nx = 1500\ny = 900",
+            "action = 'wheel'\nx = 0\ny = 0\nclicks = 1\ncontrol = 'task_bar.btn_00'",
+            "action = 'key'\nname = 'w'",
+            "action = 'type'\ntext = 'synthetic'",
+        ] {
+            ref_020a_setup_at(wide, &steps(step)).unwrap_or_else(|error| panic!("{step}: {error}"));
+        }
+    }
+
+    /// REF-030: a play session (`session/<id>/`, `kind = "session"`) is recorded at 1024 × 768 and refuses any other
+    /// viewport, whatever an ordinary capture's setup may use.
+    #[test]
+    fn ref_030_session_viewport_must_be_1024_by_768() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        std::fs::write(
+            dir.join("steps.toml"),
+            "[[step]]\nt = 0.2\naction = 'mark'\nname = 'sample'\nkind = 'still'\nsettle = 0.1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("checkpoints.csv"),
+            "name,t,frame,kind,settle,draw_rate\nsample,0.2,4,still,0.1,20\n",
+        )
+        .unwrap();
+        let capture = |viewport: &str| {
+            format!(
+                "id = \"session/synthetic\"\nkind = \"session\"\n{viewport}\n[session]\nrate = 20\n\
+                 steps = \"steps.toml\"\nvideo = \"frames/frame-%05d.png\"\n[session.start]\n\
+                 character = {{ race = 1, class = 1, level = 1, zone = 1, position = [5, 0, 5], heading = 0 }}\n"
+            )
+        };
+        for viewport in ["", "viewport = { width = 1024, height = 768 }"] {
+            std::fs::write(dir.join("capture.toml"), capture(viewport)).unwrap();
+            let recording = Recording::read(dir, true).unwrap();
+            assert_eq!(recording.manifest.viewport(), VIEWPORT, "{viewport}");
+        }
+        for viewport in [
+            "viewport = { width = 1920, height = 1080 }",
+            "viewport = { width = 1024, height = 769 }",
+        ] {
+            std::fs::write(dir.join("capture.toml"), capture(viewport)).unwrap();
+            let error = Recording::read(dir, true).err().unwrap().to_string();
+            assert!(
+                error.contains("session viewport must be 1024 × 768"),
+                "{viewport}: {error}"
+            );
+        }
     }
 
     /// Reads a one-image setup (REF-020A) whose `steps.toml` is `steps`: its checkpoints, or the setup error.
@@ -2354,13 +2551,13 @@ national_points = 1234
                       [[step]]\nt = 2.0\naction = 'key'\nname = 'Escape'\n\
                       [[step]]\nt = 1.25\naction = 'click'\nx = 2\ny = 2\n";
         let Script { steps, .. } = parse_toml(script.as_bytes()).unwrap();
-        let error = validate_steps(&steps, 60.0).err().unwrap().to_string();
+        let error = validate_steps(&steps, 60.0, VIEWPORT).err().unwrap().to_string();
         assert_eq!(
             error,
             "steps.toml step 3: click step at t = 1.25 comes before step 2's t = 2; steps must be in time order"
         );
         let Script { steps, .. } = parse_toml(script.replace("t = 0.5", "t = -0.5").as_bytes()).unwrap();
-        let error = validate_steps(&steps, 60.0).err().unwrap().to_string();
+        let error = validate_steps(&steps, 60.0, VIEWPORT).err().unwrap().to_string();
         assert!(
             error.starts_with("steps.toml step 1: move step time t = -0.5 must be finite, nonnegative"),
             "{error}"
@@ -2520,7 +2717,7 @@ national_points = 1234
         .collect();
         let check = |action: &str| -> Result<Vec<Step>> {
             let script: Script = toml::from_str(&format!("[[step]]\nt = 1\n{action}\n"))?;
-            validate_steps(&script.steps, 30.0)?;
+            validate_steps(&script.steps, 30.0, VIEWPORT)?;
             validate_entities(&script.steps, &placements)?;
             Ok(script.steps)
         };
@@ -2593,7 +2790,7 @@ national_points = 1234
         .collect();
         let check = |action: &str| -> Result<Vec<Step>> {
             let script: Script = toml::from_str(&format!("[[step]]\nt = 1\n{action}\n"))?;
-            validate_steps(&script.steps, 30.0)?;
+            validate_steps(&script.steps, 30.0, VIEWPORT)?;
             validate_entities(&script.steps, &placements)?;
             Ok(script.steps)
         };
@@ -2662,7 +2859,7 @@ national_points = 1234
             .collect();
         assert_eq!(what, [(5.0, "world"), (8.0, "zone")]);
         assert_eq!(action_name(&decoded.steps[1].action), "arrive");
-        let marks = validate_steps(&decoded.steps, 20.0).unwrap();
+        let marks = validate_steps(&decoded.steps, 20.0, VIEWPORT).unwrap();
         assert_eq!(marks["after"].cause, Some(0));
         assert_eq!(marks["zoned"].cause, Some(0));
 

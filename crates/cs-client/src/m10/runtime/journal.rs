@@ -496,13 +496,10 @@ impl FrontRuntime {
             .map(|layout| &layout.root);
         let node = |id: Option<NodeId>| layout_node(&live?.tree, root?, id?);
         let tree_layout = node(Some(tree_id));
-        // The tree's first tree node is its template (UIS-039), holding the expanded and collapsed buttons.
-        let template = tree_layout.and_then(|tree| {
-            tree.children
-                .iter()
-                .find(|child| matches!(child.kind, NodeKind::TreeNode))
-        });
-        let heading = template.map(heading_buttons).unwrap_or_default();
+        let heading = live
+            .zip(root)
+            .map(|(live, root)| tree_heading_buttons(&live.tree, root, tree_id))
+            .unwrap_or_default();
         let width = |rect: Option<Rect>| rect.map(|[l, _, r, _]| r - l);
         let check = self
             .ui
@@ -519,9 +516,7 @@ impl FrontRuntime {
             })
             .cloned();
         RowParts {
-            min_pitch: heading
-                .first()
-                .map_or(MIN_PITCH, |button| button.rect[3] - button.rect[1]),
+            min_pitch: heading_min_pitch(&heading),
             heading,
             item_width: width(node(default_text).map(|text| text.rect)),
             tree_width: width(tree_layout.map(|tree| tree.rect)).unwrap_or_default(),
@@ -960,6 +955,31 @@ impl RowParts {
         check.hidden = false;
         Some(check)
     }
+}
+
+/// The buttons of tree `tree_id`'s template for a heading row (Q-1807): the expanded one first with role 1, then
+/// the collapsed one with role 0, from the window's authored layout `root`, as the live template node goes with the
+/// tree's rows. The tree's first tree node is its template (UIS-039), holding the expanded and collapsed buttons.
+pub(in crate::front) fn tree_heading_buttons(
+    tree: &cs_ui::tree::UiTree,
+    root: &LayoutNode,
+    tree_id: NodeId,
+) -> Vec<LayoutNode> {
+    layout_node(tree, root, tree_id)
+        .and_then(|tree| {
+            tree.children
+                .iter()
+                .find(|child| matches!(child.kind, NodeKind::TreeNode))
+        })
+        .map(heading_buttons)
+        .unwrap_or_default()
+}
+
+/// The rows' minimum pitch before the item gap (Q-1807): the heading buttons' height, else 23 px.
+pub(in crate::front) fn heading_min_pitch(heading: &[LayoutNode]) -> i32 {
+    heading
+        .first()
+        .map_or(MIN_PITCH, |button| button.rect[3] - button.rect[1])
 }
 
 /// The tree template's buttons for a heading row, the expanded one first with role 1 and the collapsed one with

@@ -347,10 +347,10 @@ impl FrontRuntime {
                 &format!("group_name.{n}"),
                 if selected { selected_colour } else { colour },
             );
+            // A mark may be any kind of control (GST-040's role table), so a hidden mark sets the push
+            // buttons inside it back to normal (UIS-030, Q-2088).
             for side in ["left", "right"] {
-                if let Some(node) = self.role_node_mut(window, &format!("group_mark_{side}.{n}")) {
-                    node.hidden = !selected;
-                }
+                self.hide_role(window, &format!("group_mark_{side}.{n}"), !selected);
             }
         }
         for (world, entry) in self.world_list.entries.clone() {
@@ -864,6 +864,106 @@ fn translate_to(tree: &mut cs_ui::tree::UiTree, id: NodeId, [x, y]: [i32; 2]) {
                     b.saturating_add(dy),
                 ];
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cs_formats::layout;
+    use cs_profile::{
+        Profile, ProfileSource,
+        engine::{engine_tables, front::SCREENS_FILE, profile_schema},
+    };
+    use cs_testdata::front::login;
+    use cs_ui::tree::ButtonVisual;
+
+    use crate::front::{
+        FrontOptions, FrontRuntime,
+        messages::{Population, WorldStatus, WorldSummary},
+        roles::FrontContent,
+        stub::StubConfig,
+    };
+
+    /// GST-056, UIS-030 (Q-2088): a group mark may be a window. When its slot loses the selection the mark is
+    /// hidden, and a push button inside it that was hovered or pressed is normal again.
+    #[test]
+    fn gst_056_q2088_a_hidden_group_mark_sets_its_buttons_back_to_normal() {
+        let mut source = login::source(false, false).unwrap();
+        let mut root = layout::read(&source.read("ui/login.cslayout", 1 << 20).unwrap()).unwrap();
+        let list = root
+            .root
+            .children
+            .iter_mut()
+            .find(|node| node.id == "world_list")
+            .unwrap();
+        let mut button = list
+            .children
+            .iter()
+            .find(|node| node.id == "connect")
+            .unwrap()
+            .clone();
+        button.id = "pick".into();
+        button.rect = [0, 50, 40, 60];
+        let mut mark = list.clone();
+        mark.id = "mark_2".into();
+        mark.rect = [0, 50, 40, 60];
+        mark.children = vec![button];
+        list.children.push(mark);
+        source.insert("ui/login.cslayout", layout::write(&root).unwrap());
+        source.insert(
+            SCREENS_FILE,
+            "[login]\n'group_mark_left.2' = 'world_list/mark_2'\n",
+        );
+
+        let schema = profile_schema().unwrap();
+        let tables = engine_tables().unwrap();
+        let profile = Profile::load(&source, &schema, &tables).unwrap();
+        let mut front = FrontRuntime::new(
+            FrontOptions::default(),
+            Profile::defaults(&schema, &tables),
+            FrontContent::load(profile, &source),
+            Box::new(StubConfig::default().into_port(3, "|").unwrap()),
+        )
+        .unwrap();
+        front.enter_login();
+        let world = |id: u16, name: &str| WorldSummary {
+            id,
+            name: name.into(),
+            population: Population::Low,
+            status: WorldStatus::Open,
+            characters: 0,
+        };
+        front.install_world_list(vec![world(1, "A|one"), world(2, "B|two")], Vec::new());
+        let window = front.ui.windows.named_window("login").unwrap();
+        let find = |front: &FrontRuntime, path: &str| {
+            let tree = &front.ui.windows.window(window).unwrap().tree;
+            tree.find(path.split('/')).unwrap()
+        };
+        let [mark, pick] = ["world_list/mark_2", "world_list/mark_2/pick"].map(|path| find(&front, path));
+
+        for visual in [ButtonVisual::Hover, ButtonVisual::Pressed] {
+            front.world_list.group = 1;
+            front.refresh_world_selection();
+            let tree = &mut front.ui.windows.window_mut(window).unwrap().tree;
+            assert!(
+                !tree.node(mark).unwrap().hidden,
+                "the selected slot shows its mark"
+            );
+            tree.node_mut(pick).unwrap().button_visual = visual;
+
+            front.world_list.group = 0;
+            front.refresh_world_selection();
+            let tree = &front.ui.windows.window(window).unwrap().tree;
+            assert!(
+                tree.node(mark).unwrap().hidden,
+                "another slot's selection hides the mark"
+            );
+            assert_eq!(
+                tree.node(pick).unwrap().button_visual,
+                ButtonVisual::Normal,
+                "{visual:?}"
+            );
         }
     }
 }

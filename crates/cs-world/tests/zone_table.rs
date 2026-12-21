@@ -43,15 +43,17 @@ tax_nation = 3
 tax_castle = 4
 tax_town = 5
 vote_picture = "map/vote.ktx2"
+guard_npc_targets = "nation_zero"
+guard_players = false
 "#;
 
 const CSV: &str = concat!(
     "id,name,label,minimap_label,area_effect_filter,zone,environment,server,minimap,view_factor,sun_hour,clock_lock,clock_lock_date,weather_lock,",
     "minimap_other_nations,name_distance,name_ranked_unlimited,npc_collision,music_town,music_battle,preload,",
     "arrival_notice,arrival_warp_list_only,room_titles_readable,home_nation,hostility,trade_other_nations,",
-    "talk_other_nations,tax_nation,tax_castle,tax_town,vote_picture\n",
+    "talk_other_nations,tax_nation,tax_castle,tax_town,vote_picture,guard_npc_targets,guard_players\n",
     "65535,zone.sample.name,zone.sample.label,zone.sample.minimap_label,true,zones/sample.cszone,env/sample.toml,zones/sample.cszsrv,map/sample.ktx2,",
-    "0.2,23,86399,4;3;2,255,false,12.5,true,other_nation,10,10;11,map/sample.ktx2,false,true,true,1,2,true,true,3,4,5,map/vote.ktx2\n",
+    "0.2,23,86399,4;3;2,255,false,12.5,true,other_nation,10,10;11,map/sample.ktx2,false,true,true,1,2,true,true,3,4,5,map/vote.ktx2,nation_zero,false\n",
 );
 
 struct LocalAssets;
@@ -98,13 +100,23 @@ fn t_zon_02_all_columns_compile_from_both_sources_and_are_readable() {
         compile_with_schema(schema, "tables/zones.csv", CSV.as_bytes(), &LocalAssets, &options).unwrap();
     assert_eq!(toml.bytes, csv.bytes);
     assert!(toml.unchecked.is_empty());
-    assert_eq!(schema.columns().len(), 32);
+    assert_eq!(schema.columns().len(), 34);
 
     let zones = Zones::open(&tables, &toml.bytes, 86_400).unwrap();
     assert_eq!(
         zones.table().get(65_535u32).unwrap().get("minimap_label"),
         Some(Value::Text("zone.sample.minimap_label"))
     );
+    // WLD-062 (Q-2087): the two server-only guard columns.
+    let raw = zones.table().get(65_535u32).unwrap();
+    assert!(matches!(
+        raw.get("guard_npc_targets"),
+        Some(Value::Enum {
+            name: "nation_zero",
+            ..
+        })
+    ));
+    assert_eq!(raw.get("guard_players"), Some(Value::Bool(false)));
     let row = zones.get(65_535u32).unwrap();
     assert_eq!(row.id, 65_535);
     assert_eq!(row.zone, "zones/sample.cszone");
@@ -145,6 +157,12 @@ fn t_zon_02_bad_refs_ranges_and_lists_include_source_locations() {
         ("name_distance", "name_distance = 12.5", "name_distance = -0.5"),
         ("music_battle", "music_battle = [10, 11]", &too_many_tracks),
         ("preload", "preload = [\"map/sample.ktx2\"]", &too_many_preloads),
+        (
+            "guard_npc_targets",
+            "guard_npc_targets = \"nation_zero\"",
+            "guard_npc_targets = \"all\"",
+        ),
+        ("guard_players", "guard_players = false", "guard_players = 0"),
     ];
     for (name, good, bad) in cases {
         let error = compile_with_schema(
@@ -228,6 +246,16 @@ environment = "env/sample.toml"
         Some(Value::Null)
     );
     assert!(a.minimap_other_nations && a.arrival_notice);
+    // WLD-062 (Q-2087): guards keep today's targets unless the row narrows them.
+    let raw = zones.table().get(2u32).unwrap();
+    assert!(matches!(
+        raw.get("guard_npc_targets"),
+        Some(Value::Enum {
+            name: "other_nation",
+            ..
+        })
+    ));
+    assert_eq!(raw.get("guard_players"), Some(Value::Bool(true)));
     let debug = zones.table().column::<bool>("weather_debug").unwrap();
     assert_eq!(debug.iter().collect::<Vec<_>>(), [true, false]);
 }

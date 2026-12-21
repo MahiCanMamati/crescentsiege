@@ -46,10 +46,23 @@ pub(super) fn check(table: &Table, action: bool, depth: usize) -> Checked {
         (true, "quest_counter") => Some(("add", "set")),
         (true, "set_var" | "set_world_var") => Some(("value", "add")),
         (true, "teleport") => Some(("warp", "position")),
+        (false, "fits") => Some(("item", "items")),
         _ => None,
     } && table.contains_key(first) == table.contains_key(second)
     {
         return Err(format!("expected exactly one of {first} and {second}"));
+    }
+    if !action && op == "fits" {
+        if table.contains_key("items") && table.contains_key("count") {
+            return Err("count goes with item; each of items carries its own".into());
+        }
+        if table
+            .get("items")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            return Err("items lists at least one item".into());
+        }
     }
     if action
         && op == "teleport"
@@ -176,6 +189,14 @@ fn check_value(value: &Value, ty: &str, depth: usize) -> Checked {
                 depth + 1,
             );
         }
+        "item_count" => {
+            return check_fields(
+                value.as_table().ok_or("expected an item table")?,
+                &[("item", "u32"), ("count", "count")],
+                None,
+                depth,
+            );
+        }
         "choice" => {
             return check_fields(
                 value.as_table().ok_or("expected a choice table")?,
@@ -211,7 +232,8 @@ fn condition_fields(op: &str) -> Option<&'static [(&'static str, &'static str)]>
             ("areas", "?:carried|worn|bag"),
         ],
         "money" => &[("min", "?u64"), ("max", "?u64")],
-        "fits" => &[("item", "u32"), ("count", "?count")],
+        // specs/48 (Q-2079): one item with its count, or `items`, up to 8 `{ item, count }` taken together.
+        "fits" => &[("item", "?u32"), ("count", "?count"), ("items", "?item_count/8")],
         "weight" => &[("free_min", "?u32"), ("free_max", "?u32")],
         // specs/48 (Q-2074): the empty places of the bag area.
         "free_places" => &[("min", "?u16"), ("max", "?u16")],

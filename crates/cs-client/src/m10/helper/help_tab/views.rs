@@ -687,7 +687,27 @@ rect=[0,0,105,20]
 [[root.children.children]]
 id='tree_help'
 kind='tree'
-rect=[108,0,290,120]
+rect=[108,0,340,230]
+[[root.children.children.children]]
+id='node'
+kind='tree_node'
+rect=[0,0,0,0]
+[[root.children.children.children.children]]
+id='plus'
+kind='button'
+role=0
+rect=[0,0,23,23]
+[[root.children.children.children.children]]
+id='minus'
+kind='button'
+role=1
+rect=[0,0,23,23]
+[[root.children.children]]
+id='txt_default'
+kind='text'
+font={role='ui',size=12}
+colour=0xff102030
+rect=[0,0,180,19]
 [[root.children.children]]
 id='txt_help'
 kind='text'
@@ -763,6 +783,30 @@ rect=[0,0,200,100]
 id='back'
 kind='button'
 rect=[0,105,90,130]
+[[root.children.children]]
+id='lines'
+kind='tree'
+rect=[0,0,200,80]
+[[root.children.children]]
+id='line'
+kind='text'
+font={role='ui',size=12}
+rect=[0,0,105,16]
+[[root.children.children]]
+id='picture'
+kind='image'
+rect=[0,0,19,20]
+"#;
+
+    /// Both page views and the FAQ view with line (and picture) templates, as for HLP-014's hidden templates.
+    const TEMPLATES: &str = r#"
+[nqp.helper]
+tabs=[{tab='help',groups=['list']}]
+page_view=[
+    {from='help',group='page',replaces=['list'],tree='page/lines',line='page/line',picture='page/picture',back='page/back'},
+    {from='faq',group='answer',replaces=['faq/results'],tree='answer/lines',line='answer/line',picture='answer/picture',back='answer/back'},
+]
+faq_view={group='faq',replaces=['list'],title='faq/title',find='faq/find',results='faq/results',tree='faq/results/tree',line='faq/results/line'}
 "#;
 
     fn profile(helper: &str) -> Profile {
@@ -820,11 +864,20 @@ rect=[0,105,90,130]
     }
 
     fn controls(tree: &UiTree) -> Controls {
+        controls_for(tree, LAYOUT)
+    }
+
+    /// The controls as `helper_help_input` finds them, the tree template's buttons from `layout`.
+    fn controls_for(tree: &UiTree, layout: &str) -> Controls {
+        let tree_help = tree.find(["list", "tree_help"]);
+        let layout = cs_formats::layout::read(layout.as_bytes()).unwrap();
         Controls {
-            tree: tree.find(["list", "tree_help"]),
+            tree: tree_help,
             body: tree.find(["list", "txt_help"]),
             search: tree.find(["faq", "edit_find"]),
             back: tree.find(["list", "txt_back"]),
+            row: super::super::row_template(tree, tree_help),
+            heading: crate::front::nqp_runtime::tree_heading_buttons(tree, &layout.root, tree_help.unwrap()),
         }
     }
 
@@ -1134,5 +1187,316 @@ rect=[0,105,90,130]
             &click(menu_copy),
         );
         assert!(!shown(&tree, "faq") && shown(&tree, "list"));
+    }
+
+    /// Topic 1 lists page 2, menu 7 (page 8 and menu 9, which holds page 10) and page 11.
+    fn tree_topics() -> Vec<Topic<'static>> {
+        vec![
+            topic(1, None, "menu", "fx.menu"),
+            topic(2, Some(1), "page", "fx.page"),
+            topic(7, Some(1), "menu", "fx.group"),
+            topic(8, Some(7), "page", "fx.inner"),
+            topic(9, Some(7), "menu", "fx.deep"),
+            topic(10, Some(9), "page", "fx.deepest"),
+            topic(11, Some(1), "page", "fx.last"),
+        ]
+    }
+
+    fn ui_controls() -> cs_ui::controls::Controls {
+        cs_ui::controls::Controls::new(
+            cs_ui::text::TextEngine::new(Default::default(), |_| None).unwrap(),
+            Default::default(),
+        )
+    }
+
+    /// The help tab shown on [tree_topics] with `layout` (no help menu): `tree_help` lists topic 1's children.
+    fn tree_fixture(layout: &str) -> (UiTree, Controls, HelpTab, Vec<Topic<'static>>) {
+        let layout_node = cs_formats::layout::read(layout.as_bytes()).unwrap();
+        let mut tree = UiTree::new(&layout_node.root, UiScale::default());
+        let profile = profile("[nqp.helper]\ntabs=[{tab='help',groups=['list']}]");
+        let _ = Config::new(&profile, &mut tree);
+        let controls = controls_for(&tree, layout);
+        controls.hide_templates(&mut tree);
+        let topics = tree_topics();
+        let mut tab = HelpTab::default();
+        tab.show(&mut tree, &controls, None, &topics, &resolve);
+        (tree, controls, tab, topics)
+    }
+
+    /// `tree_help`'s laid-out rows with the topic each shows.
+    fn laid_rows(
+        tree: &UiTree,
+        tab: &HelpTab,
+        controls: &Controls,
+    ) -> Vec<(u32, cs_ui::controls::tree::TreeRow)> {
+        ui_controls()
+            .tree_rows(tree, controls.tree.unwrap())
+            .into_iter()
+            .map(|row| {
+                let topic = tab
+                    .rows
+                    .iter()
+                    .find(|&&(id, _)| id == row.node)
+                    .map(|&(_, topic)| topic);
+                (topic.expect("every row is a topic entry"), row)
+            })
+            .collect()
+    }
+
+    fn entry(tab: &HelpTab, topic: u32) -> NodeId {
+        tab.rows.iter().find(|&&(_, id)| id == topic).unwrap().0
+    }
+
+    fn expand(tree: &mut UiTree, node: NodeId) {
+        if let ControlState::TreeNode(state) = &mut tree.node_mut(node).unwrap().control {
+            state.expanded = true;
+        }
+    }
+
+    /// The entry's button copies (control ID, hidden).
+    fn entry_buttons(tree: &UiTree, node: NodeId) -> Vec<(String, bool)> {
+        tree.node(node)
+            .unwrap()
+            .children()
+            .iter()
+            .filter_map(|&id| tree.node(id))
+            .filter(|child| matches!(child.kind, NodeKind::Button { .. }))
+            .map(|child| (child.control_id.clone(), child.hidden))
+            .collect()
+    }
+
+    /// HLP-014 (Q-2086): every help and FAQ template text and picture is hidden at load, so only copies draw;
+    /// the back buttons stay shown.
+    #[test]
+    fn hlp_014_help_and_faq_templates_are_hidden_at_load() {
+        let (profile, mut tree) = fixture(TEMPLATES);
+        let hidden =
+            |tree: &UiTree, path: &str| tree.node(tree.find(path.split('/')).unwrap()).unwrap().hidden;
+        let templates = [
+            "list/txt_default",
+            "page/line",
+            "page/picture",
+            "faq/results/line",
+            "answer/line",
+            "answer/picture",
+        ];
+        let backs = ["list/txt_back", "page/back", "answer/back"];
+        assert!(templates.iter().chain(&backs).all(|path| !hidden(&tree, path)));
+        let _ = Config::new(&profile, &mut tree);
+        controls(&tree).hide_templates(&mut tree);
+        for path in templates {
+            assert!(hidden(&tree, path), "{path} is hidden at load");
+        }
+        for path in backs {
+            assert!(!hidden(&tree, path), "{path} stays shown");
+        }
+    }
+
+    /// HLP-014 (Q-2086): `tree_help`'s entries are copies of the hidden `txt_default` (its rectangle's size, font
+    /// and colour); the selected entry takes 0xff7777ff.
+    #[test]
+    fn hlp_014_tree_help_entries_copy_the_row_template() {
+        let (mut tree, controls, tab, _) = tree_fixture(LAYOUT);
+        let template = controls.row.unwrap();
+        assert!(tree.node(template).unwrap().hidden);
+        let NodeKind::Text(spec) = tree.node(template).unwrap().kind.clone() else {
+            panic!("text template")
+        };
+        let rows = laid_rows(&tree, &tab, &controls);
+        assert_eq!(
+            rows.iter().map(|(topic, _)| *topic).collect::<Vec<_>>(),
+            [2, 7, 11]
+        );
+        for (topic, row) in &rows {
+            let label = tree
+                .node(row.node)
+                .unwrap()
+                .children()
+                .iter()
+                .filter_map(|&id| tree.node(id))
+                .find(|child| matches!(child.kind, NodeKind::Text(_)))
+                .expect("a copy of the template");
+            assert!(!label.hidden);
+            let NodeKind::Text(copy) = &label.kind else {
+                unreachable!()
+            };
+            assert_eq!(copy.font, spec.font);
+            assert_eq!(copy.colour, 0xff102030);
+            let [l, t, r, b] = label.rect;
+            assert_eq!([r - l, b - t], [180, 19], "topic {topic}");
+            let title = tree_topics()
+                .into_iter()
+                .find(|entry| entry.id == *topic)
+                .unwrap()
+                .title;
+            assert_eq!(label.text.as_deref(), Some(resolve(title).as_str()));
+            assert_eq!(row.colour, 0xff102030);
+        }
+        let selected = entry(&tab, 7);
+        if let ControlState::Tree(state) = &mut tree.node_mut(controls.tree.unwrap()).unwrap().control {
+            state.selected = Some(selected);
+        }
+        let colours: Vec<_> = laid_rows(&tree, &tab, &controls)
+            .into_iter()
+            .map(|(topic, row)| (topic, row.colour))
+            .collect();
+        assert_eq!(colours, [(2, 0xff102030), (7, 0xff7777ff), (11, 0xff102030)]);
+    }
+
+    /// HLP-014 (Q-2086): an entry with children starts folded with the template's "+" button; a click on it
+    /// opens it, shows "−" and lists its children 35 px right of and 26 px below it.
+    #[test]
+    fn hlp_014_heading_shows_plus_then_minus_and_lists_children_35_right_26_below() {
+        use cs_ui::UiBehaviour;
+        let (mut tree, controls, mut tab, topics) = tree_fixture(LAYOUT);
+        let rows = laid_rows(&tree, &tab, &controls);
+        assert_eq!(
+            rows.iter().map(|(topic, _)| *topic).collect::<Vec<_>>(),
+            [2, 7, 11]
+        );
+        let heading = &rows[1].1;
+        let (button, rect) = heading.button.unwrap();
+        assert_eq!(tree.node(button).unwrap().control_id, "plus");
+        let mut ui = ui_controls();
+        let mut frame = UiFrame::default();
+        frame.input.cursor = Some(CursorPosition {
+            x: f64::from(rect[0] + 5),
+            y: f64::from(rect[1] + 5),
+        });
+        for press in [true, false] {
+            frame.input.left.press = press;
+            frame.input.left.release = !press;
+            frame.input.left.held = press;
+            ui.begin_frame(&frame.input, 0.0);
+            ui.mouse(&mut tree, controls.tree.unwrap(), &frame.input, &mut frame.events);
+        }
+        assert!(frame.events.contains(&UiEvent::TreeExpanded {
+            node: heading.node,
+            expanded: true
+        }));
+        let profile = profile("");
+        let config = Config::new(&profile, &mut tree);
+        for event in &frame.events {
+            tab.event(&mut tree, &controls, &config, &topics, &resolve, event);
+        }
+        let rows = laid_rows(&tree, &tab, &controls);
+        assert_eq!(
+            rows.iter().map(|(topic, _)| *topic).collect::<Vec<_>>(),
+            [2, 7, 8, 9, 11]
+        );
+        let (button, _) = rows[1].1.button.unwrap();
+        assert_eq!(tree.node(button).unwrap().control_id, "minus");
+        let [hl, ht, ..] = rows[1].1.hit;
+        for (topic, row) in &rows[2..4] {
+            assert_eq!(row.hit[0], hl + 35, "topic {topic}");
+        }
+        assert_eq!(rows[2].1.hit[1], ht + 26);
+        // Its own child heading starts folded too.
+        assert_eq!(tree.node(rows[3].1.button.unwrap().0).unwrap().control_id, "plus");
+    }
+
+    /// HLP-014 (Q-2086): a folded entry steps max(23, the text item's height) + 3; an open one is followed 3 px
+    /// below the text of the last entry shown under it.
+    #[test]
+    fn hlp_014_tree_help_pitch_and_gap_after_an_open_heading() {
+        for (height, pitch) in [(19, 26), (30, 33)] {
+            let layout = LAYOUT.replace("rect=[0,0,180,19]", &format!("rect=[0,0,180,{height}]"));
+            let (mut tree, controls, tab, _) = tree_fixture(&layout);
+            let top = tree.node(controls.tree.unwrap()).unwrap().rect[1];
+            let tops = |tree: &UiTree| -> Vec<(u32, i32)> {
+                laid_rows(tree, &tab, &controls)
+                    .into_iter()
+                    .map(|(topic, row)| (topic, row.hit[1] - top))
+                    .collect()
+            };
+            assert_eq!(
+                tops(&tree),
+                [(2, 0), (7, pitch), (11, 2 * pitch)],
+                "height {height}"
+            );
+            expand(&mut tree, entry(&tab, 7));
+            // 9 is folded: 11 follows 3 px below its text.
+            let nine = 3 * pitch;
+            assert_eq!(
+                tops(&tree),
+                [
+                    (2, 0),
+                    (7, pitch),
+                    (8, 2 * pitch),
+                    (9, nine),
+                    (11, nine + height + 3)
+                ],
+                "height {height}"
+            );
+            expand(&mut tree, entry(&tab, 9));
+            // The last entry shown under 7 is 10, under the open 9.
+            let ten = nine + pitch;
+            assert_eq!(
+                tops(&tree),
+                [
+                    (2, 0),
+                    (7, pitch),
+                    (8, 2 * pitch),
+                    (9, nine),
+                    (10, ten),
+                    (11, ten + height + 3)
+                ],
+                "height {height}"
+            );
+        }
+    }
+
+    /// HLP-014 (Q-2086): an entry's text starts at its button's right + 3 when any entry of its own list has
+    /// children, else at its left + 3; the text's rectangle starts at the button's top.
+    #[test]
+    fn hlp_014_tree_help_text_starts_after_the_button_or_the_item_gap() {
+        let (mut tree, controls, mut tab, _) = tree_fixture(LAYOUT);
+        expand(&mut tree, entry(&tab, 7));
+        expand(&mut tree, entry(&tab, 9));
+        let l = tree.node(controls.tree.unwrap()).unwrap().rect[0];
+        let rows = laid_rows(&tree, &tab, &controls);
+        let texts: Vec<_> = rows
+            .iter()
+            .map(|(topic, row)| (*topic, row.text[0] - l))
+            .collect();
+        // 1's list and 7's list hold headings; 9's list (page 10) holds none.
+        assert_eq!(texts, [(2, 26), (7, 26), (8, 61), (9, 61), (10, 73), (11, 26)]);
+        for (topic, row) in &rows {
+            assert_eq!(row.text[1], row.hit[1], "topic {topic}");
+            if let Some((_, rect)) = row.button {
+                assert_eq!(rect[1], row.text[1], "topic {topic}");
+                assert_eq!(rect[2] + 3, row.text[0], "topic {topic}");
+            }
+        }
+        // A list without headings (a search's results) starts every text at the left + 3.
+        let topics = topics();
+        tab.current = Some(3);
+        tab.list_rows(&mut tree, &controls, &topics, &resolve, Some(""));
+        let texts: Vec<_> = laid_rows(&tree, &tab, &controls)
+            .into_iter()
+            .map(|(topic, row)| (topic, row.text[0] - l))
+            .collect();
+        assert_eq!(texts, [(4, 3), (5, 3)]);
+    }
+
+    /// HLP-014 (Q-2086): an entry without children carries the template's buttons hidden; one with children shows
+    /// the button for its state.
+    #[test]
+    fn hlp_014_childless_entries_hide_the_expand_button() {
+        let (mut tree, controls, tab, _) = tree_fixture(LAYOUT);
+        expand(&mut tree, entry(&tab, 7));
+        expand(&mut tree, entry(&tab, 9));
+        for (topic, row) in laid_rows(&tree, &tab, &controls) {
+            let buttons = entry_buttons(&tree, row.node);
+            let names: Vec<_> = buttons.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(names, ["minus", "plus"], "topic {topic}");
+            if [7, 9].contains(&topic) {
+                assert!(buttons.iter().all(|(_, hidden)| !hidden), "topic {topic}");
+                assert!(row.button.is_some(), "topic {topic}");
+            } else {
+                assert!(buttons.iter().all(|(_, hidden)| *hidden), "topic {topic}");
+                assert!(row.button.is_none(), "topic {topic}");
+            }
+        }
     }
 }

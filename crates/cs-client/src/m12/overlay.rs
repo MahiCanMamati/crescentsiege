@@ -131,6 +131,10 @@ impl FrontRuntime {
             let mut full_view = None;
             if let Some(ui) = self.ui.windows.window_mut(id) {
                 let tree = &mut ui.tree;
+                // Each layer control's hidden state for this frame, set only where it changes: hiding a control
+                // sets the push buttons inside it back to normal (UIS-030, Q-2088), so hiding and showing again on
+                // every frame would end their hover each frame.
+                let mut hidden = BTreeMap::new();
                 for row in self
                     .content
                     .profile
@@ -140,7 +144,7 @@ impl FrontRuntime {
                     .filter(|row| field(row, "window").and_then(profile_str) == Some(window))
                 {
                     for node in layer_controls(tree, row, window == "minimap") {
-                        tree.set_hidden(node, true);
+                        hidden.insert(node, true);
                     }
                 }
                 // WKC-021 (Q-1919): in a listed zone the toggle stays shown with the layer on or off, even when
@@ -149,12 +153,19 @@ impl FrontRuntime {
                     && let Some(node) = control(tree, row, "toggle")
                     && layer_controls(tree, row, window == "minimap").contains(&node)
                 {
-                    tree.set_hidden(node, false);
+                    hidden.insert(node, false);
                 }
                 if show && let Some((row, _)) = &selected {
                     for node in layer_controls(tree, row, window == "minimap") {
-                        tree.set_hidden(node, false);
+                        hidden.insert(node, false);
                     }
+                }
+                for (node, hidden) in hidden {
+                    if tree.node(node).is_some_and(|binding| binding.hidden != hidden) {
+                        tree.set_hidden(node, hidden);
+                    }
+                }
+                if show && let Some((row, _)) = &selected {
                     if window == "minimap" {
                         full_view = control(tree, row, "full_view").filter(|&id| {
                             tree.node(id)

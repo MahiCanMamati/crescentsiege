@@ -370,6 +370,138 @@ async fn fms_013_060_072_kill_share_levels_hunger_distance_decay_and_feeding() {
     world.end().await;
 }
 
+/// FMS-140: the scripted familiar rules replace their defaults. `familiar_experience(record, gain)`
+/// gets the level-1 record and the owner's 650 as numbers, and its answer (2 × gain + level = 1,301)
+/// is the familiar's gain; `familiar_experience_next(kind, level)` (1,000 × level) sets the levels
+/// (FMS-061: 1,301 makes level 2 with 301 over) and the progress (301 of 2,000 = 15.05 %, FMS-062);
+/// `familiar_death_loss(record)` (7) is the death's loss (FMS-055), stored with the record.
+#[tokio::test]
+async fn fms_140_a_the_familiar_rules_set_the_gain_the_levels_and_the_death_loss() {
+    let _timed = Timed::start("fms_140_a");
+    let hz = 10;
+    let world = start_hz(
+        &[
+            ("tables/npc_templates.toml", NPCS),
+            ("tables/npc_combat.toml", COMBAT),
+            (
+                "profile/rules/familiar_rules.luau",
+                "return { hit_chance=function() return 'normal' end, \
+                 damage=function() return {hp=10,mp=0,attacker_hp=0,attacker_mp=0,stun=0} end, \
+                 experience=function(_, _, entries) return {{player=entries[1].id, amount=650}} end, \
+                 familiar_experience=function(record, gain) return 2 * gain + record.level end, \
+                 familiar_experience_next=function(kind, level) return 1000 * level end, \
+                 familiar_death_loss=function(record) return 7 end }",
+            ),
+        ],
+        hz,
+    )
+    .await;
+    const SERIAL: u64 = 700;
+    let id = owner(
+        &world,
+        "Keeper",
+        GmLevel::Administrator,
+        holding(vec![worn(SERIAL, 600)]),
+    )
+    .await;
+    record(&world, id, SERIAL, 1, "Penny", |_| ()).await;
+    let (mut bot, entity, _) = world.join("Keeper", id).await;
+    let pet = summon(&mut bot, 1, 1).await;
+    kill_with_credit(&world, entity, 2).await;
+    let gained = progress(&mut bot, pet.id).await;
+    assert_eq!(
+        (gained.level, gained.change, gained.levelled, gained.progress),
+        (2, 1301, true, 1505)
+    );
+    let saved = stored(&world, id).await;
+    assert_eq!((saved[0].level, saved[0].experience), (2, 301));
+
+    run(&world, Command::Kill(pet.id)).await;
+    let lost = progress(&mut bot, pet.id).await;
+    assert_eq!(
+        (lost.level, lost.change, lost.levelled, lost.progress),
+        (2, -7, false, 1470)
+    );
+    wait_gone(&mut bot, CompanionGoneReason::Died).await;
+    let saved = stored(&world, id).await;
+    assert_eq!((saved[0].level, saved[0].experience, saved[0].hp), (2, 294, 0));
+    world.end().await;
+}
+
+/// FMS-060 to FMS-062 at their edges, with the default rules (gain 10 %, next 100 × level²) and a
+/// `level_max` of 2: a gain reaching exactly the next value adds the level with nothing over; a gain
+/// that adds no level reports the experience it added, not the total; a familiar exactly `leash`
+/// (40 m) from its owner is within the leash and gains; at `level_max` the experience stops one below
+/// the next value and the gain reports what was added; a gain that changes nothing sends nothing.
+#[tokio::test]
+async fn fms_060_061_062_a_exact_level_steps_leash_edge_and_the_cap() {
+    let _timed = Timed::start("fms_060_062_a");
+    let kinds = KINDS.replacen("level_max=40", "level_max=2", 1);
+    let world = start_hz(
+        &[
+            ("tables/companion_kinds.toml", &kinds),
+            ("tables/npc_templates.toml", NPCS),
+            ("tables/npc_combat.toml", COMBAT),
+            (
+                "profile/rules/companion_edges.luau",
+                "return { hit_chance=function() return 'normal' end, \
+                 damage=function() return {hp=10,mp=0,attacker_hp=0,attacker_mp=0,stun=0} end, \
+                 experience=function(victim, _, entries) return {{player=entries[1].id, \
+                 amount=if victim.template.id==3 then 300 else 1000}} end }",
+            ),
+        ],
+        10,
+    )
+    .await;
+    const SERIAL: u64 = 700;
+    let id = owner(
+        &world,
+        "Keeper",
+        GmLevel::Administrator,
+        holding(vec![worn(SERIAL, 600)]),
+    )
+    .await;
+    record(&world, id, SERIAL, 1, "Penny", |_| ()).await;
+    let (mut bot, entity, _) = world.join("Keeper", id).await;
+    let pet = summon(&mut bot, 1, 1).await;
+    let mut gain = async |template: u32| {
+        kill_with_credit(&world, entity, template).await;
+        let report = progress(&mut bot, pet.id).await;
+        (report.level, report.change, report.levelled, report.progress)
+    };
+    // 100 reaches level 1's next value exactly: level 2 with 0 over (next 400).
+    assert_eq!(gain(2).await, (2, 100, true, 0));
+    // Within a level the change is the gain: 30 twice.
+    assert_eq!(gain(3).await, (2, 30, false, 750));
+    assert_eq!(gain(3).await, (2, 30, false, 1500));
+    // Exactly the leash away: still within it.
+    run(&world, Command::MoveNpc(pet.id, [44.0, 0.0, 4.0])).await;
+    assert_eq!(gain(3).await, (2, 30, false, 2250));
+    run(&world, Command::MoveNpc(pet.id, [4.0, 0.0, 2.0])).await;
+    // At level_max: 190, 290, 390, then capped at 399 (a change of 9).
+    for progress in [4750, 7250, 9750] {
+        assert_eq!(gain(2).await, (2, 100, false, progress));
+    }
+    assert_eq!(gain(2).await, (2, 9, false, 9975));
+    // Capped already: the gain changes nothing and nothing is sent.
+    session_barrier(&mut bot, |_| false).await;
+    kill_with_credit(&world, entity, 2).await;
+    session_barrier(&mut bot, |message| {
+        matches!(
+            message,
+            ServerMessage::FamiliarProgress(_) | ServerMessage::LevelChange(_)
+        )
+    })
+    .await;
+    assert!(
+        gm_as(&mut bot, "familiar", true)
+            .await
+            .text
+            .contains("experience 399")
+    );
+    world.end().await;
+}
+
 /// FMS-013 and FMS-070 with `familiars.flush` 25 s, apart from the satiety minute: progress (the
 /// experience of a kill, `has_contents` false with empty places) is written at 25 s, before any
 /// minute ends; satiety falls once at the end of each summoned minute (60 s and 120 s, not between),

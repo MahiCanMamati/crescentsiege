@@ -151,7 +151,6 @@ impl Zone {
                     &[kind.view(), Value::Int(record.level.into())],
                 )
             })
-            .and_then(|result| result.field("experience"))
             .and_then(unsigned)
             .unwrap_or(fallback)
             .max(1)
@@ -250,7 +249,6 @@ impl Zone {
         let gain = self
             .rules
             .call_override("familiar_experience", &[record_view(&record), exact(amount)])
-            .and_then(|result| result.field("experience"))
             .and_then(unsigned)
             .unwrap_or_else(|| {
                 (u128::from(amount) * u128::from(config.experience_percent) / 100).min(u128::from(u64::MAX))
@@ -390,7 +388,6 @@ impl Zone {
             let loss = self
                 .rules
                 .call_override("familiar_death_loss", &[record_view(record)])
-                .and_then(|result| result.field("experience"))
                 .and_then(unsigned)
                 .unwrap_or_else(|| {
                     ((u128::from(self.experience_next(record))
