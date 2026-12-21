@@ -38,6 +38,9 @@ pub(in crate::scene) struct OutfitTasks {
     /// The thread each load ran on, for the tests of ENG-040.
     #[cfg(test)]
     pub(in crate::scene) ran_on: Arc<Mutex<Vec<String>>>,
+    /// The release reads the loads made, each with the thread it ran on, for the tests of ENG-042.
+    #[cfg(test)]
+    pub(in crate::scene) read_on: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl OutfitTasks {
@@ -66,13 +69,24 @@ impl OutfitTasks {
         }
         let (send, task) = mpsc::sync_channel(1);
         #[cfg(test)]
-        let ran_on = Arc::clone(&self.ran_on);
+        let (ran_on, read_on) = (Arc::clone(&self.ran_on), Arc::clone(&self.read_on));
         let stage = Stage::new(move || {
+            #[cfg(test)]
+            let thread = std::thread::current().name().unwrap_or_default().to_owned();
             #[cfg(test)]
             ran_on
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(std::thread::current().name().unwrap_or_default().to_owned());
+                .push(thread.clone());
+            #[cfg(test)]
+            let load = || {
+                let (loaded, reads) = crate::assets::read_log::record(load);
+                read_on
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(reads.into_iter().map(|id| (thread.clone(), id)));
+                loaded
+            };
             let _ = send.send(load());
             Next::done(())
         });

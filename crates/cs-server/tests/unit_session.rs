@@ -46,6 +46,10 @@ use tokio::time::timeout;
 mod synthetic_release;
 use synthetic_release::{REALM, SyntheticRelease};
 
+#[path = "unit_session/handshake.rs"]
+mod handshake;
+#[path = "unit_session/queues.rs"]
+mod queues;
 #[path = "unit_session/requests.rs"]
 mod requests;
 #[path = "unit_session/wire_scripts.rs"]

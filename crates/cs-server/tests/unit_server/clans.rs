@@ -595,6 +595,40 @@ async fn t_css_02_npc_creation_needs_an_opened_offer() {
     f.world.harness.shutdown().await.unwrap();
 }
 
+/// CSS-021: with `clans.create_npc`, an open menu in range with no `clan_create` choice both shown
+/// and enabled (here one hidden and one disabled) is no creation offer: `ClanCreate` is refused
+/// `wrong_place` while it is open.
+#[tokio::test]
+async fn css_021_an_open_menu_without_a_live_clan_create_choice_is_no_offer() {
+    let _timed = Timed::start("css_021_other_menu");
+    let content = social("[clans]\ncreate_npc=true\n")
+        .templates("[[row]]\nid=7\nkind='npc'\nnation=1\nrun_speed=0.0")
+        .combat("[[row]]\nid=7\naggression='peaceful'\nsearch_range=0.0\ntalk='auto'\nmenu=2")
+        .file(
+            "tables/npc_menus.toml",
+            "[[row]]\nid=1\nchoices=[{control='clan_create',action='clan_create'}]\n\
+             [[row]]\nid=2\nchoices=[{control='close',action='close'},\
+             {control='hidden',action='clan_create',shown=false},\
+             {control='off',action='clan_create',enabled=false}]",
+        )
+        .zone("[[spawn]]\ntemplate=7\nposition=[4.0,0.0,4.0]\nheading=0.0");
+    let f = Social::launch(content, &[("Alice", 1, 1)], |_, _| {}).await;
+    let (mut a, _, entered) = f.enter_with_entry(0).await;
+    let npc = entered.npcs().find(|npc| npc.template == 7).unwrap().id;
+    a.interact(npc).unwrap();
+    let menu = f
+        .receive(&mut a, |message| match message {
+            ServerMessage::NpcMenu(menu) => Some(menu.menu),
+            _ => None,
+        })
+        .await;
+    assert_eq!(menu, 2);
+    clan_create(&a, "Blue");
+    f.result(&mut a, SocialAction::ClanCreate, SocialCode::WrongPlace)
+        .await;
+    f.world.harness.shutdown().await.unwrap();
+}
+
 /// CSS-030, CSS-031 (T-CSS-03): a blocked inviter is declined without asking; a third party's
 /// answer is ignored and leaves the invitation pending (`busy` for a second invite); accepting
 /// the invitation that holds the last place joins and the new member's tag reaches viewers; the

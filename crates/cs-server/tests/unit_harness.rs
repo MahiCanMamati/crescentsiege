@@ -734,6 +734,101 @@ return {
     harness.shutdown().await.unwrap();
 }
 
+/// WLD-081, specs/32 `TargetHp`: a reply to `TargetHpRequest` carries `change` = hp minus the hp
+/// of the previous reply for the same entity on this connection, or 0 when the last entity asked
+/// about was another one (one remembered value per connection); with
+/// `combat.target_hp_reply_change` = `zero` it is always 0, the same entity asked twice included.
+/// Strikes push nothing here (`target_hp_push` off), so every sample is a reply.
+#[tokio::test]
+async fn wld_081_a_target_hp_reply_changes_against_the_last_reply_for_the_same_entity() {
+    let _timed = Timed::start("target_hp_replies");
+    for (mode, struck_change) in [("since_last", -15), ("zero", 0)] {
+        let combat = format!(
+            "radius_share = 0.5\nplayer_radius = 0.5\nreach_slack = 0.25\ntarget_hp_push = false\ntarget_hp_reply_change = {mode:?}\n"
+        );
+        let release = synthetic_release::build(&[
+            (
+                "profile/profile.toml",
+                "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['looks', 'interest', 'combat', 'npc', 'regen']\n",
+            ),
+            ("profile/interest.toml", "region_size = 8.0\nradius = 1\n"),
+            ("profile/combat.toml", &combat),
+            ("profile/npc.toml", "damage_list_size = 4\n"),
+            ("profile/regen.toml", "interval = 60.0\n"),
+            (
+                "profile/rules/regen.luau",
+                "return { regen = function() return {hp = 0, mp = 0} end }",
+            ),
+            (
+                "profile/rules/combat.luau",
+                r#"
+return {
+    hit_chance = function() return "normal" end,
+    damage = function() return {hp = 15, mp = 0, attacker_hp = 0, attacker_mp = 0, stun = 0} end,
+}
+"#,
+            ),
+            ("tables/npc_templates.toml", include_str!("zone/combat_npcs.toml")),
+            ("tables/npc_combat.toml", include_str!("zone/combat_rows.toml")),
+            ("zones/synthetic.cszsrv", include_str!("zone/combat_spawns.toml")),
+        ]);
+        let mut config = config(&release);
+        config.worlds[0].simulation_seed = Some(9684);
+        let harness = Harness::start(config).await.unwrap();
+        let striker = seed(&harness, Seed::at("Striker", 1, [6.0, 0.0, 4.0])).await;
+        let (mut bot, entered, entry) = enter(&harness, "Striker", striker).await;
+        let struck: EntityId = entry.npcs().find(|npc| npc.template == 6).unwrap().id;
+        let other: EntityId = entry.npcs().find(|npc| npc.template == 5).unwrap().id;
+        let ask = async |bot: &mut Bot, id: EntityId| {
+            bot.target_hp(id).unwrap();
+            through(bot, |message| match message {
+                ServerMessage::TargetHp(reply) => Some(reply),
+                _ => None,
+            })
+            .await
+        };
+
+        let first = ask(&mut bot, struck).await;
+        assert_eq!((first.id, first.change), (struck, 0), "{mode}");
+        let command = CombatTestCommand::Strike {
+            attacker: entered.entity,
+            target: struck,
+        };
+        assert!(matches!(
+            harness.server().test_combat(WORLD, 1, command).await,
+            Some(CombatTestReply::Applied)
+        ));
+        let after = ask(&mut bot, struck).await;
+        assert_eq!(
+            (after.id, after.hp, after.change),
+            (struck, first.hp - 15, struck_change),
+            "{mode}: the same entity asked again"
+        );
+        let unchanged = ask(&mut bot, struck).await;
+        assert_eq!(
+            unchanged.change, 0,
+            "{mode}: nothing changed since the last reply"
+        );
+
+        // Another entity: its first reply is 0, not its hp against the struck one's.
+        let switched = ask(&mut bot, other).await;
+        assert_ne!(switched.hp, after.hp, "the two targets must differ in hp");
+        assert_eq!(
+            (switched.id, switched.change),
+            (other, 0),
+            "{mode}: another entity"
+        );
+        // And back: the remembered value is the other entity's now, so the change starts again.
+        let back = ask(&mut bot, struck).await;
+        assert_eq!(
+            (back.id, back.change),
+            (struck, 0),
+            "{mode}: back to the first entity"
+        );
+        harness.shutdown().await.unwrap();
+    }
+}
+
 const WARPS: &str = r#"
 format = 1
 start = { position = [4.0, 0.0, 4.0], heading = 0.0 }

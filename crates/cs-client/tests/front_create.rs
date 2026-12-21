@@ -1136,6 +1136,47 @@ fn t_gst_12_request_and_each_stub_result() {
     }
 }
 
+/// GST-080, GST-104, GST-110, MAP-191 (Q-2111): the fixture's nations name no select scene. Create opens on the empty
+/// slot in view and its character fills the slot; `create` again, with that slot in view, opens create on the first
+/// free slot with no camera move; the created character starts and enters the world.
+#[test]
+fn gst_080_q2111_create_without_a_select_scene_creates_and_starts() {
+    let mut driver = Driver::new("", "ok", 30.0);
+    assert!(driver.front.select_camera().is_none());
+    assert_eq!(driver.front.active_slot(), 0);
+    driver.act(ScreenAction::SelectCreate);
+    assert!(driver.window_shown(CREATE));
+    driver.act(ScreenAction::CreateChooseRace { race: 7 });
+    driver.act(ScreenAction::CreateChooseClass { class: SPECIAL });
+    driver.act(ScreenAction::CreateSpendPoint { stat: FOCUS });
+    driver.act(ScreenAction::CreateSpendPoint { stat: GUARD });
+    driver
+        .front
+        .queue_input(InputEvent::Text(TextEvent::Chars("Scribe".into())));
+    driver.frame();
+    driver.act(ScreenAction::CreateSubmit);
+    driver.until(|front| front.state().ui_input_enabled);
+    assert!(driver.front.state().boxes.is_empty());
+    assert!(!driver.window_shown(CREATE));
+    assert!(driver.window_shown(SELECT));
+    assert_eq!(driver.front.state().slots[0].as_ref().unwrap().name, "Scribe");
+
+    driver.act(ScreenAction::SelectCreate);
+    assert_eq!(driver.front.active_slot(), 1);
+    assert_eq!(driver.front.state().camera_path, None);
+    assert!(driver.window_shown(CREATE));
+    driver.act(ScreenAction::CreateCancel);
+    assert!(driver.window_shown(SELECT));
+
+    driver.act(ScreenAction::SelectMove { slot: 0 });
+    driver.act(ScreenAction::SelectStart);
+    driver.until(|front| front.screen() == Screen::World);
+    assert_eq!(
+        driver.front.world_player().unwrap().character.summary.name,
+        "Scribe"
+    );
+}
+
 #[cfg(all(feature = "dev", feature = "gpu"))]
 #[test]
 fn t_gst_11_preview_and_synthetic_dressing() {

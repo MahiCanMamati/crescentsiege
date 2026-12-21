@@ -1488,18 +1488,11 @@ impl FrontRuntime {
                         self.post_box(role, &[]);
                     }
                 } else if self.boxes.is_empty() && self.loading.blocking_done() {
-                    self.request_screen(
-                        if self
-                            .content
-                            .profile
-                            .structured_file(config::SPLASH_FILE)
-                            .is_some()
-                        {
-                            Screen::Splash
-                        } else {
-                            Screen::Login
-                        },
-                    );
+                    self.request_screen(if screens::splash::splash_file(&self.content.profile).is_some() {
+                        Screen::Splash
+                    } else {
+                        Screen::Login
+                    });
                 }
             }
             Screen::Splash => self.tick_splash(),

@@ -1032,6 +1032,79 @@ async fn member_online(bot: &mut Bot, member: CharId, online: bool) -> cs_bot::p
     .await
 }
 
+/// SES-030, MSG-003, on a database file: a player returning to character selection is in
+/// `character_select` from the moment it leaves, while its save still waits for busy storage
+/// (its party sees it go offline). An in-world request it sends then is dropped unanswered, and
+/// a character-selection request is accepted and refused for the save, not a protocol error.
+#[tokio::test]
+async fn ses_030_msg_003_a_player_saving_on_its_way_to_character_select_is_in_character_select() {
+    use cs_bot::proto::{CreateCharacter, CreateCharacterReason};
+    let _timed = Timed::start("ses_030_saving_departure");
+    let work = tempfile::tempdir().unwrap();
+    let db = work.path().join("cs.db");
+    let world = World::start_on_file(
+        party_content("", "[party]\ninvite_interval=0.0"),
+        |config| {
+            config.worlds[0].save_retry.initial = Duration::from_millis(30);
+            config.storage.busy_timeout = Duration::from_millis(30);
+            config.storage.task.max_write_retries = 0;
+        },
+        &db,
+    )
+    .await;
+    let ids = seed(&world, &[Player::at("Chief", 1), Player::at("Returner", 1)]).await;
+    let (mut chief, _, _) = world.join("Chief", ids[0]).await;
+    let (mut returner, _, _) = world.join("Returner", ids[1]).await;
+    form(&mut chief, &mut returner, [ids[0], ids[1]], "Returner").await;
+
+    let busy = rusqlite::Connection::open(&db).unwrap();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    returner
+        .send(ClientMessage::ReturnToCharacterSelect(ReturnToCharacterSelect {}))
+        .unwrap();
+    member_online(&mut chief, ids[1], false).await;
+    returner
+        .send(ClientMessage::ChatSend(ChatSend {
+            channel: ChatChannel::Say,
+            to: None,
+            text: "still here".to_owned(),
+        }))
+        .unwrap();
+    returner
+        .send(ClientMessage::CreateCharacter(CreateCharacter {
+            slot: 1,
+            name: "Second".to_owned(),
+            nation: 1,
+            race: 1,
+            class: 1,
+            appearance: vec![0, 0],
+            stats: Vec::new(),
+        }))
+        .unwrap();
+    let refused = until(&mut returner, |message| {
+        matches!(message, ServerMessage::CreateCharacterResult(_))
+    })
+    .await;
+    assert!(
+        matches!(refused.last(), Some(ServerMessage::CreateCharacterResult(result))
+            if result.result == CreateCharacterReason::NotAllowed),
+        "{refused:?}"
+    );
+    assert!(
+        !refused.iter().any(|message| matches!(
+            message,
+            ServerMessage::ChatFail(_) | ServerMessage::ChatReceive(_)
+        )),
+        "{refused:?}"
+    );
+    busy.execute_batch("ROLLBACK").unwrap();
+    until(&mut returner, |message| {
+        matches!(message, ServerMessage::CharacterList(_))
+    })
+    .await;
+    world.end().await;
+}
+
 /// SRV-011, SES-015, ZON-091 (Q-1684), on a database file: two members change zone while
 /// storage is busy, so each transfer's own save cannot complete, and each returns to character
 /// selection from `zone_loading`. Each is released at once (its party sees it go offline) while

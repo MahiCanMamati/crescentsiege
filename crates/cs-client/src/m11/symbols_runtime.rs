@@ -2,6 +2,8 @@
 
 #[path = "symbols_cache.rs"]
 mod cache;
+#[path = "symbols_jobs.rs"]
+mod jobs;
 #[path = "symbols_preview.rs"]
 pub(crate) mod preview;
 #[path = "symbols_store.rs"]
@@ -53,6 +55,11 @@ pub(super) struct State {
 enum Registration {
     #[default]
     Idle,
+    /// A source file is being read by a job (ENG-041); its answer shows the preview or the error.
+    Reading {
+        ticket: u64,
+        labels: Vec<String>,
+    },
     Preview(Pixels),
     Confirm(Pixels),
     Checking {
@@ -83,9 +90,31 @@ impl Registration {
 }
 
 impl FrontRuntime {
-    /// Supply the PLAT-031 realm roots. Headless sessions can use temporary roots.
+    /// Supply the PLAT-031 realm roots. Headless sessions can use temporary roots. The symbol files are read and
+    /// written by jobs on the pool the settings store runs on (ENG-041, ENG-042); a host without one gives them a
+    /// one-worker pool of their own.
     pub fn install_symbol_directories(&mut self, settings: &Path, cache: &Path) {
-        self.clan.symbols.directories = Some([settings.join("symbols"), cache.to_owned()]);
+        self.symbol_folders(settings, cache);
+        let tasks = self.settings_store().task_sender();
+        if let Some(jobs) = self.clan.symbols.distribution.get_mut().jobs_mut() {
+            jobs.attach(tasks);
+        }
+    }
+
+    /// Tests that drive frames: waits until the symbol file jobs queued so far have run, so that the next frame applies
+    /// their answers. The client never calls it: a frame does not wait for the jobs (ENG-041).
+    #[doc(hidden)]
+    pub fn wait_symbol_jobs(&self) {
+        if let Some(jobs) = self.clan.symbols.distribution.borrow().jobs() {
+            jobs.wait();
+        }
+    }
+
+    /// The folders, with the jobs that use them waiting for a pool.
+    fn symbol_folders(&mut self, settings: &Path, cache: &Path) {
+        let state = &mut self.clan.symbols;
+        state.directories = Some([settings.join("symbols"), cache.to_owned()]);
+        state.distribution.get_mut().install_jobs(jobs::Jobs::new());
     }
 
     pub(super) fn reset_symbols(&mut self, world: Option<u16>) {
@@ -178,14 +207,20 @@ impl FrontRuntime {
     }
 
     pub(super) fn advance_symbols(&mut self) {
-        if self.clan.symbols.registration.pixels().is_some()
+        let now = self.time.now;
+        // ENG-041: the answers of the symbol file jobs that came back since the last frame.
+        for (ticket, pixels) in self.clan.symbols.distribution.get_mut().finish(now) {
+            self.symbol_read(ticket, pixels);
+        }
+        if (self.clan.symbols.registration.pixels().is_some()
             && (self.screen != Screen::World
-                || (!self.clan_visible(PREVIEW) && !self.clan_visible(CHARACTER)))
+                || (!self.clan_visible(PREVIEW) && !self.clan_visible(CHARACTER))))
+            || (matches!(self.clan.symbols.registration, Registration::Reading { .. })
+                && self.screen != Screen::World)
         {
             self.clan.symbols.registration = Registration::Idle;
         }
         let state = &mut self.clan.symbols;
-        let now = self.time.now;
         let linger = self.controls.settings.linger_seconds;
         let store = state.distribution.get_mut();
         store.expire(now, linger);
@@ -273,25 +308,41 @@ impl FrontRuntime {
         self.clan_show(SOURCE, true);
     }
 
+    /// Queues the source file's read and decode as a job (ENG-041); [`Self::symbol_read`] shows its answer.
     fn load_symbol(&mut self, source: &Source) {
         let file = Path::new(&source.file);
         let path = self.clan.symbols.directories.as_ref().and_then(|[settings, _]| {
             (file.file_name()? == file.as_os_str() && !source.file.contains(['/', '\\', ':']))
                 .then(|| settings.join(file))
         });
-        let Some(mut pixels) = path.and_then(|path| Pixels::read(&path, None, self.clan.symbols.size)) else {
-            self.clan_result(
-                SocialAction::SymbolUpload,
-                SocialCode::NameInvalid,
-                None,
-                None,
-                None,
-            );
+        let normalise = self.content.profile.str("clans.symbol.pixel_format") == Some("a1r5g5b5");
+        let state = &mut self.clan.symbols;
+        let size = state.size;
+        let Some(ticket) = path.and_then(|path| state.distribution.get_mut().read(path, size, normalise))
+        else {
+            self.symbol_invalid();
             return;
         };
-        if self.content.profile.str("clans.symbol.pixel_format") == Some("a1r5g5b5") {
-            pixels.normalise();
+        state.registration = Registration::Reading {
+            ticket,
+            labels: source.labels.clone(),
+        };
+    }
+
+    /// A source file's answer: the normalised image in `symbol_preview`, or `name_invalid` (CSC-083). An answer to a
+    /// read that was cancelled or replaced is dropped.
+    fn symbol_read(&mut self, ticket: u64, pixels: Option<Pixels>) {
+        let registration = &mut self.clan.symbols.registration;
+        if !matches!(registration, Registration::Reading { ticket: reading, .. } if *reading == ticket) {
+            return;
         }
+        let Registration::Reading { labels, .. } = std::mem::take(registration) else {
+            return;
+        };
+        let Some(pixels) = pixels else {
+            self.symbol_invalid();
+            return;
+        };
         if self.clan_node(PREVIEW, "area_crest").is_none() || !self.clan_show(PREVIEW, true) {
             return;
         }
@@ -302,8 +353,18 @@ impl FrontRuntime {
             .into_iter()
             .flat_map(|row| row.labels)
         {
-            self.clan_control_show(PREVIEW, &label, source.labels.contains(&label));
+            self.clan_control_show(PREVIEW, &label, labels.contains(&label));
         }
+    }
+
+    fn symbol_invalid(&mut self) {
+        self.clan_result(
+            SocialAction::SymbolUpload,
+            SocialCode::NameInvalid,
+            None,
+            None,
+            None,
+        );
     }
 
     pub(crate) fn symbol_input(&mut self, frame: &UiFrame) {
@@ -325,6 +386,9 @@ impl FrontRuntime {
         }) {
             if self.clan_hit(SOURCE, "btn_cancel", node) {
                 self.clan_hide(SOURCE);
+                if matches!(self.clan.symbols.registration, Registration::Reading { .. }) {
+                    self.clan.symbols.registration = Registration::Idle;
+                }
             } else if self.clan_hit(PREVIEW, "btn_cancel", node)
                 || self.clan_hit(CHARACTER, "btn_cancel", node)
             {
@@ -494,9 +558,16 @@ clans.symbol.nation_images=[{nation=1, control="img_own"},{nation=2,control="img
         TgaEncoder::new(file("tga"))
             .write_image(&rgb, 8, 8, image::ExtendedColorType::Rgb8)
             .unwrap();
-        f.front
-            .install_symbol_directories(dir.path(), &dir.path().join("cache"));
+        // The jobs wait for `settle`, which stands in for the pool.
+        f.front.symbol_folders(dir.path(), &dir.path().join("cache"));
         dir
+    }
+
+    /// The pool runs the waiting symbol jobs; the clan step applies their answers.
+    fn settle(f: &mut Fixture) {
+        let store = f.front.clan.symbols.distribution.get_mut();
+        store.jobs().unwrap().run_here();
+        f.front.advance_symbols();
     }
 
     #[test]
@@ -512,6 +583,7 @@ clans.symbol.nation_images=[{nation=1, control="img_own"},{nation=2,control="img
             assert!(!f.node(SOURCE, "img_own").hidden);
             assert!(f.node(SOURCE, "img_other").hidden);
             f.front.symbol_input(&f.click(SOURCE, button));
+            settle(&mut f);
             assert!(f.visible(PREVIEW));
             assert!(!f.visible(SOURCE));
             let pixels = f.front.clan.symbols.registration.pixels().unwrap();
@@ -526,6 +598,7 @@ clans.symbol.nation_images=[{nation=1, control="img_own"},{nation=2,control="img
             .unwrap();
         f.front.open_symbol_registration();
         f.front.symbol_input(&f.click(SOURCE, "btn_png"));
+        settle(&mut f);
         assert!(!f.visible(PREVIEW));
         assert_eq!(
             f.front.hud().unwrap().lines().back().unwrap().text,
@@ -533,11 +606,8 @@ clans.symbol.nation_images=[{nation=1, control="img_own"},{nation=2,control="img
         );
     }
 
-    #[test]
-    fn t_csc_084_symbol_confirmation_checks_uploads_and_caches_the_same_pixels() {
-        let mut f = fixture();
-        let _dir = symbol_files(&mut f);
-        let record = |symbol| p::ClanRecord {
+    fn record(symbol: u16) -> p::ClanRecord {
+        p::ClanRecord {
             id: 9,
             name: "Paper Lanterns".into(),
             nation: 1,
@@ -556,13 +626,115 @@ clans.symbol.nation_images=[{nation=1, control="img_own"},{nation=2,control="img
             cloak_colour: 0,
             wins: 0,
             losses: 0,
+        }
+    }
+
+    /// ENG-041, CSC-083: the chosen source file is read and decoded by a job, not when the button is clicked; the
+    /// preview shows its answer, and a cancelled read's answer is dropped.
+    #[test]
+    fn eng_041_csc_083_the_source_file_is_read_in_a_job() {
+        let mut f = fixture();
+        let dir = symbol_files(&mut f);
+        let shape = dir.path().join("symbols/shape.png");
+        let wrong_size = || {
+            PngEncoder::new(std::fs::File::create(&shape).unwrap())
+                .write_image(&[15, 127, 250], 1, 1, image::ExtendedColorType::Rgb8)
+                .unwrap();
         };
+        f.front.open_symbol_registration();
+        f.front.symbol_input(&f.click(SOURCE, "btn_png"));
+        assert!(matches!(
+            f.front.clan.symbols.registration,
+            Registration::Reading { .. }
+        ));
+        assert!(f.visible(SOURCE));
+        assert!(!f.visible(PREVIEW));
+        // Replaced after the click: what the job reads is the file as it is when the job runs.
+        wrong_size();
+        settle(&mut f);
+        assert!(!f.visible(PREVIEW));
+        assert_eq!(
+            f.front.hud().unwrap().lines().back().unwrap().text,
+            "Invalid image"
+        );
+        let lines = f.front.hud().unwrap().lines().len();
+        f.front.open_symbol_registration();
+        f.front.symbol_input(&f.click(SOURCE, "btn_bmp"));
+        f.front.symbol_input(&f.click(SOURCE, "btn_cancel"));
+        assert!(matches!(f.front.clan.symbols.registration, Registration::Idle));
+        settle(&mut f);
+        assert!(!f.visible(PREVIEW));
+        assert_eq!(f.front.hud().unwrap().lines().len(), lines);
+        f.front.open_symbol_registration();
+        f.front.symbol_input(&f.click(SOURCE, "btn_bmp"));
+        settle(&mut f);
+        assert!(f.visible(PREVIEW));
+        assert!(!f.visible(SOURCE));
+        assert!(!f.node(PREVIEW, "text_bmp").hidden);
+    }
+
+    /// ENG-041, CSC-081: through the F4 dispatch and the clan step, a cached symbol is looked up by a job and never
+    /// requested, while a version not cached is requested once, after its lookup.
+    #[test]
+    fn eng_041_csc_081_a_cache_hit_sends_no_request_and_a_miss_requests_once() {
+        let mut f = fixture();
+        let dir = symbol_files(&mut f);
+        f.front.settings_world = Some(1);
+        f.front.reset_symbols(Some(1));
+        let folder = dir.path().join("cache/symbols/1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let cached = [60, 70, 80, 255].repeat(64);
+        PngEncoder::new(std::fs::File::create(folder.join("9_3.png")).unwrap())
+            .write_image(&cached, 8, 8, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        f.reply(WireReply::ClanInfo(p::ClanInfo {
+            duty: 1,
+            clan: Some(record(3)),
+        }));
+        f.front.advance_clan();
+        assert!(f.requests().is_empty());
+        settle(&mut f);
+        f.front.advance_clan();
+        assert!(f.requests().is_empty());
+        assert_eq!(f.front.symbol_texture(9, 3), None);
+        settle(&mut f);
+        assert_eq!(f.front.symbol_texture(9, 3), Some(symbols::texture_id(9)));
+        let mut shown = Vec::new();
+        f.front
+            .symbol_pixels(|_, _, _, rgba, _| shown.extend_from_slice(rgba));
+        assert_eq!(shown, cached);
+        f.front.time.now += 60.0;
+        f.front.advance_clan();
+        assert!(f.requests().is_empty());
+
+        f.reply(WireReply::ClanInfo(p::ClanInfo {
+            duty: 1,
+            clan: Some(record(4)),
+        }));
+        f.front.advance_clan();
+        assert!(f.requests().is_empty());
+        settle(&mut f);
+        assert_eq!(
+            f.requests(),
+            [WireRequest::SymbolRequest(p::SymbolRequest { clans: vec![9] })]
+        );
+        f.front.time.now += 2.0;
+        settle(&mut f);
+        f.front.advance_clan();
+        assert!(f.requests().is_empty());
+    }
+
+    #[test]
+    fn t_csc_084_symbol_confirmation_checks_uploads_and_caches_the_same_pixels() {
+        let mut f = fixture();
+        let _dir = symbol_files(&mut f);
         f.reply(WireReply::ClanInfo(p::ClanInfo {
             duty: 1,
             clan: Some(record(0)),
         }));
         f.front.open_symbol_registration();
         f.front.symbol_input(&f.click(SOURCE, "btn_png"));
+        settle(&mut f);
         let preview = f.front.clan.symbols.registration.pixels().unwrap().rgba.clone();
         f.front.symbol_input(&f.click(PREVIEW, "btn_ok"));
         assert!(f.visible(CHARACTER));

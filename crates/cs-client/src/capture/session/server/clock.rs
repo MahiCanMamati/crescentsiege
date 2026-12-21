@@ -6,8 +6,9 @@
 //! still takes its network traffic, storage replies and commands at once, at the time the clock stands at. Before a
 //! client step the harness lets the server finish what reached it ([`ServerRuntime::settle`]) and then runs its
 //! simulation to the step's time ([`ServerRuntime::advance_to`]), one timer tick (Tokio's millisecond) at a time,
-//! settling after each, so a timer fires at its own time and what it starts (a storage read, a reply to a placed
-//! player) is done before the next tick, however fast or slowly the harness runs.
+//! settling after each, so a timer fires at its own time and what it starts (a storage read, a rule run on the
+//! runtime's blocking pool, a reply to a placed player) is done before the next tick, however fast or slowly the
+//! harness runs.
 //!
 //! The smoke run's server ([`ServerRuntime::real`]) keeps real time.
 
@@ -36,6 +37,10 @@ pub(in crate::capture::session) const QUANTUM: Duration = Duration::from_millis(
 
 /// How long the harness waits for the server's runtime to go idle before it reports the runtime stopped.
 const IDLE_WAIT: Duration = Duration::from_secs(30);
+
+/// The virtual clock's blocking pool: the task that holds the clock, and one thread for the server's own blocking
+/// work (a rule run such as `derive_stats`), which therefore runs one task at a time in the order it was spawned.
+const BLOCKING_THREADS: usize = 2;
 
 /// The rounds of [`Virtual::quiet`]: each lets the runtime poll its sockets once and run what that woke, so a reply
 /// that crosses a loopback socket inside the runtime (a placed player's client answering the server) is taken too.
@@ -117,7 +122,8 @@ impl ServerRuntime {
     }
 
     /// Lets the server take what reached it and finish its work at the clock's time: its runtime runs until it has
-    /// nothing to do, and its storage and password work queued so far is done. Real time: nothing to do.
+    /// nothing to do, and its storage, password and blocking-pool work queued so far is done. Real time: nothing to
+    /// do.
     pub fn settle(&self) -> Result<()> {
         let Kind::Virtual(clock) = &self.kind else {
             return Ok(());
@@ -179,10 +185,16 @@ impl ServerRuntime {
         }
     }
 
+    /// Waits for the server's work outside its runtime: its storage and password work ([`Barrier`]) and, on the
+    /// virtual clock, the tasks on its runtime's blocking pool, whose results reach the runtime as they finish in
+    /// real time rather than at a time on the server's clock.
     fn wait_barrier(&self) -> Result<()> {
-        match &*lock(&self.barrier) {
-            Some(barrier) => barrier(),
-            None => Ok(()),
+        if let Some(barrier) = &*lock(&self.barrier) {
+            barrier()?;
+        }
+        match &self.kind {
+            Kind::Virtual(clock) => clock.finish_blocking(),
+            Kind::Real { .. } => Ok(()),
         }
     }
 
@@ -250,6 +262,7 @@ impl Virtual {
             .enable_all()
             .start_paused(true)
             .on_thread_park(move || parked.parked())
+            .max_blocking_threads(BLOCKING_THREADS)
             .build()?;
         let handle = runtime.handle().clone();
         let origin = {
@@ -295,6 +308,20 @@ impl Virtual {
 
     fn advance(&self, duration: Duration) {
         self.handle.block_on(tokio::time::advance(duration));
+    }
+
+    /// Waits until every task spawned on the runtime's blocking pool so far has finished, so the task awaiting it has
+    /// been woken (Q-2023): the pool runs one task at a time in order ([`BLOCKING_THREADS`]), so a task spawned now
+    /// runs after them.
+    fn finish_blocking(&self) -> Result<()> {
+        let (done, finished) = std::sync::mpsc::channel();
+        drop(self.handle.spawn_blocking(move || {
+            let _ = done.send(());
+        }));
+        finished
+            .recv_timeout(IDLE_WAIT)
+            .map_err(|_| "the replay server's blocking work did not finish")?;
+        Ok(())
     }
 
     /// Waits until the runtime has run out of work: a task spawned now has run and the runtime parked after it, in

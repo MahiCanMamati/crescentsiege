@@ -6,6 +6,7 @@ use cs_proto::ServerMessage;
 
 use super::{
     Embedded,
+    clock::ServerRuntime,
     setup_tests::{login_own, release, replay_release},
     zone_spawn,
 };
@@ -182,4 +183,30 @@ fn ref_q2023_server_timers_end_at_the_same_replay_step_however_slow_the_harness(
         (23..=25).contains(&first(&spawned)),
         "the walker respawned at step {spawned:?}"
     );
+}
+
+/// Q-2023: the server's work on its runtime's blocking pool (a rule run, as `derive_stats` is when a character enters
+/// the world) is done once the clock settles, however long it takes in real time, and takes no time on the clock: a
+/// server task that waits for two such runs, one after the other, has finished when the harness's settle returns.
+#[test]
+fn ref_q2023_settling_waits_for_the_servers_blocking_work() {
+    let runtime = ServerRuntime::virtual_clock().unwrap();
+    let before = runtime.now();
+    let (done, finished) = std::sync::mpsc::channel();
+    runtime.block_on_held(async move {
+        drop(tokio::spawn(async move {
+            for _ in 0..2 {
+                tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(100)))
+                    .await
+                    .unwrap();
+            }
+            done.send(()).unwrap();
+        }));
+    });
+    runtime.settle().unwrap();
+    assert!(
+        finished.try_recv().is_ok(),
+        "the settled server had not finished its blocking work"
+    );
+    assert_eq!(runtime.now(), before, "settling moved the server's clock");
 }

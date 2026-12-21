@@ -3,8 +3,8 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use cs_formats::character::descriptor::{self, Layers, PlugEntry};
-use cs_formats::character::part::{self, PartData};
-use cs_formats::character::plug::{self as format_plug, Plug};
+use cs_formats::character::part::PartData;
+use cs_formats::character::plug::Plug;
 use cs_formats::character::skeleton::{JointTransform, mat4_inverse};
 use cs_formats::character::{Clip, ClipTable, Skeleton, Timeline, clips, timeline};
 use cs_formats::mesh::{Bounds, MeshAsset, PrimitiveData, SecondStage, Texture2Uv, TextureSource};
@@ -48,6 +48,7 @@ use crate::scene::benchmark::{BenchCharacter, CpuStage};
 use crate::scene::camera::Aabb;
 mod controls;
 mod glow;
+mod reads;
 
 use crate::scene::debug_draw::{Lines, SOLID};
 use crate::scene::draw::{Object, Placement, Preview, SceneShadows, View};
@@ -58,6 +59,7 @@ use crate::scene::geometry::{
 use controls::{LodOverride, PlaybackControls, Slots, in_frustum, visible};
 pub use controls::{LodRule, LoopMode};
 pub use glow::{GlowFailure, glow_bundles, glow_warned, read_glow_mesh, warn_glow_unloadable};
+pub(in crate::scene) use reads::PieceReads;
 
 #[derive(Debug, Clone, Copy)]
 pub enum PoseRequest {
@@ -140,7 +142,7 @@ impl AnimationSource {
     /// never plays an upper-body clip) and no death or movement clips.
     fn load_plug_character(
         resolver: &Resolver,
-        profile: &RuntimeProfile,
+        speed: SpeedLimits,
         descriptor: &descriptor::Character,
     ) -> Result<Self> {
         let read = |id: &str, kind| read_kind(resolver, &id.parse()?, kind);
@@ -152,7 +154,7 @@ impl AnimationSource {
             movement_clips: vec![false; clips.clips().len()],
             clips: Arc::new(clips),
             layers: descriptor.layers.clone(),
-            speed: profile.speed,
+            speed,
             normal_speed: 1.0,
         })
     }
@@ -291,14 +293,13 @@ struct PartOverlay {
 
 #[derive(Debug)]
 pub(super) struct PartAsset {
-    source: PartData,
+    source: Arc<PartData>,
     gpu: GpuCharacterPart,
 }
 
 impl PartAsset {
-    /// Parses a part's bytes and uploads its primitives (CHR-020).
-    fn prepare(assets: &Assets, bytes: Vec<u8>) -> Result<Self> {
-        let source = part::read(&bytes)?;
+    /// Uploads a parsed part's primitives (CHR-020).
+    fn prepare(assets: &Assets, source: Arc<PartData>) -> Result<Self> {
         let gpu = GpuCharacterPart::with_colour_pipeline(
             &assets.gpu,
             &source,
@@ -321,14 +322,15 @@ impl PartAsset {
         .fold(0, u64::saturating_add)
     }
 
-    /// The part `id`, an entry of the host's asset manager when it has one (Q-1657), checked against `skeleton`. A
-    /// part still alive is shared, not read again.
+    /// The part `id` as `reads` read it, an entry of the host's asset manager when it has one (Q-1657), checked
+    /// against `skeleton`. A part still alive is shared, not prepared again.
     fn load(
         assets: &mut Assets,
+        reads: &PieceReads,
         id: &AssetId,
         skeleton: &Skeleton,
     ) -> Result<(Arc<Self>, Option<crate::assets::manager::Handle<()>>)> {
-        let (asset, entry) = assets.part(id, Self::prepare, Self::charge)?;
+        let (asset, entry) = assets.part(id, reads.part(id)?, Self::prepare, Self::charge)?;
         let issues = asset.source.check_skeleton(skeleton);
         if !issues.is_empty() {
             return Err(format!("{id} does not match the character skeleton: {issues:?}").into());
@@ -383,8 +385,8 @@ fn part_data_bytes(part: &PartData) -> u64 {
 }
 
 impl Part {
-    fn load(assets: &mut Assets, id: AssetId, skeleton: &Skeleton) -> Result<Self> {
-        let (asset, entry) = PartAsset::load(assets, &id, skeleton)?;
+    fn load(assets: &mut Assets, reads: &PieceReads, id: AssetId, skeleton: &Skeleton) -> Result<Self> {
+        let (asset, entry) = PartAsset::load(assets, reads, &id, skeleton)?;
         Self::with_asset(assets, id, asset, entry)
     }
 
@@ -603,22 +605,20 @@ struct SkeletalAttachment {
 }
 
 impl SkeletalAttachment {
-    fn load(assets: &mut Assets, id: &str, descriptor: Plug) -> Result<Self> {
+    fn load(assets: &mut Assets, reads: &PieceReads, id: &str, descriptor: Plug) -> Result<Self> {
         let character: AssetId = descriptor
             .character
             .as_deref()
             .ok_or("plug has no character")?
             .parse()?;
-        // The plug character's own plugs are never drawn, so its plug slots are not checked against the profile.
-        let inner = descriptor::parse(&read_kind(&assets.resolver, &character, AssetKind::Character)?)?;
-        let source = AnimationSource::load_plug_character(&assets.resolver, &assets.profile, &inner)?;
-        let map = ClipMap::resolve(&descriptor.clip_map, &source.clips)
+        let inner = reads.character(&character)?;
+        let map = ClipMap::resolve(&descriptor.clip_map, &inner.source.clips)
             .map_err(|error| format!("{id}: {error}"))?;
-        let animation = Animator::try_new(Arc::new(source), |source| source.runtime())?;
+        let animation = Animator::try_new(Arc::clone(&inner.source), |source| source.runtime())?;
         let skeleton = &animation.borrow_owner().skeleton;
-        let parts = skeletal::inner_parts(&inner)
+        let parts = skeletal::inner_parts(&inner.descriptor)
             .into_iter()
-            .map(|(_, part)| Part::load(assets, part.parse()?, skeleton))
+            .map(|(_, part)| Part::load(assets, reads, part.parse()?, skeleton))
             .collect::<Result<_>>()?;
         Ok(Self {
             descriptor,
@@ -626,7 +626,7 @@ impl SkeletalAttachment {
             animation,
             map,
             parts,
-            scale: inner.scale,
+            scale: inner.descriptor.scale,
         })
     }
 
@@ -655,7 +655,7 @@ struct MeshAttachment {
     gpu: PlugMesh,
     full: FullPlugMesh,
     handle: cs_render::mesh::MeshHandle,
-    source: MeshAsset,
+    source: Arc<MeshAsset>,
     /// The mesh's node matrix (MESH-004), which [PlugMesh] and [FullPlugMesh] also apply.
     node: Mat4,
 }
@@ -718,15 +718,17 @@ impl AttachmentSlot {
         }
     }
 
+    /// The plug `entry`, from what `reads` read of it.
     fn load(
         assets: &mut Assets,
+        reads: &PieceReads,
         entry: &OutfitPlug,
         skeleton: &Skeleton,
         dressed: bool,
         live: bool,
     ) -> Result<Option<Self>> {
         let id = entry.asset.clone();
-        let descriptor = format_plug::parse(&assets.read(&id, AssetKind::Plug)?)?;
+        let descriptor = Plug::clone(&*reads.plug(&id)?);
         let (joint, mut descriptor) = match entry.resolve(&descriptor, skeleton) {
             Ok(resolved) => resolved,
             Err(error) if dressed => {
@@ -741,13 +743,12 @@ impl AttachmentSlot {
         // FXR-085 (Q-1877): the effect mesh is read only for a glowing hand, and one that is missing, unreadable or
         // empty leaves the plug without its glow (logged once per asset); the trail colour and hit effect still apply.
         let glow_mesh = match &descriptor.effect_mesh {
-            Some(effect) if entry.glow_effect(&descriptor).is_some() => {
-                read_glow_mesh(effect, |effect| assets.read(effect, AssetKind::Mesh))
-                    .inspect_err(|failure| {
-                        failure.warn();
-                    })
-                    .ok()
-            }
+            Some(effect) if entry.glow_effect(&descriptor).is_some() => reads
+                .glow(effect)
+                .inspect_err(|failure| {
+                    failure.warn();
+                })
+                .ok(),
             _ => None,
         };
         let mut cloak_colour = [0.0; 3];
@@ -785,7 +786,7 @@ impl AttachmentSlot {
             (effect, offset)
         });
         let attachment = if let Some(cloak) = &descriptor.cloak {
-            let source = MeshAsset::from_slice(&assets.read(&cloak.grid, AssetKind::Mesh)?)?;
+            let source = reads.mesh(&cloak.grid)?;
             let mut primitives = source.meshes().iter().flat_map(|mesh| &mesh.primitives);
             let grid = primitives
                 .next()
@@ -814,10 +815,12 @@ impl AttachmentSlot {
             )?;
             Attachment::Cloak(cloak)
         } else if descriptor.is_skeletal() {
-            Attachment::Skeletal(Box::new(SkeletalAttachment::load(assets, &id, descriptor)?))
+            Attachment::Skeletal(Box::new(SkeletalAttachment::load(
+                assets, reads, &id, descriptor,
+            )?))
         } else {
             let mesh = descriptor.mesh.as_deref().ok_or("plug has no mesh")?;
-            let source = MeshAsset::from_slice(&assets.read(mesh, AssetKind::Mesh)?)?;
+            let source = reads.mesh(mesh)?;
             if source.meshes().is_empty() {
                 return Err(format!("{id}: plug mesh {mesh} contains no geometry").into());
             }
@@ -931,7 +934,9 @@ impl Character {
     pub fn load(assets: &mut Assets, id: &AssetId) -> Result<Self> {
         let descriptor = Self::read_descriptor(assets, id)?;
         let source = AnimationSource::load(&assets.resolver, &assets.profile, &descriptor)?;
-        Self::with_source(assets, id, descriptor, Arc::new(source), None, None, None)
+        // Every piece is read, then built (ENG-042's split, run in place).
+        let reads = PieceReads::outfit(assets.reader(), assets.profile.speed, &descriptor, None);
+        Self::with_source(assets, id, descriptor, Arc::new(source), &reads, None, None, None)
     }
 
     /// Assembles a character from its descriptor, animation data and resolved equipment.
@@ -942,7 +947,18 @@ impl Character {
         source: AnimationSource,
         outfit: Outfit,
     ) -> Result<Self> {
-        Self::with_source(assets, id, descriptor, Arc::new(source), None, Some(outfit), None)
+        // A worn piece's slot default is read only when the worn piece fails.
+        let reads = PieceReads::in_place(assets.reader(), assets.profile.speed);
+        Self::with_source(
+            assets,
+            id,
+            descriptor,
+            Arc::new(source),
+            &reads,
+            None,
+            Some(outfit),
+            None,
+        )
     }
 
     pub fn load_benchmark_crowd(
@@ -957,6 +973,7 @@ impl Character {
                 &assets.profile,
                 &descriptor,
             )?);
+            let reads = PieceReads::outfit(assets.reader(), assets.profile.speed, &descriptor, None);
             let mut parts = HashMap::new();
             let mut objects = Vec::new();
             objects.try_reserve_exact(count)?;
@@ -966,6 +983,7 @@ impl Character {
                     id,
                     descriptor.clone(),
                     Arc::clone(&source),
+                    &reads,
                     Some(&mut parts),
                     None,
                     None,
@@ -997,11 +1015,15 @@ impl Character {
         Ok(descriptor)
     }
 
+    /// Builds a character from `reads` (ENG-041): it reads nothing from the release itself, unless `reads` reads in
+    /// place.
+    #[allow(clippy::too_many_arguments)]
     fn with_source(
         assets: &mut Assets,
         id: &AssetId,
         descriptor: descriptor::Character,
         source: Arc<AnimationSource>,
+        reads: &PieceReads,
         mut shared_parts: Option<&mut HashMap<AssetId, Arc<PartAsset>>>,
         outfit: Option<Outfit>,
         mut live: Option<&mut std::collections::BTreeSet<String>>,
@@ -1014,11 +1036,11 @@ impl Character {
         let mut parts = Slots::new(&assets.profile.part_slots, part_ids.keys());
         let mut load_part = |assets: &mut Assets, id: AssetId| {
             let Some(shared) = shared_parts.as_deref_mut() else {
-                return Part::load(assets, id, skeleton);
+                return Part::load(assets, reads, id, skeleton);
             };
             let mut loaded = None;
             let asset = loader::shared(shared, &id, |id| {
-                PartAsset::load(assets, id, skeleton).map(|(asset, entry)| {
+                PartAsset::load(assets, reads, id, skeleton).map(|(asset, entry)| {
                     loaded = Some(entry);
                     asset
                 })
@@ -1036,7 +1058,7 @@ impl Character {
                         |id| load_part(assets, id.parse()?)));
                 }
                 let load = |assets: &mut Assets, id: &str| {
-                    let part = Part::load(assets, id.parse()?, skeleton)?;
+                    let part = Part::load(assets, reads, id.parse()?, skeleton)?;
                     assets.textures.finish_pending(LOAD_TIMEOUT)?;
                     part.check()?;
                     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(part)
@@ -1116,7 +1138,7 @@ impl Character {
             .into_iter()
             .map(|slot| {
                 let load = |assets: &mut Assets, entry| {
-                    AttachmentSlot::load(assets, entry, skeleton, outfit.is_some(), asynchronous)
+                    AttachmentSlot::load(assets, reads, entry, skeleton, outfit.is_some(), asynchronous)
                 };
                 let Some(entry) = plug_ids.get(&slot) else {
                     return Ok((slot, None));
@@ -1207,6 +1229,9 @@ impl Character {
         })
     }
 
+    /// Builds a live entity's character on the frame thread from what its outfit load read on a worker
+    /// ([`super::entities::LoadPlan::reads`], ENG-041, ENG-042): it only creates GPU resources and requests textures and
+    /// meshes from their caches; it reads nothing from the release.
     pub(super) fn build_entity(
         assets: &mut Assets,
         plan: &super::entities::LoadPlan,
@@ -1218,6 +1243,7 @@ impl Character {
             &plan.asset,
             plan.descriptor.clone(),
             Arc::clone(&plan.animation),
+            &plan.reads,
             Some(parts),
             plan.outfit.clone(),
             Some(failures),
@@ -2169,7 +2195,8 @@ impl Character {
             CharacterAction::Part { slot, id } => {
                 self.parts.set(&slot, || {
                     let Some(id) = id else { return Ok(None) };
-                    let part = Part::load(assets, id, &source.skeleton)?;
+                    let reads = PieceReads::in_place(assets.reader(), assets.profile.speed);
+                    let part = Part::load(assets, &reads, id, &source.skeleton)?;
                     assets.textures.finish_pending(LOAD_TIMEOUT)?;
                     part.check()?;
                     Ok(Some(part))
@@ -3411,9 +3438,9 @@ impl Character {
         let parts = self
             .parts
             .list()
-            .filter_map(|(_, part)| part.map(|part| &part.asset.source))
+            .filter_map(|(_, part)| part.map(|part| &*part.asset.source))
             .collect();
-        let collision = self.collision.as_ref().map(|part| &part.asset.source);
+        let collision = self.collision.as_ref().map(|part| &*part.asset.source);
         Some(self.animation.with_dependent_mut(|_, animation| {
             query(PickGeometry {
                 local_bounds,

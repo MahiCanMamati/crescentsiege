@@ -675,3 +675,57 @@ async fn war_084_clan_refusals_bets_cancel_and_empty_room_timeout() {
     drop((a_bot, b_bot, c_bot, d_bot));
     social.world.end().await;
 }
+
+/// GM-002, MSG-031: a lobby line goes to every member of the sender's room, the sender
+/// included; once a GM has muted the sender, its lines reach no one, while the other members'
+/// lines still do.
+#[tokio::test]
+async fn gm_002_a_muted_members_lobby_chat_reaches_no_one() {
+    let _timed = Timed::start("gm_002_lobby_mute");
+    let players: [Player; 3] = [("Keeper", 1, 1), ("Chief", 1, 1), ("Guest", 1, 1)];
+    let social = launch(false, 1, &players, |db, _| {
+        super::clans::seed_gm(db, "Keeper", GmLevel::GameMaster);
+    })
+    .await;
+    let (mut keeper, _, _) = arena_bot(&social, 0).await;
+    let (mut chief, _, npc) = arena_bot(&social, 1).await;
+    let (mut guest, _, _) = arena_bot(&social, 2).await;
+    open_arena(&mut chief, npc).await;
+    let room = create_arena(&mut chief, npc, p::WkcCode::Ok).await.unwrap();
+    open_arena(&mut guest, npc).await;
+    joined(&mut guest, npc, room).await;
+    let say = |bot: &Bot, text: &str| {
+        bot.send(C::LobbyChat(p::LobbyChat {
+            from: None,
+            text: text.into(),
+        }))
+        .unwrap();
+    };
+    let line = |message: S| match message {
+        S::LobbyChat(line) => Some((line.from.unwrap_or_default(), line.text)),
+        _ => None,
+    };
+
+    say(&chief, "before the mute");
+    assert_eq!(
+        message(&mut guest, line).await,
+        ("Chief".to_owned(), "before the mute".to_owned())
+    );
+    assert_eq!(
+        message(&mut chief, line).await,
+        ("Chief".to_owned(), "before the mute".to_owned())
+    );
+
+    gm(&mut keeper, "mute Chief 5").await;
+    say(&chief, "while muted");
+    // The guest's own line follows the muted one through the same room: the first line either
+    // member hears now is the guest's.
+    say(&guest, "after the mute");
+    for bot in [&mut guest, &mut chief] {
+        assert_eq!(
+            message(bot, line).await,
+            ("Guest".to_owned(), "after the mute".to_owned())
+        );
+    }
+    social.world.end().await;
+}

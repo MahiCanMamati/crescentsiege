@@ -108,6 +108,16 @@ rect = [160, 75, 240, 100]
 "#;
 
 fn source(delete: &str) -> MemorySource {
+    front_source(&format!("[select]\ndelete = '{delete}'"))
+}
+
+/// [`source`] with `select` keys turning on GST-104A's `select_or_create`.
+fn select_or_create_source() -> MemorySource {
+    front_source("[select]\ndelete = 'confirm_name'\nselect_or_create = true")
+}
+
+/// The select fixture with `front` as `profile/front/front.toml`.
+fn front_source(front: &str) -> MemorySource {
     let mut fixture = data::source(true, false).unwrap();
     let mut scene = format!(
         "opening = '{OPENING}'\nfirst_slot = 0\nslot_order = [2, 0, 1]\ncreate_order = [1, 2, 0]\n\
@@ -174,7 +184,7 @@ fn source(delete: &str) -> MemorySource {
             MANIFEST_ID,
             "name = 'test-front'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['strings']",
         )
-        .insert(FRONT_FILE, format!("[select]\ndelete = '{delete}'"))
+        .insert(FRONT_FILE, front)
         .insert("profile/strings.toml", "[name]\nforbidden = 'X'")
         .insert("profile/front/scenes/fixture.toml", scene)
         .insert("profile/ui/windows.toml", REGISTRY)
@@ -185,6 +195,29 @@ fn source(delete: &str) -> MemorySource {
             "tables/classes.cstbl",
             classes.finish(&NoResolver).unwrap().bytes().to_vec(),
         );
+    fixture
+}
+
+/// [`source`] for a package with no select scenes (GST-110 `select_scene` null, MAP-191): neither nation names one,
+/// and no scene file is present.
+fn source_without_scenes() -> MemorySource {
+    let mut fixture = source("confirm_name");
+    let declarations = engine_tables().unwrap();
+    let mut nations = TableBuilder::new(declarations.get("nations").unwrap());
+    for id in [1_u32, 2] {
+        nations.push_row(
+            RowInput::new(())
+                .with("id", id)
+                .with("name", "front.fixture.first")
+                .with("history", "front.fixture.first")
+                .with("king_label", "front.fixture.king"),
+        );
+    }
+    fixture.insert(
+        "tables/nations.cstbl",
+        nations.finish(&NoResolver).unwrap().bytes().to_vec(),
+    );
+    fixture.remove("profile/front/scenes/fixture.toml");
     fixture
 }
 
@@ -201,10 +234,13 @@ struct Driver {
 
 impl Driver {
     fn new(slots: &[u8], delete: &str, answer: &str, rename: Option<StubRename>) -> Self {
-        let fixture = source(delete);
+        Self::with_fixture(&source(delete), slots, answer, rename)
+    }
+
+    fn with_fixture(fixture: &MemorySource, slots: &[u8], answer: &str, rename: Option<StubRename>) -> Self {
         let schema = profile_schema().unwrap();
         let tables = engine_tables().unwrap();
-        let profile = Profile::load(&fixture, &schema, &tables).unwrap();
+        let profile = Profile::load(fixture, &schema, &tables).unwrap();
         let characters = slots
             .iter()
             .copied()
@@ -229,7 +265,7 @@ impl Driver {
                 ..FrontOptions::default()
             },
             Profile::defaults(&schema, &tables),
-            FrontContent::load(profile, &fixture),
+            FrontContent::load(profile, fixture),
             Box::new(port),
         )
         .unwrap();
@@ -479,6 +515,99 @@ fn t_gst_102_floored_start_region_excludes_right_and_bottom() {
     assert_eq!(driver.front.select_camera().unwrap().chosen(), Some(0));
 }
 
+/// The three starts of GST-104A: Enter, the bar's `start` and a press inside `start_region` (GST-102).
+const STARTS: [&str; 3] = ["enter", "start", "region"];
+
+impl Driver {
+    fn start(&mut self, how: &str) {
+        match how {
+            "enter" => self.key(NamedKey::Enter, KeyCode::Enter),
+            "start" => self.click(BAR, "start"),
+            _ => self.click_at(400, 400),
+        }
+    }
+}
+
+/// GST-104A (Q-2132): with `front.select.select_or_create` each start on an empty slot opens create on that slot,
+/// with no camera move and no search for a free slot; a start on an occupied slot still starts its character.
+#[test]
+fn gst_104a_q2132_select_or_create_opens_create_on_an_empty_slot_and_starts_an_occupied_one() {
+    let mut driver = Driver::with_fixture(
+        &select_or_create_source(),
+        &[0, 2],
+        "[answers.select]\ndelay = 0.2",
+        None,
+    );
+    driver.skip();
+    driver.action(ScreenAction::SelectMove { slot: 1 });
+    driver.skip();
+    assert!(driver.window(BAR).visible());
+    for how in STARTS {
+        driver.start(how);
+        assert!(
+            driver
+                .front
+                .ui
+                .windows
+                .named_window(CREATE)
+                .is_some_and(|_| driver.window(CREATE).visible()),
+            "{how}"
+        );
+        assert!(!driver.window(BAR).visible(), "{how}");
+        assert_eq!(driver.front.active_slot(), 1, "{how}");
+        let camera = driver.front.select_camera().unwrap();
+        assert_eq!(camera.in_view(), Some(1), "{how}");
+        assert!(!camera.playing(), "{how}");
+        assert!(driver.front.state().boxes.is_empty(), "{how}");
+        driver.action(ScreenAction::CreateCancel);
+        assert!(driver.window(BAR).visible(), "{how}");
+    }
+
+    driver.action(ScreenAction::SelectMove { slot: 2 });
+    driver.skip();
+    driver.start("region");
+    assert!(!driver.front.state().ui_input_enabled);
+    assert!(
+        driver
+            .front
+            .ui
+            .windows
+            .named_window(CREATE)
+            .is_none_or(|_| !driver.window(CREATE).visible())
+    );
+    driver.until(|front| front.select_camera().unwrap().chosen().is_some());
+    assert_eq!(driver.front.select_camera().unwrap().chosen(), Some(2));
+}
+
+/// GST-101, GST-102, GST-104A (Q-2132): without `select_or_create` (false by default) a start on an empty slot
+/// still opens create on that slot, as GST-101's table and GST-102's region say.
+#[test]
+fn gst_104a_q2132_without_select_or_create_a_start_on_an_empty_slot_opens_create_as_gst_101() {
+    let mut driver = Driver::new(&[0], "confirm_name", "", None);
+    driver.skip();
+    driver.action(ScreenAction::SelectMove { slot: 1 });
+    driver.skip();
+    for how in STARTS {
+        driver.start(how);
+        assert!(
+            driver
+                .front
+                .ui
+                .windows
+                .named_window(CREATE)
+                .is_some_and(|_| driver.window(CREATE).visible()),
+            "{how}"
+        );
+        assert!(!driver.window(BAR).visible(), "{how}");
+        let camera = driver.front.select_camera().unwrap();
+        assert_eq!(camera.in_view(), Some(1), "{how}");
+        assert!(!camera.playing(), "{how}");
+        assert!(driver.front.state().boxes.is_empty(), "{how}");
+        driver.action(ScreenAction::CreateCancel);
+        assert!(driver.window(BAR).visible(), "{how}");
+    }
+}
+
 #[test]
 fn t_gst_10_reentry_waits_for_the_character_list() {
     let mut driver = Driver::new(
@@ -651,4 +780,67 @@ fn t_gst_13_rename_modes_validation_and_stub_replies() {
     driver.click(BAR, "delete");
     driver.answer("select.delete_prompt", BoxAnswer::Yes, Some("NewName"));
     driver.until(|front| front.screen() == Screen::NationSelect);
+}
+
+/// GST-080, GST-110, MAP-191 (Q-2111): with no select scene for either nation, selection starts without a camera or
+/// path at slot 0, its bar and labels at once; Left and Right step through the slots in index order and stop at the
+/// ends, and Escape has no path to skip; `create` from a used slot opens create on the first free slot with no move;
+/// the character in view starts and enters the world, and the return from the world enters selection the same way.
+#[test]
+fn gst_080_q2111_selection_without_a_scene_moves_creates_and_starts() {
+    let mut driver = Driver::with_fixture(&source_without_scenes(), &[0, 2], "", None);
+    assert!(driver.front.select_camera().is_none());
+    assert_eq!(driver.front.state().camera_path, None);
+    assert_eq!(driver.front.active_slot(), 0);
+    driver.until(|front| front.state().ui_input_enabled);
+    assert!(driver.window(BAR).visible());
+    driver.frame();
+    assert_eq!(driver.text(BAR, "info_name"), "Fixture0");
+
+    driver.key(NamedKey::ArrowLeft, KeyCode::ArrowLeft);
+    assert_eq!(driver.front.active_slot(), 0);
+    let mut names = Vec::new();
+    for _ in 0..3 {
+        driver.key(NamedKey::ArrowRight, KeyCode::ArrowRight);
+        names.push((
+            driver.front.active_slot(),
+            driver.text(BAR, "info_name").to_owned(),
+        ));
+        assert!(driver.window(BAR).visible());
+    }
+    assert_eq!(
+        names,
+        [(1, String::new()), (2, "Fixture2".into()), (2, "Fixture2".into())]
+    );
+    assert!(!driver.front.dispatch(ScreenAction::SelectSkipPath));
+    driver.click(BAR, "left");
+    assert_eq!(driver.front.active_slot(), 1);
+    driver.action(ScreenAction::SelectMove { slot: 2 });
+
+    driver.click(BAR, "create");
+    assert_eq!(driver.front.active_slot(), 1);
+    assert_eq!(driver.front.state().camera_path, None);
+    assert!(driver.window(CREATE).visible());
+    assert!(!driver.window(BAR).visible());
+    driver.action(ScreenAction::CreateCancel);
+    assert!(driver.window(BAR).visible());
+
+    driver.action(ScreenAction::SelectMove { slot: 0 });
+    driver.key(NamedKey::Enter, KeyCode::Enter);
+    driver.until(|front| front.screen() == Screen::World);
+    assert!(driver.front.select_camera().is_none());
+    assert!(driver.front.dispatch(ScreenAction::ExitMenuOpen));
+    assert!(
+        driver
+            .front
+            .dispatch(ScreenAction::ExitMenuReturnToCharacterSelect)
+    );
+    driver.until(|front| front.screen() == Screen::CharacterSelect && front.state().ui_input_enabled);
+    assert!(driver.front.select_camera().is_none());
+    assert_eq!(driver.front.active_slot(), 0);
+    assert!(driver.window(BAR).visible());
+    driver.frame();
+    assert_eq!(driver.text(BAR, "info_name"), "Fixture0");
+    driver.key(NamedKey::ArrowRight, KeyCode::ArrowRight);
+    assert_eq!(driver.front.active_slot(), 1);
 }

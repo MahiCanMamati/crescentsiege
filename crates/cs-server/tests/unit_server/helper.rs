@@ -658,3 +658,51 @@ whole_metres = true
     assert_eq!((saved.zone, saved.position), (1, [6.0, 0.0, 4.0]));
     world.end().await;
 }
+
+/// HLS-001: a return to a town point in another zone while the character's item write is still
+/// pending (the write of an NPC's event run, held unanswered) is refused `busy` with no move; once the write
+/// completes the same return is accepted.
+#[tokio::test]
+async fn hls_001_a_cross_zone_return_with_a_pending_item_write_is_busy() {
+    let _timed = Timed::start("hls_001_pending_write");
+    let profile =
+        "[[town.points]]\nzone = 1\nnation = 0\nto_zone = 2\narea = [12, 13, 12, 13]\nwhole_metres = true\n";
+    // NPC template 1 next to the player runs event 54 on talk.
+    let content = helper_content(profile, NO_REGEN)
+        .file(
+            "events/global.csevt",
+            "format=1\n[[event]]\nid=54\ndo=[{op='give_money',amount=1}]\n",
+        )
+        .templates("[[row]]\nid=1\nkind='npc'\nnation=2\nrun_speed=0.0")
+        .combat("[[row]]\nid=1\naggression='peaceful'\nsearch_range=0.0\ntalk='event'\ntalk_arg=54")
+        .zone("[[spawn]]\ntemplate=1\nposition=[6.0,0.0,5.0]\nheading=0.0");
+    let world = World::start(content).await;
+    let ids = helper_players(&world, &[("Pending", 1, 100)]).await;
+    let (mut bot, _, entry) = world.join("Pending", ids[0]).await;
+    let npc = entry.npcs().find(|npc| npc.template == 1).unwrap().id;
+    world.zone(CombatTestCommand::HoldEventWrites(true)).await;
+    bot.interact(npc).unwrap();
+    let server = world.server();
+    timeout(WATCHDOG, async {
+        while server.test_item_transfers(WORLD, 1, ids[0], None).await != Some((true, false)) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the event write did not become pending");
+    assert!(town(&mut bot, 1, TownCode::Busy).await.is_empty());
+    world.zone(CombatTestCommand::HoldEventWrites(false)).await;
+    timeout(WATCHDOG, async {
+        while server.test_item_transfers(WORLD, 1, ids[0], None).await != Some((false, false)) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the event write did not complete");
+    let moves = town(&mut bot, 2, TownCode::Ok).await;
+    assert!(
+        matches!(moves.as_slice(), [ServerMessage::ZoneChange(change)] if change.zone == 2),
+        "{moves:?}"
+    );
+    world.end().await;
+}

@@ -227,6 +227,7 @@ impl ProfileSource for ReleaseProfile<'_> {
                 max: max_bytes,
             });
         }
+        read_log::note(&key);
         self.0.read(&key).map_err(|error| SourceError::Io {
             id: id.into(),
             message: error.to_string(),
@@ -263,6 +264,7 @@ pub struct PrerequisiteMissing(pub String);
 /// Reads a mounted asset after checking its declared kind.
 pub fn read_kind(resolver: &Resolver, id: &AssetId, kind: AssetKind) -> Result<Vec<u8>> {
     check_kind(resolver, id, kind)?;
+    read_log::note(id);
     Ok(resolver.read(id)?)
 }
 
@@ -313,6 +315,145 @@ impl super::manager::AssetSource for LiveRelease {
     }
 }
 
+/// The parts whose `part` entries are alive, by asset ID (ENG-062), which a load off the frame thread checks before
+/// reading a part (Q-1657): weak, so the entries' keepers and the scenes' caches decide how long a part lives.
+#[derive(Clone, Default)]
+pub(crate) struct KeptParts(Arc<Mutex<std::collections::HashMap<AssetId, KeptPart>>>);
+
+type KeptPart = std::sync::Weak<dyn std::any::Any + Send + Sync>;
+
+impl std::fmt::Debug for KeptParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("KeptParts").field(&self.lock().len()).finish()
+    }
+}
+
+impl KeptParts {
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<AssetId, KeptPart>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The part `id`, while something holds it.
+    fn get<T: std::any::Any + Send + Sync>(&self, id: &AssetId) -> Option<Arc<T>> {
+        let part = self.lock().get(id).and_then(std::sync::Weak::upgrade)?;
+        part.downcast::<T>().ok()
+    }
+
+    fn insert<T: std::any::Any + Send + Sync>(&self, id: &AssetId, part: &Arc<T>) {
+        let kept: Arc<dyn std::any::Any + Send + Sync> = part.clone();
+        let mut parts = self.lock();
+        parts.retain(|_, kept| kept.strong_count() > 0);
+        parts.insert(id.clone(), Arc::downgrade(&kept));
+    }
+}
+
+/// A part as a load read it (Q-1657, ENG-062): one still alive, shared as it is, or its read and parsed data `D`, or
+/// why it could not be read or parsed.
+#[derive(Debug)]
+pub(crate) enum PartRead<T, D> {
+    Alive(Arc<T>),
+    Read(std::result::Result<D, super::manager::Failure>),
+}
+
+impl<T, D: Clone> Clone for PartRead<T, D> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Alive(part) => Self::Alive(Arc::clone(part)),
+            Self::Read(data) => Self::Read(data.clone()),
+        }
+    }
+}
+
+/// The release reads of a load (ENG-041, ENG-042), which run on a worker for a load off the frame thread and in place
+/// for a synchronous one: an [`Assets`]' release, its largest asset (PKG-073, Q-1657) and its parts still alive
+/// (ENG-062), as they were when [`Assets::reader`] made it.
+#[derive(Debug, Clone)]
+pub(crate) struct ReleaseReader {
+    resolver: Arc<Resolver>,
+    limit: super::manager::ReadLimit,
+    kept: KeptParts,
+}
+
+impl ReleaseReader {
+    pub(crate) fn resolver(&self) -> &Arc<Resolver> {
+        &self.resolver
+    }
+
+    /// Reads `id` as `kind`, refusing an asset over PKG-073's largest asset before reading it (Q-1657).
+    pub(crate) fn read(&self, id: &str, kind: AssetKind) -> Result<Vec<u8>> {
+        let id = id.parse()?;
+        check_kind(&self.resolver, &id, kind)?;
+        let max_bytes = self.limit.get();
+        if let Some(size) = self.resolver.get(&id).map(|asset| asset.entry().size)
+            && size > max_bytes
+        {
+            return Err(super::manager::too_large(&id, size, max_bytes).into());
+        }
+        read_log::note(&id);
+        Ok(self.resolver.read(&id)?)
+    }
+
+    /// The part `id` for [`Assets::part`]: the part itself while it is alive (not read again, ENG-062), otherwise its
+    /// bytes read as `part` within PKG-073's largest asset and `parse`d; a parse error fails `invalid`.
+    pub(crate) fn part<T: std::any::Any + Send + Sync, D>(
+        &self,
+        id: &AssetId,
+        parse: impl FnOnce(Vec<u8>) -> Result<D>,
+    ) -> PartRead<T, D> {
+        use super::manager::{Failure, Reason};
+
+        if let Some(part) = self.kept.get::<T>(id) {
+            return PartRead::Alive(part);
+        }
+        let source = super::manager::ReleaseSource(Arc::clone(&self.resolver));
+        PartRead::Read(
+            super::textures::read_of_kind(&source, id, AssetKind::Part, self.limit.get()).and_then(|bytes| {
+                parse(bytes).map_err(|error| Failure::new(Reason::Invalid, format!("{id}: {error}")))
+            }),
+        )
+    }
+}
+
+/// The release reads made on the calling thread, for the tests of ENG-041 (the frame thread never reads files).
+#[cfg(test)]
+pub(crate) mod read_log {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static READS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    /// Notes a read of `id` on this thread, while [`record`] runs on it.
+    pub(crate) fn note(id: &impl std::fmt::Display) {
+        READS.with(|reads| {
+            if let Some(reads) = reads.borrow_mut().as_mut() {
+                reads.push(id.to_string());
+            }
+        });
+    }
+
+    /// Runs `run`, and returns with its value the asset IDs it read on this thread, in read order.
+    pub(crate) fn record<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
+        let outer = READS.with(|reads| reads.replace(Some(Vec::new())));
+        let value = run();
+        let reads = READS.with(|reads| reads.replace(outer)).unwrap_or_default();
+        note_all(&reads);
+        (value, reads)
+    }
+
+    fn note_all(ids: &[String]) {
+        for id in ids {
+            note(id);
+        }
+    }
+}
+
+#[cfg(not(test))]
+pub(crate) mod read_log {
+    #[inline]
+    pub(crate) fn note(_: &impl std::fmt::Display) {}
+}
+
 /// A mounted release and its scene mesh and texture caches.
 #[derive(Debug)]
 pub struct Assets {
@@ -356,8 +497,8 @@ pub struct Assets {
     /// The material textures of ready meshes, which their entries are to hold (ENG-053).
     mesh_materials: super::meshes::MeshMaterials,
     /// The parts whose entries are alive, by asset ID, so that a part taken back within its keep time is not read
-    /// again (ENG-062); the entry's keeper holds the part.
-    kept_parts: std::collections::HashMap<AssetId, std::sync::Weak<dyn std::any::Any + Send + Sync>>,
+    /// again (ENG-062); the entry's keeper holds the part. Shared with the [`ReleaseReader`]s of loads off the frame.
+    kept_parts: KeptParts,
     pub(crate) visibility: std::cell::Cell<f64>,
     /// Set by [`Self::with_streamed_loads`]: loaders return without waiting for their textures and meshes.
     stream_loads: bool,
@@ -426,7 +567,7 @@ impl Assets {
             request_classes: None,
             read_limit,
             mesh_materials: super::meshes::MeshMaterials::default(),
-            kept_parts: std::collections::HashMap::new(),
+            kept_parts: KeptParts::default(),
             visibility: std::cell::Cell::new(1.0),
             stream_loads: false,
             mesh_recording: None,
@@ -645,15 +786,17 @@ impl Assets {
 
     /// Reads `id` as `kind`, refusing an asset over PKG-073's largest asset before reading it (Q-1657).
     pub fn read(&self, id: &str, kind: AssetKind) -> Result<Vec<u8>> {
-        let id = id.parse()?;
-        check_kind(&self.resolver, &id, kind)?;
-        let max_bytes = self.read_limit.get();
-        if let Some(size) = self.resolver.get(&id).map(|asset| asset.entry().size)
-            && size > max_bytes
-        {
-            return Err(super::manager::too_large(&id, size, max_bytes).into());
+        self.reader().read(id, kind)
+    }
+
+    /// What a load reads the release through, off the frame thread or in place (ENG-041, ENG-042): this release,
+    /// PKG-073's largest asset as these assets' reads see it (Q-1657), and the parts still alive (ENG-062).
+    pub(crate) fn reader(&self) -> ReleaseReader {
+        ReleaseReader {
+            resolver: Arc::clone(&self.resolver),
+            limit: self.read_limit.clone(),
+            kept: self.kept_parts.clone(),
         }
-        Ok(self.resolver.read(&id)?)
     }
 
     pub(crate) fn request_mesh(&mut self, id: AssetId) -> Result<MeshHandle> {
@@ -682,37 +825,29 @@ impl Assets {
 
     /// The part `id` as an entry of the host's asset manager (Q-1657, ENG-050, ENG-060): kind `part`, charged to the
     /// `mesh` budget `charge` of the prepared part (its GPU buffers and the CPU data it keeps), held by the returned
-    /// handle, kept for its keep time once unreferenced and released as any entry ([`Self::hold_part`]). A part that
-    /// is still alive (its entry's keeper, or a scene's cache, holds it) is shared and not read again (ENG-062);
-    /// otherwise its bytes are read as `part` within PKG-073's largest asset and `prepare`d. A failed read fails the
-    /// entry with its reason (ENG-055) and a part `prepare` refuses with `invalid`; both are returned as errors, an
-    /// ID the release lacks as [`PrerequisiteMissing`]. Without a manager the part is read and prepared with no
+    /// handle, kept for its keep time once unreferenced and released as any entry ([`Self::hold_part`]). `read` is
+    /// what a load read of it ([`ReleaseReader::part`]): no read happens here. A part that is still alive (its entry's
+    /// keeper, or a scene's cache, holds it) is shared (ENG-062); otherwise the read data is `prepare`d. A failed read
+    /// fails the entry with its reason (ENG-055) and a part `prepare` refuses with `invalid`; both are returned as
+    /// errors, an ID the release lacks as [`PrerequisiteMissing`]. Without a manager the part is prepared with no
     /// entry.
-    pub(crate) fn part<T: std::any::Any + Send + Sync>(
+    pub(crate) fn part<T: std::any::Any + Send + Sync, D>(
         &mut self,
         id: &AssetId,
-        prepare: impl FnOnce(&Self, Vec<u8>) -> Result<T>,
+        read: PartRead<T, D>,
+        prepare: impl FnOnce(&Self, D) -> Result<T>,
         charge: impl Fn(&T) -> u64,
     ) -> Result<(Arc<T>, Option<super::manager::Handle<()>>)> {
         use super::manager::{Failure, Reason};
 
-        let kept = self
-            .kept_parts
-            .get(id)
-            .and_then(std::sync::Weak::upgrade)
-            .and_then(|part| part.downcast::<T>().ok());
-        let loaded = match kept {
-            Some(part) => Ok(part),
-            None => {
-                let source = super::manager::ReleaseSource(Arc::clone(&self.resolver));
-                super::textures::read_of_kind(&source, id, AssetKind::Part, self.read_limit.get()).and_then(
-                    |bytes| {
-                        prepare(self, bytes)
-                            .map(Arc::new)
-                            .map_err(|error| Failure::new(Reason::Invalid, format!("{id}: {error}")))
-                    },
-                )
-            }
+        // A part another load prepared since this one was read is shared, not prepared again.
+        let loaded = match self.kept_parts.get::<T>(id).map_or(read, PartRead::Alive) {
+            PartRead::Alive(part) => Ok(part),
+            PartRead::Read(data) => data.and_then(|data| {
+                prepare(self, data)
+                    .map(Arc::new)
+                    .map_err(|error| Failure::new(Reason::Invalid, format!("{id}: {error}")))
+            }),
         };
         let failure = match loaded {
             Ok(part) => {
@@ -744,9 +879,7 @@ impl Assets {
         part: &Arc<T>,
         charge: impl Fn(&T) -> u64,
     ) -> Option<super::manager::Handle<()>> {
-        self.kept_parts.retain(|_, kept| kept.strong_count() > 0);
-        let kept: Arc<dyn std::any::Any + Send + Sync> = part.clone();
-        self.kept_parts.insert(id.clone(), Arc::downgrade(&kept));
+        self.kept_parts.insert(id, part);
         let manager = self.manager.as_ref()?;
         let class = self.request_class().unwrap_or(crate::tasks::TaskClass::Normal);
         let request = super::manager::Request::new(id.clone(), AssetKind::Part, class);

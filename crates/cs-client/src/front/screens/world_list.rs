@@ -1,5 +1,5 @@
-//! World-list controls, notices and world connection selection (GST-050 to GST-063), and the flat list
-//! (GST-059).
+//! World-list controls, notices and world connection selection (GST-050 to GST-063), the flat list
+//! (GST-059) and the list-control world list (GST-052A).
 
 use std::collections::BTreeSet;
 
@@ -8,7 +8,13 @@ use cs_formats::{
     strings::format::Value,
 };
 use cs_profile::{Profile, ProfileValue};
-use cs_ui::{NodeId, UiEvent, UiFrame, input::NamedKey, tree::ButtonVisual, windows::WindowId};
+use cs_ui::{
+    NodeId, UiEvent, UiFrame,
+    controls::{ControlState, list::Row},
+    input::NamedKey,
+    tree::ButtonVisual,
+    windows::WindowId,
+};
 
 use crate::front::{
     FrontCommand, FrontRuntime, ScreenAction,
@@ -34,6 +40,9 @@ pub(in crate::front) struct WorldList {
     flat: bool,
     /// GST-059: a click on an unused slot cleared the flat list's selection.
     cleared: bool,
+    /// GST-052A: the `world_list` binding names a list control. Each world is a group of its own, one row of the
+    /// list in the world list's order; no group names, marks or entries are drawn.
+    list: bool,
 }
 
 struct Group {
@@ -73,6 +82,10 @@ fn size([left, top, right, bottom]: Rect) -> [i32; 2] {
 
 impl FrontRuntime {
     fn group_slots(&mut self) -> usize {
+        // GST-052A: the list form has no group slots, so their names are never looked up.
+        if self.world_list.list {
+            return 0;
+        }
         let max = self
             .content
             .profile
@@ -186,6 +199,8 @@ impl FrontRuntime {
         rulers: Vec<WorldRuler>,
     ) {
         worlds.truncate(64);
+        let login = self.ui.windows.named_window("login");
+        self.world_list.list = login.is_some_and(|window| self.world_list_control(window).is_some());
         let cap = self.group_slots();
         let separator = self
             .content
@@ -202,7 +217,12 @@ impl FrontRuntime {
                     .split_once(separator)
                     .unwrap_or((&world.name, &world.name))
             };
-            if let Some(group) = groups.iter_mut().find(|row| row.name == group) {
+            if self.world_list.list {
+                groups.push(Group {
+                    name: name.to_owned(),
+                    worlds: vec![world.id],
+                });
+            } else if let Some(group) = groups.iter_mut().find(|row| row.name == group) {
                 group.worlds.push(world.id);
             } else if groups.len() < cap {
                 groups.push(Group {
@@ -215,7 +235,7 @@ impl FrontRuntime {
         self.world_list.drop_entries(&mut self.ui.windows);
         self.world_list.open = false;
         self.world_list.selected = None;
-        self.world_list.flat = self.flat_list(cap);
+        self.world_list.flat = !self.world_list.list && self.flat_list(cap);
         self.world_list.cleared = false;
         self.world_list.worlds = worlds;
         self.world_list.rulers = rulers;
@@ -223,7 +243,7 @@ impl FrontRuntime {
         self.world_list.groups = groups;
         self.world_list.ready = true;
         self.world_list.notice_open = !self.world_list.notices.is_empty();
-        if let Some(window) = self.ui.windows.named_window("login") {
+        if let Some(window) = login {
             for n in 1..=cap {
                 let text = self
                     .world_list
@@ -235,6 +255,7 @@ impl FrontRuntime {
             if self.world_list.flat {
                 self.fill_group_gauges(window, cap);
             }
+            self.fill_world_rows(window);
             let k = self.world_list.notices.len();
             for (i, (title, body)) in self.world_list.notices.clone().into_iter().enumerate() {
                 self.set_role_text(window, &format!("notice_title.{k}.{}", i + 1), title);
@@ -289,6 +310,54 @@ impl FrontRuntime {
             )
             .is_some_and(|path| !path.is_empty())
         })
+    }
+
+    /// GST-052A: the `world_list` role's control when it is a list control, the list form of the world list.
+    fn world_list_control(&mut self, window: WindowId) -> Option<NodeId> {
+        let node = self.control(window, "world_list")?;
+        let tree = &self.ui.windows.window(window)?.tree;
+        matches!(tree.node(node)?.control, ControlState::List(_)).then_some(node)
+    }
+
+    /// GST-052A: the list form's rows are the worlds' names in the world list's order, with no group names or
+    /// marks; the rows start at the top.
+    fn fill_world_rows(&mut self, window: WindowId) {
+        if !self.world_list.list {
+            return;
+        }
+        let rows = self
+            .world_list
+            .groups
+            .iter()
+            .map(|group| Row::new(group.name.clone()))
+            .collect();
+        if let Some(node) = self.world_list_control(window)
+            && let Some(node) = self
+                .ui
+                .windows
+                .window_mut(window)
+                .and_then(|window| window.tree.node_mut(node))
+            && let ControlState::List(list) = &mut node.control
+        {
+            list.set_rows(rows);
+            list.set_first_row(0);
+        }
+    }
+
+    /// GST-052A: the list control shows the selected row, none while the selection is cleared.
+    fn sync_world_rows(&mut self, window: WindowId) {
+        let selected = (!self.world_list.cleared && self.world_list.group < self.world_list.groups.len())
+            .then_some(self.world_list.group);
+        if let Some(node) = self.world_list_control(window)
+            && let Some(node) = self
+                .ui
+                .windows
+                .window_mut(window)
+                .and_then(|window| window.tree.node_mut(node))
+            && let ControlState::List(list) = &mut node.control
+        {
+            list.set_selected(selected);
+        }
     }
 
     /// GST-059: slot n lights `group_gauge.{n}.1` … `.k` for its group's first world and hides the rest; an unused
@@ -364,6 +433,9 @@ impl FrontRuntime {
                 },
             );
         }
+        if self.world_list.list {
+            self.sync_world_rows(window);
+        }
         self.refresh_introduction(window);
         self.update_world_connect();
     }
@@ -410,7 +482,7 @@ impl FrontRuntime {
     }
 
     pub(in crate::front) fn update_world_connect(&mut self) {
-        let enabled = if self.world_list.flat {
+        let enabled = if self.world_list.flat || self.world_list.list {
             !self.selected_group_worlds().is_empty()
         } else {
             self.world_list.open
@@ -565,6 +637,15 @@ impl FrontRuntime {
                 },
                 notches.unsigned_abs(),
             ),
+            // GST-052A, GST-057: Page Up / Page Down select the list's first / last row.
+            WorldListJump { edge } if self.world_list.list && !self.world_list.groups.is_empty() => {
+                self.world_list.group = match edge {
+                    ListEdge::First => 0,
+                    ListEdge::Last => self.world_list.groups.len() - 1,
+                };
+                self.world_list.cleared = false;
+                self.refresh_world_selection();
+            }
             _ => return false,
         }
         true
@@ -575,7 +656,7 @@ impl FrontRuntime {
         if !self.world_list.ready || self.world_list.notice_open || self.login.world_target.is_some() {
             return false;
         }
-        if self.world_list.flat {
+        if self.world_list.flat || self.world_list.list {
             return self.flat_world_action(action);
         }
         match action {
@@ -733,6 +814,12 @@ impl FrontRuntime {
         {
             return None;
         }
+        // GST-052A: the list form has no groups to open or close.
+        if self.world_list.list
+            && matches!(key, NamedKey::ArrowRight | NamedKey::ArrowLeft | NamedKey::Escape)
+        {
+            return None;
+        }
         Some(match key {
             NamedKey::ArrowUp => WorldListMove {
                 direction: Direction::Up,
@@ -764,8 +851,40 @@ impl FrontRuntime {
         if !self.world_list.ready || self.login.world_target.is_some() {
             return;
         }
+        // GST-052A: a click on a row selects it, and a double click connects to its world. The list moves its own
+        // selection under a wheel over it, which then stands for the wheel.
+        let mut list_moved = false;
+        if self.world_list.list
+            && let Some(list) = self.world_list_control(window)
+        {
+            for event in &frame.events {
+                match *event {
+                    UiEvent::SelectionChanged {
+                        node,
+                        selected: Some(row),
+                    } if node == list => {
+                        list_moved = true;
+                        self.queue_action(ScreenAction::WorldListSelectGroup { group: row });
+                    }
+                    UiEvent::RowDoubleClick { node, row } if node == list => {
+                        if let Some(&world) = self
+                            .world_list
+                            .groups
+                            .get(row)
+                            .and_then(|group| group.worlds.first())
+                        {
+                            self.queue_action(ScreenAction::WorldListConnect { world });
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
         let [_, wheel] = frame.input.wheel;
-        if wheel.is_finite() && wheel != 0.0 {
+        if list_moved {
+            self.world_list.wheel = 0.0;
+        } else if wheel.is_finite() && wheel != 0.0 {
             self.world_list.wheel += wheel;
             let notches = self.world_list.wheel.trunc();
             self.world_list.wheel -= notches;
@@ -775,7 +894,7 @@ impl FrontRuntime {
                 });
             }
         }
-        let slots = if self.world_list.flat {
+        let slots = if self.world_list.flat || self.world_list.list {
             self.group_slots()
         } else {
             self.world_list.groups.len()
@@ -884,6 +1003,82 @@ mod tests {
         roles::FrontContent,
         stub::StubConfig,
     };
+
+    /// GST-052A (Q-2132): with `world_list` bound to a list control, each world list that arrives fills the rows
+    /// anew with its worlds' names in order, and the selection follows the new rows.
+    #[test]
+    fn gst_052a_q2132_a_new_world_list_refills_the_rows() {
+        use cs_formats::layout::NodeKind;
+        use cs_ui::controls::ControlState;
+
+        let mut source = login::source(false, false).unwrap();
+        let mut root = layout::read(&source.read("ui/login.cslayout", 1 << 20).unwrap()).unwrap();
+        let list = root
+            .root
+            .children
+            .iter_mut()
+            .find(|node| node.id == "world_list")
+            .unwrap();
+        let font = list
+            .children
+            .iter()
+            .find_map(|node| match &node.kind {
+                NodeKind::Text(text) => Some(text.font.clone()),
+                _ => None,
+            })
+            .unwrap();
+        list.children.clear();
+        list.kind = NodeKind::List {
+            font,
+            row_colour: 0xffff_ffff,
+        };
+        source.insert("ui/login.cslayout", layout::write(&root).unwrap());
+
+        let schema = profile_schema().unwrap();
+        let tables = engine_tables().unwrap();
+        let profile = Profile::load(&source, &schema, &tables).unwrap();
+        let mut front = FrontRuntime::new(
+            FrontOptions::default(),
+            Profile::defaults(&schema, &tables),
+            FrontContent::load(profile, &source),
+            Box::new(StubConfig::default().into_port(3, "|").unwrap()),
+        )
+        .unwrap();
+        front.enter_login();
+        let world = |id: u16, name: &str| WorldSummary {
+            id,
+            name: name.into(),
+            population: Population::Low,
+            status: WorldStatus::Open,
+            characters: 0,
+        };
+        let rows = |front: &FrontRuntime| {
+            let window = front.ui.windows.named_window("login").unwrap();
+            let tree = &front.ui.windows.window(window).unwrap().tree;
+            let ControlState::List(list) = &tree.node(tree.find(["world_list"]).unwrap()).unwrap().control
+            else {
+                panic!("expected a list control");
+            };
+            let names: Vec<_> = list.rows().iter().map(|row| row.text.clone()).collect();
+            (names, list.selected())
+        };
+
+        front.install_world_list(
+            vec![world(7, "A|seven"), world(3, "B|three"), world(5, "A|five")],
+            Vec::new(),
+        );
+        assert!(front.world_list.list);
+        assert_eq!(
+            rows(&front),
+            (vec!["seven".into(), "three".into(), "five".into()], Some(0))
+        );
+        front.world_list.group = 2;
+        front.refresh_world_selection();
+        assert_eq!(rows(&front).1, Some(2));
+
+        front.install_world_list(vec![world(9, "nine"), world(8, "eight")], Vec::new());
+        assert_eq!(rows(&front), (vec!["nine".into(), "eight".into()], Some(0)));
+    }
 
     /// GST-056, UIS-030 (Q-2088): a group mark may be a window. When its slot loses the selection the mark is
     /// hidden, and a push button inside it that was hovered or pressed is normal again.

@@ -8,8 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cs_bot::proto::{
     ClientMessage, InventoryReason, ItemCode, ItemDetail, MallBuy, MallOpen, MallRequest, NpcMenuChoice,
-    NpcWindow, Pos, ShopBuy, ShopOpen, StallAdd, StallBrowse, StallOpen, StallStart, StallState, TradeAnswer,
-    TradeAsk, TradeCancel, TradePhase,
+    NpcWindow, NpcWindowClose, Pos, ShopBuy, ShopOpen, StallAdd, StallBrowse, StallOpen, StallStart,
+    StallState, TradeAnswer, TradeAsk, TradeCancel, TradePhase,
 };
 use cs_storage::mall::{Adjustment, Change, Request, Response};
 
@@ -530,6 +530,55 @@ return {
             "{seen:?}"
         );
     }
+    world.end().await;
+}
+
+/// MCS-081: a `MallRequest` while a menu with a `mall` choice is open in range runs `menu_allowed`
+/// for that menu with the `mall` choice's index; its refusal ends the menu (`NpcWindowClose { menu,
+/// code, detail }`) and answers the request with the code, with no `MallOpen`. With no menu open the
+/// next request opens the mall.
+#[tokio::test]
+async fn mcs_081_a_mall_request_from_a_menu_runs_menu_allowed_for_its_mall_choice() {
+    const RULES: &str = r#"
+return {
+    menu_allowed = function(character, npc, menu, choice)
+        if menu.id == 2 and choice == 1 then
+            return { code = "not_allowed", detail = { text = "items.menu.mall", args = { "mall" } } }
+        end
+        return { code = "ok" }
+    end,
+}
+"#;
+    let _timed = Timed::start("mcs_081_mall_choice");
+    let world = World::start(mall_content(Some(RULES), MENUS, "[mall]", OFFERS)).await;
+    let id = customer(&world, "customer", "Customer", 0, vec![]).await;
+    let (mut bot, _, npcs) = arrive(&world, "customer", id).await;
+    let npc = npcs[&1];
+    interact(&bot, npc);
+    menu(&mut bot, npc, 1).await;
+    choose(&bot, npc, 1, 5);
+    assert_eq!(menu(&mut bot, npc, 2).await.mall_shown, Some(true));
+    bot.mall_request(MallRequest { seq: 1 }).unwrap();
+    let close = message(&mut bot, |msg| match msg {
+        ServerMessage::NpcWindowClose(close) => Some(close),
+        ServerMessage::MallOpen(quote) => panic!("refused mall opened: {quote:?}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        close,
+        NpcWindowClose {
+            npc,
+            window: NpcWindow::Menu,
+            code: Some(ItemCode::NotAllowed),
+            detail: Some(ItemDetail {
+                text: "items.menu.mall".into(),
+                args: vec!["mall".into()]
+            })
+        }
+    );
+    result(&mut bot, 1, ItemCode::NotAllowed).await;
+    open(&mut bot, 2).await;
     world.end().await;
 }
 

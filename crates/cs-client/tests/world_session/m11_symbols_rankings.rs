@@ -261,10 +261,25 @@ fn session(
     (front, clock, recording)
 }
 
+/// Runs frames, each after the symbol file jobs queued before it have run (they answer a frame later at the soonest).
 fn framed(front: &mut FrontRuntime, clock: &mut FrameLoop, count: usize) {
     for _ in 0..count {
+        front.wait_symbol_jobs();
         clock.run(front);
     }
+}
+
+/// [`framed`] until `ready`, at most 200 frames.
+fn framed_until(front: &mut FrontRuntime, clock: &mut FrameLoop, ready: impl Fn(&FrontRuntime) -> bool) {
+    for _ in 0..200 {
+        front.wait_symbol_jobs();
+        if ready(front) {
+            return;
+        }
+        clock.run(front);
+    }
+    front.wait_symbol_jobs();
+    assert!(ready(front), "condition not reached");
 }
 
 fn png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
@@ -355,6 +370,7 @@ symbol.preview_gap=5",
     let (mut front, mut clock, _) = session(WorldScript::new(OWN).at(0, own_symbol(0)), &source, temp.path());
     pressed(&mut front, &mut clock, KeyCode::KeyY);
     click(&mut front, &mut clock, "symbol_source", "btn_png");
+    framed(&mut front, &mut clock, 1);
     click(&mut front, &mut clock, "symbol_preview", "btn_ok");
     let line = front
         .world_labels(plate_view(), |_| None)
@@ -438,6 +454,7 @@ fn t_csc_084_character_model_keeps_its_area_and_place_in_the_drawing_order() {
     let (mut front, mut clock, _) = session(WorldScript::new(OWN).at(0, own_symbol(0)), &source, temp.path());
     pressed(&mut front, &mut clock, KeyCode::KeyY);
     click(&mut front, &mut clock, "symbol_source", "btn_png");
+    framed(&mut front, &mut clock, 1);
     click(&mut front, &mut clock, "symbol_preview", "btn_ok");
     assert!(visible(&front, "symbol_preview_char"));
     let area = ui_node(&front, "symbol_preview_char", "area_chr").rect;
@@ -511,6 +528,7 @@ fn t_csc_07_register_png_bmp_tga_and_cache_uploaded_pixels() {
         assert!(!ui_node(&front, "symbol_source", "img_left").hidden);
         assert!(ui_node(&front, "symbol_source", "img_right").hidden);
         click(&mut front, &mut clock, "symbol_source", button);
+        framed(&mut front, &mut clock, 1);
         assert!(!visible(&front, "symbol_preview"));
         assert!(
             front
@@ -522,6 +540,7 @@ fn t_csc_07_register_png_bmp_tga_and_cache_uploaded_pixels() {
         );
         fs::write(folder.join(file), good).unwrap();
         click(&mut front, &mut clock, "symbol_source", button);
+        framed(&mut front, &mut clock, 1);
         assert!(visible(&front, "symbol_preview"));
         for control in ["text_png", "text_bmp", "text_tga"] {
             assert_eq!(
@@ -555,6 +574,7 @@ fn t_csc_07_register_png_bmp_tga_and_cache_uploaded_pixels() {
         answer(&mut front, &mut clock, "clans.symbol.confirm", BoxAnswer::Yes);
         framed(&mut front, &mut clock, 20);
         assert_eq!(symbol_requests(&recording), [Request::SymbolCheck {}, upload]);
+        front.wait_symbol_jobs();
         let file = temp.path().join("cache/symbols/1/7_1.png");
         assert_eq!(
             image::load_from_memory_with_format(&fs::read(file).unwrap(), ImageFormat::Png)
@@ -632,6 +652,7 @@ fn t_csc_07_cache_lru_corruption_wrap_clear_batch_and_retry() {
         );
     let (mut front, mut clock, recording) = session(script, &source, temp.path());
     framed(&mut front, &mut clock, 75);
+    front.wait_symbol_jobs();
     assert!(!folder.join("7_65535.png").exists());
     assert!(!folder.join("100_1.png").exists());
     assert!(fs::read_dir(&folder).unwrap().count() <= 2);
@@ -653,8 +674,8 @@ fn t_csc_07_cache_lru_corruption_wrap_clear_batch_and_retry() {
     assert_eq!(sent[1].1, next);
     assert!(sent[1].0 >= sent[0].0 + 30);
     assert!(folder.join("7_1.png").exists());
-    run_until(&mut front, &mut clock, |_| !folder.join("7_1.png").exists());
-    run_until(&mut front, &mut clock, |_| folder.join("7_1.png").exists());
+    framed_until(&mut front, &mut clock, |_| !folder.join("7_1.png").exists());
+    framed_until(&mut front, &mut clock, |_| folder.join("7_1.png").exists());
     assert_eq!(found(&recording).iter().filter(|(_, ids)| ids == &[7]).count(), 2);
     framed(&mut front, &mut clock, 3700);
     let sent = found(&recording);
@@ -844,6 +865,7 @@ fn t_csc_01_symbol_missing_confirm_is_inert_and_source_config_is_checked() {
     );
     pressed(&mut front, &mut clock, KeyCode::KeyY);
     click(&mut front, &mut clock, "symbol_source", "btn_png");
+    framed(&mut front, &mut clock, 1);
     click(&mut front, &mut clock, "symbol_preview", "btn_ok");
     assert!(visible(&front, "symbol_preview_char"));
     pressed(&mut front, &mut clock, KeyCode::Enter);

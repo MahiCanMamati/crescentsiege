@@ -672,6 +672,7 @@ impl ControlRoles {
         let node = tree.find_from(root, path.split('/'));
         if node.is_none()
             && front::screen_role_mark(window, role).reported(holds)
+            && !front::screen_role_unused(profile, window, role)
             && self.warned.insert((window.to_owned(), role.to_owned()))
         {
             warn(window, role, &path);
@@ -1209,6 +1210,52 @@ mod control_role_tests {
                 "world_entry name entry/name",
             ]
         );
+    }
+
+    // MAP-198A, GST-104A (Q-2132): a select bar without `start` is reported as before unless the profile sets
+    // `front.select.select_or_create`; with it `start` is not required, and the bar's other roles still are.
+    #[test]
+    fn map_198a_gst_104a_q2132_start_is_not_required_with_select_or_create() {
+        use cs_profile::{MANIFEST_ID, MemorySource, engine::front::FRONT_FILE};
+
+        let bar = UiTree::new(
+            &layout::read(b"format=1\ndesign_size=[100,100]\n[root]\nkind='window'\nrect=[0,0,100,100]\n")
+                .unwrap()
+                .root,
+            UiScale::default(),
+        );
+        let with_key = |on: bool| {
+            let source = MemorySource::new()
+                .with(
+                    MANIFEST_ID,
+                    "name = 'test'\nversion = '1.0.0'\nprofile_api = '3.0'\n",
+                )
+                .with(FRONT_FILE, format!("[select]\nselect_or_create = {on}\n"));
+            Profile::load(&source, &profile_schema().unwrap(), &engine_tables().unwrap()).unwrap()
+        };
+        for (on, expected) in [
+            (
+                false,
+                vec!["character_select start start", "character_select create create"],
+            ),
+            (true, vec!["character_select create create"]),
+        ] {
+            let profile = with_key(on);
+            let mut roles = ControlRoles::default();
+            let mut warnings = Vec::new();
+            for role in ["start", "create"] {
+                let found = roles.resolve_reporting(
+                    &profile,
+                    "character_select",
+                    &bar,
+                    role,
+                    |_| true,
+                    |window, role, path| warnings.push(format!("{window} {role} {path}")),
+                );
+                assert_eq!(found, None);
+            }
+            assert_eq!(warnings, expected, "select_or_create = {on}");
+        }
     }
 
     // GST-010, GST-012, LAY-030: a window without a layout is empty and inert; its roles are not reported.

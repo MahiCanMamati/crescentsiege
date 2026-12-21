@@ -512,7 +512,9 @@ fn ent_113_world_presentation_benchmark() {
         "looks/2.cschr".parse().unwrap(),
         CharacterKind::Npc,
     )
-    .unwrap();
+    .unwrap()
+    // What an outfit load reads on its worker (ENG-042), read here.
+    .read_pieces(&assets.reader(), &assets.profile);
     for id in 2..=2000 {
         let position = centre + Vec3::new((id % 37) as f32 * 0.025, 0.0, (id % 41) as f32 * 0.02);
         let (record, traits) = spawn(id, Kind::Npc, position);
@@ -677,7 +679,9 @@ fn t_ent_08_left_behind_body_and_replacement_spawn_draw_together() {
         "characters/hero/hero.cschr".parse().unwrap(),
         CharacterKind::Player,
     )
-    .unwrap();
+    .unwrap()
+    // What an outfit load reads on its worker (ENG-042), read here.
+    .read_pieces(&assets.reader(), &assets.profile);
     let stage = |entities: &mut EntityScene, store: &EntityStore, assets: &mut Assets, now| {
         let revision = Revision::from(store.get(2).unwrap());
         let character = entities.build(assets, &plan, now, TaskClass::Normal).unwrap();
@@ -802,6 +806,137 @@ fn eng_040_entity_outfits_load_on_the_host_pool_without_entity_outfit_threads() 
     let completion = pool.try_next().expect("the outfit load's completion");
     assert_eq!(completion.owner(), loader::OWNER);
     assert_eq!(completion.description(), "entity 2 outfit");
+}
+
+/// ENG-041, ENG-042: an entity's outfit is read and parsed whole in its pool task, on a `cs-worker-<n>` thread: its
+/// parts, collision part, plug descriptors, plug mesh and cloak grid. Once the load completes, the frame thread builds
+/// and installs the character from memory and reads nothing from the release; the built character wears every part
+/// and plug. A rebuild with failed pieces (ENT-092) takes their slots' defaults, which the load read too, again with
+/// no read.
+#[test]
+fn eng_041_eng_042_an_entity_outfit_is_built_without_reading_on_the_frame_thread() {
+    use crate::assets::read_log;
+    use crate::tasks::{PoolConfig, TaskPool};
+
+    let (_folder, mut assets, mut scene, camera, _output) = world();
+    let pool = TaskPool::start(&PoolConfig::new(2, 65_536, 512).unwrap()).unwrap();
+    assets.tasks = Some(pool.sender());
+    let mut store = EntityStore::new(
+        EntitySettings {
+            load_fade: 0.0,
+            ..Default::default()
+        },
+        SpeedLimits::default(),
+    );
+    let (npc, traits) = spawn(2, Kind::Npc, Vec3::new(16.0, 0.0, 16.0));
+    store.spawn(npc, traits, 0.0).unwrap();
+    let mut entities = EntityScene::new(&mut assets);
+    let now = outfit_frame(&camera).now;
+    let mut frame_reads = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // The load is queued; once it completes, it is built (staged) on this thread.
+    let (queued, reads) = read_log::record(|| {
+        entities.update(&mut store, &mut scene, &mut assets, outfit_frame(&camera), None)
+    });
+    queued.unwrap();
+    frame_reads.extend(reads);
+    while !entities.staged.contains_key(&2) {
+        assert!(Instant::now() < deadline, "synthetic character did not load");
+        let ((), reads) = read_log::record(|| entities.prepare_outfits(&mut store, &mut assets, now));
+        frame_reads.extend(reads);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let plan = entities.staged[&2].plan.clone();
+    // Its textures load, and it is installed.
+    while entities.character(2).is_none() {
+        assert!(Instant::now() < deadline, "synthetic character was not installed");
+        let (updated, reads) = read_log::record(|| {
+            entities.update(&mut store, &mut scene, &mut assets, outfit_frame(&camera), None)
+        });
+        updated.unwrap();
+        frame_reads.extend(reads);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(frame_reads.is_empty(), "the frame thread read {frame_reads:?}");
+
+    let character = entities.character(2).unwrap();
+    let parts: Vec<_> = character
+        .part_slots()
+        .filter_map(|(slot, part)| Some((slot, part?.as_str())))
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            ("lower", "characters/hero/lower.part.glb"),
+            ("upper", "characters/hero/upper.part.glb"),
+            ("face", "characters/hero/head.part.glb"),
+            ("hair", "looks/parts/hair00.part.glb"),
+        ]
+    );
+    let plugs: Vec<_> = character
+        .plug_slots()
+        .filter_map(|(slot, plug)| Some((slot, plug?.0)))
+        .collect();
+    assert_eq!(
+        plugs,
+        [
+            ("right_hand", "characters/hero/sword.csplug"),
+            ("back", "characters/hero/cloak_simple.csplug"),
+            ("mantle", "characters/hero/cloak_cloth.csplug"),
+        ]
+    );
+    let worker_reads = entities.tasks.read_on.lock().unwrap().clone();
+    let pieces = parts.iter().chain(&plugs).map(|(_, id)| *id).chain([
+        "characters/hero/collision.part.glb",
+        "meshes/plug_blade.glb",
+        "meshes/cloak_grid.glb",
+    ]);
+    for id in pieces {
+        let readers: Vec<_> = worker_reads
+            .iter()
+            .filter(|(_, read)| read == id)
+            .map(|(thread, _)| thread.as_str())
+            .collect();
+        assert!(
+            !readers.is_empty() && readers.iter().all(|thread| thread.starts_with("cs-worker-")),
+            "{id} was read on {readers:?}"
+        );
+    }
+
+    // ENT-092: a worn part and plug that fail fall back to their slots' defaults, read with the outfit.
+    let mut plan = plan;
+    let outfit = plan.outfit.as_mut().expect("the entity's outfit");
+    let missing_part = "looks/parts/eng041_missing.part.glb";
+    let missing_plug = "characters/hero/eng041_missing.csplug";
+    outfit.parts.insert("hair".into(), missing_part.into());
+    outfit
+        .default_parts
+        .insert("hair".into(), "looks/parts/hair07.part.glb".into());
+    let sword = outfit.plugs["right_hand"].clone();
+    outfit.plugs.get_mut("right_hand").unwrap().asset = missing_plug.into();
+    outfit.default_plugs.insert("right_hand".into(), sword);
+    let reader = assets.reader();
+    let plan = plan.read_pieces(&reader, &assets.profile);
+    let (built, reads) =
+        read_log::record(|| entities.build(&mut assets, &plan, now, crate::tasks::TaskClass::Normal));
+    assert!(reads.is_empty(), "the rebuild read {reads:?}");
+    let built = built.unwrap();
+    let slot = |slot: &str| {
+        built
+            .part_slots()
+            .find(|(name, _)| *name == slot)
+            .and_then(|(_, id)| id)
+    };
+    assert_eq!(
+        slot("hair").map(AssetId::as_str),
+        Some("looks/parts/hair07.part.glb")
+    );
+    let hand = built.plug_slots().find(|(slot, _)| *slot == "right_hand");
+    assert_eq!(
+        hand.and_then(|(_, plug)| plug).map(|plug| plug.0),
+        Some("characters/hero/sword.csplug")
+    );
+    assert!(entities.failures.contains(missing_part) && entities.failures.contains(missing_plug));
 }
 
 /// ENT-022, ENG-046: a load whose entity was respawned (or dressed again) before it finished is dropped when it
@@ -1054,7 +1189,9 @@ fn itm_087_a_redress_keeps_the_pulse_clock_across_skeleton_and_clip_changes() {
         "looks/2.cschr".parse().unwrap(),
         CharacterKind::Npc,
     )
-    .unwrap();
+    .unwrap()
+    // What an outfit load reads on its worker (ENG-042), read here.
+    .read_pieces(&assets.reader(), &assets.profile);
     // Each re-dress is a looks change of the same entity whose new look differs in its clip set, then also in
     // its skeleton, so the playback is not preserved; only the clock is carried over.
     let changes: [fn(&mut LoadPlan); 2] = [

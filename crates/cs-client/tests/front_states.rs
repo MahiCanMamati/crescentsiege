@@ -251,6 +251,18 @@ fn gst_021_startup_chooses_splash_only_when_configured() {
 }
 
 #[test]
+fn gst_030_q2129_a_splash_without_groups_is_no_splash() {
+    let mut source = fixture(&[]);
+    source.insert("profile/front/splash.toml", "groups = []");
+    let mut front = stub_runtime(&source);
+    let mut frames = frames(true);
+    frames.run(&mut front);
+    assert_eq!(front.screen(), Screen::Startup);
+    frames.run(&mut front);
+    assert_eq!(front.screen(), Screen::Login);
+}
+
+#[test]
 fn t_eng_01_front_frame_steps_and_headless_audio() {
     struct Trace {
         front: FrontRuntime,

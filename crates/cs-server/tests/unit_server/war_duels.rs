@@ -271,3 +271,34 @@ async fn css_101_a_blocked_duel_challenge_is_declined_without_asking() {
     );
     f.world.harness.shutdown().await.unwrap();
 }
+
+/// WAR-081, ARCH-091: a fighter who disconnects during the fight is stored where it fought; when
+/// it is next selected it comes back to the duel zone, healed, and that state is saved before
+/// `EnterWorld` answers the selection.
+#[tokio::test]
+async fn war_081_a_fighter_who_disconnected_is_saved_back_and_healed_at_selection() {
+    let _timed = Timed::start("war_081_duel_return_save");
+    let f = Social::launch(content(), &[("Alice", 1, 1), ("Bobby", 1, 1)], |db, ids| {
+        seed_state(db, ids[1], |state| state.hp = 40);
+    })
+    .await;
+    let (mut alice, _) = f.enter(0).await;
+    let (mut bobby, _) = f.enter(1).await;
+    challenged(&f, &mut alice, &mut bobby, "Bobby").await;
+    answer(&bobby, true);
+    duel_load(&f, &mut alice).await;
+    duel_load(&f, &mut bobby).await;
+    drop(bobby);
+    duel_reply(&f, &mut alice, Phase::None, Code::Ok, Some(DuelResult::Won)).await;
+    let bobby = f.ids[1];
+    let mut bobby_bot = f.relogged("Bobby").await;
+    // Its last save was in the arena.
+    assert_eq!(f.saved(bobby).await.zone, 2);
+    let entered = bobby_bot.select_character(bobby.0).await.unwrap();
+    assert_eq!(entered.zone, 1);
+    let saved = f.saved(bobby).await;
+    assert_eq!(saved.zone, 1);
+    assert_eq!(saved.hp, entered.self_state.hp_max);
+    assert!(saved.hp > 40);
+    f.world.harness.shutdown().await.unwrap();
+}

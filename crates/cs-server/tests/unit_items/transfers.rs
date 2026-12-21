@@ -1348,3 +1348,41 @@ async fn isv_121_a_failed_transfer_write_undoes_the_change_and_answers_other() {
     );
     pair.world.end().await;
 }
+
+/// ISV-018, ISV-121: an instance that expired while the character was away leaves at selection
+/// in a write of its own, and the transfers after it still commit: the first storage transfer
+/// of the session is accepted and written.
+#[tokio::test]
+async fn isv_018_121_transfers_commit_after_an_expiry_at_selection() {
+    use MoneyPlace::{Carried, Storage as Stored};
+    let _timed = Timed::start("isv_018_121_expiry_then_transfer");
+    let values = "[inventory]\nmoney_max=100\n[storage]\nscope='character'\nopen_fee=0";
+    let world = transfer_world(values, None, false).await;
+    let now = world.storage_now();
+    let mut gone = instance(1, 0, 61, 2006, 1);
+    gone.item.expires = Some(u64::try_from(now - 10).unwrap());
+    let account = world.account("expiring", GmLevel::Player).await;
+    let id = world
+        .character(
+            account,
+            Seed::new("Expiring", vec![gone, instance(1, 1, 62, 2006, 1)]).money(40),
+        )
+        .await;
+    world.server().set_item_expiry_time_for_test(now);
+    let npc = storage_npc(&world).await;
+    let (mut bot, _, entry) = world.join("expiring", id).await;
+    let serials: Vec<_> = entry
+        .inventory
+        .unwrap()
+        .slots
+        .iter()
+        .map(|slot| slot.inst.serial)
+        .collect();
+    assert_eq!(serials, [62]);
+    assert!(world.server().open_storage_for_test(WORLD, 1, id, npc));
+    storage_open(&mut bot).await;
+    money(&bot, 1, Carried, Stored, 5);
+    storage_transfer(&mut bot, 1, 35, 5).await;
+    assert_eq!(stored(&world, StorageOwner::Character(id)).await.money, 5);
+    world.end().await;
+}

@@ -1051,6 +1051,74 @@ z=0.0
     }
 
     #[test]
+    fn uis_030_q2088_the_note_tip_keeps_its_buttons_while_the_cursor_rests_on_a_note() {
+        use cs_ui::tree::ButtonVisual;
+
+        // `grp_note_tip` with a push button beneath it.
+        let layout =
+            format!("{LAYOUT}[[root.children.children]]\nid='btn_tip'\nkind='button'\nrect=[80,0,100,20]\n");
+        let mut front = open_with("open=[{zones=[14],page=2}]", &layout, PAGES);
+        let note = |u: f32, text: &str| Note {
+            page: 2,
+            kind: 0,
+            u,
+            v: 0.5,
+            text: text.into(),
+        };
+        let notes = [note(0.25, "Camp north"), note(0.75, "Ford")];
+        front
+            .settings
+            .store
+            .commit(NOTES, toml::Value::try_from(&notes).unwrap())
+            .unwrap();
+        assert_eq!(front.stored_map_notes(), notes);
+        let set_visual = |front: &mut FrontRuntime, visual| {
+            let id = front.nqp_control(MAP, "grp_note_tip/btn_tip").unwrap();
+            let window = front.nqp_window(MAP).unwrap();
+            let tree = &mut front.ui.windows.window_mut(window).unwrap().tree;
+            tree.node_mut(id).unwrap().button_visual = visual;
+        };
+        let visual = |front: &FrontRuntime| node(front, "grp_note_tip/btn_tip").button_visual;
+        let tip = |front: &FrontRuntime| {
+            front.map_shown("grp_note_tip").then(|| {
+                (
+                    text(front, "grp_note_tip/txt_note"),
+                    node(front, "grp_note_tip").rect,
+                )
+            })
+        };
+
+        // The cursor comes to rest on the first note: the tip shows its text beside it.
+        let first = note_point(&front, [0.25, 0.5]);
+        input(&mut front, at(first, false, false), false);
+        let shown = tip(&front).unwrap();
+        assert_eq!(shown.0, "Camp north");
+        set_visual(&mut front, ButtonVisual::Hover);
+        // Frame after frame on the same note, the tip stays as it is and its button keeps its hover.
+        for frame in 0..4 {
+            input(&mut front, at(first, false, false), false);
+            assert_eq!(tip(&front).as_ref(), Some(&shown), "frame {frame}");
+            assert_eq!(visual(&front), ButtonVisual::Hover, "frame {frame}");
+        }
+        // Another note shows its own text, placed beside it.
+        let second = note_point(&front, [0.75, 0.5]);
+        input(&mut front, at(second, false, false), false);
+        let moved = tip(&front).unwrap();
+        assert_eq!(moved.0, "Ford");
+        assert_ne!(moved.1, shown.1);
+        assert_eq!(visual(&front), ButtonVisual::Hover);
+        // Off every note the tip hides, and the hide sets its button back to normal.
+        point_at(&mut front, [0.5, 0.9], false, false);
+        assert_eq!(tip(&front), None);
+        assert_eq!(visual(&front), ButtonVisual::Normal);
+        // Back on a note it shows again; with no cursor on the map it hides.
+        input(&mut front, at(first, false, false), false);
+        assert_eq!(tip(&front), Some(shown));
+        input(&mut front, UiFrame::default(), false);
+        assert_eq!(tip(&front), None);
+    }
+
+    #[test]
     fn hlp_072_the_world_page_places_no_note() {
         let mut front = open("");
         assert_eq!(text(&front, "txt_page"), "Overview");

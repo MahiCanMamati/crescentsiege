@@ -40,8 +40,10 @@ impl FrontRuntime {
     }
 
     pub(super) fn note_input(&mut self, frame: &UiFrame, point: Option<[f32; 2]>, page: u16) {
-        self.nqp_hidden(MAP, "grp_note_tip", true);
-        let Some(point) = point else { return };
+        let Some(point) = point else {
+            self.nqp_hidden(MAP, "grp_note_tip", true);
+            return;
+        };
         let gm = self.map_gm();
         let area = self.map_rect("area_notes");
         let notes = self.stored_map_notes();
@@ -56,17 +58,21 @@ impl FrontRuntime {
                     .is_some_and(|quad| map::contains(quad.rect, point))
             })
         });
+        // The tip's state for this frame is set once: hiding it and showing it again in one frame would set the
+        // push buttons beneath it back to normal on every frame the cursor rests on a note (UIS-030, Q-2088).
+        let tip = hit
+            .filter(|_| !gm && !frame.input.left.press && !frame.input.right.press)
+            .zip(area);
+        if !tip.is_some_and(|((_, note), area)| {
+            self.show_note_tip(MAP, area, map::centre(note, area), &note.text)
+        }) {
+            self.nqp_hidden(MAP, "grp_note_tip", true);
+        }
         if let Some((index, note)) = hit {
             if frame.input.right.press {
                 self.open_note_editor(Some(index), note.clone());
                 self.position_note_popups();
                 return;
-            }
-            if !gm
-                && !frame.input.left.press
-                && let Some(area) = area
-            {
-                self.show_note_tip(MAP, area, map::centre(note, area), &note.text);
             }
         } else if frame.input.right.press {
             if let Some(overview) = self.overview() {
@@ -310,15 +316,16 @@ impl FrontRuntime {
         }
     }
 
-    fn show_note_tip(&mut self, name: &str, area: [f32; 4], point: [f32; 2], text: &str) {
+    /// Shows the tip with `text` beside `point`; false when it cannot be placed, leaving it as it was.
+    fn show_note_tip(&mut self, name: &str, area: [f32; 4], point: [f32; 2], text: &str) -> bool {
         let Some(group) = self.nqp_control(name, "grp_note_tip") else {
-            return;
+            return false;
         };
         let Some(window) = self.nqp_window(name).and_then(|id| self.ui.windows.window(id)) else {
-            return;
+            return false;
         };
         let Some([l, t, r, b]) = map::node_rect(&window.tree, group) else {
-            return;
+            return false;
         };
         let gap = self.content.profile.int("hlp.world_map.editor_gap").unwrap_or(16) as f32
             * window.tree.scale().factor() as f32;
@@ -329,6 +336,7 @@ impl FrontRuntime {
             "grp_note_tip",
             map::anchored(area, point, [r - l, b - t], gap),
         );
+        true
     }
 
     pub(in crate::front) fn minimap_notes(&self) -> Vec<map::Marker> {
@@ -374,52 +382,51 @@ impl FrontRuntime {
 
     pub(super) fn minimap_note_tip(&mut self, frame: &UiFrame) {
         const MINI: &str = "minimap";
-        self.nqp_hidden(MINI, "grp_note_tip", true);
-        let Some(cursor) = frame.input.cursor else { return };
+        // One state per frame, as for the map's tip (UIS-030, Q-2088).
+        if let Some((text, at)) = self.minimap_note_hit(frame) {
+            self.nqp_set_text(MINI, "grp_note_tip/txt_note", text);
+            self.nqp_hidden(MINI, "grp_note_tip", false);
+            self.move_map_popup(MINI, "grp_note_tip", at);
+        } else {
+            self.nqp_hidden(MINI, "grp_note_tip", true);
+        }
+    }
+
+    /// The text of the minimap note the cursor is on, and where its tip goes.
+    fn minimap_note_hit(&self, frame: &UiFrame) -> Option<(String, [i32; 2])> {
+        let cursor = frame.input.cursor?;
         let point = [cursor.x as f32, cursor.y as f32];
-        let Some(tree) = self
-            .nqp_window(MINI)
+        let tree = self
+            .nqp_window("minimap")
             .and_then(|id| self.ui.windows.window(id))
             .filter(|window| window.allows_hover())
-            .map(|window| &window.tree)
-        else {
-            return;
-        };
-        let Some(area) = self
-            .nqp_control(MINI, "area_notes")
-            .and_then(|id| map::node_rect(tree, id))
-        else {
-            return;
-        };
+            .map(|window| &window.tree)?;
+        let area = self
+            .nqp_control("minimap", "area_notes")
+            .and_then(|id| map::node_rect(tree, id))?;
         if !map::contains(area, point) {
-            return;
+            return None;
         }
-        let Some((hud, player)) = self.hud.as_ref().zip(self.player.as_ref()) else {
-            return;
-        };
+        let (hud, player) = self.hud.as_ref().zip(self.player.as_ref())?;
         let profile = &self.content.profile;
         let markers = self.minimap_notes();
-        if let Some((centre, marker)) = markers.iter().rev().find_map(|marker| {
+        let (centre, marker) = markers.iter().rev().find_map(|marker| {
             let (centre, quad) = hud.minimap_note(tree, profile, player.position, marker)?;
             map::contains(quad.rect, point).then_some((centre, marker))
-        }) {
-            let [dx, dy] = match profile.list("hlp.minimap.note_tip_offset") {
-                Some([ProfileValue::Int(x), ProfileValue::Int(y)]) => [*x as f32, *y as f32],
-                _ => [32.0; 2],
-            };
-            let scale = tree.scale().factor() as f32;
-            let [x, y] = centre;
-            let half = marker.size / 2.0;
-            self.nqp_set_text(MINI, "grp_note_tip/txt_note", marker.text.clone());
-            self.nqp_hidden(MINI, "grp_note_tip", false);
-            self.move_map_popup(
-                MINI,
-                "grp_note_tip",
-                [
-                    (x - half + dx * scale).round() as i32,
-                    (y - half + dy * scale).round() as i32,
-                ],
-            );
-        }
+        })?;
+        let [dx, dy] = match profile.list("hlp.minimap.note_tip_offset") {
+            Some([ProfileValue::Int(x), ProfileValue::Int(y)]) => [*x as f32, *y as f32],
+            _ => [32.0; 2],
+        };
+        let scale = tree.scale().factor() as f32;
+        let [x, y] = centre;
+        let half = marker.size / 2.0;
+        Some((
+            marker.text.clone(),
+            [
+                (x - half + dx * scale).round() as i32,
+                (y - half + dy * scale).round() as i32,
+            ],
+        ))
     }
 }

@@ -45,11 +45,11 @@ use glam::{Mat4, Vec3};
 use super::{
     Character, Object, Preview, WorldCharacterDraw, WorldScene,
     camera::Aabb,
-    character::{AnimationSource, LodRule, PartAsset, PickGeometry, PoseRequest},
+    character::{AnimationSource, LodRule, PartAsset, PickGeometry, PieceReads, PoseRequest},
     draw::{Placement, View},
 };
 use crate::{
-    assets::{Assets, ReleaseProfile, Result, RuntimeProfile},
+    assets::{Assets, ReleaseProfile, ReleaseReader, Result, RuntimeProfile},
     tasks::TaskClass,
 };
 use loader::{Loads, OutfitTasks, keep_cached, load_order};
@@ -71,6 +71,10 @@ pub(super) struct LoadPlan {
     pub descriptor: descriptor::Character,
     pub animation: Arc<AnimationSource>,
     pub outfit: Option<Outfit>,
+    /// Every part and plug the outfit may draw, its slots' defaults included, read and parsed by the load
+    /// ([`LoadPlan::read_pieces`]), so that the frame thread builds the character, and rebuilds it after a fallback
+    /// (ENT-092), from memory alone (ENG-041, ENG-042). Empty until then.
+    pub reads: Arc<PieceReads>,
     binding_look: Option<u32>,
     form_animations: bool,
     pub turns: bool,
@@ -92,12 +96,25 @@ impl LoadPlan {
             descriptor,
             animation: Arc::new(animation),
             outfit: None,
+            reads: Arc::default(),
             binding_look: None,
             form_animations: false,
             turns: true,
             scale: 1.0,
             remove_on_death: false,
         })
+    }
+
+    /// Reads and parses every part and plug the dressed plan may draw (ENG-042), on the calling thread: the load's
+    /// worker for a live entity's outfit.
+    fn read_pieces(mut self, reader: &ReleaseReader, profile: &RuntimeProfile) -> Self {
+        self.reads = Arc::new(PieceReads::outfit(
+            reader.clone(),
+            profile.speed,
+            &self.descriptor,
+            self.outfit.as_ref(),
+        ));
+        self
     }
 
     fn dress(
@@ -168,12 +185,13 @@ struct Request {
 impl Request {
     fn load(
         self,
-        resolver: &cs_pack_core::Resolver,
+        reader: &ReleaseReader,
         profile: &RuntimeProfile,
         dress: &Dressing,
         cache: &PlanCache,
         now: f64,
     ) -> Result<Option<LoadPlan>> {
+        let resolver = reader.resolver();
         let form = dress.form(self.form);
         let base_source = self.source;
         let source = match base_source {
@@ -246,7 +264,7 @@ impl Request {
         };
         plan.turns = look.turns;
         plan.remove_on_death = look.remove_on_death;
-        Ok(Some(plan))
+        Ok(Some(plan.read_pieces(reader, profile)))
     }
 }
 
@@ -354,7 +372,8 @@ impl EntityPlaceholder {
 }
 
 /// The plan of ENT-023's placeholder character, when the profile draws one (`entities.placeholder = character`);
-/// `None` otherwise or when it cannot be read, which is logged.
+/// `None` otherwise or when it cannot be read, which is logged. Its parts and plugs are read with it, at zone entry,
+/// so that each entity drawn with it builds its instance without reading (ENG-041).
 fn placeholder_plan(assets: &Assets) -> Option<LoadPlan> {
     let profile = &assets.profile.profile;
     let asset = (entities::EntitySettings::from_profile(profile).placeholder == Placeholder::Character)
@@ -369,7 +388,7 @@ fn placeholder_plan(assets: &Assets) -> Option<LoadPlan> {
         )
     })();
     match loaded {
-        Ok(plan) => Some(plan),
+        Ok(plan) => Some(plan.read_pieces(&assets.reader(), &assets.profile)),
         Err(error) => {
             tracing::warn!(%asset, %error, "entity placeholder could not load");
             None
@@ -1298,7 +1317,8 @@ impl EntityScene {
                 .and_then(|clan| ClanGradePlug::select(&assets.profile.profile, clan)),
             wear: entity.worn_wear(own),
         };
-        let resolver = Arc::clone(&assets.resolver);
+        let reader = assets.reader();
+        let resolver = Arc::clone(reader.resolver());
         let profile = assets.profile.clone();
         let dressing = Arc::clone(&self.dressing);
         let cache = Arc::clone(&self.plans);
@@ -1314,7 +1334,7 @@ impl EntityScene {
                     .get_or_init(|| Dressing::load(&resolver, &profile).map_err(|error| error.to_string()))
                     .as_ref()
                     .map_err(|error| error.clone().into())
-                    .and_then(|dress| request.load(&resolver, &profile, dress, &cache, now))
+                    .and_then(|dress| request.load(&reader, &profile, dress, &cache, now))
             },
         );
         match submitted {

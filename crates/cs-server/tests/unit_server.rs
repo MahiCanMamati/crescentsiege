@@ -146,6 +146,8 @@ mod war_siege;
 mod war_waves;
 #[path = "unit_server/wire.rs"]
 mod wire;
+#[path = "unit_server/world_sessions.rs"]
+mod world_sessions;
 #[path = "unit_server/zones.rs"]
 mod zones;
 

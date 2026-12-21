@@ -9,7 +9,7 @@ use cs_engine::{
     tasks::TaskSender,
 };
 use cs_profile::{
-    ProfileSource, SourceError,
+    Profile, ProfileSource, SourceError,
     engine::{audio, front::SPLASH_FILE},
 };
 use cs_ui::{
@@ -20,6 +20,16 @@ use cs_ui::{
 };
 
 use crate::front::{FrontRuntime, Screen, roles::FrontContent};
+
+/// The splash file when it lists at least one group (GST-030). With none there is no splash: no window and no sound,
+/// and the front end starts at its next screen (Q-2129).
+pub(in crate::front) fn splash_file(profile: &Profile) -> Option<&toml::Table> {
+    profile.structured_file(SPLASH_FILE).filter(|doc| {
+        doc.get("groups")
+            .and_then(toml::Value::as_array)
+            .is_some_and(|groups| !groups.is_empty())
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SplashDisplay {
@@ -78,10 +88,7 @@ pub(in crate::front) fn load_front_audio(
     content: &mut FrontContent,
     source: &dyn ProfileSource,
 ) -> Result<(), SourceError> {
-    let logo = content
-        .profile
-        .structured_file(SPLASH_FILE)
-        .and_then(|doc| doc.get("sound")?.as_str());
+    let logo = splash_file(&content.profile).and_then(|doc| doc.get("sound")?.as_str());
     for id in [logo, audio::front_music(&content.profile)].into_iter().flatten() {
         match source.read(id, cs_formats::audio::MAX_FILE_BYTES) {
             Ok(bytes) => {
@@ -148,7 +155,7 @@ impl FrontRuntime {
     }
 
     pub(in crate::front) fn enter_splash(&mut self) {
-        let Some(doc) = self.content.profile.structured_file(SPLASH_FILE) else {
+        let Some(doc) = splash_file(&self.content.profile) else {
             self.request_screen(Screen::Login);
             return;
         };
@@ -359,10 +366,7 @@ impl FrontRuntime {
     }
 
     pub(in crate::front) fn skip_splash(&mut self, click: bool) -> bool {
-        let skip = self
-            .content
-            .profile
-            .structured_file(SPLASH_FILE)
+        let skip = splash_file(&self.content.profile)
             .and_then(|doc| doc.get("skip")?.as_str())
             .unwrap_or("key");
         if skip == "none" || (click && skip != "key_or_click") {

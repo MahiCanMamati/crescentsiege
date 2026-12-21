@@ -464,6 +464,108 @@ impl Session {
     }
 }
 
+/// The front's profile with nations 1 and 2 naming no select scene (GST-110 `select_scene` null, MAP-191), and no
+/// scene file.
+fn without_select_scenes(source: &mut cs_profile::MemorySource) {
+    use cs_formats::table::{NoResolver, RowInput, TableBuilder};
+    let tables = engine_tables().unwrap();
+    let mut nations = TableBuilder::new(tables.get("nations").unwrap());
+    for id in [1_u32, 2] {
+        nations.push_row(
+            RowInput::new(())
+                .with("id", id)
+                .with("name", "front.fixture.first")
+                .with("history", "front.fixture.first")
+                .with("king_label", "front.fixture.king"),
+        );
+    }
+    source.insert(
+        "tables/nations.cstbl",
+        nations.finish(&NoResolver).unwrap().bytes().to_vec(),
+    );
+    source.remove("profile/front/scenes/fixture.toml");
+}
+
+impl Session {
+    /// The frame `App::render` draws, without UI: cleared to the front's backdrop, then the scene the host prepares,
+    /// if any; its pixels as RGBA.
+    fn drawn_pixels(&mut self) -> Vec<[u8; 4]> {
+        let (gpu, options, size) = (self.scene.gpu.clone(), self.scene.options, self.scene.size);
+        let mut ui = cs_render::ui::UiRenderer::new(&gpu, options).unwrap();
+        let prepared = ui
+            .prepare_with_textures(size, &cs_ui::draw::UiDrawList::default(), |_| {
+                UiTextureView::Pending
+            })
+            .unwrap();
+        let scene = self
+            .scene
+            .prepare_with_categories(&self.front, false, &prepared)
+            .unwrap();
+        let [a, r, g, b] = self
+            .front
+            .backdrop()
+            .to_be_bytes()
+            .map(|channel| f64::from(channel) / 255.0);
+        let mut output = cs_render::OffscreenTarget::with_device(&gpu, size, options).unwrap();
+        output
+            .render_with_ui(
+                options
+                    .color_pipeline
+                    .decode_clear(cs_render::Color { r, g, b, a }),
+                |pass| {
+                    if let Some(scene) = scene {
+                        scene.present(pass);
+                    }
+                },
+                &prepared,
+            )
+            .unwrap();
+        output.read_back().unwrap().rgba.as_chunks::<4>().0.to_vec()
+    }
+}
+
+// GST-080, GST-110, MAP-191 (Q-2111): with no nation naming a select scene, the scene host stages none at character
+// selection and the frame clears to the default backdrop 0xFF000000 with nothing drawn over it. The character in view
+// starts and enters the world, whose zone the frame draws; back at selection the frame is the backdrop again.
+#[test]
+fn gst_080_q2111_selection_without_a_scene_clears_to_the_backdrop() {
+    let backdrop = |pixels: &[[u8; 4]]| pixels.iter().all(|pixel| *pixel == [0, 0, 0, 255]);
+    let mut session = Session::start_at_select(|_| {}, without_select_scenes, None, false, CHARACTERS);
+    session.until("selection loaded", |front, _| front.state().ui_input_enabled);
+    session.frame();
+    assert!(session.front.select_camera().is_none());
+    assert!(session.scene.select.is_none(), "no select scene is staged");
+    assert!(
+        backdrop(&session.drawn_pixels()),
+        "selection clears to 0xFF000000"
+    );
+
+    session.front.queue_action(ScreenAction::SelectStart);
+    session.until("the world", |front, scene| {
+        front.screen() == Screen::World && scene.zones.entered().is_some()
+    });
+    session.frame();
+    assert!(!backdrop(&session.drawn_pixels()), "the world draws its zone");
+
+    assert!(session.front.dispatch(ScreenAction::ExitMenuOpen));
+    assert!(
+        session
+            .front
+            .dispatch(ScreenAction::ExitMenuReturnToCharacterSelect)
+    );
+    session.until("selection loaded again", |front, _| {
+        front.screen() == Screen::CharacterSelect && front.state().ui_input_enabled
+    });
+    session.frame();
+    assert!(session.front.select_camera().is_none());
+    assert!(session.scene.select.is_none());
+    assert!(session.scene.zones.entered().is_none());
+    assert!(
+        backdrop(&session.drawn_pixels()),
+        "selection clears to 0xFF000000 again, with nothing of the world left"
+    );
+}
+
 // ENG-076: returning to character select clears the entity store and drops the world scene with its zone,
 // entities and effects; cs-render's caches then hold no texture or mesh the world used.
 #[test]

@@ -1978,3 +1978,688 @@ async fn nqs_022_say_sends_its_pages_and_a_menu_without_pages_sends_none() {
     }
     talk.end().await;
 }
+
+/// Menu 1 of [`menu_choice_content`] (one choice per action under test) and menu 2, which menu 1's
+/// choice 5 opens.
+const CHOICE_MENUS: &str = "[[row]]\nid=1\nchoices=[\
+    {control='a',action='close'},\
+    {control='b',action='warp_list',arg=9},\
+    {control='c',action='arenas'},\
+    {control='d',action='class_change'},\
+    {control='e',action='clan_create'},\
+    {control='f',action='menu',arg=2},\
+    {control='g',action='none'},\
+    {control='h',action='mall'}]\n\
+    [[row]]\nid=2\nchoices=[\
+    {control='a',action='skill_reset'},\
+    {control='b',action='stat_reset'},\
+    {control='c',action='clan_symbol'},\
+    {control='d',action='char_seal'},\
+    {control='e',action='close',shown=false},\
+    {control='f',action='close',enabled=false},\
+    {control='g',action='castle_guard'},\
+    {control='h',action='cloaks'}]";
+
+/// [`talk_content`] with every warp listed and [`CHOICE_MENUS`] in place of its one-choice menu.
+fn menu_choice_content() -> Content {
+    talk_content(TALK, "return {}", "[warp]\nalways_list=true", "")
+        .file("tables/npc_menus.toml", CHOICE_MENUS)
+}
+
+/// ISV-060, NQS-004, MCS-081: `NpcMenu.mall_shown` is sent only for a row with a `mall` choice;
+/// each `NpcMenuChoice` of the open menu acts as its action names: `close` closes
+/// the menu with no code, `warp_list` offers its warp group, `arenas` the arena list, `class_change`
+/// the class offer, `clan_create` the clan window, `menu` the other row; `none`, `mall`,
+/// `skill_reset`, `stat_reset` and `clan_symbol` (acted on by the client) and a hidden or disabled
+/// choice close the menu with `not_allowed`; `char_seal` answers nothing; `castle_guard` with no castle
+/// at the NPC is refused as a `war` window (`unavailable`), and `cloaks` answers the cloak list.
+#[tokio::test]
+async fn isv_060_nqs_004_each_menu_choice_acts_as_its_action() {
+    use cs_bot::proto::{ItemCode, NpcWindow, NpcWindowClose};
+
+    let _timed = Timed::start("isv_060_menu_choices");
+    let mut talk = Talk::start(menu_choice_content()).await;
+    let npc = talk.npcs[&7];
+    let open = async |talk: &mut Talk, menu: u16| {
+        talk.talk(7);
+        // `mall_shown` is sent (false: the mall is off) only for menu 1, the row with a `mall` choice.
+        talk.receive(|message| match message {
+            ServerMessage::NpcMenu(open) if open.menu == 1 => {
+                assert_eq!(open.mall_shown, Some(false));
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+        if menu == 2 {
+            talk.bot.npc_menu_choice(npc, 1, 5).unwrap();
+            talk.receive(|message| match message {
+                ServerMessage::NpcMenu(open) if open.menu == 2 && open.npc == npc => {
+                    assert_eq!(open.mall_shown, None);
+                    Some(())
+                }
+                _ => None,
+            })
+            .await;
+        }
+    };
+    let closed = async |talk: &mut Talk| {
+        talk.receive(|message| match message {
+            ServerMessage::NpcWindowClose(close) => Some(close.clone()),
+            _ => None,
+        })
+        .await
+    };
+    let menu_close = |code| NpcWindowClose {
+        npc,
+        window: NpcWindow::Menu,
+        code,
+        detail: None,
+    };
+
+    open(&mut talk, 1).await;
+    talk.bot.npc_menu_choice(npc, 1, 0).unwrap();
+    assert_eq!(closed(&mut talk).await, menu_close(None));
+
+    open(&mut talk, 1).await;
+    talk.bot.npc_menu_choice(npc, 1, 1).unwrap();
+    let warps = talk
+        .receive(|message| match message {
+            ServerMessage::WarpList(list) => {
+                Some(list.entries.iter().map(|warp| warp.id).collect::<Vec<_>>())
+            }
+            ServerMessage::NpcWindowClose(close) if close.code.is_some() => {
+                panic!("warp_list was refused: {close:?}")
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(warps, [91]);
+
+    open(&mut talk, 1).await;
+    talk.bot.npc_menu_choice(npc, 1, 2).unwrap();
+    let arenas = talk
+        .receive(|message| match message {
+            ServerMessage::ArenaList(list) => Some(list.npc),
+            ServerMessage::NpcWindowClose(close) if close.code.is_some() => {
+                panic!("arenas was refused: {close:?}")
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(arenas, npc);
+
+    open(&mut talk, 1).await;
+    talk.bot.npc_menu_choice(npc, 1, 3).unwrap();
+    let offer = talk
+        .receive(|message| match message {
+            ServerMessage::ClassChangeOffer(offer) => Some(offer.npc),
+            ServerMessage::NpcWindowClose(close) if close.code.is_some() => {
+                panic!("class_change was refused: {close:?}")
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(offer, npc);
+
+    open(&mut talk, 1).await;
+    talk.bot.npc_menu_choice(npc, 1, 4).unwrap();
+    talk.receive(|message| match message {
+        ServerMessage::ClanCreateOpen(_) => Some(()),
+        ServerMessage::NpcWindowClose(close) if close.code.is_some() => {
+            panic!("clan_create was refused: {close:?}")
+        }
+        _ => None,
+    })
+    .await;
+
+    for choice in [6, 7] {
+        open(&mut talk, 1).await;
+        talk.bot.npc_menu_choice(npc, 1, choice).unwrap();
+        assert_eq!(
+            closed(&mut talk).await,
+            menu_close(Some(ItemCode::NotAllowed)),
+            "menu 1 choice {choice}"
+        );
+    }
+    for choice in [0, 1, 2, 4, 5] {
+        open(&mut talk, 2).await;
+        talk.bot.npc_menu_choice(npc, 2, choice).unwrap();
+        assert_eq!(
+            closed(&mut talk).await,
+            menu_close(Some(ItemCode::NotAllowed)),
+            "menu 2 choice {choice}"
+        );
+    }
+    open(&mut talk, 2).await;
+    talk.bot.npc_menu_choice(npc, 2, 3).unwrap();
+    let seen = talk.no_dialogue().await;
+    assert!(
+        !seen
+            .iter()
+            .any(|message| matches!(message, ServerMessage::NpcWindowClose(_))),
+        "char_seal answered: {seen:?}"
+    );
+    open(&mut talk, 2).await;
+    talk.bot.npc_menu_choice(npc, 2, 6).unwrap();
+    assert_eq!(
+        closed(&mut talk).await,
+        NpcWindowClose {
+            npc,
+            window: NpcWindow::War,
+            code: Some(ItemCode::Unavailable),
+            detail: None
+        }
+    );
+    open(&mut talk, 2).await;
+    talk.bot.npc_menu_choice(npc, 2, 7).unwrap();
+    let cloaks = talk
+        .receive(|message| match message {
+            ServerMessage::CloakList(list) => Some(list.npc),
+            ServerMessage::NpcWindowClose(close) if close.code.is_some() => {
+                panic!("cloaks was refused: {close:?}")
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(cloaks, npc);
+    talk.end().await;
+}
+
+/// ISV-060, NQS-005 (specs/32 "46, NpcWindowClose"): the client's `NpcWindowClose` ends an open
+/// quest list only when it names the list's NPC and the `quests` window: a close of another kind
+/// or of another NPC leaves the list live (a listed quest still opens its offer), the matching
+/// close ends it (the choice is then ignored).
+#[tokio::test]
+async fn isv_060_nqs_005_a_client_close_ends_only_the_matching_quest_list() {
+    use cs_bot::proto::{ClientMessage, NpcWindow, NpcWindowClose};
+
+    let _timed = Timed::start("isv_060_quest_list_close");
+    let mut talk = Talk::start(talk_content(TALK, "return {}", "", "")).await;
+    let close = |talk: &Talk, npc: EntityId, window: NpcWindow| {
+        talk.bot
+            .send(ClientMessage::NpcWindowClose(NpcWindowClose {
+                npc,
+                window,
+                code: None,
+                detail: None,
+            }))
+            .unwrap();
+    };
+    let list = async |talk: &mut Talk| {
+        talk.talk(4);
+        talk.receive(|message| matches!(message, ServerMessage::NpcQuestList(_)).then_some(()))
+            .await;
+    };
+    let npc = talk.npcs[&4];
+    for (target, window) in [(npc, NpcWindow::Menu), (talk.npcs[&16], NpcWindow::Quests)] {
+        list(&mut talk).await;
+        close(&talk, target, window);
+        talk.choose(4, 41);
+        assert_eq!(talk.dialogue().await.text, "test.offer", "{window:?}");
+    }
+    list(&mut talk).await;
+    close(&talk, npc, NpcWindow::Quests);
+    talk.choose(4, 41);
+    talk.no_dialogue().await;
+    talk.end().await;
+}
+
+/// ISV-060, NQS-011 (specs/32 "46, NpcWindowClose"): a client `NpcWindowClose { quests }` naming
+/// the NPC of an open dialogue that is not a quest list is stale: the dialogue stays live and its
+/// answer still runs the chosen event.
+#[tokio::test]
+async fn isv_060_nqs_011_a_quests_close_leaves_an_open_dialogue_live() {
+    use cs_bot::proto::{ClientMessage, NpcWindow, NpcWindowClose};
+
+    let _timed = Timed::start("isv_060_dialogue_close");
+    let mut talk = Talk::start(talk_content(TALK, "return {}", "", "")).await;
+    talk.talk(1);
+    let menu = talk.dialogue().await;
+    talk.bot
+        .send(ClientMessage::NpcWindowClose(NpcWindowClose {
+            npc: talk.npcs[&1],
+            window: NpcWindow::Quests,
+            code: None,
+            detail: None,
+        }))
+        .unwrap();
+    talk.answer(menu.token, 0);
+    assert_eq!(talk.prompt().await.text, "test.prompt");
+    talk.end().await;
+}
+
+/// ISV-060 (specs/32 "46, NpcWindowClose"): the client's `NpcWindowClose` ends an open menu only
+/// when it names the menu's NPC and the `menu` window: a close of another kind or of another NPC
+/// is ignored (a choice still acts), the matching close ends the session (a choice is then refused
+/// `wrong_state`).
+#[tokio::test]
+async fn isv_060_a_client_close_ends_only_the_matching_menu() {
+    use cs_bot::proto::{ClientMessage, ItemCode, NpcWindow, NpcWindowClose};
+
+    let _timed = Timed::start("isv_060_menu_close");
+    let mut talk = Talk::start(menu_choice_content()).await;
+    let npc = talk.npcs[&7];
+    let close = |talk: &Talk, npc: EntityId, window: NpcWindow| {
+        talk.bot
+            .send(ClientMessage::NpcWindowClose(NpcWindowClose {
+                npc,
+                window,
+                code: None,
+                detail: None,
+            }))
+            .unwrap();
+    };
+    let open = async |talk: &mut Talk| {
+        talk.talk(7);
+        talk.receive(|message| {
+            matches!(message, ServerMessage::NpcMenu(open) if open.menu == 1).then_some(())
+        })
+        .await;
+    };
+    for (target, window) in [(npc, NpcWindow::Shop), (talk.npcs[&8], NpcWindow::Menu)] {
+        open(&mut talk).await;
+        close(&talk, target, window);
+        talk.bot.npc_menu_choice(npc, 1, 4).unwrap();
+        talk.receive(|message| match message {
+            ServerMessage::ClanCreateOpen(_) => Some(()),
+            ServerMessage::NpcWindowClose(close) if close.code.is_some() => {
+                panic!("{window:?} close ended the menu: {close:?}")
+            }
+            _ => None,
+        })
+        .await;
+    }
+    open(&mut talk).await;
+    close(&talk, npc, NpcWindow::Menu);
+    talk.bot.npc_menu_choice(npc, 1, 4).unwrap();
+    let refused = talk
+        .receive(|message| match message {
+            ServerMessage::NpcWindowClose(close) => Some(close.clone()),
+            ServerMessage::ClanCreateOpen(_) => panic!("the closed menu's choice acted"),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        refused,
+        NpcWindowClose {
+            npc,
+            window: NpcWindow::Menu,
+            code: Some(ItemCode::WrongState),
+            detail: None
+        }
+    );
+    talk.end().await;
+}
+
+/// ISV-060: a refused menu choice ends the open menu session only when it names that menu of
+/// that NPC: after a `none` choice is refused `not_allowed` the next choice is `wrong_state`, while
+/// a choice naming another NPC is refused `wrong_state` for that NPC and the open menu still acts.
+#[tokio::test]
+async fn isv_060_a_refused_choice_ends_only_its_own_menu() {
+    use cs_bot::proto::{ItemCode, NpcWindow, NpcWindowClose};
+
+    let _timed = Timed::start("isv_060_refused_choice");
+    let mut talk = Talk::start(menu_choice_content()).await;
+    let (npc, other) = (talk.npcs[&7], talk.npcs[&8]);
+    let open = async |talk: &mut Talk| {
+        talk.talk(7);
+        talk.receive(|message| {
+            matches!(message, ServerMessage::NpcMenu(open) if open.menu == 1).then_some(())
+        })
+        .await;
+    };
+    let closed = async |talk: &mut Talk| {
+        talk.receive(|message| match message {
+            ServerMessage::NpcWindowClose(close) => Some(close.clone()),
+            ServerMessage::ClanCreateOpen(_) => panic!("a choice acted"),
+            _ => None,
+        })
+        .await
+    };
+    let refusal = |npc, code| NpcWindowClose {
+        npc,
+        window: NpcWindow::Menu,
+        code: Some(code),
+        detail: None,
+    };
+
+    open(&mut talk).await;
+    talk.bot.npc_menu_choice(other, 1, 4).unwrap();
+    assert_eq!(closed(&mut talk).await, refusal(other, ItemCode::WrongState));
+    talk.bot.npc_menu_choice(npc, 1, 4).unwrap();
+    talk.receive(|message| match message {
+        ServerMessage::ClanCreateOpen(_) => Some(()),
+        ServerMessage::NpcWindowClose(close) => panic!("the open menu was ended: {close:?}"),
+        _ => None,
+    })
+    .await;
+
+    open(&mut talk).await;
+    talk.bot.npc_menu_choice(npc, 1, 6).unwrap();
+    assert_eq!(closed(&mut talk).await, refusal(npc, ItemCode::NotAllowed));
+    talk.bot.npc_menu_choice(npc, 1, 4).unwrap();
+    assert_eq!(closed(&mut talk).await, refusal(npc, ItemCode::WrongState));
+    talk.end().await;
+}
+
+/// ISV-060, NQS-004: a run that opens a menu row that does not exist while the NPC's menu is open
+/// (its first `open` reopened menu 1) closes that menu with `unavailable` and ends its session: a
+/// further choice of that menu is `wrong_state`.
+#[tokio::test]
+async fn isv_060_nqs_004_a_missing_menu_row_ends_the_open_menu() {
+    use cs_bot::proto::{ItemCode, NpcWindow, NpcWindowClose};
+
+    let events = format!(
+        "{TALK}\n[[event]]\nid=30\ndo=[{{op='open',window='menu',arg=1}},{{op='open',window='menu',arg=9}}]\n"
+    );
+    let content = talk_content(&events, "return {}", "", "").file(
+        "tables/npc_menus.toml",
+        "[[row]]\nid=1\nchoices=[{control='a',action='event',arg=30},{control='b',action='clan_create'}]",
+    );
+    let _timed = Timed::start("isv_060_missing_menu");
+    let mut talk = Talk::start(content).await;
+    let npc = talk.npcs[&7];
+    talk.talk(7);
+    talk.receive(|message| matches!(message, ServerMessage::NpcMenu(open) if open.menu == 1).then_some(()))
+        .await;
+    let closed = async |talk: &mut Talk| {
+        talk.receive(|message| match message {
+            ServerMessage::NpcWindowClose(close) if close.code.is_some() => Some(close.clone()),
+            ServerMessage::ClanCreateOpen(_) => panic!("the ended menu's choice acted"),
+            _ => None,
+        })
+        .await
+    };
+    let refusal = |code| NpcWindowClose {
+        npc,
+        window: NpcWindow::Menu,
+        code: Some(code),
+        detail: None,
+    };
+    talk.bot.npc_menu_choice(npc, 1, 0).unwrap();
+    assert_eq!(closed(&mut talk).await, refusal(ItemCode::Unavailable));
+    talk.bot.npc_menu_choice(npc, 1, 1).unwrap();
+    assert_eq!(closed(&mut talk).await, refusal(ItemCode::WrongState));
+    talk.end().await;
+}
+
+/// NQS-002 case 4, NQS-014: talking to a `quests` NPC with no quest to list and no fallback event
+/// (`talk_arg` 0) starts no run, so it uses none of the `dialogue.max_runs` budget: after more such
+/// talks than the budget, an `event` NPC's talk in the same second still runs.
+#[tokio::test]
+async fn nqs_002_014_an_empty_quest_talk_starts_no_run() {
+    let mut combat = String::new();
+    for (id, talk, column) in NPCS {
+        let (talk, aggression) = match id {
+            9 => ("quests", "peaceful"),
+            18 => (talk, "aggressive"),
+            _ => (talk, "peaceful"),
+        };
+        writeln!(
+            combat,
+            "[[row]]\nid={id}\naggression='{aggression}'\nsearch_range=0.0\ntalk='{talk}'\n{column}"
+        )
+        .unwrap();
+    }
+    let _timed = Timed::start("nqs_002_empty_quests");
+    let content = talk_content(TALK, "return {}", "[dialogue]\nmax_runs=2", "").combat(&combat);
+    let mut talk = Talk::start(content).await;
+    for _ in 0..3 {
+        talk.talk(9);
+    }
+    talk.no_dialogue().await;
+    talk.talk(1);
+    assert_eq!(talk.dialogue().await.text, "test.menu");
+    talk.end().await;
+}
+
+/// REF-020A (Q-1819, Q-1822): a replay placement that clears its routing feature (type 167, which no
+/// template carries) keeps the template's own `auto` routing without a feature: NPC 8 still opens
+/// its shop, and no war board.
+#[tokio::test]
+async fn ref_020a_q_1819_a_cleared_replay_feature_keeps_the_shop_and_opens_no_board() {
+    let _timed = Timed::start("q_1819_cleared_feature");
+    let mut talk = Talk::start(talk_content(TALK, "return {}", "", "")).await;
+    let server = talk.world.server();
+    let (npc, _, _) = server
+        .adopt_zone_npc_typed_for_test(WORLD, 1, 8, 167)
+        .await
+        .unwrap();
+    assert_eq!(npc, talk.npcs[&8]);
+    server
+        .set_npc_feature_for_test(WORLD, 1, npc, None)
+        .await
+        .unwrap();
+    talk.talk(8);
+    let replies = talk.no_dialogue().await;
+    assert!(
+        replies
+            .iter()
+            .any(|message| matches!(message, ServerMessage::ShopOpen(shop) if shop.shop == 1)),
+        "{replies:?}"
+    );
+    assert!(
+        !replies
+            .iter()
+            .any(|message| matches!(message, ServerMessage::Board(_))),
+        "{replies:?}"
+    );
+    talk.end().await;
+}
+
+/// The `NpcWindowClose` messages among the replies to one zone tick.
+async fn closes_after_one_tick(talk: &mut Talk) -> Vec<cs_bot::proto::NpcWindowClose> {
+    talk.world.tick(1).await.unwrap();
+    talk.no_dialogue()
+        .await
+        .into_iter()
+        .filter_map(|message| match message {
+            ServerMessage::NpcWindowClose(close) => Some(close),
+            _ => None,
+        })
+        .collect()
+}
+
+/// NQS-003: the range check of open NPC windows runs once per second, not every tick: after the
+/// check that closed a shop too far away, a reopened shop whose NPC walks away stays open through
+/// the next ticks and is closed `too_far` by the next check, one second after the last.
+#[tokio::test]
+async fn nqs_003_the_window_range_check_runs_once_a_second() {
+    use cs_bot::proto::{ItemCode, NpcWindow, NpcWindowClose};
+
+    let _timed = Timed::start("nqs_003_check_period");
+    let mut talk = Talk::start(talk_content(TALK, "return {}", "", "")).await;
+    let hz = u64::from(talk.world.server().config().worlds[0].tick_rate_hz);
+    let npc = talk.npcs[&8];
+    let shop = async |talk: &mut Talk| {
+        talk.world
+            .zone(CombatTestCommand::MoveNpc(npc, [4.0, 0.0, 4.0]))
+            .await;
+        talk.talk(8);
+        talk.receive(|message| matches!(message, ServerMessage::ShopOpen(_)).then_some(()))
+            .await;
+        talk.world
+            .zone(CombatTestCommand::MoveNpc(npc, [16.0, 0.0, 4.0]))
+            .await;
+    };
+    let too_far = NpcWindowClose {
+        npc,
+        window: NpcWindow::Shop,
+        code: Some(ItemCode::TooFar),
+        detail: None,
+    };
+    // Find the tick of a check: the first that closes the shop.
+    shop(&mut talk).await;
+    let mut waited = 0;
+    loop {
+        let closes = closes_after_one_tick(&mut talk).await;
+        waited += 1;
+        if !closes.is_empty() {
+            assert_eq!(closes, std::slice::from_ref(&too_far));
+            break;
+        }
+        assert!(waited <= 2 * hz, "no range check in {waited} ticks");
+    }
+    shop(&mut talk).await;
+    for tick in 1..hz {
+        assert_eq!(
+            closes_after_one_tick(&mut talk).await,
+            [],
+            "tick {tick} after a check"
+        );
+    }
+    assert_eq!(closes_after_one_tick(&mut talk).await, [too_far]);
+    talk.end().await;
+}
+
+/// NQS-003, NQS-104: an open warp list is checked like any NPC window: in range and within its
+/// offer's time it stays open through the checks; once its NPC is out of range, the next check
+/// closes it `too_far` though its offer has not timed out.
+#[tokio::test]
+async fn nqs_003_104_a_warp_list_out_of_range_closes_too_far() {
+    use cs_bot::proto::{ItemCode, NpcWindow, NpcWindowClose};
+
+    let _timed = Timed::start("nqs_003_warp_range");
+    let mut talk = Talk::start(talk_content(TALK, "return {}", "[warp]\nalways_list=true", "")).await;
+    let npc = talk.npcs[&6];
+    talk.talk(6);
+    talk.receive(|message| matches!(message, ServerMessage::WarpList(_)).then_some(()))
+        .await;
+    for _ in 0..2 {
+        talk.second().await;
+    }
+    assert_eq!(closes_after_one_tick(&mut talk).await, []);
+    talk.world
+        .zone(CombatTestCommand::MoveNpc(npc, [16.0, 0.0, 4.0]))
+        .await;
+    talk.second().await;
+    talk.world.tick(1).await.unwrap();
+    let close = talk
+        .receive(|message| match message {
+            ServerMessage::NpcWindowClose(close) => Some(close.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        close,
+        NpcWindowClose {
+            npc,
+            window: NpcWindow::Warp,
+            code: Some(ItemCode::TooFar),
+            detail: None
+        }
+    );
+    talk.end().await;
+}
+
+/// REF-020A (Q-1940): a replay placement's `service` on an NPC whose assigned type no template
+/// carries stands for the `service` routing column: NPC 9 (`auto`, nothing to open) answers its
+/// talk with the talk action, and with service 1 set it opens that service instead.
+#[tokio::test]
+async fn ref_020a_q_1940_a_replay_service_opens_on_an_auto_talk() {
+    let _timed = Timed::start("q_1940_replay_service");
+    let content = talk_content(TALK, "return {}", "", "")
+        .file("tables/item_services.toml", "[[row]]\nid=1\nkey='service_base'\n");
+    let mut talk = Talk::start(content).await;
+    let npc = talk.npcs[&9];
+    talk.talk(9);
+    talk.receive(|message| {
+        matches!(message, ServerMessage::EntityAction(action) if action.id == npc).then_some(())
+    })
+    .await;
+    let server = talk.world.server();
+    let (adopted, _, _) = server
+        .adopt_zone_npc_typed_for_test(WORLD, 1, 9, 167)
+        .await
+        .unwrap();
+    assert_eq!(adopted, npc);
+    server.set_npc_service_for_test(WORLD, 1, npc, 1).await.unwrap();
+    talk.talk(9);
+    let replies = talk.no_dialogue().await;
+    assert!(
+        replies.iter().any(
+            |message| matches!(message, ServerMessage::ServiceOpen(open) if open.npc == npc && open.service == 1)
+        ),
+        "{replies:?}"
+    );
+    talk.end().await;
+}
+
+/// ISV-060, IXS-011: with `fortune.enabled` off (the default), a menu's `fortune` choice is
+/// `unavailable` before any other check: chosen with no menu session open it is refused
+/// `unavailable`, not `wrong_state`, while another choice in the same state is `wrong_state`.
+#[tokio::test]
+async fn isv_060_ixs_011_a_fortune_choice_with_fortune_off_is_unavailable_first() {
+    use cs_bot::proto::{ItemCode, NpcWindow, NpcWindowClose};
+
+    let _timed = Timed::start("ixs_011_fortune_off");
+    let content = talk_content(TALK, "return {}", "", "").file(
+        "tables/npc_menus.toml",
+        "[[row]]\nid=1\nchoices=[{control='a',action='fortune'},{control='b',action='clan_create'}]",
+    );
+    let mut talk = Talk::start(content).await;
+    let npc = talk.npcs[&7];
+    for (choice, code) in [(0, ItemCode::Unavailable), (1, ItemCode::WrongState)] {
+        talk.bot.npc_menu_choice(npc, 1, choice).unwrap();
+        let close = talk
+            .receive(|message| match message {
+                ServerMessage::NpcWindowClose(close) => Some(close.clone()),
+                _ => None,
+            })
+            .await;
+        assert_eq!(
+            close,
+            NpcWindowClose {
+                npc,
+                window: NpcWindow::Menu,
+                code: Some(code),
+                detail: None
+            },
+            "choice {choice}"
+        );
+    }
+    talk.end().await;
+}
+
+/// MCS-081: a choice the `menu_allowed` rule refuses answers `NpcWindowClose { menu, code }` and
+/// ends the menu session, so the next choice of that menu is `wrong_state`.
+#[tokio::test]
+async fn mcs_081_a_rule_refused_choice_ends_the_menu() {
+    use cs_bot::proto::{ItemCode, NpcWindow, NpcWindowClose};
+
+    const RULES: &str = r#"return {
+        menu_allowed = function(character, npc, menu, choice)
+            if choice == 3 then return { code = "requirements" } end
+            return { code = "ok" }
+        end,
+    }"#;
+    let _timed = Timed::start("mcs_081_rule_refusal");
+    let content = talk_content(TALK, RULES, "", "").file("tables/npc_menus.toml", CHOICE_MENUS);
+    let mut talk = Talk::start(content).await;
+    let npc = talk.npcs[&7];
+    talk.talk(7);
+    talk.receive(|message| matches!(message, ServerMessage::NpcMenu(open) if open.menu == 1).then_some(()))
+        .await;
+    let closed = async |talk: &mut Talk| {
+        talk.receive(|message| match message {
+            ServerMessage::NpcWindowClose(close) => Some(close.clone()),
+            ServerMessage::ClassChangeOffer(_) | ServerMessage::ClanCreateOpen(_) => {
+                panic!("a choice acted: {message:?}")
+            }
+            _ => None,
+        })
+        .await
+    };
+    let refusal = |code| NpcWindowClose {
+        npc,
+        window: NpcWindow::Menu,
+        code: Some(code),
+        detail: None,
+    };
+    talk.bot.npc_menu_choice(npc, 1, 3).unwrap();
+    assert_eq!(closed(&mut talk).await, refusal(ItemCode::Requirements));
+    talk.bot.npc_menu_choice(npc, 1, 4).unwrap();
+    assert_eq!(closed(&mut talk).await, refusal(ItemCode::WrongState));
+    talk.end().await;
+}

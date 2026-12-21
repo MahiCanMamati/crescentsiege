@@ -2464,3 +2464,221 @@ fn q1949_gst_052_centre_panels_centres_the_account_panel_and_the_world_list() {
         }
     }
 }
+
+/// A login layout whose world list is one list control, `server_list`, with a `pick` button beside it, both bound by
+/// `profile/ui/screens.toml` (GST-052A). The group roles keep their default paths, which resolve to nothing.
+fn list_form_source() -> MemorySource {
+    use cs_formats::layout::{self, NodeKind};
+    use cs_profile::ProfileSource;
+
+    let mut source = fixture(false, false);
+    let mut login = layout::read(&source.read("ui/login.cslayout", 1 << 20).unwrap()).unwrap();
+    let at = login
+        .root
+        .children
+        .iter()
+        .position(|node| node.id == "world_list")
+        .unwrap();
+    let old = login.root.children.remove(at);
+    let find = |id: &str| old.children.iter().find(|node| node.id == id).unwrap().clone();
+    let (name, mut pick) = (find("group_1"), find("connect"));
+    let NodeKind::Text(text) = &name.kind else {
+        panic!("expected a text control");
+    };
+    let mut list = name.clone();
+    list.id = "server_list".into();
+    list.rect = [40, 20, 200, 200];
+    list.kind = NodeKind::List {
+        font: text.font.clone(),
+        row_colour: 0xffff_ffff,
+    };
+    pick.id = "pick".into();
+    pick.rect = [40, 210, 120, 234];
+    login.root.children.insert(at, list);
+    login.root.children.push(pick);
+    source.insert("ui/login.cslayout", layout::write(&login).unwrap());
+    source.insert(
+        cs_profile::engine::front::SCREENS_FILE,
+        "[login]\nworld_list = 'server_list'\nconnect = 'pick'\n",
+    );
+    source
+}
+
+/// Rows of [`list_form_source`]'s list are this many pixels apart.
+const ROW: i32 = 20;
+
+impl Driver {
+    fn server_list(&self) -> &cs_ui::controls::list::List {
+        let cs_ui::controls::ControlState::List(list) = &self.panel("server_list").control else {
+            panic!("expected a list control");
+        };
+        list
+    }
+
+    fn server_rows(&self) -> Vec<String> {
+        self.server_list()
+            .rows()
+            .iter()
+            .map(|row| row.text.clone())
+            .collect()
+    }
+
+    /// Fixes the list's row height, so a row's place does not hang on the font's line height.
+    fn fix_row_height(&mut self) {
+        let window = self.id("login");
+        let node = self.node_id("login", "server_list");
+        let tree = &mut self.front.ui.windows.window_mut(window).unwrap().tree;
+        let cs_ui::controls::ControlState::List(list) = &mut tree.node_mut(node).unwrap().control else {
+            panic!("expected a list control");
+        };
+        list.set_row_height(ROW as f32);
+    }
+
+    fn click_row(&mut self, row: i32) {
+        let [l, t, r, _] = self.panel("server_list").rect;
+        self.click_at((l + r) / 2, t + row * ROW + ROW / 2);
+    }
+
+    /// Frames past the double-click time, so the next click on the same place is a single click.
+    fn pause(&mut self) {
+        for _ in 0..20 {
+            self.frame();
+        }
+    }
+}
+
+// GST-052A, Q-2132: a `world_list` binding naming a list control fills it with the worlds' names (GST-050's split
+// world names) in the world list's order: no group names, marks or world entries. The saved group's row is selected on
+// arrival (GST-051); a click selects a row; Up / Down move through the rows and wrap, Page Up / Page Down select the
+// first / last row, Right and Left do nothing (GST-057); `connect` connects to the selected row's world.
+#[test]
+fn gst_052a_q2132_list_rows_are_the_world_names_a_click_selects_and_connect_connects() {
+    let source = list_form_source();
+    let (mut driver, selected) = flat_list_driver(&source);
+    driver.fix_row_height();
+    assert_eq!(driver.server_rows(), ["one", "two", "three", "four"]);
+    assert!(!driver.panel("server_list").hidden);
+    assert_eq!(driver.world_entry_windows(), 0);
+    assert_eq!(driver.server_list().selected(), Some(0));
+
+    driver.click_row(2);
+    assert_eq!(driver.server_list().selected(), Some(2));
+    driver.click_row(1);
+    assert_eq!(driver.server_list().selected(), Some(1));
+    for (logical, physical, row) in [
+        (NamedKey::ArrowDown, KeyCode::ArrowDown, 2),
+        (NamedKey::ArrowDown, KeyCode::ArrowDown, 3),
+        (NamedKey::ArrowDown, KeyCode::ArrowDown, 0),
+        (NamedKey::ArrowUp, KeyCode::ArrowUp, 3),
+        (NamedKey::PageUp, KeyCode::PageUp, 0),
+        (NamedKey::PageDown, KeyCode::PageDown, 3),
+        (NamedKey::ArrowLeft, KeyCode::ArrowLeft, 3),
+        (NamedKey::ArrowRight, KeyCode::ArrowRight, 3),
+    ] {
+        driver.key(logical, physical);
+        assert_eq!(driver.server_list().selected(), Some(row), "{logical:?}");
+        assert_eq!(driver.world_entry_windows(), 0, "{logical:?}");
+    }
+    assert!(selected.borrow().is_empty());
+
+    driver.click_row(2);
+    assert_eq!(driver.server_list().selected(), Some(2));
+    assert!(selected.borrow().is_empty());
+    driver.click("login", "pick");
+    driver.until(|front| front.screen() == Screen::CharacterSelect);
+    assert_eq!(*selected.borrow(), [3]);
+}
+
+// GST-052A, Q-2132: a double click on a row connects to that row's world through GST-060's checks: a full world posts
+// `world.full` and sends nothing; an open one connects.
+#[test]
+fn gst_052a_q2132_a_double_click_on_a_row_connects_to_its_world() {
+    let source = list_form_source();
+    let (mut driver, selected) = flat_list_driver(&source);
+    driver.fix_row_height();
+    driver.click_row(1);
+    assert_eq!(driver.server_list().selected(), Some(1));
+    driver.click_row(1);
+    assert_eq!(driver.role("world.full").role, "world.full");
+    driver.answer("world.full", BoxAnswer::Ok);
+    assert!(selected.borrow().is_empty());
+
+    driver.pause();
+    driver.click_row(3);
+    assert_eq!(driver.server_list().selected(), Some(3));
+    assert!(selected.borrow().is_empty());
+    driver.click_row(3);
+    driver.until(|front| front.screen() == Screen::CharacterSelect);
+    assert_eq!(*selected.borrow(), [4]);
+}
+
+// GST-052A, Q-2132: the profile check accepts a `world_list` binding naming a list control, and refuses it beside a
+// group role that resolves in the same layout, or when the binding names a list control in one nation's login layout
+// and another control in the other's.
+#[test]
+fn gst_052a_q2132_the_profile_check_accepts_the_list_form_and_refuses_an_ambiguous_one() {
+    use cs_profile::{ProfileSource, engine::front::SCREENS_FILE};
+
+    let schema = profile_schema().unwrap();
+    let tables = engine_tables().unwrap();
+    let refused = |source: &MemorySource, key: &str| {
+        let error = Profile::load(source, &schema, &tables).unwrap_err();
+        assert!(
+            error
+                .problems
+                .iter()
+                .any(|problem| problem.file == SCREENS_FILE && problem.key.as_deref() == Some(key)),
+            "{key}: {error}"
+        );
+    };
+    let source = list_form_source();
+    Profile::load(&source, &schema, &tables).unwrap();
+    let mut mapped = source.clone();
+    mapped.insert(
+        SCREENS_FILE,
+        "[login]\nworld_list = 'server_list'\nconnect = 'pick'\n'group_name.{n}' = ''\n\
+         'group_mark_left.{n}' = ''\n'group_mark_right.{n}' = ''\n",
+    );
+    Profile::load(&mapped, &schema, &tables).unwrap();
+
+    let mut names = source.clone();
+    names.insert(
+        SCREENS_FILE,
+        "[login]\nworld_list = 'server_list'\nconnect = 'pick'\n'group_name.{n}' = 'account_status'\n",
+    );
+    refused(&names, "login.group_name.1");
+
+    // Nation 1's login layout has the list control; nation 2's has a text control at the same path.
+    let mut nations = source.clone();
+    let registry = String::from_utf8(
+        nations
+            .read(cs_formats::layout::registry::ASSET_ID, 1 << 20)
+            .unwrap(),
+    )
+    .unwrap()
+    .replace(
+        "layout = \"ui/login.cslayout\"",
+        "layout = { \"1\" = \"ui/login.cslayout\", \"2\" = \"ui/login-other.cslayout\" }",
+    );
+    let list_layout = source.read("ui/login.cslayout", 1 << 20).unwrap();
+    let mut other =
+        cs_formats::layout::read(&fixture(false, false).read("ui/login.cslayout", 1 << 20).unwrap()).unwrap();
+    let mut text = other
+        .root
+        .children
+        .iter()
+        .find(|node| node.id == "account_status")
+        .unwrap()
+        .clone();
+    text.id = "server_list".into();
+    other.root.children.push(text);
+    nations
+        .insert(cs_formats::layout::registry::ASSET_ID, registry)
+        .insert(
+            "ui/login-other.cslayout",
+            cs_formats::layout::write(&other).unwrap(),
+        );
+    refused(&nations, "login.world_list");
+    nations.insert("ui/login-other.cslayout", list_layout);
+    Profile::load(&nations, &schema, &tables).unwrap();
+}

@@ -904,6 +904,59 @@ async fn sks_084_npc_statuses_end_at_respawn() {
     a.server.shutdown().await.unwrap();
 }
 
+/// SKS-084: a status that outlives the death ends at the respawn, and so does what it changed.
+/// Here the root (status 8) has `ends_on = []`: the corpse keeps it, and the copy that comes back
+/// under the same id is spawned without the `rooted` state bit.
+#[tokio::test]
+async fn sks_084_a_respawned_npc_comes_back_without_the_states_of_its_outlived_statuses() {
+    use cs_bot::proto::entity_state_bits::ROOTED;
+    let _timed = Timed::start("sks_084_respawn_states");
+    let spawns = include_str!("../../zone/combat_spawns.toml").replacen(
+        "template = 7\nposition = [6.0, 0.0, 5.0]\nheading = 0.0\n",
+        "template = 7\nposition = [6.0, 0.0, 5.0]\nheading = 0.0\nrespawn = 1.0\n",
+        1,
+    );
+    assert!(spawns.contains("respawn = 1.0"));
+    let root = "key = \"root\"\nstates = [\"rooted\"]\n";
+    let statuses =
+        include_str!("../../zone/skills_statuses.toml").replacen(root, &format!("{root}ends_on = []\n"), 1);
+    assert!(statuses.contains("rooted\"]\nends_on = []"));
+    let mut a = Arena::configured(
+        1,
+        false,
+        false,
+        false,
+        None,
+        ArenaExtras {
+            files: &[
+                ("zones/synthetic.cszsrv", &spawns),
+                ("tables/statuses.toml", &statuses),
+            ],
+            ..ArenaExtras::default()
+        },
+    )
+    .await;
+    let Reply::NpcSpawn { id: npc, .. } = a.command(Command::SpawnedNpc(7)).await else {
+        unreachable!()
+    };
+    land(&mut a.caster, 108, Some(npc), None).await;
+    world_message(&mut a.observer, |message| match message {
+        ServerMessage::EntityState(state) if state.id == npc && state.state & ROOTED != 0 => Some(()),
+        _ => None,
+    })
+    .await;
+    a.command(Command::Kill(npc)).await;
+
+    a.tick(100).await;
+    let back = world_message(&mut a.observer, |message| match message {
+        ServerMessage::EntitySpawn(spawn) if spawn.id == npc => Some(spawn),
+        _ => None,
+    })
+    .await;
+    assert_eq!(back.state & ROOTED, 0, "{back:?}");
+    a.server.shutdown().await.unwrap();
+}
+
 /// The next `SkillEffect` of `skill` cast by `caster`, skipping everything else.
 async fn effect_of(bot: &mut Bot, skill: u32, caster: EntityId) -> SkillEffect {
     world_message(bot, |message| match message {

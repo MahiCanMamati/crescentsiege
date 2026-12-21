@@ -26,6 +26,7 @@ nation_select = "never"
 select.level = "front.select.level"
 select.delete = "disabled"
 select.handover = "both"
+select.select_or_create = true
 create.slide = { speed = 1500, min_step = 1, lead = "class_group" }
 create.help_colour = 0xff113355
 create.checks = ["name_empty", "name_length"]

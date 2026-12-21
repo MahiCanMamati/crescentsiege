@@ -304,6 +304,35 @@ async fn wld_090_zero_corpse_time_sends_no_despawn_and_hides_the_corpse_from_lat
     arena.stop().await;
 }
 
+/// WLD-090, specs/32 `TargetHp`: during its corpse time a dead NPC is still in the interest area
+/// of the players beside it, so a `TargetHpRequest` for it is answered, with hp 0. With
+/// `npc.corpse_time = 0` there is no corpse to ask about: the request is ignored, and the reply
+/// to the request after it, for a live NPC, comes first.
+#[tokio::test]
+async fn wld_090_a_corpse_answers_target_hp_requests_only_while_it_lies() {
+    let _timed = Timed::start("wld_090 corpse target hp");
+    for (corpse_time, answered) in [("0.5", true), ("0.0", false)] {
+        let mut arena = Arena::start(corpses(corpse_time), &[player("Slayer", 6.0, 4.0)]).await;
+        let (victim, other) = (arena.npcs[&1], arena.npcs[&2]);
+        arena.strike(0, 1).await;
+        assert_eq!(deaths(&arena.messages(0).await), [(victim, Some(arena.ids[0]))]);
+        arena.bots[0].target_hp(victim).unwrap();
+        arena.bots[0].target_hp(other).unwrap();
+        let first = arena
+            .wait(0, |message| match message {
+                ServerMessage::TargetHp(reply) => Some(reply),
+                _ => None,
+            })
+            .await;
+        if answered {
+            assert_eq!((first.id, first.hp), (victim, 0), "corpse time {corpse_time}");
+        } else {
+            assert_eq!(first.id, other, "corpse time {corpse_time}");
+        }
+        arena.stop().await;
+    }
+}
+
 const RESPAWNS: &str = "
 [[spawn]]
 template = 1
@@ -815,6 +844,71 @@ async fn wld_096_player_death_stops_fight_and_regen_takes_the_penalty_and_a_dead
     let own = arena.session_messages(1).await;
     assert_eq!(deaths(&own), [(arena.ids[1], None)]);
     assert_eq!(stats(&own).pop().unwrap().experience, 25);
+    arena.stop().await;
+}
+
+/// WLD-096: a player who dies while it still has hp (a `kill`, not a strike that took its last
+/// hp) is sent its own vitals at hp 0, even when the death costs no experience and leaves its
+/// level and stats as they were.
+#[tokio::test]
+async fn wld_096_a_player_killed_with_hp_left_is_sent_its_hp_0() {
+    let _timed = Timed::start("wld_096 kill vitals");
+    let content = Content::new()
+        .rules(&rules(""))
+        .file("tables/levels.toml", "[[row]]\nlevel = 1\nexperience = 1000\n")
+        .templates(&rows(&[(1, "nation = 2")]))
+        .combat(&rows(&[(1, "aggression = 'peaceful'")]))
+        .zone(&spawns(&[(1, 7.0, 4.0)]));
+    let mut arena = Arena::start(content, &[player("Victim", 6.0, 4.0).level(1, 50)]).await;
+    let victim = arena.ids[0];
+    assert_ne!(arena.player_vitals(0).await.0, 0);
+    arena.session_messages(0).await;
+    arena.apply(Command::Kill(victim)).await;
+    let own = arena.session_messages(0).await;
+    assert_eq!(deaths(&own), [(victim, None)]);
+    let sent = stats(&own);
+    assert!(
+        sent.last()
+            .is_some_and(|stats| stats.hp == 0 && stats.experience == 50),
+        "{sent:?}"
+    );
+    arena.stop().await;
+}
+
+/// WLD-096, MSG-010: a player who dies is shown `dead` and nothing else it did not hold: a
+/// sitting player stands up dead, so those around it get its state with exactly the `dead` bit.
+#[tokio::test]
+async fn wld_096_a_sitting_player_who_dies_is_shown_dead_and_no_longer_sitting() {
+    use cs_bot::proto::{ClientMessage, Posture, entity_state_bits::SITTING};
+    let _timed = Timed::start("wld_096 dead state");
+    let content = Content::new()
+        .rules(&rules(""))
+        .templates(&rows(&[(1, "nation = 2")]))
+        .combat(&rows(&[(1, "aggression = 'peaceful'")]))
+        .zone(&spawns(&[(1, 7.0, 4.0)]));
+    let mut arena = Arena::start(
+        content,
+        &[player("Victim", 6.0, 4.0), player("Watcher", 6.0, 4.5)],
+    )
+    .await;
+    let victim = arena.ids[0];
+    let state_of = |messages: &[ServerMessage]| {
+        messages.iter().rev().find_map(|message| match message {
+            ServerMessage::EntityState(state) if state.id == victim => Some(state.state),
+            _ => None,
+        })
+    };
+    arena.messages(1).await;
+    arena.bots[0]
+        .send(ClientMessage::Posture(Posture { sitting: true }))
+        .unwrap();
+    arena.messages(0).await;
+    assert_eq!(state_of(&arena.messages(1).await), Some(SITTING));
+
+    arena.apply(Command::Kill(victim)).await;
+    let seen = arena.messages(1).await;
+    assert_eq!(deaths(&seen), [(victim, None)]);
+    assert_eq!(state_of(&seen), Some(DEAD), "{seen:?}");
     arena.stop().await;
 }
 

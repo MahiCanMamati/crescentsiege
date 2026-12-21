@@ -237,6 +237,12 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
             "clip_end",
             "When to start loading the world.",
         ),
+        Entry::switch(
+            "front.select.select_or_create",
+            ValueType::Bool,
+            false,
+            "Whether the select bar may leave out its start control (GST-104A).",
+        ),
         Entry::constant(
             "front.create.slide.speed",
             ValueType::float(1.0, 100_000.0),
@@ -941,6 +947,15 @@ pub fn screen_role_mark(window: &str, role: &str) -> RoleMark {
     }
 }
 
+/// MAP-198A, GST-104A (Q-2132): whether the profile leaves a screen role unused, so that a path that does not resolve
+/// is not reported (GST-012) whatever its mark: with `front.select.select_or_create` true, Enter and a press in
+/// `start_region` start or create, and the select bar's `start` is not required. No other role is affected.
+pub fn screen_role_unused(profile: &Profile, window: &str, role: &str) -> bool {
+    window == "character_select"
+        && role == "start"
+        && profile.bool("front.select.select_or_create") == Some(true)
+}
+
 type RoleArgs<'a> = BTreeMap<&'a str, &'a str>;
 
 fn family<'a>(pattern: &'a str, role: &'a str) -> Option<RoleArgs<'a>> {
@@ -1090,6 +1105,71 @@ fn validate_screens(document: &Doc, loading: Option<&Doc>) -> Checked {
     Ok(())
 }
 
+/// The login roles a list-control world list has no place for (GST-052A): the group names and marks of GST-052 and
+/// the flat list's gauges (GST-059).
+const GROUP_ROLES: &[&str] = &[
+    "group_name.{n}",
+    "group_mark_left.{n}",
+    "group_mark_right.{n}",
+    "group_gauge.{n}.1",
+];
+
+/// GST-052A (Q-2132): a login `world_list` binding whose path names a list control in the login layout is the list
+/// form, one row per world. The form is decided by the control the path names, so a binding is refused when that is
+/// ambiguous: a list control in one of the login's layouts and another control in another, or a list control beside
+/// a group role (a group name, a group mark or a flat-list gauge) whose path resolves in the same layout. Layouts
+/// the source cannot give are left to the registry's own checks.
+fn validate_world_list_form(
+    profile: &Profile,
+    source: &dyn ProfileSource,
+    windows: &WindowRegistry,
+) -> Checked {
+    use cs_formats::layout::{self, NodeKind, registry::WindowLayout};
+
+    let Some(path) = screen_path(profile, "login", "world_list").filter(|path| !path.is_empty()) else {
+        return Ok(());
+    };
+    let assets: Vec<&str> = match windows.get("login").and_then(|window| window.layout.as_ref()) {
+        Some(WindowLayout::Shared(id)) => vec![id.as_str()],
+        Some(WindowLayout::ByNation(nations)) => nations.values().map(String::as_str).collect(),
+        None => return Ok(()),
+    };
+    let layouts: Vec<layout::Layout> = assets
+        .into_iter()
+        .filter_map(|id| source.read(id, MAX_FILE_BYTES).ok())
+        .filter_map(|bytes| layout::read(&bytes).ok())
+        .collect();
+    let lists: Vec<bool> = layouts
+        .iter()
+        .filter_map(|layout| layout.root.find_path(path.split('/')))
+        .map(|node| matches!(node.kind, NodeKind::List { .. }))
+        .collect();
+    if !lists.contains(&true) {
+        return Ok(());
+    }
+    let at = Check::root(SCREENS_FILE).at("login");
+    at.at("world_list").require(
+        lists.iter().all(|list| *list),
+        "names a list control in one login layout and another control in another (GST-052A)",
+    )?;
+    let max = MAX_WORLDS as u16;
+    for layout in &layouts {
+        for pattern in GROUP_ROLES {
+            for n in 1..=max {
+                let role = pattern.replace("{n}", &n.to_string());
+                let Some(group) = screen_path(profile, "login", &role).filter(|path| !path.is_empty()) else {
+                    continue;
+                };
+                at.at(&role).require(
+                    layout.root.find_path(group.split('/')).is_none(),
+                    "a list-control world list has no group names, marks or gauges (GST-052A)",
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn leaf_fields(doc: &Doc, prefix: &str, visit: &mut impl FnMut(String, &Field) -> Checked) -> Checked {
     for (key, value) in doc {
         let name = format!("{prefix}{key}");
@@ -1187,7 +1267,8 @@ fn validate_splash(doc: &Doc, windows: &WindowRegistry) -> Checked {
     if let Some(window) = doc.get("window") {
         at.at("window").window(window, windows)?;
     }
-    let groups = at.at("groups").array(at.get(doc, "groups")?, 1, 16)?;
+    // GST-030 (Q-2129): no groups means no splash.
+    let groups = at.at("groups").array(at.get(doc, "groups")?, 0, 16)?;
     for (index, value) in groups.iter().enumerate() {
         let at = at.at("groups").at(index);
         let group = at.table(value)?;
@@ -1198,8 +1279,12 @@ fn validate_splash(doc: &Doc, windows: &WindowRegistry) -> Checked {
         }
     }
     if let Some(index) = doc.get("sound_fade_group") {
-        at.at("sound_fade_group")
-            .int(index, 0, groups.len().saturating_sub(1) as i64)?;
+        let at = at.at("sound_fade_group");
+        let last = groups
+            .len()
+            .checked_sub(1)
+            .ok_or_else(|| at.error("there are no groups to fade on"))?;
+        at.int(index, 0, last as i64)?;
     }
     if let Some(asset) = doc.get("sound") {
         at.at("sound").asset(asset)?;
@@ -1811,6 +1896,7 @@ pub(crate) fn validate_files(
     if let Some(doc) = document(SCREENS_FILE) {
         check(validate_screens(doc, document(LOADING_FILE)));
     }
+    check(validate_world_list_form(profile, source, &data.windows));
     if let Some(doc) = document(MESSAGES_FILE) {
         check(validate_messages(doc));
     }
@@ -2938,6 +3024,22 @@ mod tests {
     }
 
     #[test]
+    fn gst_030_q2129_a_splash_may_list_no_groups_but_then_fades_on_none() {
+        if let Err(error) = load(MemorySource::new().with(SPLASH_FILE, "groups = []")) {
+            assert!(!error.problems.iter().any(|p| p.file == SPLASH_FILE), "{error}");
+        }
+        let error =
+            load(MemorySource::new().with(SPLASH_FILE, "groups = []\nsound_fade_group = 0")).unwrap_err();
+        assert!(
+            error
+                .problems
+                .iter()
+                .any(|p| p.file == SPLASH_FILE && p.key.as_deref() == Some("sound_fade_group")),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn gst_083_tracks_hold_separately_and_refuse_bad_values() {
         let file = "profile/front/camera/demo.toml";
         let text = "format=1\nkeys_per_second=2\neye=[[0,0,0],[2,4,0]]\nlook_at=[[0,0,1]]";
@@ -3133,6 +3235,7 @@ mod tests {
             ("login.keep_credentials", true),
             ("login.hide_window_on_ban", false),
             ("login.centre_panels", false),
+            ("select.select_or_create", false),
         ] {
             assert_eq!(profile.bool(&format!("front.{key}")), Some(expected), "{key}");
         }

@@ -517,6 +517,7 @@ impl AssetSource for ReleaseSource {
         if size > max_bytes {
             return Err(too_large(id, size, max_bytes));
         }
+        super::loading::read_log::note(id);
         self.0.read(id).map_err(|error| read_failure(id, error))
     }
 }

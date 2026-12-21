@@ -11,11 +11,13 @@ mod profile_overrides;
 pub mod textures;
 mod weapon_visuals;
 
+#[cfg(test)]
+pub(crate) use loading::read_log;
 pub use loading::{
     Assets, LOAD_TIMEOUT, PrerequisiteMissing, ReleaseProfile, Result, RuntimeProfile, TextureGroup,
     TextureGroups, Textures, audio_config, load_item_profile, read_kind,
 };
-pub(crate) use loading::{SharedRelease, check_kind};
+pub(crate) use loading::{PartRead, ReleaseReader, SharedRelease, check_kind};
 pub use weapon_visuals::{ScriptedWeaponVisuals, WEAPON_VISUALS};
 
 /// The asset kinds and format versions every reader admits: the shared table `cs_formats::admitted::ADMITTED`,

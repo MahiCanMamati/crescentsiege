@@ -403,6 +403,55 @@ fn chat(messages: &[ServerMessage]) -> Vec<Result<String, ChatFailReason>> {
         .collect()
 }
 
+/// LIM-011 (Q-1402): `chat_rate` 0 turns off the chat bucket only; the other classes keep
+/// theirs. With the GM bucket at two commands, a third is over it and answered `rate limited`
+/// (GM-013), while chat lines past any burst all go through.
+#[tokio::test]
+async fn lim_011_q_1402_with_the_chat_bucket_off_the_other_buckets_still_limit() {
+    let _timed = Timed::start("lim_011 chat off");
+    let world = World::start_with(Content::new(), |config| {
+        config.chat_bucket = false;
+        config.limits.rate_chat_per_sec = cs_net::limits::MAX_RATE;
+        config.limits.rate_chat_burst = cs_net::limits::MAX_RATE;
+        config.limits.chat_duplicate_window = Duration::ZERO;
+        config.limits.rate_gm_per_sec = 1;
+        config.limits.rate_gm_burst = 2;
+    })
+    .await;
+    let keeper = world.player(Seed::new("Keeper").gm(GmLevel::GameMaster)).await;
+    let (mut bot, entity, _) = world.join("Keeper", keeper).await;
+    for _ in 0..3 {
+        bot.gm_command("where").unwrap();
+    }
+    let answers: Vec<_> = zone_barrier(&mut bot, entity)
+        .await
+        .iter()
+        .filter_map(|message| match message {
+            ServerMessage::GmResult(result) => Some((result.ok, result.text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert!(answers[..2].iter().all(|(ok, _)| *ok), "{answers:?}");
+    assert_eq!(answers[2], (false, "rate limited".to_owned()));
+
+    for _ in 0..40 {
+        say(&bot, "again");
+    }
+    // The GM bucket is empty now, so the barrier is the fortieth line itself.
+    let received = std::cell::Cell::new(0);
+    let seen = until(&mut bot, |message| {
+        received.set(received.get() + usize::from(matches!(message, ServerMessage::ChatReceive(_))));
+        received.get() == 40
+    })
+    .await;
+    assert!(
+        chat(&seen).iter().all(|line| *line == Ok("again".to_owned())),
+        "{seen:?}"
+    );
+    world.end().await;
+}
+
 /// LIM-013: a line with the channel, recipient and text of one accepted in the last
 /// `chat_duplicate_window` (3 s) is dropped and answered `rate_limited`, as is a line the chat
 /// bucket drops, with at most one such reply per second; a muted character gets `muted`.
