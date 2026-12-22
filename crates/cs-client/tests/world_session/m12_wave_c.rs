@@ -236,6 +236,7 @@ current='war_test.current'
 confirm='war_test.buy'
 confirm_tinted='war_test.dye'
 confirm_repaint='war_test.repaint'
+tint_refused='war_test.tint_refused'
 price={{money='war_test.money',points='war_test.points'}}
 grade='war_test.grade_line'
 [wkc.catapult]
@@ -317,6 +318,7 @@ ok={{text='war_test.bought',show='info'}}
 "war_test.buy"="Buy {name} for {price}"
 "war_test.dye"="Buy {name} for {price} and {points:int} points"
 "war_test.repaint"="Repaint for {points} points"
+"war_test.tint_refused"="Tint refused"
 "war_test.leader"="Chief only"
 "war_test.bought"="Cloak purchased"
 "war_test.design"="Scout"
@@ -1358,7 +1360,8 @@ fn t_wkc_08_cloak_grid_samples_the_picker_and_collapses_duplicate_designs() {
     assert!(shown(&front, "cloak_palette"));
     assert_eq!(text(&front, "cloak_shop", "text_price"), "Current cloak");
     click(&mut front, &mut clock, "cloak_shop", "area_base0");
-    assert_eq!(text(&front, "cloak_shop", "text_price"), "No cloak selected");
+    // WKC-110 (Q-2159): the base press keeps the opening pattern 0, so the selection is row 4 at once.
+    assert_eq!(text(&front, "cloak_shop", "text_price"), "30 points");
     click(&mut front, &mut clock, "cloak_shop", "area_pattern0");
     assert_eq!(text(&front, "cloak_shop", "text_price"), "30 points");
     let [l, t, r, b] = node(window(&front, "cloak_palette"), "img_palette").rect;
@@ -1504,6 +1507,12 @@ fn t_blc_07_cloak_grid_orders_pairs_and_flips_each_cell_before_accepting_input()
         );
     }
     click(&mut front, &mut clock, CLOAK_SHOP, "area_base0");
+    // Q-2159: the selected base pressed while the current cloak is selected flips the cells too, and keeps the
+    // opening pattern 0, selecting row 10.
+    let [left, _, right, _] = node(window(&front, CLOAK_SHOP), "img_pattern_back0").rect;
+    let flipping = grid_picture(&mut front, "img_pattern_back0").unwrap();
+    assert!(flipping.rect[2] - flipping.rect[0] < (right - left) as f32);
+    assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "10.000 coins");
     for _ in 0..61 {
         clock.run(&mut front);
     }
@@ -1619,7 +1628,8 @@ fn t_blc_07_cloak_confirmations_use_selection_colour_and_clan_authority() {
         let (mut front, mut clock, recording) = movement_session_from(script, &fixture, add_grid_designs);
         push(&mut front, &mut clock, 77);
         click(&mut front, &mut clock, "cloak_list", "btn_mantle");
-        assert_eq!(shown(&front, CLOAK_PALETTE), tint_points.is_some());
+        // WKC-108 (Q-2149): in grid mode the palette opens with the shop, `tint_points` or not.
+        assert!(shown(&front, CLOAK_PALETTE));
         if !current {
             click(&mut front, &mut clock, CLOAK_SHOP, "area_base0");
             click(&mut front, &mut clock, CLOAK_SHOP, "area_pattern0");
@@ -1669,6 +1679,291 @@ fn t_blc_07_cloak_confirmations_use_selection_colour_and_clan_authority() {
             );
         }
     }
+}
+
+fn grid_clan_cloak(cloak: u16) -> S {
+    let mut event = grid_clan(1);
+    if let S::EntitySocial { social, .. } = &mut event {
+        social.clan.as_mut().unwrap().cloak = cloak;
+    }
+    event
+}
+
+/// Whether the control's rect carries WKC-110's selection outline (`wkc.cloak.select_colour`, default 0xff00ff00).
+fn outlined(front: &mut FrontRuntime, path: &str) -> bool {
+    let [left, top, right, _] = node(window(front, CLOAK_SHOP), path)
+        .rect
+        .map(|value| value as f32);
+    let mut draw = UiDrawList::default();
+    front.draw_ui(&mut draw);
+    draw.quads.iter().any(|quad| {
+        matches!(quad.texture, cs_ui::draw::UiTexture::Solid)
+            && quad.colour == 0xff00ff00
+            && quad.rect == [left, top, right, top + 1.0]
+    })
+}
+
+/// The cloak the shop's model wears: (model, base, blend, colour).
+fn worn(front: &FrontRuntime) -> Option<(u32, Option<String>, Option<String>, u32)> {
+    let cloak = front.cloak_character_preview().unwrap().dressing.cloak?;
+    Some((
+        cloak.model,
+        cloak.material.base,
+        cloak.material.blend,
+        cloak.material.colour,
+    ))
+}
+
+fn pick_colour(front: &mut FrontRuntime, clock: &mut FrameLoop) {
+    let [l, t, r, b] = node(window(front, CLOAK_PALETTE), "img_palette").rect;
+    click_at(
+        front,
+        clock,
+        CursorPosition {
+            x: f64::from(l) * 0.25 + f64::from(r) * 0.75,
+            y: f64::from(t + b) * 0.5,
+        },
+    );
+}
+
+fn grid_cloak(id: u16) -> (u32, Option<String>, Option<String>) {
+    let (_, base, pattern) = CLOAK_GRID.into_iter().find(|(cloak, _, _)| *cloak == id).unwrap();
+    (
+        u32::from(id),
+        BASES.get(base).map(|base| (*base).to_owned()),
+        PATTERNS.get(pattern).unwrap().map(str::to_owned),
+    )
+}
+
+// WKC-110 (Q-2147, Q-2148): when the shop shows, the first base backs the pattern cells, the first pattern is
+// selected and outlined, and the current cell is the selection and outlined, with no base cell outlined. Without a
+// current cloak the cell is still the selection, empty: its pictures and area hide, `text_price` shows
+// `wkc.cloak.none`, and Buy shows the repaint box whose Yes sends nothing.
+#[test]
+fn t_wkc_110_cloak_shop_opens_on_the_current_cell_the_first_base_and_the_first_pattern() {
+    let fixture = source("", None, true).with("texture/picker.ktx2", picker());
+    for current in [true, false] {
+        let script = WorldScript::new(OWN).on_send(
+            World::Emote { action: 77 },
+            [
+                (0, grid_clan_cloak(if current { 12 } else { 0 })),
+                (0, grid_offers(Some(15))),
+            ],
+        );
+        let (mut front, mut clock, recording) = movement_session_from(script, &fixture, add_grid_designs);
+        push(&mut front, &mut clock, 77);
+        click(&mut front, &mut clock, "cloak_list", "btn_mantle");
+        assert!(shown(&front, CLOAK_SHOP));
+        // Base 0 has a row for every pattern (10, 13 and 14), so every pattern cell shows over its back.
+        for (index, pattern) in PATTERNS.into_iter().enumerate() {
+            assert_eq!(
+                grid_picture(&mut front, &format!("img_pattern_back{index}"))
+                    .unwrap()
+                    .texture
+                    .asset_id(),
+                Some(BASES[0])
+            );
+            assert_eq!(
+                grid_picture(&mut front, &format!("img_pattern{index}"))
+                    .as_ref()
+                    .and_then(|quad| quad.texture.asset_id()),
+                pattern
+            );
+            assert_eq!(outlined(&mut front, &format!("img_pattern{index}")), index == 0);
+        }
+        for index in 0..BASES.len() {
+            assert!(!outlined(&mut front, &format!("img_base{index}")), "base {index}");
+        }
+        assert!(outlined(&mut front, "img_current"));
+        for path in ["img_current", "img_current_back", "area_current"] {
+            assert_eq!(node(window(&front, CLOAK_SHOP), path).hidden, !current, "{path}");
+        }
+        if current {
+            assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "Current cloak");
+            assert_eq!(text(&front, CLOAK_SHOP, "text_grade"), "[Grade 3]");
+            let (model, base, blend) = grid_cloak(12);
+            assert_eq!(worn(&front), Some((model, base, blend, 0x1999bb)));
+        } else {
+            assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "No cloak selected");
+            assert_eq!(text(&front, CLOAK_SHOP, "text_grade"), "");
+            assert_eq!(worn(&front), None);
+            click(&mut front, &mut clock, CLOAK_SHOP, "area_current");
+            assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "No cloak selected");
+            assert!(outlined(&mut front, "img_current"));
+            click(&mut front, &mut clock, CLOAK_SHOP, "btn_buy");
+            assert_eq!(
+                front.ui.messages.focused().unwrap().request().text,
+                "Repaint for 15 points"
+            );
+            box_answer(&mut front, &mut clock, BoxAnswer::Yes);
+            assert!(front.ui.messages.focused().is_none());
+            assert!(requests(&recording).is_empty());
+            assert!(shown(&front, CLOAK_SHOP));
+        }
+    }
+}
+
+// WKC-110 (Q-2147): a pattern pressed while the current cloak is selected is previewed with the selected base and
+// outlined, but the current cloak stays selected, so Buy still repaints it. The texts show the previewed row, and a
+// press on `area_current` ends the preview, keeping the selected pattern (Q-2159).
+#[test]
+fn t_wkc_110_cloak_pattern_previews_while_the_current_cloak_stays_selected() {
+    let fixture = source("", None, true).with("texture/picker.ktx2", picker());
+    let repaint = C::CloakBuy {
+        npc: NPC,
+        cloak: 12,
+        colour: 0,
+    };
+    let script = WorldScript::new(OWN)
+        .on_send(
+            World::Emote { action: 77 },
+            [(0, grid_clan(1)), (0, grid_offers(Some(15)))],
+        )
+        .on_send(
+            repaint.clone(),
+            [(
+                0,
+                S::CloakResult {
+                    cloak: 12,
+                    code: WkcCode::Ok,
+                },
+            )],
+        );
+    let (mut front, mut clock, recording) = movement_session_from(script, &fixture, add_grid_designs);
+    push(&mut front, &mut clock, 77);
+    click(&mut front, &mut clock, "cloak_list", "btn_mantle");
+    click(&mut front, &mut clock, CLOAK_SHOP, "area_pattern2");
+    let (model, base, blend) = grid_cloak(14);
+    assert_eq!(worn(&front), Some((model, base, blend, 0)));
+    assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "14.000 coins");
+    assert_eq!(text(&front, CLOAK_SHOP, "text_grade"), "[Grade 5]");
+    assert!(outlined(&mut front, "img_pattern2"));
+    assert!(!outlined(&mut front, "img_pattern0"));
+    assert!(outlined(&mut front, "img_current"));
+    assert!(!outlined(&mut front, "img_base0"));
+    click(&mut front, &mut clock, CLOAK_SHOP, "area_current");
+    let (model, base, blend) = grid_cloak(12);
+    assert_eq!(worn(&front), Some((model, base, blend, 0x1999bb)));
+    assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "Current cloak");
+    assert_eq!(text(&front, CLOAK_SHOP, "text_grade"), "[Grade 3]");
+    assert!(outlined(&mut front, "img_pattern2"));
+    assert!(outlined(&mut front, "img_current"));
+    click(&mut front, &mut clock, CLOAK_SHOP, "area_pattern1");
+    assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "13.000 coins");
+    click(&mut front, &mut clock, CLOAK_SHOP, "btn_buy");
+    assert_eq!(
+        front.ui.messages.focused().unwrap().request().text,
+        "Repaint for 15 points"
+    );
+    box_answer(&mut front, &mut clock, BoxAnswer::Yes);
+    assert_eq!(requests(&recording), [repaint]);
+}
+
+// WKC-110 (Q-2147, Q-2159): choosing a base, the selected one included, takes the selection off the current cloak,
+// moves the outline from the current cell to the base and resets the colour to none; the selected pattern is kept,
+// so the selection is the row of (new base, that pattern), or nothing when there is none.
+#[test]
+fn t_wkc_110_cloak_base_takes_the_selection_off_the_current_cloak_and_resets_the_colour() {
+    let fixture = source("", None, true).with("texture/picker.ktx2", picker());
+    let script = WorldScript::new(OWN).on_send(
+        World::Emote { action: 77 },
+        [(0, grid_clan(1)), (0, grid_offers(Some(15)))],
+    );
+    let (mut front, mut clock, recording) = movement_session_from(script, &fixture, add_grid_designs);
+    push(&mut front, &mut clock, 77);
+    click(&mut front, &mut clock, "cloak_list", "btn_mantle");
+    pick_colour(&mut front, &mut clock);
+    assert_eq!(worn(&front).map(|(.., colour)| colour), Some(0x123456));
+    // The selected base with the opening pattern 0: row 10.
+    click(&mut front, &mut clock, CLOAK_SHOP, "area_base0");
+    assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "10.000 coins");
+    let (model, base, blend) = grid_cloak(10);
+    assert_eq!(worn(&front), Some((model, base, blend, 0)));
+    assert!(!outlined(&mut front, "img_current"));
+    assert!(outlined(&mut front, "img_base0"));
+    assert!(outlined(&mut front, "img_pattern0"));
+    click(&mut front, &mut clock, CLOAK_SHOP, "area_pattern2");
+    assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "14.000 coins");
+    // Base 1 has no row with pattern 2: nothing is selected.
+    click(&mut front, &mut clock, CLOAK_SHOP, "area_base1");
+    assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "No cloak selected");
+    assert_eq!(text(&front, CLOAK_SHOP, "text_grade"), "");
+    assert_eq!(worn(&front), None);
+    assert!(outlined(&mut front, "img_base1"));
+    assert!(!outlined(&mut front, "img_base0"));
+    // Pattern 2 is still the selected one: base 2 with it is row 12.
+    click(&mut front, &mut clock, CLOAK_SHOP, "area_base2");
+    assert_eq!(text(&front, CLOAK_SHOP, "text_price"), "12.000 coins");
+    let (model, base, blend) = grid_cloak(12);
+    assert_eq!(worn(&front), Some((model, base, blend, 0)));
+    pick_colour(&mut front, &mut clock);
+    assert_eq!(worn(&front).map(|(.., colour)| colour), Some(0x123456));
+    click(&mut front, &mut clock, CLOAK_SHOP, "area_base0");
+    let (model, base, blend) = grid_cloak(14);
+    assert_eq!(worn(&front), Some((model, base, blend, 0)));
+    assert!(outlined(&mut front, "img_base0"));
+    assert!(outlined(&mut front, "img_pattern2"));
+    click(&mut front, &mut clock, CLOAK_SHOP, "btn_buy");
+    assert_eq!(
+        front.ui.messages.focused().unwrap().request().text,
+        "Buy Scout for 14.000 coins"
+    );
+    assert!(requests(&recording).is_empty());
+}
+
+// WKC-108, WKC-110 (Q-2149): in grid mode the palette opens with the shop without `tint_points`; a colour can be
+// picked and tints the preview, but Yes refuses it with `wkc.cloak.tint_refused`, sends nothing and resets it.
+#[test]
+fn t_wkc_110_cloak_grid_palette_opens_without_tint_points_and_yes_refuses_the_colour() {
+    let fixture = source("", None, true).with("texture/picker.ktx2", picker());
+    let buy = C::CloakBuy {
+        npc: NPC,
+        cloak: 10,
+        colour: 0,
+    };
+    let script = WorldScript::new(OWN)
+        .on_send(
+            World::Emote { action: 77 },
+            [(0, grid_clan(1)), (0, grid_offers(None))],
+        )
+        .on_send(
+            buy.clone(),
+            [(
+                0,
+                S::CloakResult {
+                    cloak: 10,
+                    code: WkcCode::Ok,
+                },
+            )],
+        );
+    let (mut front, mut clock, recording) = movement_session_from(script, &fixture, add_grid_designs);
+    push(&mut front, &mut clock, 77);
+    click(&mut front, &mut clock, "cloak_list", "btn_mantle");
+    assert!(shown(&front, CLOAK_PALETTE));
+    click(&mut front, &mut clock, CLOAK_SHOP, "area_base0");
+    click(&mut front, &mut clock, CLOAK_SHOP, "area_pattern0");
+    pick_colour(&mut front, &mut clock);
+    assert_eq!(worn(&front).map(|(.., colour)| colour), Some(0x123456));
+    click(&mut front, &mut clock, CLOAK_SHOP, "btn_buy");
+    assert_eq!(
+        front.ui.messages.focused().unwrap().request().text,
+        "Buy Scout for 10.000 coins and  points"
+    );
+    box_answer(&mut front, &mut clock, BoxAnswer::Yes);
+    assert_eq!(
+        front.ui.messages.focused().unwrap().request().text,
+        "Tint refused"
+    );
+    assert!(requests(&recording).is_empty());
+    assert_eq!(worn(&front).map(|(.., colour)| colour), Some(0));
+    box_answer(&mut front, &mut clock, BoxAnswer::Ok);
+    click(&mut front, &mut clock, CLOAK_SHOP, "btn_buy");
+    assert_eq!(
+        front.ui.messages.focused().unwrap().request().text,
+        "Buy Scout for 10.000 coins"
+    );
+    box_answer(&mut front, &mut clock, BoxAnswer::Yes);
+    assert_eq!(requests(&recording), [buy]);
 }
 
 #[test]

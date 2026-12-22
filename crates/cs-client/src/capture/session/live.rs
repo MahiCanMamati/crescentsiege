@@ -254,6 +254,13 @@ impl<'a> Live<'a> {
                 .validate_client(max, |name| front.ui.windows.registered(name))?;
         }
         front.install_settings_store(store);
+        // Q-2157 (REF-030): the client reads its symbol source files (CSC-083) from the realm's settings folder the
+        // replay's server wrote the start's `[[symbol_files]]` to; without them the client has no symbol folders.
+        if let Target::Embedded(server) = target
+            && let Some(folders) = &server.client_folders
+        {
+            front.install_symbol_directories(folders.settings(), folders.cache());
+        }
         let mut renderer = Renderer::new(source, gpu, &front, size, |key| front.current_setting(key))?;
         // Q-2023 (REF-030): on the virtual clock the world's loads finish by the next step, however long they take.
         if link.borrow().virtual_clock() {
@@ -337,6 +344,9 @@ impl<'a> Live<'a> {
 
     pub fn step(&mut self) -> Result<()> {
         self.sync_server()?;
+        // Q-2157 (REF-030): the symbol file jobs queued by the last step have run, so their answers reach this step on
+        // every run; without symbol folders there are none.
+        self.front.wait_symbol_jobs();
         self.clock.run(&mut InputFrame {
             front: &mut self.front,
             scene: &self.renderer.scene,

@@ -714,12 +714,12 @@ async fn war_102_103_castle_town_tax_up_to_its_maximum_and_rate_reset() {
     social.world.end().await;
 }
 
-/// WAR-105, WAR-106: `CloakList` leaves out unlisted rows and `owner_only` rows for a clan without
-/// a castle; `CloakBuy` from a chief (`not_member`, `not_leader`) of a clan whose tier allows the
-/// row and the colour (`level`), for a listed row a non-owner may buy (`not_allowed`), with a
-/// palette colour (`not_allowed`), paying money (`not_enough_money`) and clan points plus the
-/// colour's points (`not_enough_points`; a sum past 2⁶³ − 1 is `invalid`); the current cloak only
-/// repaints, paying the colour alone. With and without a palette.
+/// WAR-105, WAR-106: `CloakList` offers a clan member every listed row, whatever the clan's
+/// tier or castle (Q-2145); `CloakBuy` from a chief (`not_member`, `not_leader`) of a clan whose
+/// tier allows the row and the colour (`level`), for a listed row a non-owner may buy
+/// (`not_allowed`), with a palette colour (`not_allowed`), paying money (`not_enough_money`) and
+/// clan points plus the colour's points (`not_enough_points`; a sum past 2⁶³ − 1 is `invalid`);
+/// the current cloak only repaints, paying the colour alone. With and without a palette.
 #[tokio::test]
 async fn war_105_106_cloak_money_points_palette_repaint_and_free_colour() {
     let _timed = Timed::start("war_105");
@@ -745,12 +745,21 @@ async fn war_105_106_cloak_money_points_palette_repaint_and_free_colour() {
         let (mut outsider, _) = join(&social, "Outsider", 4).await;
         let npc = npcs[&9];
         buy(&mut chief, npc, 1, 0, Code::NotAllowed).await;
-        for bot in [&mut chief, &mut member, &mut novice, &mut outsider] {
+        // WAR-105 (Q-2145): every listed row (3 isn't), whatever the clan's tier, grade or
+        // castle, so the tier-1 novice is offered 2 (tier 2) and 4 although no clan owns the
+        // castle. None outside a clan.
+        for (bot, offered) in [
+            (&mut chief, &[1, 2, 4, 5, 6, 7][..]),
+            (&mut member, &[1, 2, 4, 5, 6, 7]),
+            (&mut novice, &[1, 2, 4, 5, 6, 7]),
+            (&mut outsider, &[]),
+        ] {
             bot.interact(npc).unwrap();
             let S::CloakList(list) = next(bot, |m| matches!(m, S::CloakList(_))).await else {
                 unreachable!()
             };
-            assert!(list.cloaks.iter().all(|row| row.cloak != 3 && row.cloak != 4));
+            let ids: Vec<_> = list.cloaks.iter().map(|row| row.cloak).collect();
+            assert_eq!(ids, offered);
         }
         buy(&mut outsider, npc, 1, 0, Code::NotMember).await;
         buy(&mut member, npc, 1, 0, Code::NotLeader).await;

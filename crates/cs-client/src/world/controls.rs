@@ -415,6 +415,21 @@ impl WorldControls {
         self.reports.send(&self.mover, 0.0, now, messages);
     }
 
+    /// Stops as [`Self::stop_with_report`], but reports only a stop the server has not been told of (INP-095: never
+    /// two stop reports in a row): a player standing where it was last reported or placed (INP-097) sends nothing.
+    /// The placed height is not reported, so a repeated stop would move the character on the server by its grounding.
+    pub(crate) fn stop_once(&mut self, now: f64, messages: &mut Vec<ClientMessage>) {
+        let reported = self.mover.mode == Mode::Stopped
+            && self.reports.mode == Mode::Stopped
+            && self.mover.position == self.reports.position;
+        self.mover.stop();
+        self.follow = None;
+        self.stop_for_target = false;
+        if !reported {
+            self.reports.send(&self.mover, 0.0, now, messages);
+        }
+    }
+
     pub(crate) fn attack_locked(&self) -> bool {
         let locks = self.mover.locks;
         locks.dead
@@ -2271,6 +2286,44 @@ mod tests {
         assert!(modes(&result).is_empty());
         assert!(!controls.mover.auto_run);
         assert_eq!(controls.mover.mode, Mode::Stopped);
+    }
+
+    /// INP-095, INP-097 (MCH-020): a stop that the server already knows of is not reported again; a placed player
+    /// standing still sends nothing, a moving one one stop report, and a second stop nothing.
+    #[test]
+    fn inp_095_stop_once_sends_no_second_stop_report() {
+        let (profile, mut controls) = setup();
+        let world = Ground(Some(4.70));
+        step(
+            &mut controls,
+            &world,
+            &profile,
+            &movement(NONE, &[], false),
+            frame_time(1),
+        );
+        let mut messages = Vec::new();
+        controls.stop_once(1.0, &mut messages);
+        assert!(messages.is_empty(), "standing where it was placed");
+        step(
+            &mut controls,
+            &world,
+            &profile,
+            &movement(NONE, &["auto_run"], false),
+            frame_time(2),
+        );
+        assert_ne!(controls.mover.mode, Mode::Stopped);
+        controls.stop_once(2.0, &mut messages);
+        assert!(matches!(
+            messages.as_slice(),
+            [ClientMessage::MoveInput {
+                mode: MoveMode::Stop,
+                ..
+            }]
+        ));
+        assert_eq!(controls.mover.mode, Mode::Stopped);
+        messages.clear();
+        controls.stop_once(2.1, &mut messages);
+        assert!(messages.is_empty(), "never two stop reports in a row");
     }
 
     #[test]

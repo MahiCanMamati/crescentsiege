@@ -642,7 +642,7 @@ impl Zone {
     pub(super) fn stall_moved(&mut self, entity: EntityId, before: [f32; 3]) {
         if self.residents.get(&entity).is_some_and(|player| {
             player.inventory.stall.as_ref().is_some_and(|stall| {
-                !within(
+                !within_on_ground(
                     stall.anchor,
                     player.spawn.position,
                     self.stall_settings.move_tolerance,
@@ -998,6 +998,11 @@ fn within(a: [f32; 3], b: [f32; 3], range: f64) -> bool {
         <= range * range
 }
 
+/// MCS-005 (Q-2153): the owner's move is measured on the ground plane; height is ignored.
+fn within_on_ground(a: [f32; 3], b: [f32; 3], range: f64) -> bool {
+    within([a[0], 0.0, a[2]], [b[0], 0.0, b[2]], range)
+}
+
 fn exact(number: u64) -> Value {
     if number <= cs_script::MAX_SAFE_INTEGER as u64 {
         Value::Int(number as i64)
@@ -1069,4 +1074,18 @@ fn compute_board(
     };
     board.resize(length, 0);
     board
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MCS-005 (Q-2153): the owner's move tolerance is measured on the ground plane, so a height
+    /// change alone never closes a stall.
+    #[test]
+    fn mcs_005_move_tolerance_ignores_height() {
+        assert!(within_on_ground([1.0, 0.0, 1.0], [1.3, 5.0, 1.4], 0.5));
+        assert!(!within_on_ground([1.0, 0.0, 1.0], [1.4, 0.0, 1.4], 0.5));
+        assert!(!within([1.0, 0.0, 1.0], [1.3, 5.0, 1.4], 0.5));
+    }
 }

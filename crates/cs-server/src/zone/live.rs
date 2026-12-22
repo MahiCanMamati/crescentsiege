@@ -154,6 +154,18 @@ impl Zone {
     /// A zone change that a tick's own move causes takes the character away with the rest of
     /// that tick's reports dropped, as before: the reports waiting then are not applied either.
     pub(super) async fn apply_waiting_moves(&mut self, entity: EntityId) {
+        self.apply_moves_early(entity, MoveSource::Leave).await;
+    }
+
+    /// MCS-005: a `StallOpen` takes the stall's anchor after the move reports sent before it, so
+    /// a stop report still waiting for the tick doesn't move the owner off a stall it just
+    /// opened. The waiting reports are applied as the next tick would apply them, warps and area
+    /// events included.
+    pub(super) async fn apply_moves_before_request(&mut self, entity: EntityId) {
+        self.apply_moves_early(entity, MoveSource::Request).await;
+    }
+
+    async fn apply_moves_early(&mut self, entity: EntityId, source: MoveSource) {
         if self.applying_moves {
             return;
         }
@@ -172,7 +184,7 @@ impl Zone {
         self.applying_moves = true;
         for input in reports {
             // Boxed: a zone change applies the waiting reports before it takes the character.
-            if !Box::pin(self.apply_move(entity, input, MoveSource::Leave)).await {
+            if !Box::pin(self.apply_move(entity, input, source)).await {
                 break;
             }
         }
@@ -184,7 +196,9 @@ impl Zone {
         // A leave's reports are judged as the next tick would judge them: one tick period on.
         let now = match source {
             MoveSource::Tick => self.tick_at,
-            MoveSource::Leave => self.tick_at + Duration::from_secs_f64(1.0 / f64::from(self.hz.max(1))),
+            MoveSource::Leave | MoveSource::Request => {
+                self.tick_at + Duration::from_secs_f64(1.0 / f64::from(self.hz.max(1)))
+            }
         };
         let Some(resident) = self.residents.get_mut(&entity) else {
             return false;
@@ -309,7 +323,7 @@ impl Zone {
         });
         let mut warps = Vec::new();
         // A leaving character starts no warp and no area event: it is on its way out.
-        if source == MoveSource::Tick && resident.alive() && !resident.locks.in_room {
+        if source != MoveSource::Leave && resident.alive() && !resident.locks.in_room {
             warps.extend(self.map.server.data.warps.iter().filter(|warp| {
                 resident.character.state.level >= warp.min_level
                     && (warp.nations.is_empty() || warp.nations.contains(&resident.character.nation))
@@ -331,7 +345,7 @@ impl Zone {
         self.move_interest(entity, before);
         if before != to {
             self.end_statuses(entity, crate::data::skills::StatusEnd::Move);
-            if source == MoveSource::Tick {
+            if source != MoveSource::Leave {
                 self.area_events(entity, before, to);
             }
         }
@@ -1171,6 +1185,9 @@ enum MoveSource {
     Tick,
     /// The reports still waiting when the character leaves the zone (SRV-003, Q-1690).
     Leave,
+    /// The reports waiting when a request that must follow them arrives (a `StallOpen`,
+    /// MCS-005): judged as the next tick would judge them, with its warps and area events.
+    Request,
 }
 
 fn take_due_move(

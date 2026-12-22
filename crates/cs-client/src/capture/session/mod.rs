@@ -19,6 +19,7 @@ mod server;
 mod setup;
 pub(super) mod smoke;
 mod start;
+mod symbol_files;
 mod tax;
 mod traffic;
 

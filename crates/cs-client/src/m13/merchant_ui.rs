@@ -1187,7 +1187,7 @@ impl FrontRuntime {
     pub(super) fn stop_for_merchant(&mut self) {
         let mut messages = Vec::new();
         if let Some(controls) = &mut self.world_controls {
-            controls.stop_with_report(self.time.now, &mut messages);
+            controls.stop_once(self.time.now, &mut messages);
         }
         for message in messages {
             if let Err(error) = self.send_world(message) {

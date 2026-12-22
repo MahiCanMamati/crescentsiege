@@ -654,3 +654,228 @@ async fn fms_110_an_npc_caster_cannot_summon_a_guard() {
     );
     arena.stop().await;
 }
+
+/// SKS-032 (WLD-083): an NPC's relation to a player is `enemy` only when the player could strike
+/// it. With `combat.protect_own_nation`, an `enemies` area the NPC casts around itself hits its
+/// target of another nation and spares a player of its own nation standing beside it.
+#[tokio::test]
+async fn sks_032_an_npc_area_spares_a_player_of_its_own_nation() {
+    let _timed = Timed::start("sks_032_npc_area");
+    let (templates, spawns) = placements(&[(1, 13.0, 10.0)]);
+    let rules = RULES.replacen(
+        "return {",
+        r#"
+return {
+    npc_action = function(npc, target, rng)
+        return {kind = "skill", skill = 103, area = true, extra_delay = 0}
+    end,
+"#,
+        1,
+    );
+    let mut arena = Arena::start(
+        fixture_with_skills(
+            "",
+            &templates,
+            "
+[[row]]
+id = 1
+attack_range = 2.0
+attack_interval = 2.0
+special_skill = 102
+special_chance = 10000
+",
+            &spawns,
+            &rules,
+        )
+        .part("combat", "protect_own_nation = true\n"),
+        &[player("Target", 12.0, 10.0), player("Ally", 13.5, 10.5).nation(2)],
+    )
+    .await;
+    order(&arena, 1).await;
+    arena.tick(12).await;
+    let events = arena.messages(0).await;
+    let hit: Vec<_> = events
+        .iter()
+        .find_map(|event| match event {
+            ServerMessage::SkillEffect(effect) if effect.skill == 103 => {
+                Some(effect.entries.iter().map(|entry| entry.target).collect())
+            }
+            _ => None,
+        })
+        .expect("the NPC's area landed");
+    assert_eq!(hit, [arena.ids[0]]);
+    arena.stop().await;
+}
+
+/// SKS-034, SKS-084: a status on an NPC with a `cast_speed` mod of 200 percent divides its cast
+/// times by 2, as for a player: a 1 s skill starts with a 0.5 s cast time.
+#[tokio::test]
+async fn sks_034_sks_084_an_npc_casts_faster_under_a_cast_speed_status() {
+    let _timed = Timed::start("sks_084_cast_speed");
+    let (templates, spawns) = placements(&[(1, 13.0, 10.0)]);
+    let skills = format!(
+        "{SKILLS}
+[[row]]
+id = 106
+name = 'test.quicken'
+aim = 'target'
+affects = 'npcs'
+range_mode = 'unlimited'
+
+[[row]]
+id = 107
+name = 'test.slow_bolt'
+aim = 'target'
+affects = 'enemies'
+range = 9.0
+cast_time = 1.0
+"
+    );
+    let effects = format!(
+        "{EFFECTS}
+[[row]]
+skill = 106
+order = 0
+kind = 'status'
+status = 1
+duration = 30
+mods = [{{value = 'cast_speed', add = 0, percent = 200}}]
+
+[[row]]
+skill = 107
+order = 0
+kind = 'spell'
+amount = -1
+"
+    );
+    // The fixture's timing rule and its refusal of player casts are left out.
+    let rules = RULES
+        .replace(
+            "    skill_timing = function(caster, skill)
+        return {cast_time = if skill.id == 101 and caster.nation == 2 then 0.15 else skill.cast_time,
+                cooldown = skill.cooldown}
+    end,
+",
+            "",
+        )
+        .replace("caster.kind == \"player\" or ", "");
+    assert!(!rules.contains("skill_timing") && rules.contains("skill_check"));
+    let fixture = fixture_with_skills(
+        "",
+        &templates,
+        "[[row]]\nid = 1\nattack_style = 'ranged'\ncast_skill = 107",
+        &spawns,
+        &rules,
+    )
+    .file("tables/skills.toml", &skills)
+    .file("tables/skill_effects.toml", &effects)
+    .file("tables/statuses.toml", "[[row]]\nid = 1\nkey = 'quickened'\n");
+    let mut arena = Arena::start(fixture, &[player("Target", 12.0, 10.0)]).await;
+    let npc = arena.npcs[&1];
+    arena.bots[0]
+        .skill_cast(SkillCast {
+            seq: 1,
+            skill: 106,
+            target: Some(npc),
+            point: None,
+            power: None,
+            status: None,
+            familiar: None,
+        })
+        .unwrap();
+    arena.tick(1).await;
+    let events = arena.messages(0).await;
+    assert!(
+        events.iter().any(|event| matches!(event,
+            ServerMessage::SkillEffect(effect) if effect.skill == 106 && effect.entries.iter().any(|hit| hit.target == npc))),
+        "{events:?}"
+    );
+    order(&arena, 1).await;
+    arena.tick(40).await;
+    let events = arena.messages(0).await;
+    let start = events
+        .iter()
+        .find_map(|event| match event {
+            ServerMessage::SkillCastStart(start) if start.caster == npc && start.skill == 107 => Some(start),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the NPC started no cast: {events:?}"));
+    assert_eq!(start.cast_time, 0.5);
+    arena.stop().await;
+}
+
+/// SKS-081 (WLD-060): an NPC that acts by casting tests its cast's range for its reach: with its
+/// target 8 m away and a 3 m skill it closes in first, and fires once within range.
+#[tokio::test]
+async fn sks_081_an_npc_caster_closes_to_its_skill_range_before_casting() {
+    let _timed = Timed::start("sks_081_reach");
+    let (templates, spawns) = placements(&[(1, 4.0, 10.0)]);
+    let skills = format!(
+        "{SKILLS}\n[[row]]\nid = 108\nname = 'test.close_bolt'\naim = 'target'\naffects = 'enemies'\nrange = 3.0\ncast_time = 0.1\n"
+    );
+    let effects = format!("{EFFECTS}\n[[row]]\nskill = 108\norder = 0\nkind = 'spell'\namount = -1\n");
+    let fixture = fixture_with_skills(
+        "",
+        &templates,
+        "[[row]]\nid = 1\nattack_style = 'ranged'\ncast_skill = 108",
+        &spawns,
+        RULES,
+    )
+    .file("tables/skills.toml", &skills)
+    .file("tables/skill_effects.toml", &effects);
+    let mut arena = Arena::start(fixture, &[player("Target", 12.0, 10.0)]).await;
+    let (npc, target) = (arena.npcs[&1], arena.ids[0]);
+    order(&arena, 1).await;
+    let mut fired = None;
+    for _ in 0..200 {
+        arena.tick(1).await;
+        if arena.messages(0).await.iter().any(|event| matches!(event,
+            ServerMessage::SkillFire(fire) if fire.caster == npc && fire.skill == 108 && fire.target == Some(target)))
+        {
+            fired = Some(arena.spawned(1).await.1);
+            break;
+        }
+    }
+    let at = fired.expect("the NPC never fired its skill");
+    let distance = (at[0] - 12.0).hypot(at[2] - 10.0);
+    assert!(distance < 7.0, "the NPC fired from {distance} m away");
+    arena.stop().await;
+}
+
+/// SKS-080 (SKS-031 step 10): an NPC's ground-aimed skill is aimed at its target's position: the
+/// caster fires at the point where its target stands.
+#[tokio::test]
+async fn sks_080_an_npc_ground_skill_is_aimed_at_its_targets_position() {
+    let _timed = Timed::start("sks_080_ground");
+    let (templates, spawns) = placements(&[(1, 4.0, 10.0)]);
+    let skills = format!(
+        "{SKILLS}\n[[row]]\nid = 109\nname = 'test.ground_burst'\naim = 'ground'\naffects = 'enemies'\nrange = 9.0\ncast_time = 0.1\n"
+    );
+    let effects =
+        format!("{EFFECTS}\n[[row]]\nskill = 109\norder = 0\nkind = 'spell'\namount = -1\nradius = 1\n");
+    // The fixture's rule refuses aimed casts; this one lets them through.
+    let rules = RULES.replace(" or point ~= nil", "");
+    let fixture = fixture_with_skills(
+        "",
+        &templates,
+        "[[row]]\nid = 1\nattack_style = 'ranged'\ncast_skill = 109",
+        &spawns,
+        &rules,
+    )
+    .file("tables/skills.toml", &skills)
+    .file("tables/skill_effects.toml", &effects);
+    let mut arena = Arena::start(fixture, &[player("Target", 12.0, 10.0)]).await;
+    let npc = arena.npcs[&1];
+    order(&arena, 1).await;
+    arena.tick(40).await;
+    let events = arena.messages(0).await;
+    let point = events
+        .iter()
+        .find_map(|event| match event {
+            ServerMessage::SkillFire(fire) if fire.caster == npc && fire.skill == 109 => Some(fire.point),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the NPC fired no ground skill: {events:?}"));
+    assert_eq!(point, Some([12.0, 0.0, 10.0]));
+    arena.stop().await;
+}

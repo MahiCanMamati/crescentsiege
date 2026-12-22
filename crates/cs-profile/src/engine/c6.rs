@@ -397,7 +397,10 @@ pub(crate) fn validate_compiled_references(
             })
             .collect();
         for row in quests.rows() {
+            // NQS-040 (Q-2150): a hidden quest without steps is a flag set by `quest_set`, not reported.
+            let hidden = matches!(row.get("list"), Some(Value::Enum { name: "hidden", .. }));
             if let KeyRef::U32(quest) = row.key()
+                && !hidden
                 && !first_steps.contains(&u64::from(quest))
             {
                 warnings.push(crate::LoadWarning::at(

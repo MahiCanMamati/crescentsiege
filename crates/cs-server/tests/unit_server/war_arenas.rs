@@ -729,3 +729,114 @@ async fn gm_002_a_muted_members_lobby_chat_reaches_no_one() {
     }
     social.world.end().await;
 }
+
+/// WAR-084, WAR-085, SKS-032: in a stadium during a match, two players of the same nation in
+/// opposite groups are enemies to skills: an `enemies` skill at the opponent fires and a
+/// `friends` skill at it is `bad_target`, though by nation alone they would be friends. A
+/// spectator may not harm: its `enemies` skill at an NPC of another nation is `bad_target`, while
+/// a fighter's fires.
+#[tokio::test]
+async fn war_084_085_sks_032_match_opponents_are_skill_enemies_and_spectators_harm_nothing() {
+    use p::{ArenaOp, WkcCode::Ok};
+    let _timed = Timed::start("war_085_skills");
+    let skills = "[[row]]\nid = 1\nname = 'skill.harm'\naim = 'target'\naffects = 'enemies'\nrange_mode = 'unlimited'\n\
+                  [[row]]\nid = 2\nname = 'skill.help'\naim = 'target'\naffects = 'friends'\nrange_mode = 'unlimited'\n";
+    // Template 8: a nation-2 NPC, which players of nation 1 may strike.
+    let content = content(true, 1)
+        .file("tables/skills.toml", skills)
+        .templates("[[row]]\nid=7\nkind='npc'\n[[row]]\nid=8\nnation=2\n")
+        .combat("[[row]]\nid=7\nhp_max=20\nfeature='arenas'\n[[row]]\nid=8\nhp_max=20\n");
+    let world = World::start_restartable(content, |config| {
+        config.limits.rate_war_burst = 100;
+    })
+    .await;
+    let a = world.player(Seed::new("Alice").at(4.0, 4.0).money(10)).await;
+    let b = world.player(Seed::new("Bobby").at(4.0, 4.0).money(10)).await;
+    let c = world.player(Seed::new("Cecil").at(4.0, 4.0).money(10)).await;
+    let (mut a_bot, a_entity, entry) = world.join("Alice", a).await;
+    let (mut b_bot, b_entity, _) = world.join("Bobby", b).await;
+    let (mut viewer, viewer_entity, _) = world.join("Cecil", c).await;
+    let npc = entry.npcs().find(|npc| npc.template == 7).unwrap().id;
+    let cast = async |bot: &mut Bot, seq: u16, skill: u32, target: EntityId| {
+        bot.skill_cast(p::SkillCast {
+            seq,
+            skill,
+            target: Some(target),
+            point: None,
+            power: None,
+            status: None,
+            familiar: None,
+        })
+        .unwrap();
+        next(bot, |m| match m {
+            S::SkillFire(fire) => fire.seq == Some(seq),
+            S::SkillFailed(failure) => failure.seq == Some(seq),
+            _ => false,
+        })
+        .await
+    };
+    let refused =
+        |message: &S| matches!(message, S::SkillFailed(failure) if failure.code == p::SkillCode::BadTarget);
+    // Outside a match the two are friends by nation.
+    let outside = cast(&mut a_bot, 1, 1, b_entity).await;
+    assert!(refused(&outside), "{outside:?}");
+    open_arena(&mut a_bot, npc).await;
+    let room = create_arena(&mut a_bot, npc, Ok).await.unwrap();
+    open_arena(&mut b_bot, npc).await;
+    joined(&mut b_bot, npc, room).await;
+    ready(&mut a_bot, &mut b_bot).await;
+    open_arena(&mut viewer, npc).await;
+    move_on_result(
+        &mut viewer,
+        2,
+        |bot| request_join(bot, npc, room, true, "key"),
+        |m| match m {
+            S::ArenaResult(reply) => {
+                assert_eq!((reply.op, reply.code), (ArenaOp::Spectate, Ok));
+                true
+            }
+            _ => false,
+        },
+    )
+    .await;
+    enter_team(&mut viewer, viewer_entity, 0, Some(7)).await;
+    start_match(&mut a_bot).await;
+    arena_move(&mut b_bot, 2).await;
+    tokio::join!(
+        enter_team(&mut a_bot, a_entity, 2, Some(7)),
+        enter_team(&mut b_bot, b_entity, 6, Some(7))
+    );
+    let harm = cast(&mut a_bot, 2, 1, b_entity).await;
+    assert!(
+        matches!(&harm, S::SkillFire(fire) if fire.target == Some(b_entity)),
+        "{harm:?}"
+    );
+    let help = cast(&mut a_bot, 3, 2, b_entity).await;
+    assert!(refused(&help), "{help:?}");
+    // The stadium zone has no spawns of its own: a copy of template 8 is placed there.
+    let CombatTestReply::Spawned(enemy) = timeout(
+        WATCHDOG,
+        world.server().test_combat(
+            WORLD,
+            2,
+            CombatTestCommand::SpawnCopy {
+                template: 8,
+                at: [7.0, 0.0, 5.0],
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap() else {
+        unreachable!()
+    };
+    let fighter = cast(&mut a_bot, 4, 1, enemy).await;
+    assert!(
+        matches!(&fighter, S::SkillFire(fire) if fire.target == Some(enemy)),
+        "{fighter:?}"
+    );
+    let spectator = cast(&mut viewer, 1, 1, enemy).await;
+    assert!(refused(&spectator), "{spectator:?}");
+    drop((a_bot, b_bot, viewer));
+    world.end().await;
+}

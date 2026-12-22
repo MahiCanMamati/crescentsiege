@@ -695,12 +695,21 @@ async fn t_war_12_cloak_money_points_palette_repaint_and_free_colour() {
         let (mut outsider, _) = join(&fixture, "Outsider", 3).await;
         let npc = npcs[&9];
         buy(&mut chief, npc, 1, 0, Code::NotAllowed).await;
-        for bot in [&mut chief, &mut member, &mut novice, &mut outsider] {
+        // WAR-105 (Q-2145): every listed row (3 isn't), whatever the clan's tier, grade or
+        // castle, so the tier-1 novice is offered 2 (tier 2) and 4 although no clan owns the
+        // castle. None outside a clan.
+        for (bot, offered) in [
+            (&mut chief, &[1, 2, 4, 5, 6, 7][..]),
+            (&mut member, &[1, 2, 4, 5, 6, 7]),
+            (&mut novice, &[1, 2, 4, 5, 6, 7]),
+            (&mut outsider, &[]),
+        ] {
             bot.interact(npc).unwrap();
             let S::CloakList(list) = next(bot, |msg| matches!(msg, S::CloakList(_))).await else {
                 unreachable!()
             };
-            assert!(list.cloaks.iter().all(|row| row.cloak != 3 && row.cloak != 4));
+            let ids: Vec<_> = list.cloaks.iter().map(|row| row.cloak).collect();
+            assert_eq!(ids, offered);
         }
         buy(&mut outsider, npc, 1, 0, Code::NotMember).await;
         buy(&mut member, npc, 1, 0, Code::NotLeader).await;

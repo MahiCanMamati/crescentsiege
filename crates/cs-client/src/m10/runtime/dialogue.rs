@@ -1442,6 +1442,9 @@ impl FrontRuntime {
         } else if let Some(button) = active
             .targets
             .iter()
+            // NQP-028 (Q-2143): text targets do not take the press, so a click on the edge two text rows share
+            // reaches both; the row drawn above, the later one, takes it.
+            .rev()
             .find_map(|&(node, button)| frame.events.contains(&UiEvent::Click { node }).then_some(button))
             .or_else(|| self.nqp_pager_key(frame, active))
         {
@@ -3069,6 +3072,116 @@ mod tests {
         }
         assert!(front.nqp.dialogue.active.as_ref().unwrap().targets.is_empty());
         assert_eq!(height(&front, MENU), 80);
+    }
+
+    /// Template rows whose click target is the label text itself, with no name plate: `txt_title` and `img_bottom`
+    /// map to "".
+    const TEXT_ROWS: &str = "[nqp.windows.npc_dialogue_menu]\nrows={templates=['Text_Menu'],button='Text_Menu',\
+        label='Text_Menu',pitch_from='Text_Menu',grow=['img_lmenu','img_cmenu','img_rmenu'],\
+        follow=['img_lBottom','img_cBottom','img_rBottom'],max=10}\nids={txt_title='',img_bottom=''}";
+
+    /// `npc_dialogue_menu` with an unused title, a body, three side pieces and a 16 px label text on them, and three
+    /// bottom pieces under them.
+    const TEXT_ROWS_LAYOUT: &str = "[[root.children]]\nid='txt_title'\nkind='text'\nrect=[0,0,200,16]\nfont={role='ui',size=12}\n\
+        [[root.children]]\nid='txt_talk'\nkind='text'\nrect=[0,16,200,40]\nfont={role='ui',size=12}\n\
+        [[root.children]]\nid='img_lmenu'\nkind='image'\nrect=[0,40,20,56]\n\
+        [[root.children]]\nid='img_cmenu'\nkind='image'\nrect=[20,40,180,56]\n\
+        [[root.children]]\nid='img_rmenu'\nkind='image'\nrect=[180,40,200,56]\n\
+        [[root.children]]\nid='Text_Menu'\nkind='text'\nrect=[20,40,180,56]\nfont={role='ui',size=12}\n\
+        [[root.children]]\nid='img_lBottom'\nkind='image'\nrect=[0,56,20,72]\n\
+        [[root.children]]\nid='img_cBottom'\nkind='image'\nrect=[20,56,180,72]\n\
+        [[root.children]]\nid='img_rBottom'\nkind='image'\nrect=[180,56,200,72]\n";
+
+    /// [`TEXT_ROWS`] showing a titled dialogue of three choices.
+    fn text_rows(profile: &str) -> (FrontRuntime, Sent) {
+        let (mut front, sent) = dialog_front(profile, MENU, TEXT_ROWS_LAYOUT);
+        let mut dialog = npc_dialog(DialogStyle::Menu, 3, &[]);
+        if let ServerMessage::NpcDialog { title, .. } = &mut dialog {
+            *title = Some(StringId("fx.c9".into()));
+        }
+        front.observe_nqp_dialogue(&dialog);
+        (front, sent)
+    }
+
+    /// Presses the left button at `point`, given relative to the menu's origin.
+    fn press_at(front: &mut FrontRuntime, [x, y]: [i32; 2]) {
+        let [left, top, ..] = front
+            .ui
+            .windows
+            .window(front.nqp_window(MENU).unwrap())
+            .unwrap()
+            .rect();
+        let press = cs_ui::input::MouseButtonState {
+            press: true,
+            held: true,
+            ..Default::default()
+        };
+        pass(front, [f64::from(left + x), f64::from(top + y)], press);
+    }
+
+    /// NQP-028 (Q-2143): with the label text as `button`, n choices give n rows of it pitched by its own height, each
+    /// written once with its choice; a press inside row k's text picks choice k, also on the edge it shares with the
+    /// row above; a press beside the text, below the rows or between rows pitched apart picks nothing. `txt_title`
+    /// and `img_bottom` mapped to "" are skipped.
+    #[test]
+    fn nqp_028_q2143_a_text_button_picks_its_rows_choice() {
+        let (front, _) = text_rows(TEXT_ROWS);
+        let label = control(&front, MENU, "Text_Menu");
+        let copied = copies(&front);
+        assert_eq!(copied.len(), 2);
+        let rows: Vec<_> = std::iter::once(label).chain(copied).collect();
+        let tree = tree(&front, MENU);
+        for (row, &node) in rows.iter().enumerate() {
+            let shift = 16 * row as i32;
+            assert_eq!(at(&front, MENU, node), [20, 40 + shift, 180, 56 + shift], "{row}");
+            assert_eq!(
+                tree.node(node).unwrap().text.as_deref(),
+                Some(format!("C{row}").as_str())
+            );
+        }
+        assert_eq!(
+            front.nqp.dialogue.active.as_ref().unwrap().targets,
+            rows.iter()
+                .enumerate()
+                .map(|(row, &node)| (node, Button::Choice(row)))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            at(&front, MENU, control(&front, MENU, "img_cmenu")),
+            [20, 40, 180, 88]
+        );
+        assert_eq!(
+            at(&front, MENU, control(&front, MENU, "img_rBottom")),
+            [180, 88, 200, 104]
+        );
+        assert_eq!(height(&front, MENU), 104);
+        assert_eq!(tree.node(tree.find(["txt_title"]).unwrap()).unwrap().text, None);
+
+        for (row, point) in [
+            (0, [100, 48]),
+            (1, [30, 64]),
+            (2, [170, 80]),
+            (1, [100, 56]),
+            (2, [100, 72]),
+        ] {
+            let (mut front, sent) = text_rows(TEXT_ROWS);
+            press_at(&mut front, point);
+            assert_eq!(answers(&sent), [row], "{point:?}");
+            assert!(front.nqp.dialogue.active.is_none());
+        }
+        let (mut front, sent) = text_rows(TEXT_ROWS);
+        for point in [[10, 64], [190, 48], [100, 96]] {
+            press_at(&mut front, point);
+        }
+        assert!(answers(&sent).is_empty());
+        assert!(front.nqp.dialogue.active.is_some());
+
+        let (mut front, sent) = text_rows(&TEXT_ROWS.replace("pitch_from=", "pitch=20,pitch_from="));
+        assert_eq!(at(&front, MENU, copies(&front)[0]), [20, 60, 180, 76]);
+        press_at(&mut front, [100, 58]);
+        assert!(answers(&sent).is_empty());
+        press_at(&mut front, [100, 62]);
+        assert_eq!(answers(&sent), [1]);
     }
 
     fn shown(front: &FrontRuntime, id: &str) -> bool {

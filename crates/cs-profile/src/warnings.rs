@@ -122,6 +122,11 @@ mod tests {
 
     /// A synthetic profile whose quest 7 has a step 2 and no step 1.
     fn quest_without_step_1() -> MemorySource {
+        quests_with(b"[[row]]\nid = 7\ntitle = 'quest.seven'\n")
+    }
+
+    /// A synthetic profile with the given `quests` rows, whose quest 7 has a step 2 and no step 1.
+    fn quests_with(quests: &[u8]) -> MemorySource {
         let tables = engine::engine_tables().unwrap();
         let compile = |name: &str, rows: &[u8]| {
             source::compile_with_schema(
@@ -139,10 +144,7 @@ mod tests {
                 crate::MANIFEST_ID,
                 format!("name = 'example'\nversion = '1.0.0'\nprofile_api = '{PROFILE_API}'\n"),
             )
-            .with(
-                "tables/quests.cstbl",
-                compile("quests", b"[[row]]\nid = 7\ntitle = 'quest.seven'\n"),
-            )
+            .with("tables/quests.cstbl", compile("quests", quests))
             .with(
                 "tables/quest_steps.cstbl",
                 compile("quest_steps", b"[[row]]\nquest = 7\nstep = 2\nvariant = 0\n"),
@@ -208,6 +210,27 @@ mod tests {
         };
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.lines().any(|line| line == LINE), "{stderr}");
+    }
+
+    // NQS-040 (Q-2150): a hidden quest without a step 1 is a flag set by `quest_set` and is not reported; a shown
+    // quest without one still is.
+    #[test]
+    fn q2150_a_hidden_quest_without_step_1_is_not_reported() {
+        let source = quests_with(
+            b"[[row]]\nid = 7\ntitle = 'quest.seven'\nlist = 'hidden'\n\n[[row]]\nid = 8\ntitle = 'quest.eight'\n",
+        );
+        let (profile, warnings) = collect_warnings(|| {
+            Profile::load(
+                &source,
+                &engine::profile_schema().unwrap(),
+                &engine::engine_tables().unwrap(),
+            )
+        });
+        profile.unwrap();
+        assert_eq!(
+            warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["tables/quests.cstbl row 8: quest has no step 1"]
+        );
     }
 
     // ENG-164: an inner collection takes its own loads' warnings and the outer one goes on after it, also after a

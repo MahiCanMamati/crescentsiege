@@ -866,11 +866,18 @@ pub fn expand<T: Tree>(
         }
     }
     if let Some(replacement) = replacement {
+        // NQP-028 (Q-2143): the rows' click target is a button or a text control, `label`'s own included, whatever
+        // its ID; a control of another kind is reported as of the wrong kind. `button` is named first.
+        let button = field(replacement, "button").and_then(profile_str);
         let mut named: Vec<&str> = Vec::new();
         for path in replacement_controls(replacement) {
             if !named.contains(&path) {
                 named.push(path);
-                bind(path, Required, canonical_kind(name, path), resolve(path), false);
+                if Some(path) == button {
+                    bind(path, Required, Kind::TextOrButton, resolve(path), true);
+                } else {
+                    bind(path, Required, canonical_kind(name, path), resolve(path), false);
+                }
             }
         }
     }
@@ -1216,6 +1223,39 @@ mod tests {
         assert!(!menu.contains(&"img_npc".to_owned()));
         assert!(!menu.contains(&"btn_row".to_owned()));
         assert!(menu.contains(&"txt_row".to_owned()));
+    }
+
+    /// NQP-028 (Q-2143): `rows.button` may name a text control, `label`'s own included, or a button; a control of
+    /// another kind (an image, a static) is reported as of the wrong kind, whatever its ID.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn nqp_028_q2143_a_row_button_may_be_a_text_or_a_button_but_not_an_image() {
+        let report = |button: &str, kind: &str| {
+            let profile = dialogue_profile(&format!(
+                "[nqp.windows.npc_dialogue_menu]\nrows={{templates=['Text_Menu'],button='{button}',\
+                 label='Text_Menu',pitch_from='Text_Menu'}}"
+            ));
+            let font = if kind == "text" {
+                "font={role='ui',size=12}\n"
+            } else {
+                ""
+            };
+            let layout = layout(&format!(
+                "[[root.children]]\nid='Text_Menu'\nkind='text'\nrect=[0,40,100,56]\nfont={{role='ui',size=12}}\n\
+                 [[root.children]]\nid='Click_Row'\nkind='{kind}'\nrect=[0,40,100,56]\n{font}"
+            ));
+            let tree = LayoutTree::new(&layout);
+            expand(&tree, &profile, "npc_dialogue_menu", 1, None)
+                .unresolved_required()
+                .filter(|(path, _)| ["Text_Menu", "Click_Row"].contains(path))
+                .map(|(path, wrong)| (path.to_owned(), wrong))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(report("Text_Menu", "text"), []);
+        assert_eq!(report("Click_Row", "text"), []);
+        assert_eq!(report("Click_Row", "button"), []);
+        assert_eq!(report("Click_Row", "image"), [("Click_Row".to_owned(), true)]);
+        assert_eq!(report("Click_Row", "static"), [("Click_Row".to_owned(), true)]);
     }
 
     #[allow(clippy::unwrap_used)]

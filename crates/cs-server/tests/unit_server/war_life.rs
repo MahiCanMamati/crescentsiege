@@ -1019,3 +1019,60 @@ async fn ses_011_q_2066_a_war_won_by_nation_2_is_listed_and_survives_a_restart()
     drop(bot);
     world.end().await;
 }
+
+/// WAR-102, SKS-032: while a siege is open in a zone, two players there are skill enemies or
+/// friends by the siege's hostility (`not_alliance`: clan-less players are enemies), not by
+/// nation: of two clan-less players of one nation, a harmful skill at the other fires and a
+/// `friends` skill is `bad_target`.
+#[tokio::test]
+async fn war_102_sks_032_an_open_siege_decides_player_relations_by_its_hostility() {
+    let _timed = Timed::start("war_102_siege_relation");
+    let wars = "[[war]]\nid = 7\nname = \"war.siege\"\nkind = \"siege\"\nzones = [2]\nnations = [1]\nmax_minutes = 3\n";
+    let skills = "[[row]]\nid = 1\nname = 'skill.harm'\naim = 'target'\naffects = 'enemies'\nrange_mode = 'unlimited'\n\
+                  [[row]]\nid = 2\nname = 'skill.help'\naim = 'target'\naffects = 'friends'\nrange_mode = 'unlimited'\n";
+    let world = World::start(war_content(wars).file("tables/skills.toml", skills)).await;
+    let admin_id = world.player(admin("Admin")).await;
+    let first = world.player(in_zone("Fighter", 2, 24.0, 24.0)).await;
+    let second = world.player(in_zone("Rival", 2, 25.0, 24.0)).await;
+    let (mut gm, gm_entity, _) = world.join("Admin", admin_id).await;
+    let (opened, _) = gm_seen(&mut gm, gm_entity, "war open 7").await;
+    assert!(opened.ok, "{opened:?}");
+    // Both enter the zone of the open siege.
+    let (mut bot, _, entry) = world.join("Fighter", first).await;
+    assert_eq!(entry.entered.zone, 2);
+    let (_rival_bot, rival, entry) = world.join("Rival", second).await;
+    assert_eq!(entry.entered.zone, 2);
+    let mut seq = 0;
+    let mut cast = async |bot: &mut Bot, skill: u32| {
+        seq += 1;
+        let seq = seq;
+        bot.skill_cast(p::SkillCast {
+            seq,
+            skill,
+            target: Some(rival),
+            point: None,
+            power: None,
+            status: None,
+            familiar: None,
+        })
+        .unwrap();
+        next(bot, |m| match m {
+            S::SkillFire(fire) => fire.seq == Some(seq),
+            S::SkillFailed(failure) => failure.seq == Some(seq),
+            _ => false,
+        })
+        .await
+    };
+    let harm = cast(&mut bot, 1).await;
+    assert!(
+        matches!(&harm, S::SkillFire(fire) if fire.target == Some(rival)),
+        "{harm:?}"
+    );
+    let help = cast(&mut bot, 2).await;
+    assert!(
+        matches!(&help, S::SkillFailed(failure) if failure.code == p::SkillCode::BadTarget),
+        "{help:?}"
+    );
+    drop((gm, bot));
+    world.end().await;
+}

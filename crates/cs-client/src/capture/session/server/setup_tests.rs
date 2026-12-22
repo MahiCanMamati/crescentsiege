@@ -2170,6 +2170,71 @@ fn q1806_clan_symbol_is_the_approved_symbol_version_one() {
     );
 }
 
+/// Q-2157 (REF-030): `[[session.start.symbol_files]]` writes each `from` fixture of the reference repository as its
+/// `file` in the client's `<settings>/<realm>/symbols/` (PLAT-030, here in portable mode under the replay's own files),
+/// in the format the extension names, before the client starts; the client then reads it as a registration source
+/// (CSC-083). A start without the table gets no client folders; a fixture that is missing or outside the reference
+/// repository is a setup error naming the entry.
+#[test]
+fn q2157_symbol_files_are_written_to_the_sessions_symbols_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("staged");
+    let pixels = symbol_png(&root, "windows/fixtures/clan-symbol.png", 32, 32);
+    let files = "[[session.start.symbol_files]]\nfile = 'symbol.bmp'\nfrom = 'windows/fixtures/clan-symbol.png'\n\
+                 [[session.start.symbol_files]]\nfile = 'symbol.png'\nfrom = 'windows/fixtures/clan-symbol.png'\n\
+                 [[session.start.symbol_files]]\nfile = 'symbol.tga'\nfrom = 'windows/fixtures/clan-symbol.png'\n";
+    let local = replay(&root, &format!("{}{files}", session_start("", ""))).unwrap();
+    let realm = local.endpoint.realm.clone().unwrap();
+    let folders = local
+        .client_folders
+        .as_ref()
+        .expect("the start's symbol files have client folders");
+    assert!(
+        folders.settings().ends_with(Path::new("settings").join(&realm)),
+        "{:?}",
+        folders.settings()
+    );
+    assert!(
+        folders.cache().ends_with(Path::new("cache").join(&realm)),
+        "{:?}",
+        folders.cache()
+    );
+    let symbols = folders.settings().join("symbols");
+    let mut names: Vec<_> = fs::read_dir(&symbols)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["symbol.bmp", "symbol.png", "symbol.tga"]);
+    for name in names {
+        let read =
+            crate::front::clan_runtime::symbols::SourcePixels::read(&symbols.join(&name), None, [32, 32])
+                .unwrap_or_else(|| panic!("the client refuses {name}"));
+        assert!(read.rgba == pixels, "{name}: pixels differ");
+    }
+    local.shutdown().unwrap();
+
+    let local = replay(&temp.path().join("none"), &session_start("", "")).unwrap();
+    assert!(local.client_folders.is_none());
+    local.shutdown().unwrap();
+
+    let root = temp.path().join("missing");
+    let error = replay(
+        &root,
+        &format!(
+            "{}[[session.start.symbol_files]]\nfile = 'symbol.bmp'\nfrom = 'windows/fixtures/none.png'\n",
+            session_start("", "")
+        ),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "session.start.symbol_files entry 1 (file \"symbol.bmp\"): from \"windows/fixtures/none.png\" must be a file \
+         inside the reference repository"
+    );
+}
+
 /// A synthetic release whose equipment slot 1 holds familiars (FMS-020): familiar item 610 of kind 1, which levels to
 /// 5 and starts at 70 % satiety, beside the testdata's other items.
 const FAMILIAR: [(&str, &str); 7] = [

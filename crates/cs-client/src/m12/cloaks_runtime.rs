@@ -45,6 +45,8 @@ pub(super) struct Cloaks {
     current: Option<Design>,
     current_colour: u32,
     selection: Selection,
+    /// WKC-110 (Q-2147): a pattern pressed while the current cloak stays selected; the model wears this row.
+    preview: Option<usize>,
     angle: f32,
     grid: Grid,
     approval: Option<Purchase>,
@@ -85,7 +87,8 @@ struct Flip {
 
 struct Purchase {
     npc: EntityId,
-    cloak: u16,
+    /// `None` for the empty current cell (WKC-110, Q-2148): Yes sends nothing.
+    cloak: Option<u16>,
     colour: u32,
 }
 
@@ -167,6 +170,12 @@ impl FrontRuntime {
 
     fn cloak_grid(&self) -> bool {
         self.content.profile.str("wkc.cloak.mode") == Some("grid")
+    }
+
+    /// WKC-108 (Q-2149): a colour can be chosen in mode `grid` always, in mode `rows` when `CloakList` has
+    /// `tint_points`.
+    fn cloak_tintable(&self) -> bool {
+        self.cloak_grid() || self.war.cloaks.tint_points.is_some()
     }
 
     fn cloak_design(&self, offer: CloakOffer) -> Option<Design> {
@@ -271,13 +280,15 @@ impl FrontRuntime {
             })
         });
         self.war.cloaks.current_colour = current.map_or(0, |(_, colour)| colour);
-        self.war.cloaks.selection = if grid && self.war.cloaks.current.is_some() {
-            Selection::Current
-        } else {
-            Selection::None
-        };
+        // WKC-110 (Q-2147, Q-2148): the current cell is the opening selection, empty without a current cloak; the
+        // first base (page 0, cell 0) backs the pattern cells and the first pattern is selected.
+        self.war.cloaks.selection = if grid { Selection::Current } else { Selection::None };
+        self.war.cloaks.preview = None;
         self.war.cloaks.grid = if grid {
-            Grid::new(&self.war.cloaks.offers)
+            let mut cells = Grid::new(&self.war.cloaks.offers);
+            cells.base = (!cells.bases.is_empty()).then_some(0);
+            cells.pattern = (!cells.patterns.is_empty()).then_some(0);
+            cells
         } else {
             Grid::default()
         };
@@ -290,7 +301,7 @@ impl FrontRuntime {
         self.war.cloaks.swatch = None;
         self.war.cloaks.page = 0;
         let swatches = self.cloak_swatches();
-        if self.war.cloaks.tint_points.is_some() && swatches.is_empty() && self.war_show(PALETTE, Some(npc)) {
+        if self.cloak_tintable() && swatches.is_empty() && self.war_show(PALETTE, Some(npc)) {
             if let Some(node) = self.war_node_mut(PALETTE, "img_palette") {
                 node.click_on_press = true;
             }
@@ -339,6 +350,14 @@ impl FrontRuntime {
         }
     }
 
+    /// WKC-110 (Q-2147, Q-2159): the row a pattern press previews while the current cloak stays selected.
+    fn previewed_cloak(&self) -> Option<&Design> {
+        match (self.war.cloaks.selection, self.war.cloaks.preview) {
+            (Selection::Current, Some(index)) => self.war.cloaks.offers.get(index),
+            _ => None,
+        }
+    }
+
     fn cloak_grade(&self, design: &Design) -> String {
         let text = crate::hud::Text {
             profile: &self.content.profile,
@@ -355,13 +374,14 @@ impl FrontRuntime {
     }
 
     fn render_cloak_shop(&mut self) {
-        let selected = self.selected_cloak();
+        // Q-2159: while a design is previewed, the texts show the previewed row.
+        let selected = self.previewed_cloak().or_else(|| self.selected_cloak());
         self.war_text_set(
             SHOP,
             "text_grade",
             selected.map_or_else(String::new, |design| self.cloak_grade(design)),
         );
-        let show_tint = self.war.cloaks.tint_points.is_some();
+        let show_tint = self.cloak_tintable();
         for (index, (path, _)) in self.cloak_swatches().iter().enumerate() {
             self.war_hidden(SHOP, path, !show_tint);
             let set = self.war.cloaks.swatch == Some(index);
@@ -372,10 +392,14 @@ impl FrontRuntime {
             }
         }
         if self.cloak_grid() {
-            let price = match self.war.cloaks.selection {
-                Selection::Current => self.war_format("wkc.cloak.current", &[]),
-                Selection::None => self.war_format("wkc.cloak.none", &[]),
-                Selection::Offer(_) => self
+            let price = match (self.war.cloaks.selection, self.previewed_cloak()) {
+                (_, Some(design)) => self.cloak_price(design),
+                (Selection::Current, None) if self.war.cloaks.current.is_some() => {
+                    self.war_format("wkc.cloak.current", &[])
+                }
+                // Q-2148: the empty current cell shows `wkc.cloak.none`.
+                (Selection::Current | Selection::None, None) => self.war_format("wkc.cloak.none", &[]),
+                (Selection::Offer(_), None) => self
                     .selected_cloak()
                     .map_or_else(String::new, |design| self.cloak_price(design)),
             };
@@ -514,7 +538,7 @@ impl FrontRuntime {
     }
 
     fn cloak_colour_input(&mut self, frame: &UiFrame) {
-        if self.war.cloaks.tint_points.is_none() {
+        if !self.cloak_tintable() {
             return;
         }
         if let Some((index, (_, colour))) = self
@@ -627,9 +651,9 @@ impl FrontRuntime {
         ) {
             self.render_cloak_shop();
         } else if self.war_pressed(frame, SHOP, "area_current") && self.war.cloaks.current.is_some() {
+            // Q-2147: the selected base and pattern stay; the model wears the current cloak again.
             self.war.cloaks.selection = Selection::Current;
-            self.war.cloaks.grid.base = None;
-            self.war.cloaks.grid.pattern = None;
+            self.war.cloaks.preview = None;
             self.render_cloak_shop();
         } else if let Some(slot) = bases.iter().position(|paths| {
             paths
@@ -637,10 +661,24 @@ impl FrontRuntime {
                 .is_some_and(|path| self.war_pressed(frame, SHOP, path))
         }) {
             let base = self.war.cloaks.page * bases.len() + slot;
-            if self.war.cloaks.grid.base != Some(base) && self.war.cloaks.grid.bases.get(base).is_some() {
+            let current = self.war.cloaks.selection == Selection::Current;
+            if (current || self.war.cloaks.grid.base != Some(base))
+                && self.war.cloaks.grid.bases.get(base).is_some()
+            {
+                // Q-2147, Q-2159: choosing a base takes the selection off the current cloak and resets the colour;
+                // the selected pattern is kept, so the selection is the row of (new base, that pattern), if any, and
+                // the cells flip even for the same base.
                 let prior = self.war.cloaks.grid.base.replace(base);
-                self.war.cloaks.grid.pattern = None;
-                self.war.cloaks.selection = Selection::None;
+                self.war.cloaks.selection = self
+                    .war
+                    .cloaks
+                    .grid
+                    .pattern
+                    .and_then(|pattern| self.war.cloaks.grid.offer(Some(base), pattern))
+                    .map_or(Selection::None, Selection::Offer);
+                self.war.cloaks.preview = None;
+                self.war.cloaks.colour = 0;
+                self.war.cloaks.swatch = None;
                 if self.cloak_flip_rate() > 0.0 {
                     self.war.cloaks.grid.flip = Some(Flip {
                         previous: prior,
@@ -656,7 +694,12 @@ impl FrontRuntime {
         }) && let Some(index) = self.war.cloaks.grid.offer(self.war.cloaks.grid.base, pattern)
         {
             self.war.cloaks.grid.pattern = Some(pattern);
-            self.war.cloaks.selection = Selection::Offer(index);
+            if self.war.cloaks.selection == Selection::Current {
+                // Q-2147: the model previews (selected base, pattern), but the current cloak stays selected.
+                self.war.cloaks.preview = Some(index);
+            } else {
+                self.war.cloaks.selection = Selection::Offer(index);
+            }
             self.render_cloak_shop();
         }
     }
@@ -677,30 +720,34 @@ impl FrontRuntime {
 
     fn confirm_cloak(&mut self) {
         let Some(npc) = self.war_npc(SHOP) else { return };
-        let Some(selected) = self.selected_cloak() else {
+        let current = self.war.cloaks.selection == Selection::Current;
+        let selected = self.selected_cloak();
+        // Q-2148: the empty current cell still shows the repaint box.
+        if selected.is_none() && !current {
             return;
-        };
+        }
         let chosen = self.war.cloaks.colour;
-        let key = if self.war.cloaks.selection == Selection::Current {
+        let key = if current {
             "wkc.cloak.confirm_repaint"
         } else if self.cloak_grid() && chosen != 0 {
             "wkc.cloak.confirm_tinted"
         } else {
             "wkc.cloak.confirm"
         };
-        let price = self.cloak_price(selected);
+        let price = selected.map_or_else(String::new, |design| self.cloak_price(design));
+        let label = selected.map_or("", |design| design.label.as_str());
         let points = self.war.cloaks.tint_points.map_or(Value::Blank, Value::UInt);
         let text = self.war_format(
             key,
             &[
-                ("name", Value::Text(&selected.label)),
+                ("name", Value::Text(label)),
                 ("price", Value::Text(&price)),
                 ("points", points),
             ],
         );
         let purchase = Purchase {
             npc,
-            cloak: selected.offer.cloak,
+            cloak: selected.map(|design| design.offer.cloak),
             colour: chosen,
         };
         if text.is_empty() {
@@ -740,18 +787,19 @@ impl FrontRuntime {
                 i64::from(tag.duty) == self.content.profile.int("clans.chief_duty").unwrap_or(1)
             }) {
                 self.war_result("CloakResult", None, WkcCode::NotLeader);
-            } else {
+            } else if let Some(cloak) = purchase.cloak {
                 self.war_request(
                     SHOP,
                     "CloakResult",
                     "",
                     ClientMessage::CloakBuy {
                         npc: purchase.npc,
-                        cloak: purchase.cloak,
+                        cloak,
                         colour: purchase.colour,
                     },
                 );
             }
+            // Q-2148: Yes on the empty current cell sends nothing.
         }
         true
     }
@@ -763,13 +811,16 @@ impl FrontRuntime {
         }
         let rect = self.war_node(SHOP, "area_char")?.rect;
         let own = self.world_entities()?.own_entity()?;
-        let cloak = self.selected_cloak().map(|design| {
+        // Q-2147, Q-2159: a pattern pressed while the current cloak is selected is worn, with the chosen colour alone.
+        let previewed = self.previewed_cloak();
+        let cloak = previewed.or_else(|| self.selected_cloak()).map(|design| {
             let colour = self.war.cloaks.colour;
-            let colour = if colour == 0 && self.war.cloaks.selection == Selection::Current {
-                self.war.cloaks.current_colour
-            } else {
-                colour
-            };
+            let colour =
+                if colour == 0 && previewed.is_none() && self.war.cloaks.selection == Selection::Current {
+                    self.war.cloaks.current_colour
+                } else {
+                    colour
+                };
             BackOverride {
                 model: design.model,
                 replace_worn: self.content.profile.bool("clans.cloak_replaces").unwrap_or(true),
@@ -841,7 +892,8 @@ impl FrontRuntime {
                 if let Some(Some(texture)) = state.grid.bases.get(index) {
                     emit(picture(texture, rect));
                 }
-                if state.grid.base == Some(index) {
+                // WKC-110 (Q-2147): no base cell is outlined while the current cloak is selected.
+                if state.grid.base == Some(index) && state.selection != Selection::Current {
                     outline(rect, colour, &mut emit);
                 }
             }
@@ -878,11 +930,17 @@ impl FrontRuntime {
                         emit(picture(texture, rect));
                     }
                 }
-                if state.selection == Selection::Current
-                    && let Some(rect) = area("img_current")
-                {
-                    outline(rect, colour, &mut emit);
-                }
+            }
+            // Q-2148: the current cell is outlined when selected, empty or not, at `img_current`'s rect (hidden
+            // without a current cloak), or `area_current`'s when the layout has no `img_current`.
+            if state.selection == Selection::Current
+                && let Some(rect) = ["img_current", "area_current"].into_iter().find_map(|path| {
+                    self.war_control(SHOP, path)
+                        .and_then(|id| window.tree.node(id))
+                        .map(|node| node.rect.map(|value| value as f32))
+                })
+            {
+                outline(rect, colour, &mut emit);
             }
         } else {
             let rows = self.cloak_rows(&["btn_cloak{n}", "img_cloak{n}", "text_name{n}", "text_price{n}"]);
@@ -898,7 +956,7 @@ impl FrontRuntime {
                 }
             }
         }
-        if state.tint_points.is_some() {
+        if self.cloak_tintable() {
             for (index, (path, rgb)) in self.cloak_swatches().iter().enumerate() {
                 if let Some(rect) = area(path) {
                     emit(solid(rect, 0xff000000 | rgb));

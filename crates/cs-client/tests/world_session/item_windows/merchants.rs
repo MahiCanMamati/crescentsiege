@@ -1917,5 +1917,165 @@ fn t_mch_06_own_movement_closes_the_browse_window() {
     assert_eq!(leaves(&recording), 1);
 }
 
+/// `source(false)` with a sub task bar holding the stall button (MCH-010) that the task bar's `btn_05` opens, and
+/// `stall_setup` registered `hides_others` and `hide_on_move`.
+fn subbar_source() -> MemorySource {
+    let mut source = source(false);
+    let hud = String::from_utf8(source.read("profile/hud.toml", 32768).unwrap()).unwrap();
+    let menu = "{ control='btn_05', action='window', arg='task_bar_sub' }";
+    source.insert(
+        "profile/hud.toml",
+        hud.replace("{ control='btn_05', action='window', arg='status' }", menu),
+    );
+    source.insert(cs_profile::MANIFEST_ID,
+        "name='merchant-tests'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud','effects','items','stalls','stalls_ui','helper_ui']\n");
+    source.insert(
+        "profile/ui/helper.toml",
+        "[hlp.subbar]\nbuttons = [{ control='btn_merchant', action='server', arg='stall' }]\n",
+    );
+    let bar = node("root.children", "btn_merchant", "[5,5,115,25]", "kind='button'");
+    source.insert(
+        "ui/merchant/task_bar_sub.cslayout",
+        layout::write(&layout_source("[0,0,120,60]", &bar)).unwrap(),
+    );
+    let registry = String::from_utf8(source.read(layout::registry::ASSET_ID, 32768).unwrap()).unwrap();
+    let mut entries: toml::Table = registry.parse().unwrap();
+    for (name, layout, styles) in [
+        (
+            "task_bar_sub",
+            Some("ui/merchant/task_bar_sub.cslayout"),
+            vec!["hide_on_move"],
+        ),
+        (SETUP, None, vec!["hides_others", "hide_on_move"]),
+    ] {
+        let entry = entries.get_mut(name).unwrap().as_table_mut().unwrap();
+        if let Some(layout) = layout {
+            entry.insert("layout".into(), layout.into());
+            entry.insert("place".into(), "centre".into());
+        }
+        entry.insert("styles".into(), styles.into());
+    }
+    source.insert(layout::registry::ASSET_ID, toml::to_string(&entries).unwrap());
+    source
+}
+
+// MCH-010, MCH-020: the sub task bar's stall button, pressed after a task-bar button opens the bar, sends one
+// `StallOpen`; the accepted reply shows `stall_setup` (registered `hides_others` and `hide_on_move`).
+#[test]
+fn t_mch_02_sub_task_bar_stall_button_opens_the_setup_window() {
+    let script = on(
+        WorldScript::new(OWN).at(1, snapshot(100, 0, 100, vec![(at(BAG, 0), stack(100, 2))])),
+        M::StallOpen { seq: 0 },
+        stall_opened(0),
+    );
+    let (mut front, mut clock, recording) = start_with_source(script, &subbar_source());
+    task(&mut front, &mut clock, "btn_05");
+    assert!(shown(&front, "task_bar_sub"));
+    frames(&mut front, &mut clock, 60);
+    ui_click(&mut front, &mut clock, "task_bar_sub", "btn_merchant");
+    frames(&mut front, &mut clock, 60);
+    assert_eq!(sent(&recording), [M::StallOpen { seq: 0 }]);
+    assert!(shown(&front, SETUP));
+    assert!(!shown(&front, "task_bar_sub"));
+    let entry = control(&front, SETUP, "edit_title");
+    assert_eq!(window_tree(&front, SETUP).focused_entry(), Some(entry));
+}
+
+/// Ground 1.5 m above the height `EnterWorld` sends, so the placement grounds the player there (INP-097).
+#[derive(Debug)]
+struct RaisedWorld;
+
+impl cs_world::movement::MovementWorld for RaisedWorld {
+    fn inside(&self, _: cs_world::movement::Vec2) -> bool {
+        true
+    }
+    fn terrain_height(&self, _: cs_world::movement::Vec2) -> Option<f32> {
+        Some(1.5)
+    }
+    fn terrain_allows(&self, _: cs_world::movement::Vec2, _: cs_world::movement::Vec2) -> bool {
+        true
+    }
+    fn surface(&self, _: cs_world::movement::Vec2, _: f32) -> Option<cs_world::collision::Hit> {
+        None
+    }
+    fn probe(
+        &self,
+        _: cs_world::movement::Vec3,
+        _: cs_world::movement::Vec3,
+        _: f32,
+        _: Option<f32>,
+    ) -> Option<cs_world::collision::Hit> {
+        None
+    }
+}
+
+fn step_raised(front: &mut FrontRuntime, clock: &mut FrameLoop) {
+    clock.run(front);
+    let _ = front.step_world(
+        &RaisedWorld,
+        cs_platform::window::PixelSize {
+            width: 800,
+            height: 600,
+        },
+    );
+}
+
+// MCH-020, INP-095, INP-097 (MCS-005): a player standing where the server placed it opens a stall with no movement
+// report. The placement's grounded height is never reported, so a second stop report would carry it and the server
+// would take it as a move away from the stall's anchor and close the stall. The button is held 0.2 s, as a player
+// presses it; the accepted stall stays open and nothing more is sent.
+#[test]
+fn t_mch_02_standing_player_opens_a_stall_without_a_movement_report() {
+    let script = on(
+        WorldScript::new(OWN).at(1, snapshot(100, 0, 100, vec![(at(BAG, 0), stack(100, 2))])),
+        M::StallOpen { seq: 0 },
+        stall_opened(0),
+    );
+    let (mut front, mut clock, recording) = start_with_source(script, &subbar_source());
+    for _ in 0..10 {
+        step_raised(&mut front, &mut clock);
+    }
+    assert_eq!(front.world_player().unwrap().position, [0.0, 1.5, 0.0]);
+    task(&mut front, &mut clock, "btn_05");
+    step_raised(&mut front, &mut clock);
+    assert!(shown(&front, "task_bar_sub"));
+    let before = recording.requests().len();
+    let position = point(&front, "task_bar_sub", "btn_merchant");
+    front.queue_input(InputEvent::CursorMoved(position));
+    step_raised(&mut front, &mut clock);
+    mouse(
+        &mut front,
+        &mut clock,
+        MouseButton::Left,
+        ButtonState::Pressed,
+        position,
+    );
+    for _ in 0..3 {
+        step_raised(&mut front, &mut clock);
+    }
+    mouse(
+        &mut front,
+        &mut clock,
+        MouseButton::Left,
+        ButtonState::Released,
+        position,
+    );
+    for _ in 0..20 {
+        step_raised(&mut front, &mut clock);
+    }
+    let after: Vec<_> = recording
+        .requests()
+        .iter()
+        .skip(before)
+        .map(|row| format!("{:?}", row.request))
+        .collect();
+    assert_eq!(
+        after,
+        [format!("{:?}", WorldRequest::M13(M::StallOpen { seq: 0 }))]
+    );
+    assert!(shown(&front, SETUP));
+    assert_eq!(front.world_player().unwrap().position, [0.0, 1.5, 0.0]);
+}
+
 #[path = "extras.rs"]
 mod extras;

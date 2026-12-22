@@ -858,6 +858,46 @@ async fn mcs_005_006_close_causes_release_locks_and_notify() {
     market.world.end().await;
 }
 
+/// MCS-005: the stall opens where the owner's earlier move reports leave it. Reports sent before
+/// `StallOpen` and still waiting for the tick are applied first, so they don't then carry the
+/// owner more than `stall.move_tolerance` off the stall it just opened.
+#[tokio::test]
+async fn mcs_005_stall_opens_after_the_moves_sent_before_it() {
+    let _timed = Timed::start("mcs_005_anchor");
+    let market = Market::launch(
+        stall_content(STALL_PROFILE, "[stall]\nmove_tolerance=0.5"),
+        &[player(SELLER, 6.0, 0, vec![stack(101, 5)])],
+    )
+    .await;
+    let mut seller = market.join(SELLER).await;
+    let CombatTestReply::NpcSpawn { id: npc, .. } = market.world.zone(CombatTestCommand::SpawnedNpc(1)).await
+    else {
+        panic!("fixture NPC did not spawn");
+    };
+    // 0.6 m in all, still waiting for the tick when `StallOpen` arrives.
+    for (seq, x, mode) in [(1, 6.3, MoveMode::Walk), (2, 6.6, MoveMode::Stop)] {
+        seller
+            .bot
+            .move_input(MoveInput {
+                seq,
+                tick: 0,
+                position: [x, 0.0, 4.0],
+                heading: 0.0,
+                mode,
+                speed: None,
+            })
+            .unwrap();
+    }
+    seller.open(ItemCode::Ok).await;
+    market.advance_ticks(2).await;
+    seller
+        .zone_quiet(npc, |message| matches!(message, ServerMessage::StallPlaces(_)))
+        .await;
+    seller.add((0, (1, 0), 101), 2, 10, Result::Ok(1)).await;
+    drop(seller);
+    market.world.end().await;
+}
+
 /// MCS-005: a GM `take` empties one listed place only (MCS-007: `StallPlaces` and fresh
 /// contents to the browser); the stall closes on the request, on `stall.enabled` turning false
 /// at a reload (opening is then `unavailable`), on a zone change and on logout; a restarted

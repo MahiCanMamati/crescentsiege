@@ -120,6 +120,10 @@ pub(super) struct Start {
     pub quests_held: Vec<u32>,
     /// Q-2002: the note saying why the start holds them; required with `quests_held`.
     quests_held_notes: Option<toml::Value>,
+    /// Q-2157 (REF-030): clan symbol source files the replay writes under the client's `<settings>/<realm>/symbols/`
+    /// before the client starts.
+    #[serde(default)]
+    pub symbol_files: Vec<super::symbol_files::SymbolFile>,
 }
 
 /// Q-1993 (REF-030): one `[[npc_facing]]` entry: the NPC's template, its spawn position `at` = [x, z] (metres, CS
@@ -1365,6 +1369,7 @@ impl Start {
         if let Some(clan) = &self.clan {
             clan.validate()?;
         }
+        super::symbol_files::validate(&self.symbol_files)?;
         for entry in self.equipment.iter().chain(&c.equipment) {
             entry.validate()?;
         }

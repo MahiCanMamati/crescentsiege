@@ -9,6 +9,10 @@ pub(crate) mod preview;
 #[path = "symbols_store.rs"]
 mod store;
 
+/// Tests of the replay's symbol source files (REF-030, Q-2157) read them as a registration source read does.
+#[cfg(all(test, feature = "dev"))]
+pub(crate) use cache::Pixels as SourcePixels;
+
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},

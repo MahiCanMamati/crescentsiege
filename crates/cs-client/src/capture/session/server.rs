@@ -89,11 +89,14 @@ pub(super) struct Embedded {
     /// Q-2032 (Q-1993): the heading, in CS radians, each placement an `[[npc_facing]]` entry faces is spawned at, by
     /// placement ID.
     pub faced_placements: BTreeMap<String, f32>,
+    /// Q-2157 (REF-030): the client's settings and cache folders of the realm, under the server's own files, holding
+    /// the start's `[[symbol_files]]` in `symbols/`; `None` when the start lists none.
+    pub client_folders: Option<cs_platform::paths::RealmPaths>,
 }
 
 impl Embedded {
     /// Starts the replay server for `recording`; `reference` is the reference repository's root, which the setup's
-    /// paths (a clan `symbol`, Q-1806) name files from.
+    /// paths (a clan `symbol`, Q-1806; a `[[symbol_files]]` `from`, Q-2157) name files from.
     pub fn start(recording: &Recording, source: &Content, release: &Path, reference: &Path) -> Result<Self> {
         Self::open(Some((recording, reference)), source, release, &[])
     }
@@ -171,6 +174,18 @@ impl Embedded {
                 }
             }
         }
+        // Q-2157 (REF-030): the start's `[[symbol_files]]` are written to the client's symbols folder before it starts.
+        let client_folders = match (start, replay) {
+            (Some(start), Some((_, reference))) if !start.symbol_files.is_empty() => {
+                Some(super::symbol_files::stage(
+                    &start.symbol_files,
+                    reference,
+                    realm,
+                    &files.path().join("client"),
+                )?)
+            }
+            _ => None,
+        };
         let (account, _, world) = start.map_or((None, None, None), |start| start.login());
         let random = ring::rand::generate::<[u8; 8]>(&ring::rand::SystemRandom::new())
             .map_err(|_| "cannot generate a session identity")?
@@ -557,6 +572,7 @@ impl Embedded {
             client_release,
             npc_pose_points,
             faced_placements,
+            client_folders,
             endpoint: Endpoint {
                 host: addr.ip().to_string(),
                 port: addr.port(),

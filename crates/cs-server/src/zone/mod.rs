@@ -1926,6 +1926,11 @@ impl Zone {
                 }
                 Command::InventoryRequest(character) => self.send_inventory(character),
                 Command::StallRequest(character, request, done) => {
+                    if matches!(request, stalls::Request::Open(_))
+                        && let Ok(entity) = self.entity(character)
+                    {
+                        self.apply_moves_before_request(entity).await;
+                    }
                     self.stall_request(character, request, done)
                 }
                 Command::StallAdvert(character, advert, reply) => {

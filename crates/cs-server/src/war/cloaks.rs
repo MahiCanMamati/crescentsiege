@@ -122,12 +122,12 @@ impl Wars {
             tint_points: None,
         };
         if let Some(clan) = clans.and_then(|clans| clans.clan_for(character.id)) {
-            let owns = clan.chief == character.id && self.owns_castle(character.world, clan.id);
+            // WAR-105 (Q-2145): every listed row; tier, grade and `owner_only` are `CloakBuy`'s
+            // checks alone. WAR-106: the first 256 by id.
             list.cloaks = config
                 .rows
                 .iter()
-                .filter(|(_, row)| row.eligible(&clan, owns).is_ok())
-                // WAR-106: Send the first 256 eligible IDs.
+                .filter(|(_, row)| row.listed)
                 .take(256)
                 .map(|(&cloak, row)| CloakOffer {
                     cloak,
@@ -212,16 +212,6 @@ impl Wars {
             .await
             .map_err(super::siege::storage_failed)?;
         Ok(balance)
-    }
-
-    fn owns_castle(&self, world: cs_storage::WorldId, clan: u32) -> bool {
-        self.worlds.get(&world).is_some_and(|world| {
-            world
-                .state()
-                .castles
-                .values()
-                .any(|castle| castle.owner == Some(clan))
-        })
     }
 }
 
