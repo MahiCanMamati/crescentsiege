@@ -5,7 +5,7 @@ use cs_formats::{
     table::{RowRef, Value},
 };
 use cs_profile::engine::{
-    hud::{HudSettings, HudString},
+    hud::{BlinkShape, HudSettings, HudString},
     skills_ui::Settings,
 };
 use cs_ui::{
@@ -216,10 +216,11 @@ impl Buffs {
         let settings = HudSettings::from_profile(profile);
         let threshold = settings.buffs_blink_below;
         let period = settings.buffs_blink_period;
+        let shape = settings.buffs_blink_shape;
         for icon in &self.icons {
             let Some(asset) = &icon.asset else { continue };
             let remaining = self.get(icon.instance).and_then(|held| held.remaining(now));
-            let alpha = blink_alpha(remaining, threshold, period);
+            let alpha = blink_alpha(remaining, threshold, period, shape);
             super::hotbar::draw_skill_icon(
                 profile,
                 list,
@@ -316,13 +317,19 @@ fn tooltip_colour(beneficial: bool, settings: &HudSettings) -> u32 {
 }
 
 /// HUD-044: a buff icon's alpha. At or above `threshold` seconds left (or untimed) it is 1; below, a
-/// triangle wave of `period` seconds from 1 down to 0 and back, starting when the threshold is crossed.
-fn blink_alpha(remaining: Option<f32>, threshold: f32, period: f32) -> f32 {
+/// triangle wave of `period` seconds from 1 down to 0 and back, starting when the threshold is crossed; with
+/// `hud.buffs.blink_shape = "square"`, 0 for the first half of each period and 1 for the second (Q-2172).
+fn blink_alpha(remaining: Option<f32>, threshold: f32, period: f32, shape: BlinkShape) -> f32 {
     remaining
         .filter(|&remaining| remaining < threshold)
         .map_or(1.0, |remaining| {
             let phase = ((threshold - remaining) / period).fract();
-            (2.0 * phase - 1.0).abs()
+            match shape {
+                BlinkShape::Triangle => (2.0 * phase - 1.0).abs(),
+                // Q-2172: hidden for the first half of each period, shown for the second.
+                BlinkShape::Square if phase < 0.5 => 0.0,
+                BlinkShape::Square => 1.0,
+            }
         })
 }
 
@@ -479,18 +486,70 @@ mod tests {
     fn hud_044_blink_alpha_is_a_triangle_wave_below_the_threshold() {
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         // Untimed, or at and above the threshold: opaque.
-        assert_eq!(blink_alpha(None, 9.0, 1.0), 1.0);
-        assert_eq!(blink_alpha(Some(30.0), 9.0, 1.0), 1.0);
-        assert_eq!(blink_alpha(Some(9.0), 9.0, 1.0), 1.0);
+        assert_eq!(blink_alpha(None, 9.0, 1.0, BlinkShape::Triangle), 1.0);
+        assert_eq!(blink_alpha(Some(30.0), 9.0, 1.0, BlinkShape::Triangle), 1.0);
+        assert_eq!(blink_alpha(Some(9.0), 9.0, 1.0, BlinkShape::Triangle), 1.0);
         // Below: starts at 1 as the threshold is crossed, reaches 0 at half a period, 1 again at a full one.
-        assert!(near(blink_alpha(Some(8.9999), 9.0, 1.0), 1.0));
-        assert!(near(blink_alpha(Some(8.75), 9.0, 1.0), 0.5));
-        assert!(near(blink_alpha(Some(8.5), 9.0, 1.0), 0.0));
-        assert!(near(blink_alpha(Some(8.25), 9.0, 1.0), 0.5));
-        assert!(near(blink_alpha(Some(7.5), 9.0, 1.0), 0.0));
-        assert!(near(blink_alpha(Some(7.25), 9.0, 1.0), 0.5));
+        assert!(near(
+            blink_alpha(Some(8.9999), 9.0, 1.0, BlinkShape::Triangle),
+            1.0
+        ));
+        assert!(near(blink_alpha(Some(8.75), 9.0, 1.0, BlinkShape::Triangle), 0.5));
+        assert!(near(blink_alpha(Some(8.5), 9.0, 1.0, BlinkShape::Triangle), 0.0));
+        assert!(near(blink_alpha(Some(8.25), 9.0, 1.0, BlinkShape::Triangle), 0.5));
+        assert!(near(blink_alpha(Some(7.5), 9.0, 1.0, BlinkShape::Triangle), 0.0));
+        assert!(near(blink_alpha(Some(7.25), 9.0, 1.0, BlinkShape::Triangle), 0.5));
         // The period scales the wave.
-        assert!(near(blink_alpha(Some(9.0), 10.0, 2.0), 0.0));
-        assert!(near(blink_alpha(Some(9.5), 10.0, 2.0), 0.5));
+        assert!(near(blink_alpha(Some(9.0), 10.0, 2.0, BlinkShape::Triangle), 0.0));
+        assert!(near(blink_alpha(Some(9.5), 10.0, 2.0, BlinkShape::Triangle), 0.5));
+    }
+
+    // HUD-044 (Q-2172): the square shape hides the icon for the first half of each period, from the moment the
+    // threshold is crossed, and shows it for the second; nothing changes at or above the threshold.
+    #[test]
+    fn hud_044_q2172_square_blink_hides_the_first_half_of_each_period() {
+        let square =
+            |remaining, threshold, period| blink_alpha(remaining, threshold, period, BlinkShape::Square);
+        assert_eq!(square(None, 9.0, 1.0), 1.0);
+        assert_eq!(square(Some(30.0), 9.0, 1.0), 1.0);
+        assert_eq!(square(Some(9.0), 9.0, 1.0), 1.0);
+        // Just after the threshold, and mid-first-half: hidden.
+        assert_eq!(square(Some(8.999), 9.0, 1.0), 0.0);
+        assert_eq!(square(Some(8.75), 9.0, 1.0), 0.0);
+        assert_eq!(square(Some(8.501), 9.0, 1.0), 0.0);
+        // The second half: shown.
+        assert_eq!(square(Some(8.499), 9.0, 1.0), 1.0);
+        assert_eq!(square(Some(8.25), 9.0, 1.0), 1.0);
+        assert_eq!(square(Some(8.001), 9.0, 1.0), 1.0);
+        // The next period starts hidden again.
+        assert_eq!(square(Some(7.999), 9.0, 1.0), 0.0);
+        assert_eq!(square(Some(7.75), 9.0, 1.0), 0.0);
+        assert_eq!(square(Some(7.25), 9.0, 1.0), 1.0);
+        assert_eq!(square(Some(0.25), 9.0, 1.0), 1.0);
+        // The period scales the halves.
+        assert_eq!(square(Some(9.5), 10.0, 2.0), 0.0);
+        assert_eq!(square(Some(8.5), 10.0, 2.0), 1.0);
+    }
+
+    // HUD-044 (Q-2172): without `hud.buffs.blink_shape` the blink is the triangle wave.
+    #[test]
+    fn hud_044_q2172_blink_shape_defaults_to_the_triangle() {
+        let source = cs_testdata::hud::source(cs_testdata::hud::HUD, false).unwrap();
+        let profile = cs_profile::Profile::load(
+            &source,
+            &cs_profile::engine::profile_schema().unwrap(),
+            &cs_profile::engine::engine_tables().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            profile.origin("hud.buffs.blink_shape"),
+            Some(&cs_profile::Origin::Default),
+            "the fixture leaves the key unset"
+        );
+        assert_eq!(profile.str("hud.buffs.blink_shape"), Some("triangle"));
+        assert_eq!(
+            HudSettings::from_profile(&profile).buffs_blink_shape,
+            BlinkShape::Triangle
+        );
     }
 }

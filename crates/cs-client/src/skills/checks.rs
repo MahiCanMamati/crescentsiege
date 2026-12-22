@@ -1016,6 +1016,15 @@ impl<'a> Context<'a> {
                     .map(Some)
                     .ok_or(SkillString::NoTarget)
             }
+            // SKS-032 (Q-2162): a named target that is gone or outside the interest area is `no_target`, not
+            // the player. The interest area as the client knows it is the store: an entity the server despawned
+            // (fading out, or a removed corpse) or a hidden enemy the player does not see has left it.
+            "target_or_self" | "friend_or_self"
+                if selected.is_some_and(|id| id != self.own.id)
+                    && candidate.is_none_or(|entity| entity.despawned() || entity.unseen_enemy()) =>
+            {
+                Err(SkillString::NoTarget)
+            }
             "target_or_self" | "friend_or_self" => Ok(Some(
                 candidate
                     .filter(|entity| alive(entity))

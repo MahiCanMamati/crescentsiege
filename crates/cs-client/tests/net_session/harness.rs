@@ -280,14 +280,59 @@ impl<'a> LiveSession<'a> {
         )
     }
 
-    pub async fn enter_with_transport(
+    pub fn enter_with_transport(
         server: &Server,
         content: FrontContent,
         presentation: &'a Presentation,
         terrain: Option<&'a Terrain>,
         account: &str,
         settings_dir: Option<&Path>,
+        transport: (ClientTls, Box<dyn TimeSource>),
+    ) -> impl Future<Output = Self> {
+        Self::enter_prepared(
+            server,
+            content,
+            presentation,
+            (terrain, settings_dir),
+            account,
+            transport,
+            |_| {},
+        )
+    }
+
+    /// [`Self::enter`] with the PLAT-031 symbol folders installed before the session starts, as the client installs
+    /// them before it logs in: `settings` holds the realm's `symbols/` source files and `cache` the symbol cache.
+    pub async fn enter_with_symbols(
+        server: &Server,
+        source: &MemorySource,
+        presentation: &'a Presentation,
+        account: &str,
+        [settings, cache]: [&Path; 2],
+    ) -> Self {
+        let schema = engine::profile_schema().unwrap();
+        let tables = engine::engine_tables().unwrap();
+        let profile = Profile::load(source, &schema, &tables).unwrap();
+        let content = FrontContent::load(profile, source).unwrap();
+        Self::enter_prepared(
+            server,
+            content,
+            presentation,
+            (None, None),
+            account,
+            (ClientTls::dev_plaintext(), Box::new(SystemClock::new())),
+            |front| front.install_symbol_directories(settings, cache),
+        )
+        .await
+    }
+
+    async fn enter_prepared(
+        server: &Server,
+        content: FrontContent,
+        presentation: &'a Presentation,
+        (terrain, settings_dir): (Option<&'a Terrain>, Option<&Path>),
+        account: &str,
         (tls, clock): (ClientTls, Box<dyn TimeSource>),
+        prepare: impl FnOnce(&mut FrontRuntime),
     ) -> Self {
         let login = server.login_addr().unwrap();
         let release = &server.content().release;
@@ -330,6 +375,7 @@ impl<'a> LiveSession<'a> {
         if let Some(settings) = settings {
             front.install_settings_store(settings);
         }
+        prepare(&mut front);
         let mut session = Self {
             front,
             received: Vec::new(),

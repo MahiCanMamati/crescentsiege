@@ -1,4 +1,4 @@
-//! A clear heading for the movement-speed skill's runs (TST-042 step 4).
+//! A clear heading for the measured walks and runs (TST-042 steps 2 and 4).
 //!
 //! The run holds `move_forward` along the player's heading. Anything that stops the run fails the speed check for a
 //! reason unrelated to the skill, so the step first turns to the nearest candidate heading whose path is clear: of

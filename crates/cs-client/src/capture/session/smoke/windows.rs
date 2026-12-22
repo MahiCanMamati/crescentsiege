@@ -1072,6 +1072,47 @@ pub(super) fn cast_skill(live: &mut Live<'_>, skill: u32, assignment: &mut Skill
     Err(format!("skill {skill} is unavailable on the player's skill pages").into())
 }
 
+/// Closes the skills window [`cast_skill`] opened, by player input, so the windows step starts with it closed: its
+/// toggle key or task-bar button again, else its close control, else Escape while it has the focus. Returns how it
+/// closed, or `None` when it was not open.
+pub(super) fn close_skills(live: &mut Live<'_>) -> Result<Option<&'static str>> {
+    let name = Window::Skills.name();
+    let target = WindowCheck::new(&live.front, name);
+    if !target.shown(&live.front) {
+        return Ok(None);
+    }
+    let profile = &live.front.content.profile;
+    if let Ok(chord) = binding(profile, "window:skills") {
+        press_chord(live, &chord)?;
+        if target.closed(live, None)? {
+            return Ok(Some("same toggle"));
+        }
+    } else if let Some(button) = hud::taskbar_buttons(profile)
+        .into_iter()
+        .find(|row| matches!(&row.arg, Some(ActionArgument::Text(window)) if window == name))
+        && let Some(rect) = task_rect(&live.front, &button.control)
+    {
+        click(live, input::centre(&button.control, rect)?, MouseButton::Left)?;
+        if target.closed(live, None)? {
+            return Ok(Some("task-bar button"));
+        }
+    }
+    if let Some(point) = covering_close_point(&live.front, name) {
+        hover(live, point)?;
+        click(live, point, MouseButton::Left)?;
+        if target.closed(live, None)? {
+            return Ok(Some("close control"));
+        }
+    }
+    if target.focused(&live.front, None) {
+        tap(live, "Escape")?;
+        if target.closed(live, None)? {
+            return Ok(Some("Escape"));
+        }
+    }
+    Err("the skills window stayed open after its toggle, close control and Escape".into())
+}
+
 fn hotkey_bar(front: &FrontRuntime) -> Option<HotkeyBar> {
     let hud = front.hud.as_ref()?;
     let options = Options::from_profile(&front.content.profile);

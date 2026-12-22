@@ -180,11 +180,13 @@ fn entry(instance: u32, remaining: Option<f32>) -> StatusEntry {
     }
 }
 
-fn buff_point(front: &FrontRuntime, slot: i32) -> CursorPosition {
+/// The middle of the icon of list entry `index` of `count` (one row). Q-2178: icons run in arrival order left to
+/// right with the newest at the right edge (they used to fill from the right edge leftward).
+fn buff_point(front: &FrontRuntime, index: i32, count: i32) -> CursorPosition {
     let id = front.ui.windows.named_window(BUFF_BAR).unwrap();
     let [_, top, right, _] = front.ui.windows.window(id).unwrap().rect();
     CursorPosition {
-        x: f64::from(right - 16 - slot * 32),
+        x: f64::from(right - 16 - (count - 1 - index) * 32),
         y: f64::from(top + 16),
     }
 }
@@ -304,7 +306,7 @@ fn t_skc_08_buff_icons_cancel_locks_tint_and_character_visuals() {
         .filter(|id| matches!(*id, STATUS_ICON | ITEM_SKILL_ICON))
         .collect();
     assert_eq!(icons, [STATUS_ICON, ITEM_SKILL_ICON]);
-    let status = buff_point(&front, 0);
+    let status = buff_point(&front, 0, 2);
     for _ in 0..2 {
         mouse(
             &mut front,
@@ -397,7 +399,7 @@ fn uis_052_focused_box_leaves_the_buff_bar_its_double_click() {
     let (mut front, mut clock, log) = movement_session_from(script, &source(false), configure);
     clock.run(&mut front);
     let rect = super::super::post_ok_box(&mut front);
-    let status = buff_point(&front, 0);
+    let status = buff_point(&front, 0, 1);
     assert!(
         !super::super::inside(rect, status),
         "the entry lies outside the box"
@@ -437,7 +439,7 @@ fn q1850_respawn_prompt_leaves_the_buff_double_click_unless_boxes_are_modal() {
         clock.run(&mut front);
         front.ui.messages.modal = modal;
         let rect = super::super::post_box(&mut front, "hud.death.respawn_prompt");
-        let status = buff_point(&front, 0);
+        let status = buff_point(&front, 0, 1);
         assert!(
             !super::super::inside(rect, status),
             "the entry lies outside the box"
@@ -580,7 +582,7 @@ fn t_skc_11_t_hud_23_status_pick_refuses_untimed_and_extended_sends_instance_and
     right(&mut front, &mut clock, item);
     assert!(front.input.world.skill_targeting);
     for index in 0..3 {
-        let buff = buff_point(&front, index);
+        let buff = buff_point(&front, index, 3);
         right(&mut front, &mut clock, buff);
         assert_eq!(front.input.world.skill_targeting, index != 2);
     }

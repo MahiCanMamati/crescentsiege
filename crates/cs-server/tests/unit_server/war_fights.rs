@@ -2122,3 +2122,57 @@ closing = [{at = 0, action = "end"}]
     drop((gm, player));
     world.end().await;
 }
+
+/// WAR-054: only a closed gate's `block` refuses a move, and only a move across the block's
+/// boundary. While gate 400 is closed a walk beside its block is accepted; once its own nation's
+/// lever opens it, the walk across the block that the closed gate refuses is accepted.
+#[tokio::test]
+async fn war_054_only_a_closed_gates_block_refuses_and_only_a_move_across_it() {
+    let _timed = Timed::start("war_054_open_gate");
+    let world = World::start(objective_content()).await;
+    let admin = fighter(&world, "Admin", 1, 2, 0, GmLevel::Administrator).await;
+    let hunter = fighter(&world, "Hunter", 1, 1, 0, GmLevel::Player).await;
+    let (mut gm, gm_entity, _) = world.join("Admin", admin).await;
+    let (opened, _) = gm_seen(&mut gm, gm_entity, "war open 7").await;
+    assert!(opened.ok, "{opened:?}");
+    let (mut player, player_entity, entry) = world.join("Hunter", hunter).await;
+    let template = |template| {
+        entry
+            .entities
+            .iter()
+            .find(|spawn| spawn.kind != p::EntityKind::Player && spawn.template == template)
+            .unwrap()
+            .id
+    };
+    let (lever, gate) = (template(3), template(4));
+    let walk = |seq, position| p::MoveInput {
+        seq,
+        tick: u32::MAX,
+        position,
+        heading: 0.0,
+        mode: p::MoveMode::Walk,
+        speed: None,
+    };
+    let corrected = |seen: &[S]| seen.iter().any(|m| matches!(m, S::MoveCorrection(_)));
+
+    // Beside the closed gate's block (x from 4.25): accepted.
+    player.move_input(walk(1, [4.0, 0.0, 4.2])).unwrap();
+    zone_barrier(&mut player, player_entity).await;
+    world.tick(1).await.unwrap();
+    let seen = zone_barrier(&mut player, player_entity).await;
+    assert!(!corrected(&seen), "{seen:?}");
+
+    // The lever opens the gate; the walk across its block is accepted.
+    player.interact(lever).unwrap();
+    next(&mut player, move |m| {
+        matches!(m, S::EntityState(state) if state.id == gate
+            && state.state & p::entity_state_bits::OPEN != 0)
+    })
+    .await;
+    player.move_input(walk(2, [4.5, 0.0, 4.2])).unwrap();
+    zone_barrier(&mut player, player_entity).await;
+    world.tick(1).await.unwrap();
+    let seen = zone_barrier(&mut player, player_entity).await;
+    assert!(!corrected(&seen), "{seen:?}");
+    world.end().await;
+}

@@ -857,7 +857,7 @@ pub fn registry() -> Result<Registry, config::Error> {
             "limits",
             "message_costs",
             Kind::Strings,
-            r#"["0x0B42=10"]"#,
+            r#"["0x0B42=5"]"#,
             "Token costs as ID=cost strings. IDs are decimal or 0x-prefixed, and unlisted IDs cost 1 (LIM-011).",
         ),
         Key::new(

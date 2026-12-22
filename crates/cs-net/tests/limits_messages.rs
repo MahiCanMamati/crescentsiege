@@ -61,7 +61,7 @@ fn spec_defaults_for_every_class() {
             5 * (10 * u64::from(per_sec) + u64::from(burst))
         );
     }
-    assert_eq!(config.message_costs.get(&SYMBOL_UPLOAD_ID), Some(&10));
+    assert_eq!(config.message_costs.get(&SYMBOL_UPLOAD_ID), Some(&5));
 }
 
 #[test]
@@ -193,19 +193,22 @@ fn t_lim_02_message_costs_come_from_the_table() {
     let mut config = LimitsConfig::default();
     config.message_costs.insert(PLAIN_ID, 3);
     let (mut limiter, clock) = new_limiter(&config);
-    assert_eq!(limiter.cost(SYMBOL_UPLOAD_ID), 10);
+    assert_eq!(limiter.cost(SYMBOL_UPLOAD_ID), 5);
     assert_eq!(limiter.cost(PLAIN_ID), 3);
     assert_eq!(limiter.cost(PLAIN_ID + 1), 1);
 
-    // A SymbolUpload empties the social bucket (burst 10); two seconds at 5/s refill it.
+    // Q-2175: a SymbolUpload takes half the social bucket (burst 10), so it follows its
+    // SymbolCheck at once; two uploads empty it, and one second at 5/s refills one upload.
     let upload = info(SYMBOL_UPLOAD_ID, MessageClass::Social);
+    let symbol_check = info(PLAIN_ID + 1, MessageClass::Social);
+    assert_eq!(limiter.check(PLAIN_ID + 1, symbol_check), Accept);
     assert_eq!(limiter.check(SYMBOL_UPLOAD_ID, upload), Accept);
     assert_eq!(limiter.check(SYMBOL_UPLOAD_ID, upload), Drop);
-    assert_eq!(
-        limiter.check(PLAIN_ID + 1, info(PLAIN_ID + 1, MessageClass::Social)),
-        Drop
-    );
-    clock.advance(Duration::from_millis(1999));
+    for _ in 0..4 {
+        assert_eq!(limiter.check(PLAIN_ID + 1, symbol_check), Accept);
+    }
+    assert_eq!(limiter.check(PLAIN_ID + 1, symbol_check), Drop);
+    clock.advance(Duration::from_millis(999));
     assert_eq!(limiter.check(SYMBOL_UPLOAD_ID, upload), Drop);
     clock.advance(Duration::from_millis(1));
     assert_eq!(limiter.check(SYMBOL_UPLOAD_ID, upload), Accept);

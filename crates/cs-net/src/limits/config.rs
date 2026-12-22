@@ -6,7 +6,8 @@ use cs_proto::{FrameLimits, MessageClass};
 
 use crate::{ConnectionConfig, ListenerConfig};
 
-/// `SymbolUpload` (MSG-051), whose upload costs 10 social tokens (LIM-011).
+/// `SymbolUpload` (MSG-051), whose upload costs 5 social tokens (LIM-011, Q-2175: half the burst, so it can
+/// follow its `SymbolCheck` at once).
 pub const SYMBOL_UPLOAD_ID: u16 = 0x0B42;
 
 /// A per-class token bucket: refill rate and capacity, in messages of cost 1.
@@ -158,7 +159,7 @@ impl Default for LimitsConfig {
             rate_war_burst: 10,
             rate_other_per_sec: 30,
             rate_other_burst: 60,
-            message_costs: BTreeMap::from([(SYMBOL_UPLOAD_ID, 10)]),
+            message_costs: BTreeMap::from([(SYMBOL_UPLOAD_ID, 5)]),
             max_inputs_per_tick: 4,
             chat_duplicate_window: Duration::from_secs(3),
             violation_log_interval: Duration::from_secs(60),

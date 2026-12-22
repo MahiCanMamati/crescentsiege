@@ -155,6 +155,18 @@ pub(super) fn configure(content: &mut FrontContent) {
             "[90,0,108,50]",
             "kind='image'\ntexture='icons/test-frame-f.ktx2'",
         ),
+        // IWN-088 (Q-2167): the overlays sit one pixel outside their cells, so no icon lookup by a cell's
+        // rectangle finds them.
+        (
+            "img_upgrade",
+            "[9,17,29,37]",
+            "kind='image'\ntexture='icons/test-upgrade.ktx2'",
+        ),
+        (
+            "img_result",
+            "[89,17,109,37]",
+            "kind='image'\ntexture='icons/test-result.ktx2'",
+        ),
     ] {
         controls += &node("root.children", name, rect, kind);
     }
@@ -661,6 +673,11 @@ fn t_iwn_10_service_at_sixty_frames() {
 
     click_at(&mut front, &mut clock, SERVICE, "btn_start", MouseButton::Left);
     assert_eq!(count_text(&front, SERVICE, &["text_prompt"]), "Rolling");
+    // IWN-088 (Q-2173): a rolling roulette counts as a preview, so the result cover stays hidden.
+    assert!(
+        !visible(&front, SERVICE, "img_result"),
+        "rolling: no result cover"
+    );
     assert!(visible(&front, SERVICE, "btn_start") && visible(&front, SERVICE, "btn_stop"));
     // The spin draws from the HUD presentation stream (ENG-100); the session's seed is 0 and nothing
     // else has drawn from that stream yet.
@@ -694,6 +711,10 @@ fn t_iwn_10_service_at_sixty_frames() {
     }
     click_at(&mut front, &mut clock, SERVICE, "btn_stop", MouseButton::Left);
     assert!(visible(&front, SERVICE, "img_cover_01"));
+    assert!(
+        !visible(&front, SERVICE, "img_result"),
+        "stopped, before the reply: no result cover"
+    );
     run_until(&mut front, &mut clock, |front| {
         visible(front, SERVICE, "img_s_load_0")
     });
@@ -997,6 +1018,184 @@ fn t_iwn_10_each_service_failure_resets() {
         assert_eq!(count_text(&front, SERVICE, &["s_count_10"]), "5", "{code:?}");
         assert!(!visible(&front, SERVICE, "img_cover_01"), "{code:?}");
     }
+}
+
+/// A reply with code `ok` and no `result` item.
+fn bare_result(seq: u16, action: ServiceAction, outcome: u8) -> ServerMessage {
+    ServerMessage::ServiceResult {
+        seq,
+        service: SERVICE_ID,
+        action,
+        code: ItemCode::Ok,
+        outcome,
+        detail: None,
+        result: None,
+    }
+}
+
+// IWN-088 (Q-2167): `img_result` covers the result cell while neither a success nor a preview shows, and
+// `img_upgrade` shows over the target cell only after a success, through every change of the result.
+#[test]
+fn t_iwn_10_q2167_result_cover_shows_while_neither_a_success_nor_a_preview_shows() {
+    use ServiceAction::{Perform, Preview};
+    let replies = [
+        (Preview, service_result(0, Preview, ItemCode::Ok, 3)),
+        (Perform, service_result(1, Perform, ItemCode::Ok, 1)),
+        (Preview, service_result(2, Preview, ItemCode::Ok, 3)),
+        (Preview, service_result(3, Preview, ItemCode::Ok, 3)),
+        (Preview, bare_result(4, Preview, 3)),
+        (Perform, service_result(5, Perform, ItemCode::Ok, 2)),
+        (Perform, bare_result(6, Perform, 1)),
+        (Preview, service_result(7, Preview, ItemCode::Ok, 3)),
+        (Perform, service_result(8, Perform, ItemCode::Failed, 0)),
+    ];
+    let mut script = WorldScript::new(OWN)
+        .at(
+            0,
+            snapshot(
+                1250,
+                0,
+                100,
+                vec![(at(BAG, 0), stack(100, 5)), (at(BAG, 1), stack(501, 6))],
+            ),
+        )
+        .at(
+            0,
+            ServerMessage::ServiceOpen {
+                npc: NPC,
+                service: SERVICE_ID,
+            },
+        );
+    let actions = replies.each_ref().map(|(action, _)| *action);
+    for (seq, (action, reply)) in (0..).zip(replies) {
+        script = script.on_send(service_request(seq, action), [(0, reply)]);
+    }
+    // `btn_ok` performs while no roulette runs; staging the target posts the confirm box.
+    let settings = SETTINGS.replace(
+        "roulette = { '100' = [100, 501, 502] }",
+        "roulette = { '100' = [100, 501, 502] }\nconfirms = [{when='number = 100', text='items.service.seal_confirm'}]",
+    );
+    let (mut front, mut clock, log) = start_with(script, false, &settings, "0.05");
+    run_until(&mut front, &mut clock, |front| {
+        front
+            .ui
+            .windows
+            .named_window(SERVICE)
+            .and_then(|id| front.ui.windows.window(id))
+            .is_some_and(|window| window.accepts_input())
+    });
+    let result_rect = window_tree(&front, SERVICE)
+        .node(control(&front, SERVICE, "result"))
+        .unwrap()
+        .rect;
+    // (`img_upgrade`, `img_result`) visible, and whether a result icon is drawn in the result cell.
+    let state = |front: &mut FrontRuntime| {
+        (
+            visible(front, SERVICE, "img_upgrade"),
+            visible(front, SERVICE, "img_result"),
+            roulette_icon(front, result_rect).as_deref() == Some("icons/test-material-b.ktx2"),
+        )
+    };
+    let covered = (false, true, false);
+    let previewed = (false, false, true);
+    let succeeded = (true, false, true);
+    let request = |front: &mut FrontRuntime, clock: &mut FrameLoop, button: &str| {
+        click_at(front, clock, SERVICE, button, MouseButton::Left);
+        run_frames(front, clock, 30);
+    };
+    let perform = |front: &mut FrontRuntime, clock: &mut FrameLoop| {
+        click_at(front, clock, SERVICE, "btn_ok", MouseButton::Left);
+        click_box(front, clock, "yes");
+        run_frames(front, clock, 30);
+    };
+
+    assert_eq!(state(&mut front), covered, "on opening");
+    stage(&mut front, &mut clock);
+    assert_eq!(state(&mut front), covered, "staged");
+    request(&mut front, &mut clock, "btn_review");
+    assert_eq!(state(&mut front), previewed, "after a preview reply");
+
+    // OK posts the box; the preview stays shown, uncovered, while the box is up.
+    click_at(&mut front, &mut clock, SERVICE, "btn_ok", MouseButton::Left);
+    run_frames(&mut front, &mut clock, 3);
+    assert!(confirm_box(&front).is_some());
+    assert_eq!(item_messages(&log).len(), 1, "nothing is sent before the answer");
+    assert_eq!(state(&mut front), previewed, "under the confirm box");
+    click_box(&mut front, &mut clock, "yes");
+    run_frames(&mut front, &mut clock, 30);
+    assert_eq!(state(&mut front), succeeded, "after a success");
+    // The next press returns the result to the copy.
+    click_at(&mut front, &mut clock, SERVICE, "text_gold", MouseButton::Left);
+    assert_eq!(state(&mut front), covered, "after the result is returned");
+
+    stage(&mut front, &mut clock);
+    request(&mut front, &mut clock, "btn_review");
+    assert_eq!(state(&mut front), previewed, "after a second preview");
+    click_at(&mut front, &mut clock, SERVICE, "btn_cancel", MouseButton::Left);
+    assert_eq!(state(&mut front), covered, "after Cancel");
+
+    stage(&mut front, &mut clock);
+    request(&mut front, &mut clock, "btn_review");
+    assert_eq!(state(&mut front), previewed, "after a third preview");
+    request(&mut front, &mut clock, "btn_review");
+    assert_eq!(
+        state(&mut front),
+        covered,
+        "after a preview reply without a result"
+    );
+
+    perform(&mut front, &mut clock);
+    assert_eq!(
+        state(&mut front),
+        (false, true, true),
+        "a result that is not a success stays covered"
+    );
+    click_at(&mut front, &mut clock, SERVICE, "text_gold", MouseButton::Left);
+    assert_eq!(state(&mut front), covered, "after that result is returned");
+
+    stage(&mut front, &mut clock);
+    perform(&mut front, &mut clock);
+    assert_eq!(
+        state(&mut front),
+        covered,
+        "a success reply without a result shows no overlay of its own"
+    );
+
+    stage(&mut front, &mut clock);
+    request(&mut front, &mut clock, "btn_review");
+    assert_eq!(state(&mut front), previewed, "after a fourth preview");
+    perform(&mut front, &mut clock);
+    assert_eq!(
+        state(&mut front),
+        covered,
+        "after a failure code resets the window"
+    );
+
+    // Q-2173: a rolling roulette counts as a preview; Cancel, or declining Stop's box, ends the roll unsettled.
+    // Rolling for a while keeps the next staging's right click from reading as a double click.
+    stage(&mut front, &mut clock);
+    click_at(&mut front, &mut clock, SERVICE, "btn_start", MouseButton::Left);
+    run_frames(&mut front, &mut clock, 15);
+    assert!(!visible(&front, SERVICE, "img_result"), "rolling");
+    click_at(&mut front, &mut clock, SERVICE, "btn_cancel", MouseButton::Left);
+    assert_eq!(state(&mut front), covered, "after Cancel ends the roll");
+    stage(&mut front, &mut clock);
+    click_at(&mut front, &mut clock, SERVICE, "btn_start", MouseButton::Left);
+    run_frames(&mut front, &mut clock, 15);
+    click_at(&mut front, &mut clock, SERVICE, "btn_stop", MouseButton::Left);
+    run_frames(&mut front, &mut clock, 3);
+    assert!(confirm_box(&front).is_some());
+    assert!(!visible(&front, SERVICE, "img_result"), "stopped, under the box");
+    click_box(&mut front, &mut clock, "no");
+    assert_eq!(state(&mut front), covered, "after Stop's box is declined");
+    assert_eq!(count_text(&front, SERVICE, &["text_prompt"]), "Materials ready");
+    assert_eq!(
+        item_messages(&log),
+        (0..)
+            .zip(actions)
+            .map(|(seq, action)| service_request(seq, action))
+            .collect::<Vec<_>>()
+    );
 }
 
 fn item_use(seq: u16, index: u16, serial: u64) -> ClientMessage {

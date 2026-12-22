@@ -1162,3 +1162,111 @@ end
     assert_eq!(world_message(&mut a.caster, next_reach).await, Some(2.0));
     a.server.shutdown().await.unwrap();
 }
+
+/// WLD-010, WLD-013, SKS-057: a GM lowered to level 0 while in the world (a live level change) is
+/// bound at once by the speed factor it has, the product of its `move_speed` statuses: under the
+/// 50 % slow of status 2 its run speed is 2.25 m/s. Run reports of 0.3 m on every tick each pass
+/// WLD-010's per-input bound (2.25 m/s × 0.05 s × 1.2 + 0.5 m slack), and WLD-013's sustained
+/// bound from the level change's fresh entries, 1.1 × 2.25 m/s × 0.05 s per tick + 0.25 s ×
+/// 2.25 m/s + 0.5 m, holds for six of them: the seventh (2.1 m against 1.93 m) is corrected.
+#[tokio::test]
+async fn wld_013_sks_057_a_gm_lowered_to_level_0_is_bound_by_its_slowed_speed_at_once() {
+    let _timed = Timed::start("wld_013_lowered_gm");
+    let mut a = Arena::configured(
+        1,
+        false,
+        false,
+        false,
+        None,
+        ArenaExtras {
+            speed_mods: true,
+            ..ArenaExtras::default()
+        },
+    )
+    .await;
+    let owner = a.owner;
+    assert!(
+        a.server
+            .set_character_gm_level_for_test(WORLD, 1, a.character, GmLevel::GameMaster)
+            .await
+    );
+    own_status(&mut a.caster, 102, owner).await;
+    a.tick(20).await;
+    assert!(
+        a.server
+            .set_character_gm_level_for_test(WORLD, 1, a.character, GmLevel::Player)
+            .await
+    );
+    zone_barrier(&mut a.caster, owner, |_| false).await;
+    let corrected = |message: &ServerMessage| matches!(message, ServerMessage::MoveCorrection(_));
+    for seq in 1..=6u16 {
+        let to = [6.0, 0.0, 4.0 + 0.3 * f32::from(seq)];
+        a.caster.move_input(walk(to, seq, MoveMode::Run)).unwrap();
+        zone_barrier(&mut a.caster, owner, corrected).await;
+        a.tick(1).await;
+        zone_barrier(&mut a.caster, owner, corrected).await;
+    }
+    a.caster
+        .move_input(walk([6.0, 0.0, 6.1], 7, MoveMode::Run))
+        .unwrap();
+    zone_barrier(&mut a.caster, owner, corrected).await;
+    a.tick(1).await;
+    let seq = world_message(&mut a.caster, |message| match message {
+        ServerMessage::MoveCorrection(correction) => Some(correction.seq),
+        _ => None,
+    })
+    .await;
+    assert_eq!(seq, 7);
+    a.server.shutdown().await.unwrap();
+}
+
+/// WLD-010, WLD-013, SKS-057: a speed factor set while a `move_speed` status holds combines with
+/// the status at once: a factor of 2 under the 50 % slow of status 2 is the plain run speed,
+/// 4.5 m/s, from the change on. Run reports of 0.45 m on every tick each pass WLD-010's bound
+/// (4.5 m/s × 0.05 s × 1.2 + 0.5 m slack), and WLD-013's sustained bound, 1.1 × 4.5 m/s × 0.05 s
+/// per tick + 0.25 s × 4.5 m/s + 0.5 m, holds for eight of them: the ninth (4.05 m against
+/// 3.85 m) is corrected.
+#[tokio::test]
+async fn wld_013_sks_057_a_speed_factor_set_under_a_slow_combines_with_it_at_once() {
+    let _timed = Timed::start("wld_013_factor_under_slow");
+    let mut a = Arena::configured(
+        1,
+        false,
+        false,
+        false,
+        None,
+        ArenaExtras {
+            speed_mods: true,
+            ..ArenaExtras::default()
+        },
+    )
+    .await;
+    let owner = a.owner;
+    own_status(&mut a.caster, 102, owner).await;
+    assert!(
+        a.server
+            .set_character_speed_factor(WORLD, 1, a.character, 2.0)
+            .await
+    );
+    zone_barrier(&mut a.caster, owner, |_| false).await;
+    let corrected = |message: &ServerMessage| matches!(message, ServerMessage::MoveCorrection(_));
+    for seq in 1..=8u16 {
+        let to = [6.0, 0.0, 4.0 + 0.45 * f32::from(seq)];
+        a.caster.move_input(walk(to, seq, MoveMode::Run)).unwrap();
+        zone_barrier(&mut a.caster, owner, corrected).await;
+        a.tick(1).await;
+        zone_barrier(&mut a.caster, owner, corrected).await;
+    }
+    a.caster
+        .move_input(walk([6.0, 0.0, 8.05], 9, MoveMode::Run))
+        .unwrap();
+    zone_barrier(&mut a.caster, owner, corrected).await;
+    a.tick(1).await;
+    let seq = world_message(&mut a.caster, |message| match message {
+        ServerMessage::MoveCorrection(correction) => Some(correction.seq),
+        _ => None,
+    })
+    .await;
+    assert_eq!(seq, 9);
+    a.server.shutdown().await.unwrap();
+}

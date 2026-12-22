@@ -465,6 +465,109 @@ fn tst_042_speed_run_turns_away_from_ground_the_player_cannot_climb() {
     });
 }
 
+/// TST-042 step 2: with the zone's start facing its near edge, a walk and run straight on would stop at the edge and
+/// stand in the idle clip for the rest of the run. Each measured window first turns to a heading clear for its
+/// distance, so the step measures the full walk and run. The movement-speed step closes the skills window its cast
+/// opened, so the windows step finds it closed and opens it with one press.
+#[test]
+fn tst_042_walk_and_run_turn_away_from_the_zone_edge() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        // 20 m from the zone's edge and facing it: the 7.5 m walk fits, the 15 m run after it does not.
+        let zone = input.join(smoke::ZONE_FILE);
+        let text = fs::read_to_string(&zone).unwrap();
+        let facing_edge = text.replace(
+            "start={position=[40,0,8],heading=0}",
+            "start={position=[40,0,20],heading=3.14159}",
+        );
+        assert_ne!(facing_edge, text, "the synthetic zone names its start");
+        fs::write(&zone, facing_edge).unwrap();
+
+        let report = run_case(gpu, &input, &temp);
+        let motion = &report.steps[1];
+        assert!(motion.passed, "{motion:#?}");
+        let walk = &motion.measured["walk"];
+        assert_eq!(walk["heading"]["turned_degrees"], json!(0.0), "{walk:#}");
+        let run = &motion.measured["run"];
+        let heading = &run["heading"];
+        assert_eq!(heading["static_checked"], true, "{heading:#}");
+        assert_eq!(heading["heading_reached"], true, "{heading:#}");
+        let checks = heading["heading_checks"].as_array().unwrap();
+        // Straight on, the ground at the edge stops the run within its 15 m.
+        let ahead = &checks[0]["blocked_by"][0];
+        assert!(
+            ["terrain", "zone_edge"].contains(&ahead["kind"].as_str().unwrap()),
+            "{heading:#}"
+        );
+        assert!(ahead["metres"].as_f64().unwrap() < 15.0, "{heading:#}");
+        assert!(
+            heading["turned_degrees"].as_f64().unwrap().abs() >= 29.9,
+            "{heading:#}"
+        );
+        assert_eq!(run["blocked_at"], Value::Null, "{run:#}");
+        assert_eq!(run["mismatched_frames"], 0, "{run:#}");
+
+        let speed = &report.steps[3];
+        assert!(speed.passed, "{speed:#?}");
+        assert_eq!(
+            speed.measured["skills_window_closed_by"], "same toggle",
+            "{speed:#?}"
+        );
+        let windows = &report.steps[4].measured;
+        let skills: Vec<_> = windows["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|attempt| attempt["window"] == "skills")
+            .collect();
+        assert_eq!(skills.len(), 1, "{windows:#}");
+        assert_eq!(skills[0]["was_open"], false, "{windows:#}");
+        assert_eq!(skills[0]["opened"], true, "{windows:#}");
+        assert!(report.passed(), "{report:#?}");
+    });
+}
+
+/// TST-042 step 5 (Q-1239): a window already open when the step starts, as HUD-150's minimap shown at world entry,
+/// is closed by its toggle's first press and opened by a second, with no failure.
+#[test]
+fn tst_042_step_five_presses_a_toggle_again_for_a_window_already_open() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        let hud = input.join("profile/hud.toml");
+        let text = fs::read_to_string(&hud).unwrap();
+        fs::write(&hud, format!("minimap.start_visible=true\n{text}")).unwrap();
+
+        let report = run_case(gpu, &input, &temp);
+        let windows = &report.steps[4];
+        let minimap: Vec<_> = windows.measured["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|attempt| attempt["input"] == "btn_minimap")
+            .cloned()
+            .collect();
+        assert_eq!(
+            minimap,
+            json!([
+                {"window": "minimap", "input": "btn_minimap", "action": "Window", "press": 1, "was_open": true,
+                 "opened": false, "closed_by": "same toggle"},
+                {"window": "minimap", "input": "btn_minimap", "action": "Window", "press": 2, "was_open": false,
+                 "opened": true, "closed_by": "same toggle"},
+            ])
+            .as_array()
+            .unwrap()
+            .as_slice(),
+            "{windows:#?}"
+        );
+        assert_eq!(windows.measured["failures"], json!([]), "{windows:#?}");
+        assert!(windows.passed, "{windows:#?}");
+    });
+}
+
 /// TST-042 (#106): an IWN-033 status warning row with `box` opens an OK box (UIS-051) when the speed step's
 /// preparation raises the level, and a focused box keeps the keys (Q-1842). The step closes it with a click on its
 /// OK control, as a player does, before its first input, names it in `dismissed_boxes`, and the cast goes out.
@@ -1225,8 +1328,7 @@ fn run_cases(gpu: &GpuDevice) {
     assert_eq!(
         skills,
         json!([
-            {"window": "skills", "input": "KeyK", "action": "window:skills", "press": 1, "was_open": true, "opened": false, "closed_by": "same toggle"},
-            {"window": "skills", "input": "KeyK", "action": "window:skills", "press": 2, "was_open": false, "opened": true, "closed_by": "same toggle"},
+            {"window": "skills", "input": "KeyK", "action": "window:skills", "press": 1, "was_open": false, "opened": true, "closed_by": "same toggle"},
         ]).as_array().unwrap().as_slice()
     );
     let skipped = windows.get("skipped").and_then(Value::as_array).unwrap();

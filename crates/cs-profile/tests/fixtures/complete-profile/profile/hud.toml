@@ -15,6 +15,7 @@ buffs.attach_to = ""
 buffs.bad_colour = 0xffff00ff
 buffs.blink_below = 9.0
 buffs.blink_period = 1.0
+buffs.blink_shape = "triangle"
 buffs.good_colour = 0xff8080ff
 buffs.icon = [32.0, 32.0]
 buffs.max = 64

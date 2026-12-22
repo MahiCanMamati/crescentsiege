@@ -3698,8 +3698,10 @@ mod tests {
             );
         }
         assert_eq!(limiter.counters().dropped(p::MessageClass::Social), 5);
-        assert_eq!(limiter.cost(symbol.id), 10);
+        // Q-2175: an upload costs 5 of the burst of 10, so two uploads take the whole refilled bucket.
+        assert_eq!(limiter.cost(symbol.id), 5);
         clock.advance(Duration::from_secs(2));
+        assert_eq!(limiter.check(symbol.id, symbol), Accept);
         assert_eq!(limiter.check(symbol.id, symbol), Accept);
         assert_eq!(limiter.check(friend.id, friend), Drop);
         assert_eq!(limiter.check(room.id, room), Accept);
@@ -3709,7 +3711,8 @@ mod tests {
         }
         assert_eq!(limiter.check(room.id, room), Drop);
         assert_eq!(limiter.counters().dropped(p::MessageClass::Chat), 1);
-        for _ in 0..283 {
+        // The second upload is one more social message in the flood window, so the flood comes one drop sooner.
+        for _ in 0..282 {
             assert_eq!(limiter.check(friend.id, friend), Drop);
         }
         assert_eq!(limiter.check(friend.id, friend), ProtocolError);

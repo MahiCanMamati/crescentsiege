@@ -1143,3 +1143,82 @@ async fn bls_006_a_remote_board_trade_across_zones_exchanges_items_and_money() {
     drop((owner, buyer));
     world.end().await;
 }
+
+/// ISV-077 as specs/4F amends it for BLS-006: a remote trade ends only when either player leaves
+/// the world or dies, so a zone change keeps it open: the buyer (a GM in zone 2) of an open
+/// remote board trade changes zone with `goto`, and the trade then completes with `done` for both.
+#[tokio::test]
+async fn bls_006_isv_077_a_remote_trade_stays_open_across_a_zone_change() {
+    use cs_bot::proto::{MoneyMove, MoneyPlace, TradeReason};
+
+    let _timed = Timed::start("bls_006_remote_zone_change");
+    let content = board_content().file(
+        "tables/items.toml",
+        "[[row]]\nid = 2001\nname = 'items.ration'\nstack_max = 8\n",
+    );
+    let world = World::start(content).await;
+    let owner_id = world
+        .player(
+            Seed::new("Owner")
+                .money(100)
+                .items(vec![instance(1, 0, 351, 2001, 3)]),
+        )
+        .await;
+    let buyer_id = world
+        .player(Seed {
+            zone: 2,
+            ..Seed::new("Buyer").money(50).gm(GmLevel::GameMaster)
+        })
+        .await;
+    let (mut owner, owner_entity, _) = world.join("Owner", owner_id).await;
+    let (mut buyer, buyer_entity, _) = world.join("Buyer", buyer_id).await;
+    let state = |reason: Option<TradeReason>| {
+        move |message: ServerMessage| match message {
+            ServerMessage::TradeState(state) if state.reason == reason => Some(state.state),
+            _ => None,
+        }
+    };
+    exchange(&mut owner, owner_entity, register(1, "Ration", "", 20), 1).await;
+    let post = first_page(&mut buyer, buyer_entity, 1).await[0].post;
+    exchange(&mut buyer, buyer_entity, trade(2, post, 9), 2).await;
+    message(&mut owner, |message| match message {
+        ServerMessage::TradeAsked(asked) => Some(asked),
+        _ => None,
+    })
+    .await;
+    owner.answer_trade(true).unwrap();
+    assert_eq!(message(&mut owner, state(None)).await, TradePhase::Open);
+    assert_eq!(message(&mut buyer, state(None)).await, TradePhase::Open);
+
+    gm(&mut buyer, "goto 1 8 4").await;
+    let entered = message(&mut buyer, |message| match message {
+        ServerMessage::ZoneChange(change) => Some(change.zone),
+        _ => None,
+    })
+    .await;
+    assert_eq!(entered, 1);
+    buyer.zone_ready(entered).await.unwrap();
+
+    buyer
+        .move_money(MoneyMove {
+            seq: 3,
+            from: MoneyPlace::Carried,
+            to: MoneyPlace::Trade,
+            amount: 12,
+        })
+        .unwrap();
+    owner.decide_trade().unwrap();
+    buyer.decide_trade().unwrap();
+    for bot in [&mut owner, &mut buyer] {
+        assert_eq!(
+            message(bot, |message| match message {
+                ServerMessage::TradeState(state) if state.reason.is_some() => state.reason,
+                _ => None,
+            })
+            .await,
+            TradeReason::Done
+        );
+    }
+    drop((owner, buyer));
+    world.end().await;
+}

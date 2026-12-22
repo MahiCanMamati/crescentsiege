@@ -1696,3 +1696,42 @@ fn t_css_18_stopped_server_clan_commands_and_mail_purge_are_logged() {
         );
     }
 }
+
+/// CSS-133: standing up removes a room member, and a posture it already has is not standing up.
+/// A member seated by joining (`rooms.sit`, default true) that sends `Posture { sitting: true }`
+/// again, and with `rooms.sit` off a member left standing that sends `Posture { sitting: false }`,
+/// stays in the room and its next line is sent; sitting down and standing up then removes it with
+/// `RoomEvent { left }` to the owner.
+#[tokio::test]
+async fn css_133_a_repeated_sit_or_stand_keeps_a_room_member() {
+    let _timed = Timed::start("css_133_repeated_posture");
+    for (values, sitting) in [("", true), ("[rooms]\nsit=false\n", false)] {
+        let f = Social::launch(social(values), &[("Alice", 1, 1), ("Bobby", 1, 1)], |_, _| {}).await;
+        let (mut a, alice) = f.enter(0).await;
+        let (mut b, _) = f.enter(1).await;
+        a.room_create(RoomCreate {
+            name: "Den".into(),
+            limit: 4,
+            password: String::new(),
+        })
+        .unwrap();
+        f.result(&mut a, Action::RoomCreate, Code::Ok).await;
+        b.room_enter(RoomEnter {
+            owner: alice.entity,
+            password: String::new(),
+        })
+        .unwrap();
+        f.result(&mut b, Action::RoomEnter, Code::Ok).await;
+
+        b.send(ClientMessage::Posture(Posture { sitting })).unwrap();
+        b.room_say(RoomSay {
+            text: "still here".into(),
+        })
+        .unwrap();
+        f.result(&mut b, Action::RoomSay, Code::Ok).await;
+        b.send(ClientMessage::Posture(Posture { sitting: true })).unwrap();
+        stand(&b);
+        room_event(&f, &mut a, RoomEventKind::Left, Some("Bobby")).await;
+        f.world.harness.shutdown().await.unwrap();
+    }
+}

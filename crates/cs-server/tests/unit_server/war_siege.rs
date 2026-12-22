@@ -907,3 +907,43 @@ challengers=1
     drop((gm, chief));
     social.world.end().await;
 }
+
+/// WAR-103: a player outside the owner clan's alliance pays the castle's entry fee on a zone
+/// change into one of its `fee_zones`, and one that cannot pay is refused `not_enough_money` as
+/// WAR-020 refuses (WAR-140: `SystemMessage` `war.entry.not_enough_money`), on a zone change that
+/// is not a warp too: an administrator with 10 money, the stored fee 20, changing to the keep
+/// with `zone 2` is told so, its command fails and it keeps its money and zone.
+#[tokio::test]
+async fn war_103_a_zone_change_without_the_entry_fee_is_refused_not_enough_money() {
+    let _timed = Timed::start("war_103_fee_refusal");
+    let players: [Player; 1] = [("Admin", 1, 1)];
+    let (social, _) = launch(content("[]", SIEGE), &players, None, |db, ids| {
+        set_money(db, ids[0], 10);
+        db.commit_castle(&CastleCommit {
+            world: WORLD,
+            castles: vec![Castle {
+                id: 1,
+                rates: vec![0, 0],
+                fee: 20,
+                ..Castle::default()
+            }],
+            ..CastleCommit::default()
+        })
+        .unwrap();
+    })
+    .await;
+    let (mut gm, _) = join(&social, "Admin", 0).await;
+    gm.gm_command("zone 2").unwrap();
+    next(
+        &mut gm,
+        |m| matches!(m, S::SystemMessage(message) if message.text == "war.entry.not_enough_money"),
+    )
+    .await;
+    let S::GmResult(result) = next(&mut gm, |m| matches!(m, S::GmResult(_))).await else {
+        unreachable!()
+    };
+    assert!(!result.ok, "{result:?}");
+    drop(gm);
+    let saved = social.saved(social.ids[0]).await;
+    assert_eq!((saved.money, saved.zone), (10, 1));
+}

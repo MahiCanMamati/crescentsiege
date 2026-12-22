@@ -876,6 +876,7 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
         "clans.create.confirm",
         "clans.create.in_clan",
         "clans.create.cost_line",
+        "clans.symbol.cost_line",
         "clans.invite.question",
         "clans.leave.confirm",
         "clans.leave.chief_confirm",

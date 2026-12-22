@@ -104,6 +104,7 @@ impl FrontRuntime {
             return;
         }
         let per_row = i32::from(self.buffs_per_row().max(1));
+        let strip = self.event_strip_bottom();
         let Some(hud) = &mut self.hud else { return };
         let profile = &self.content.profile;
         let ui = &mut self.ui.windows;
@@ -138,23 +139,31 @@ impl FrontRuntime {
         }
         let icon =
             config::buffs_icon(profile).map(|v| (v * ui.scale().factor() as f32).round().max(1.0) as i32);
-        let above =
-            (HudSettings::from_profile(profile).buffs_above_mail * ui.scale().factor() as f32).round() as i32;
-        let top = hud
-            .windows
-            .tree(ui, WindowRole::HpBar)
-            .and_then(|tree| {
-                Lookup::new(profile, WindowRole::HpBar, tree, None)
-                    .find(tree, "img_mail_normal")
-                    .and_then(|mail| tree.node(mail))
-            })
-            .map_or(0, |node| node.rect[1].saturating_sub(above));
-        let right = config::buffs_attach_to(profile)
-            .and_then(|name| ui.named_window(name))
-            .filter(|&attach| attach != id)
-            .and_then(|attach| ui.window(attach))
-            .filter(|window| window.visible() && window.tree.root().is_some())
-            .map_or(ui.viewport()[0] as i32, |window| window.rect()[0]);
+        // HUD-042 (Q-2178): while the WKC-050 strip shows an item, the bar hangs under it at the viewport's right
+        // edge; otherwise it sits above the mail icon, against `hud.buffs.attach_to` or the viewport's right edge.
+        let [right, top] = match strip {
+            Some(bottom) => [ui.viewport()[0] as i32, bottom],
+            None => {
+                let above = (HudSettings::from_profile(profile).buffs_above_mail * ui.scale().factor() as f32)
+                    .round() as i32;
+                let top = hud
+                    .windows
+                    .tree(ui, WindowRole::HpBar)
+                    .and_then(|tree| {
+                        Lookup::new(profile, WindowRole::HpBar, tree, None)
+                            .find(tree, "img_mail_normal")
+                            .and_then(|mail| tree.node(mail))
+                    })
+                    .map_or(0, |node| node.rect[1].saturating_sub(above));
+                let right = config::buffs_attach_to(profile)
+                    .and_then(|name| ui.named_window(name))
+                    .filter(|&attach| attach != id)
+                    .and_then(|attach| ui.window(attach))
+                    .filter(|window| window.visible() && window.tree.root().is_some())
+                    .map_or(ui.viewport()[0] as i32, |window| window.rect()[0]);
+                [right, top]
+            }
+        };
         let Some(geometry) = hud
             .windows
             .tree(ui, WindowRole::BuffBar)
@@ -239,7 +248,7 @@ impl FrontRuntime {
 pub(crate) struct BarGeometry {
     /// The window region, widened leftward by one icon width per icon in the first row.
     pub(crate) region: Rect,
-    /// Icon rects from the right edge leftward, then down one icon height per row.
+    /// Icon rects in list order: left to right from the first row's leftmost icon, then down one icon height per row.
     pub(crate) icons: Vec<Rect>,
     /// `img_bar` at its layout offset and size from the region's top-left corner, as a fixed cap.
     pub(crate) bar: Option<Rect>,
@@ -268,11 +277,14 @@ impl BarGeometry {
         let left = right.saturating_sub(base_width.saturating_add(added_width));
         let rows = count.saturating_add(per_row - 1) / per_row;
         let bottom = top.saturating_add(base_height.max(h.saturating_mul(rows)));
+        // Q-2178: list (arrival) order left to right, the first row right-aligned so the newest entry sits at the
+        // right edge; each later row starts under the first row's leftmost icon and fills rightward.
+        let first = right.saturating_sub(added_width);
         let icons = (0..count)
             .map(|i| {
-                let x = right.saturating_sub(w.saturating_mul(i % per_row));
+                let x = first.saturating_add(w.saturating_mul(i % per_row));
                 let y = top.saturating_add(h.saturating_mul(i / per_row));
-                [x.saturating_sub(w), y, x, y.saturating_add(h)]
+                [x, y, x.saturating_add(w), y.saturating_add(h)]
             })
             .collect();
         let bar = bar.and_then(|bar| tree.layout_rect(bar)).map(|[l, t, r, b]| {
@@ -377,5 +389,63 @@ mod tests {
                 "the list emptied: img_bar is hidden again"
             );
         }
+    }
+
+    /// The left edges and tops of the icons `BarGeometry` gives `count` entries, in list order.
+    fn origins(per_row: i32, count: usize) -> Vec<[i32; 2]> {
+        let (tree, bar) = buff_bar(1.0);
+        BarGeometry::new(&tree, Some(bar), [32, 32], [RIGHT, TOP], per_row, count)
+            .icons
+            .iter()
+            .map(|&[left, top, right, bottom]| {
+                assert_eq!([right - left, bottom - top], [32, 32]);
+                [left, top]
+            })
+            .collect()
+    }
+
+    // HUD-041 (Q-2178): icons go in list (arrival) order left to right with the row right-aligned, so the newest
+    // entry sits at the right edge and the oldest furthest left.
+    #[test]
+    fn hud_041_q2178_icons_run_in_arrival_order_with_the_newest_at_the_right_edge() {
+        assert_eq!(origins(PER_ROW, 1), [[RIGHT - 32, TOP]]);
+        assert_eq!(origins(PER_ROW, 2), [[RIGHT - 64, TOP], [RIGHT - 32, TOP]]);
+        assert_eq!(
+            origins(PER_ROW, 3),
+            [[RIGHT - 96, TOP], [RIGHT - 64, TOP], [RIGHT - 32, TOP]]
+        );
+    }
+
+    // HUD-041 (Q-2178): a wrapped row starts below, under the first row's leftmost icon, and fills rightward.
+    #[test]
+    fn hud_041_q2178_a_wrapped_row_starts_under_the_leftmost_icon_and_fills_rightward() {
+        let below = TOP + 32;
+        // Two per row: the first row holds the two oldest, the third entry starts the next row on the left.
+        assert_eq!(
+            origins(2, 3),
+            [[RIGHT - 64, TOP], [RIGHT - 32, TOP], [RIGHT - 64, below]]
+        );
+        assert_eq!(
+            origins(2, 4),
+            [
+                [RIGHT - 64, TOP],
+                [RIGHT - 32, TOP],
+                [RIGHT - 64, below],
+                [RIGHT - 32, below]
+            ]
+        );
+        // Three per row, five entries: the short second row hangs from the left, not the right.
+        assert_eq!(
+            origins(3, 5),
+            [
+                [RIGHT - 96, TOP],
+                [RIGHT - 64, TOP],
+                [RIGHT - 32, TOP],
+                [RIGHT - 96, below],
+                [RIGHT - 64, below]
+            ]
+        );
+        // A third row starts under the same leftmost icon.
+        assert_eq!(origins(2, 5)[4], [RIGHT - 64, TOP + 64]);
     }
 }

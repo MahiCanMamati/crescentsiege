@@ -726,6 +726,106 @@ async fn nqs_104_list_all_checks_warp_level_at_choice() {
     world.end().await;
 }
 
+/// A walk of 0.4 m from the operator's place, then a jump far too fast for one report.
+fn held_moves() -> [proto::MoveInput; 2] {
+    [([4.4, 0.0, 4.0], 1), ([40.0, 0.0, 40.0], 2)].map(|(position, seq)| proto::MoveInput {
+        seq,
+        tick: u32::MAX,
+        position,
+        heading: 0.0,
+        mode: proto::MoveMode::Walk,
+        speed: None,
+    })
+}
+
+fn corrections(seen: &[ServerMessage]) -> Vec<proto::MoveCorrection> {
+    seen.iter()
+        .filter_map(|message| match message {
+            ServerMessage::MoveCorrection(correction) => Some(correction.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// ZON-103 (Q-2174), WLD-011: while a committed warp waits for its item write, the player's
+/// move reports are held: ticks apply none of them (here a walk, then a jump that a tick would
+/// refuse with a `MoveCorrection`). When the write succeeds the warp's placement drops them, so
+/// no later tick judges them; when it fails (the stored item revision moved on behind the zone)
+/// the warp answers `other` and the next tick applies them: the walk is taken and the jump is
+/// corrected back to it.
+#[tokio::test]
+async fn zon_103_q2174_moves_wait_while_a_warp_write_is_pending_and_a_failed_warp_applies_them() {
+    let _timed = Timed::start("zon_103_q2174");
+    for fails in [false, true] {
+        let world = services_world("[warp]\nprice_mode='shown'", STAT_SUCCESS).await;
+        let id = world.player(Seed::new("Warper").at(4.0, 4.0)).await;
+        let (mut bot, entity, _) = world.join("Warper", id).await;
+        // Run the zone's clock on so that the walk is within the speed limit.
+        world.tick_zone(WORLD, 1, 20).await.unwrap();
+        if fails {
+            let saved = world.saved(id).await;
+            // The stored item revision moves on behind the zone, so the warp's write is stale.
+            let holdings = cs_storage::ItemHoldings {
+                slots: saved.inventory.to_vec(),
+                money: saved.money,
+                revision: saved.item_revision,
+            };
+            world
+                .storage()
+                .commit_character_items(id, holdings, Vec::new(), None)
+                .unwrap()
+                .await
+                .unwrap();
+        }
+        let server = world.server();
+        assert_eq!(
+            server.test_item_transfers(WORLD, 1, id, Some(true)).await,
+            Some((false, false))
+        );
+        bot.object_use(proto::ObjectUse { event_id: 3 }).unwrap();
+        timeout(WATCHDOG, async {
+            while server.test_item_transfers(WORLD, 1, id, None).await != Some((true, false)) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the warp's write did not become pending");
+        for input in held_moves() {
+            bot.move_input(input).unwrap();
+        }
+        zone_barrier(&mut bot, entity).await;
+        world.tick_zone(WORLD, 1, 3).await.unwrap();
+        let held = zone_barrier(&mut bot, entity).await;
+        assert!(corrections(&held).is_empty(), "fails={fails}: {held:?}");
+
+        assert_eq!(
+            server.test_item_transfers(WORLD, 1, id, Some(false)).await,
+            Some((true, false))
+        );
+        let result = message(&mut bot, |message| match message {
+            ServerMessage::WarpResult(result) => Some(result),
+            _ => None,
+        })
+        .await;
+        let code = if fails { WarpCode::Other } else { WarpCode::Ok };
+        assert_eq!(result.code, code, "{result:?}");
+        world.tick_zone(WORLD, 1, 3).await.unwrap();
+        let seen = zone_barrier(&mut bot, entity).await;
+        let corrected = corrections(&seen);
+        if fails {
+            assert!(
+                matches!(corrected.as_slice(), [correction] if correction.seq == 2
+                    && (correction.position[0] - 4.4).abs() < 0.01
+                    && (correction.position[2] - 4.0).abs() < 0.01),
+                "{seen:?}"
+            );
+        } else {
+            assert!(corrected.is_empty(), "{seen:?}");
+        }
+        world.end().await;
+    }
+}
+
 /// NQS-130: the GM world commands at their minimum levels (`quests` and `party` at 1; `quest`,
 /// `questcount`, `bind`, `var`, `worldvar`, `clock`, `partykick`, `partydisband` and `event` at
 /// 2; `schedule` at 3), `partydisband` answering `PartyDisbanded { gm }` and a schedule's notice

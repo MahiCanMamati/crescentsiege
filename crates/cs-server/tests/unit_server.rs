@@ -148,6 +148,8 @@ mod war_waves;
 mod wire;
 #[path = "unit_server/world_sessions.rs"]
 mod world_sessions;
+#[path = "unit_server/zone_live.rs"]
+mod zone_live;
 #[path = "unit_server/zones.rs"]
 mod zones;
 

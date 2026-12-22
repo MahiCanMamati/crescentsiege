@@ -360,6 +360,12 @@ impl Service {
             session.request = None;
             session.cover = Cover::Hidden;
         }
+        if session.roulette.is_none() && session.request.is_none() && !session.confirming {
+            // IWN-088 (Q-2173, Q-2177): with no roll, request or confirm box left, no reply will settle
+            // the roll (Stop's box declined, nothing sent, or a timeout), so the rolling prompt and its
+            // hidden result cover end.
+            session.rolling_prompt = false;
+        }
         if session.request.is_none() && session.revision != core.copy.revision {
             session.rebuild(core, data);
         }
@@ -1353,13 +1359,18 @@ impl Service {
                 }
             }
         }
-        let success = session
+        // IWN-088 (Q-2167): `img_upgrade` shows over the target cell after a success, until the press that returns
+        // the result; `img_result` covers the result cell while neither a success nor a preview shows: from opening,
+        // after a reset or a reply without `result`, and over a perform result that is not a success. A rolling
+        // roulette counts as a preview from Start until the reply settles it (Q-2173).
+        let shown = session
             .result
             .as_ref()
-            .is_some_and(|result| result.animation == Animation::Success);
-        let result_visible = session.result.is_some() && !session.result_cells(ui, windows).is_empty();
-        set_visible(ui, "img_upgrade", result_visible && success);
-        set_visible(ui, "img_result", result_visible && !success);
+            .filter(|_| !session.result_cells(ui, windows).is_empty());
+        let success = shown.is_some_and(|result| result.animation == Animation::Success);
+        let preview = shown.is_some_and(|result| result.action == ServiceAction::Preview);
+        set_visible(ui, "img_upgrade", success);
+        set_visible(ui, "img_result", !success && !preview && !session.rolling_prompt);
         let final_name = session.final_name(data);
         set_visible(ui, "txt_final_name", final_name.is_some());
         set_visible(ui, "img_final_0", final_name.is_some());

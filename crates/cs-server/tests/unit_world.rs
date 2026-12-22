@@ -47,6 +47,8 @@ mod messages;
 mod npc;
 #[path = "unit_world/skills.rs"]
 mod skills;
+#[path = "unit_world/zone_live.rs"]
+mod zone_live;
 #[path = "unit_world/zones.rs"]
 mod zones;
 

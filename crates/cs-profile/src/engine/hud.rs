@@ -71,6 +71,7 @@ scalar_settings!(HudSettings, register_scalars, {
     buffs_pick_colour: u32 = 0xffff3b3bu32, "hud.buffs.pick_colour", constant(colour()), "Status picking information line colour.";
     buffs_blink_below: f32 = 9.0, "hud.buffs.blink_below", constant(nonnegative()), "Remaining seconds below which buffs blink.";
     buffs_blink_period: f32 = 1.0, "hud.buffs.blink_period", constant(positive()), "Buff blink period, in seconds.";
+    buffs_blink_shape: BlinkShape = BlinkShape::Triangle, "hud.buffs.blink_shape", switch(V::enumeration(&["square", "triangle"])), "Buff blink shape: a fade out and back in, or hidden for the first half of each period.";
     target_keep_dead: bool = false, "hud.target.keep_dead", switch(V::Bool), "Keep the selection when the target dies.";
     target_clear_dead: TargetClearDead = TargetClearDead::Death, "hud.target.clear_dead", switch(V::enumeration(&["death", "corpse"])), "When an NPC selection is cleared after its death: at the death or when it becomes a corpse.";
     target_hp_poll: f32 = 2.0, "hud.target.hp_poll", constant(V::OneOf(vec![V::float(0.0, 0.0), V::float(0.5, 60.0)])), "Target HP polling period, in seconds. Zero polls only on selection.";
@@ -177,6 +178,7 @@ macro_rules! profile_enum {
 
 profile_enum!(WorldTextPass { Overlay => "overlay", WithCharacters => "with_characters" });
 profile_enum!(TargetClearDead { Death => "death", Corpse => "corpse" });
+profile_enum!(BlinkShape { Square => "square", Triangle => "triangle" });
 
 pub fn banner_line_gap(profile: &Profile) -> Option<f32> {
     read(profile, "hud.banner.line_gap")

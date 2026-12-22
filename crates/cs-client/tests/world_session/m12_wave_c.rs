@@ -1957,6 +1957,9 @@ fn t_wkc_110_cloak_grid_palette_opens_without_tint_points_and_yes_refuses_the_co
     assert!(requests(&recording).is_empty());
     assert_eq!(worn(&front).map(|(.., colour)| colour), Some(0));
     box_answer(&mut front, &mut clock, BoxAnswer::Ok);
+    // The refusal keeps the shop, its palette and the selection: only `CloakResult` closes them.
+    assert!(shown(&front, CLOAK_SHOP));
+    assert!(shown(&front, CLOAK_PALETTE));
     click(&mut front, &mut clock, CLOAK_SHOP, "btn_buy");
     assert_eq!(
         front.ui.messages.focused().unwrap().request().text,

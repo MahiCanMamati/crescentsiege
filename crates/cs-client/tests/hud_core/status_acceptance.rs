@@ -310,17 +310,19 @@ fn t_hud_22_buff_list_icons_rows_tooltips_blink_and_cancel() {
         session.advance(1);
         assert!(session.window("buff_bar").visible());
 
-        // Rows of `per_row` icons from the right edge leftward, then down; the window's top 5 px above the mail
-        // icon, its right edge on the viewport's (nothing attached), widened by the first row's icons.
+        // Rows of `per_row` icons in list order left to right, the first row right-aligned and a wrapped row
+        // starting under its leftmost icon (Q-2178; the bar used to fill from the right edge leftward); the
+        // window's top 5 px above the mail icon, its right edge on the viewport's (nothing attached), widened by
+        // the first row's icons.
         let scale = session.front().ui.windows.scale().factor() as f32;
         let size = (32.0 * scale).round();
         let right = session.front().ui.windows.viewport()[0] as f32;
         let top =
             (session.node("hp_bar", &["img_mail_normal"]).rect[1] - (5.0 * scale).round() as i32) as f32;
         let slot = |index: usize| {
-            let x = right - size * (index % 3) as f32;
+            let x = right - 3.0 * size + size * (index % 3) as f32;
             let y = top + size * (index / 3) as f32;
-            [x - size, y, x, y + size]
+            [x, y, x + size, y + size]
         };
         let ward = icons(&mut session, WARD_ICON);
         assert_eq!(
@@ -397,4 +399,236 @@ fn t_hud_22_buff_list_icons_rows_tooltips_blink_and_cancel() {
             .collect();
         assert_eq!(cancels, [1]);
     }
+}
+
+/// A source with one timed status (icon `WARD_ICON`) and `profile` lines before the shared HUD profile.
+fn ward_source(profile: &str) -> MemorySource {
+    fixture::source_with_strings(
+        &format!("{profile}\n{}", fixture::HUD),
+        false,
+        "\"hud.fixture.ward\" = \"Ward\"\n",
+    )
+    .unwrap()
+    .with(
+        "tables/statuses.cstbl",
+        statuses(&[(1, 0, Some(WARD_ICON), Some("hud.fixture.ward"))]),
+    )
+    .with(WARD_ICON, Vec::new())
+}
+
+// HUD-044 (Q-2172): with `hud.buffs.blink_shape = "square"` the icon is hidden for the first half of each
+// `blink_period` from the moment the threshold is crossed, and shown for the second.
+#[test]
+fn hud_044_q2172_square_blink_hides_the_icon_for_the_first_half_of_each_period() {
+    let source = with_mail_images(ward_source("buffs.blink_shape = \"square\""));
+    let script = reply(
+        WorldScript::new(OWN),
+        1,
+        vec![update(true, vec![entry(1, 1, true, Some(11.0))], vec![])],
+    );
+    let mut session = Session::new(&source, script);
+    session.trigger(1);
+    session.advance(1);
+    assert!(session.window("buff_bar").visible());
+    let mut seen = Vec::new();
+    for _ in 0..90 {
+        session.advance(1);
+        let now = session.front().front_time().now;
+        let remaining = session.front().hud().unwrap().status_remaining(1, now).unwrap();
+        let alpha = icons(&mut session, WARD_ICON)[0].1;
+        let phase = (9.0 - remaining).rem_euclid(1.0);
+        // Frames within a hair of a switch may land either side of it.
+        let edge = [0.0, 0.5, 1.0].iter().any(|switch| (phase - switch).abs() < 0.01);
+        let expected = match remaining {
+            r if r >= 9.0 => 255,
+            _ if phase < 0.5 => 0,
+            _ => 255,
+        };
+        if !edge {
+            assert_eq!(alpha, expected, "alpha at {remaining} s left");
+        }
+        seen.push((remaining, alpha));
+    }
+    // The frames covered the time above the threshold, both halves of the first period and the next period.
+    for (from, to, alpha) in [
+        (9.05, 11.0, 255),
+        (8.55, 8.95, 0),
+        (8.05, 8.45, 255),
+        (7.55, 7.95, 0),
+    ] {
+        assert!(
+            seen.iter().any(|&(r, a)| (from..to).contains(&r) && a == alpha),
+            "no frame with alpha {alpha} between {from} and {to} s left: {seen:?}"
+        );
+    }
+}
+
+// HUD-042 (Q-2172): a `buff_bar` layout holding only an empty, transparent `img_bar`, with no mail icon on the hp
+// bar, puts the bar at the viewport's top-right: its top on the viewport top, its right edge on the viewport's.
+#[test]
+fn hud_042_q2172_without_the_mail_anchor_the_bar_takes_the_viewport_top_right() {
+    let mut source = ward_source("");
+    let hp_asset = "ui/hud/hp_bar.cslayout";
+    let mut hp = layout::read(&source.read(hp_asset, 128 * 1024).unwrap()).unwrap();
+    hp.root.children.retain(|node| !node.id.starts_with("img_mail_"));
+    source.insert(hp_asset, layout::write(&hp).unwrap());
+    let bar_asset = "ui/hud/buff_bar.cslayout";
+    let mut bar = layout::read(&source.read(bar_asset, 128 * 1024).unwrap()).unwrap();
+    bar.root.children.retain(|node| node.id == "img_bar");
+    assert_eq!(bar.root.children.len(), 1);
+    bar.root.children[0].kind = layout::NodeKind::Image {
+        texture: None,
+        uv: [0.0, 0.0, 1.0, 1.0],
+        animated: false,
+        fps: 0.0,
+    };
+    source.insert(bar_asset, layout::write(&bar).unwrap());
+    let script = reply(
+        WorldScript::new(OWN),
+        1,
+        vec![update(true, vec![entry(1, 1, true, Some(125.0))], vec![])],
+    );
+    let mut session = Session::new(&source, script);
+    session.trigger(1);
+    session.advance(1);
+    assert!(session.window("buff_bar").visible());
+    let hp_tree = &session.window("hp_bar").tree;
+    assert!(hp_tree.find(["img_mail_normal"]).is_none() && hp_tree.find(["img_mail_on"]).is_none());
+    let scale = session.front().ui.windows.scale().factor() as f32;
+    let size = (32.0 * scale).round();
+    let right = session.front().ui.windows.viewport()[0] as f32;
+    let [_, top, window_right, _] = session.window("buff_bar").rect();
+    assert_eq!((top, window_right as f32), (0, right));
+    assert_eq!(
+        icons(&mut session, WARD_ICON)
+            .iter()
+            .map(|(rect, _)| *rect)
+            .collect::<Vec<_>>(),
+        [[right - size, 0.0, right, size]]
+    );
+}
+
+/// `ward_source` with the mail icons as images, `profile` lines for the HUD, and one WKC-050 strip style
+/// (`notice`, style 0) whose item window is 150 x 20.
+fn strip_source(profile: &str) -> MemorySource {
+    let mut source = with_mail_images(ward_source(profile))
+        .with(
+            cs_profile::MANIFEST_ID,
+            "name = 'test-hud'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['hud', 'effects', 'wkc']\n",
+        )
+        .with("profile/wkc.toml", "[wkc.strip]\nstyles = ['notice']\nfoldable = []\n");
+    let registry = layout::registry::ASSET_ID;
+    let mut entries = String::from_utf8(source.read(registry, cs_profile::MAX_FILE_BYTES).unwrap()).unwrap();
+    entries.push_str("\n[event_strip_notice]\nlayout = \"ui/m10/event_strip_notice.cslayout\"\n");
+    source.insert(registry, entries);
+    source.insert(
+        "ui/m10/event_strip_notice.cslayout",
+        "format=1\ndesign_size=[1024,768]\n[root]\nid='root'\nkind='window'\nrect=[0,0,150,20]\n",
+    );
+    source
+}
+
+fn strip_items(op: cs_client::session::scenes::StripOp, keys: &[&str]) -> ServerMessage {
+    use cs_client::session::scenes::{StripItem, StripOp, Text};
+    ServerMessage::StripItems {
+        op,
+        items: if op == StripOp::Set {
+            keys.iter()
+                .map(|&key| StripItem {
+                    key: key.into(),
+                    style: 0,
+                    order: 0,
+                    label: Text::Literal { text: key.into() },
+                    text: Text::Literal { text: String::new() },
+                    minutes: None,
+                })
+                .collect()
+        } else {
+            vec![]
+        },
+        keys: if op == StripOp::Remove {
+            keys.iter().map(|&key| key.into()).collect()
+        } else {
+            vec![]
+        },
+    }
+}
+
+// HUD-042 (Q-2178): while the WKC-050 strip shows an item, the buff bar's top is the strip's bottom edge and its
+// right edge the viewport's, even with a shown `hud.buffs.attach_to` window; with the strip empty the mail anchor
+// and the attachment apply as before.
+#[test]
+fn hud_042_q2178_the_bar_hangs_under_the_strip_while_it_shows_an_item() {
+    use cs_client::session::scenes::StripOp;
+    let source = strip_source("buffs.attach_to = 'inventory'");
+    let mut script = WorldScript::new(OWN);
+    for (action, messages) in [
+        (
+            1,
+            vec![
+                update(
+                    true,
+                    vec![entry(1, 1, true, Some(125.0)), entry(2, 1, true, None)],
+                    vec![],
+                ),
+                strip_items(StripOp::Set, &["first", "second"]),
+            ],
+        ),
+        (2, vec![strip_items(StripOp::Remove, &["first"])]),
+        (3, vec![strip_items(StripOp::Clear, &[])]),
+    ] {
+        script = reply(script, action, messages);
+    }
+    let mut session = Session::new(&source, script);
+    let inventory = session.front().ui.windows.create("inventory", 1).unwrap();
+    session.front().ui.windows.show(inventory, true);
+    let inventory_left = session.front().ui.windows.window(inventory).unwrap().rect()[0];
+    let right = session.front().ui.windows.viewport()[0] as i32;
+    assert!(
+        inventory_left < right,
+        "the attached window lies left of the viewport's edge"
+    );
+    let scale = session.front().ui.windows.scale().factor();
+    let mail = session.node("hp_bar", &["img_mail_normal"]).rect[1] - (5.0 * scale).round() as i32;
+    let strip_bottom = |session: &mut Session| {
+        let ui = &session.front().ui.windows;
+        ui.visible()
+            .filter(|(_, window)| window.name() == "event_strip_notice")
+            .map(|(_, window)| window.rect()[3])
+            .max()
+    };
+    let bar = |session: &mut Session| {
+        let [_, top, right, _] = session.window("buff_bar").rect();
+        [top, right]
+    };
+
+    session.trigger(1);
+    session.advance(2);
+    assert!(session.window("buff_bar").visible());
+    // Two items of 20 px stacked from y 0.
+    let bottom = strip_bottom(&mut session).expect("the strip shows its items");
+    assert_eq!(bottom, (40.0 * scale).round() as i32);
+    assert_ne!(bottom, mail, "the strip's bottom differs from the mail anchor");
+    assert_eq!(
+        bar(&mut session),
+        [bottom, right],
+        "under the strip, at the viewport's right edge"
+    );
+
+    // One item left: the bar follows the strip's new bottom.
+    session.trigger(2);
+    session.advance(2);
+    let bottom = strip_bottom(&mut session).expect("one item still shows");
+    assert_eq!(bottom, (20.0 * scale).round() as i32);
+    assert_eq!(bar(&mut session), [bottom, right]);
+
+    // The strip empty: back above the mail icon, against the attached window.
+    session.trigger(3);
+    session.advance(2);
+    assert_eq!(strip_bottom(&mut session), None);
+    assert_eq!(bar(&mut session), [mail, inventory_left]);
+    // Nothing attached: the viewport's right edge.
+    session.front().ui.windows.hide_immediately(inventory);
+    session.advance(1);
+    assert_eq!(bar(&mut session), [mail, right]);
 }

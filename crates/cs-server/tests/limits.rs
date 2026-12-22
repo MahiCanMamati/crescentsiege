@@ -541,7 +541,7 @@ fn checked_sample(name: &str) -> Option<ClientMessage> {
 /// CSS-176 with CSS-175 and LIM-011, measured on a live server for every client message of the clan and social
 /// ranges (0x0A00 – 0x0CFF): each route is flooded from its own session after leaving the world, so the server's
 /// stale-request counter shows exactly how many frames passed the route's bucket (the shared `social` bucket's
-/// burst, one for `SymbolUpload` at 10 tokens, the `chat` burst for `RoomSay`) and the first frame over the flood
+/// burst, two for `SymbolUpload` at 5 tokens (Q-2175), the `chat` burst for `RoomSay`) and the first frame over the flood
 /// threshold disconnects the session without passing.
 #[tokio::test]
 async fn css_176_every_social_route_spends_its_live_bucket_and_disconnects() {
@@ -572,8 +572,9 @@ async fn css_176_every_social_route_spends_its_live_bucket_and_disconnects() {
         };
         assert_eq!(info.class, expected_class, "{}", info.name);
         let rate = limits.rate(info.class);
+        // Q-2175: an upload takes 5 of the burst's 10 tokens, so two pass.
         let passes = if info.id == SYMBOL_UPLOAD_ID {
-            1
+            2
         } else {
             u64::from(rate.burst)
         };
@@ -902,7 +903,7 @@ fn t_css_19_each_route_stays_disconnected_over_sixty_seconds_of_flooding() {
         assert_eq!(
             accepts,
             if info.id == SYMBOL_UPLOAD_ID {
-                1
+                2
             } else {
                 rate.burst
             },

@@ -4,6 +4,9 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Profile API 3.0: `clans.symbol.cost_line` (optional string ID, `profile/social.toml` `[clans]`), the line a
+  symbol registration's `ok` result prints with the fee it reports as `{amount}` when that is above 0 (CSC-084,
+  Q-2176).
 - Profile API 3.0: the engine columns of `zones` gain `guard_npc_targets` (enum `other_nation` or `nation_zero`,
   default `other_nation`) and `guard_players` (bool, default true), read by the server only: per zone, a guard's NPC
   candidates are only NPCs of nation 0 with `nation_zero`, and guards take no player candidates when

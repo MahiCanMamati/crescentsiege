@@ -365,6 +365,94 @@ fn q1728_unknown_cloak_is_refused() {
     assert_eq!(error.to_string(), "clan.cloak 8 has no clan_cloaks row");
 }
 
+/// REF-020A (Q-1726) with WAR-105 and WKC-108: the start's `[clan]` `type` is the clan's tier, which the server's
+/// `CloakList` reads, so the chief of a `type = 2` clan with `grade = 3` is offered no `tint_points` while
+/// `cloaks.tint_min_tier` is 3 (the client then refuses a chosen colour), and the chief of a tier-5 clan is.
+#[test]
+fn q1726_clan_type_is_the_tier_the_cloak_tint_follows() {
+    let temp = tempfile::tempdir().unwrap();
+    let files = [
+        (
+            "profile/war.toml",
+            "[cloaks]\ntint_min_tier = 3\ntint_points = 36000\n",
+        ),
+        (
+            "zones/synthetic.cszsrv",
+            "format = 1\nstart = { position = [7.0, 0.25, 7.0], heading = 0.0 }\n\
+             [[spawn]]\ntemplate = 1\nposition = [6.0, 0.0, 6.0]\nmove = 'stand'\nrespawn_mode = 'never'\n",
+        ),
+        (
+            "tables/npc_templates.toml",
+            "[[row]]\nid = 1\nkind = 'npc'\nname = 'npc.keeper'\n",
+        ),
+        (
+            "tables/npc_combat.toml",
+            "[[row]]\nid = 1\nhp_max = 100\naggression = 'peaceful'\nfeature = 'cloaks'\n",
+        ),
+        (
+            "tables/clan_cloak_prices.toml",
+            "[[row]]\ncloak = 7\nprice = 100\nclan_points = 0\nmin_tier = 1\nmax_grade = 0\nowner_only = false\n",
+        ),
+    ];
+    for (clan, tint) in [
+        ("type = 2\ngrade = 3\n", None),
+        ("type = 5\ngrade = 3\n", Some(36000)),
+    ] {
+        let root = temp.path().join(clan.lines().next().unwrap().replace(" = ", "-"));
+        let release = release_roles(
+            &root.join("content"),
+            (None, "per_level"),
+            &files,
+            &[],
+            &BTreeMap::from([("tables/clan_cloak_prices.cstbl", cs_pack_core::Role::Server)]),
+        );
+        let local = replay_release(&root, &session_start("", clan), &release).unwrap();
+        let (character, _) = local.replay.unwrap();
+        let npc = local.spawn(&keeper_placement(), [5.0, 0.0, 5.0], 0.0).unwrap().id;
+        let list = local.runtime.block_on(async {
+            let endpoint = &local.endpoint;
+            let pin = STANDARD.encode(endpoint.pin.unwrap());
+            let tls = cs_bot::BotTls::pinned(&[&pin]).unwrap();
+            let realm = endpoint.realm.as_deref().unwrap();
+            let hello = |role| cs_bot::Bot::hello_request("capture", cs_proto::Platform::Other, realm, role);
+            let mut login =
+                cs_bot::Bot::connect(local.server.login_addr().unwrap(), "127.0.0.1", tls.clone())
+                    .await
+                    .unwrap();
+            login.hello(hello(cs_proto::Role::Login)).await.unwrap().unwrap();
+            login
+                .login(&local.account_name, endpoint.password.as_deref().unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+            let ticket = login.select_server(local.world).await.unwrap();
+            let world_addr = local.server.world_addr(local.world).unwrap();
+            let mut bot = cs_bot::Bot::connect(world_addr, "127.0.0.1", tls).await.unwrap();
+            bot.hello(hello(cs_proto::Role::World)).await.unwrap().unwrap();
+            bot.ticket(&ticket.ticket).await.unwrap();
+            let enter = bot.select_character(character.0).await.unwrap();
+            bot.zone_ready(enter.zone).await.unwrap();
+            bot.interact(npc).unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                match tokio::time::timeout_at(deadline, bot.recv()).await {
+                    Ok(Ok(ServerMessage::CloakList(list))) => break Some(list),
+                    Ok(Ok(_)) => {}
+                    _ => break None,
+                }
+            }
+        });
+        local.shutdown().unwrap();
+        let list = list.unwrap_or_else(|| panic!("{clan}: no CloakList from the cloak NPC"));
+        assert_eq!(
+            list.cloaks.iter().map(|offer| offer.cloak).collect::<Vec<_>>(),
+            [7],
+            "{clan}"
+        );
+        assert_eq!(list.tint_points, tint, "{clan}");
+    }
+}
+
 /// Q-1726: `seed_item_storage` keeps a slot's index only, so the reader refuses an index outside the storage.
 #[test]
 fn q1728_storage_index_outside_the_storage_is_refused() {

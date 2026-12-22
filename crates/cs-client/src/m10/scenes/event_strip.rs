@@ -371,6 +371,19 @@ impl FrontRuntime {
         self.place_nqp_notice_panel();
     }
 
+    /// The bottom edge of the strip's shown items as `advance_nqp_notices` last stacked them from y 0 down (WKC-050),
+    /// or `None` while it shows none. The panel is not part of it. The buff bar attaches here (HUD-042, Q-2178).
+    pub(in crate::front) fn event_strip_bottom(&self) -> Option<i32> {
+        self.nqp
+            .notices
+            .windows
+            .values()
+            .filter_map(|&id| self.ui.windows.window(id))
+            .filter(|window| window.visible() && window.tree.root().is_some())
+            .map(|window| window.rect()[3])
+            .max()
+    }
+
     fn close_nqp_notice_panel(&mut self) {
         self.nqp.notices.panel = None;
         if let Some(window) = self.nqp_window("event_content") {

@@ -101,6 +101,7 @@ impl<S: Subscriber> Layer<S> for Warnings {
             pending.paths.push(UnresolvedPath {
                 window,
                 role: fields.role,
+                layout: fields.layout,
                 path,
             });
         }
@@ -113,6 +114,7 @@ struct Fields {
     message: Option<String>,
     window: Option<String>,
     role: Option<String>,
+    layout: Option<String>,
     path: Option<String>,
 }
 
@@ -123,6 +125,7 @@ impl field::Visit for Fields {
             "message" => &mut self.message,
             "window" => &mut self.window,
             "role" => &mut self.role,
+            "layout" => &mut self.layout,
             "path" => &mut self.path,
             _ => return,
         };
@@ -174,7 +177,11 @@ impl StepWarnings {
 #[derive(Serialize)]
 struct UnresolvedPath {
     window: String,
+    /// The front-end role whose path did not resolve; none for a settings window's control (SET-041).
     role: Option<String>,
+    /// The layout a settings window's control path was looked up in (SET-041, LAY-030).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    layout: Option<String>,
     path: String,
 }
 
@@ -295,7 +302,7 @@ mod tests {
                 ],
                 "unresolved_paths": [
                     {"window": "login", "role": "server_list", "path": "group/list"},
-                    {"window": "options", "role": null, "path": "video/apply"},
+                    {"window": "options", "role": null, "layout": "ui/options.cslayout", "path": "video/apply"},
                 ],
             })
         );

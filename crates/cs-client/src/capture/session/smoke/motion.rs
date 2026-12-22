@@ -52,9 +52,16 @@ struct Travel {
     expected_clips: Vec<String>,
     measured_clips: std::collections::BTreeSet<String>,
     move_corrections: usize,
+    /// The heading the window ran along, chosen clear of what would stop it before it started.
+    heading: Option<heading::RunHeading>,
+    /// Where the window stopped short although nothing held its movement and the server sent no correction.
+    blocked_at: Option<heading::RunStop>,
     /// Earlier windows the server's `MoveCorrection` cut short; the window above replaced them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     corrected_attempts: Vec<CorrectedAttempt>,
+    /// Earlier windows that stopped short (`blocked_at`); the window above replaced them, along another heading.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    blocked_attempts: Vec<BlockedAttempt>,
 }
 
 #[derive(Serialize)]
@@ -64,9 +71,30 @@ struct CorrectedAttempt {
     move_corrections: usize,
 }
 
+#[derive(Serialize)]
+struct BlockedAttempt {
+    measured_metres: f32,
+    mismatched_frames: usize,
+    blocked_at: heading::RunStop,
+    heading: Option<heading::RunHeading>,
+}
+
 impl Travel {
     fn passed(&self) -> bool {
         self.mismatched_frames == 0 && within(self.measured_metres, self.expected_metres)
+    }
+
+    /// Whether the window measured something other than the client's own walk or run: the server corrected it, or
+    /// it stopped short. Such a window is measured again.
+    fn measure_again(&self) -> bool {
+        self.move_corrections > 0 || self.blocked_at.is_some()
+    }
+
+    /// The run speed the movement-speed step compares its buffed run with: only from a window that ran unstopped
+    /// and covered its expected distance. Otherwise that step measures its own.
+    fn baseline_mps(&self) -> Option<f32> {
+        (self.blocked_at.is_none() && within(self.measured_metres, self.expected_metres))
+            .then(|| self.measured_metres / self.seconds)
     }
 }
 
@@ -87,7 +115,7 @@ pub(super) fn walk_and_run(live: &mut Live<'_>, measurements: &mut Measurements)
     let settings = MovementSettings::from_profile(&live.front.content.profile);
     let walk = travel(live, false, 5, settings.walk_speed * factor)?;
     let run = travel(live, true, 5, settings.run_speed * factor)?;
-    measurements.run_mps = Some(run.measured_metres / run.seconds);
+    measurements.run_mps = run.baseline_mps();
     Ok(Reading::new(
         walk.passed() && run.passed(),
         json!({"move_speed": measurements.stat, "walk": walk, "run": run}),
@@ -146,19 +174,39 @@ fn await_own_model(live: &mut Live<'_>) -> Result<()> {
 /// A server tick that runs late drops the move reports above its per-tick cap (ARCH-082) and corrects the next one
 /// as too far (WLD-010). The correction places the character back and stops it for a frame, so that window no longer
 /// measures the client's walk or run; it is measured again.
+///
+/// Each window first turns to a heading whose path is clear for its expected distance, as the movement-speed step's
+/// runs do (#77): a character, the static world or the zone's edge in the way holds a held `move_forward` where it
+/// is (INP-090, INP-093), which would show as a slow walk or run in the idle clip. A window that still stops short
+/// is measured again along another heading.
 fn travel(live: &mut Live<'_>, run: bool, seconds: u16, expected_mps: f32) -> Result<Travel> {
     let mut corrected = Vec::new();
+    let mut blocked = Vec::new();
+    let mut stops = Vec::new();
     loop {
+        let heading = heading::face_clear_heading(live, expected_mps * f32::from(seconds), &stops)?;
         let mut sample = travel_window(live, run, seconds, expected_mps)?;
-        if sample.move_corrections == 0 || corrected.len() + 1 >= MEASURE_ATTEMPTS {
+        sample.heading = Some(heading);
+        if !sample.measure_again() || corrected.len() + blocked.len() + 1 >= MEASURE_ATTEMPTS {
             sample.corrected_attempts = corrected;
+            sample.blocked_attempts = blocked;
             return Ok(sample);
         }
-        corrected.push(CorrectedAttempt {
-            measured_metres: sample.measured_metres,
-            mismatched_frames: sample.mismatched_frames,
-            move_corrections: sample.move_corrections,
-        });
+        if let Some(stop) = sample.blocked_at {
+            stops.push(stop);
+            blocked.push(BlockedAttempt {
+                measured_metres: sample.measured_metres,
+                mismatched_frames: sample.mismatched_frames,
+                blocked_at: stop,
+                heading: sample.heading,
+            });
+        } else {
+            corrected.push(CorrectedAttempt {
+                measured_metres: sample.measured_metres,
+                mismatched_frames: sample.mismatched_frames,
+                move_corrections: sample.move_corrections,
+            });
+        }
     }
 }
 
@@ -189,20 +237,34 @@ fn travel_window(live: &mut Live<'_>, run: bool, seconds: u16, expected_mps: f32
         expected_clips,
         measured_clips: Default::default(),
         move_corrections: 0,
+        heading: None,
+        blocked_at: None,
         corrected_attempts: Vec::new(),
+        blocked_attempts: Vec::new(),
     };
     let chord = binding(&live.front.content.profile, "move_forward")?;
     take_corrections(live);
+    let mut watch = heading::StopWatch::default();
     queue_chord(live, &chord, ButtonState::Pressed)?;
     let mut previous = own(&live.front)?.motion.displayed.position;
     for _ in 0..frames {
         paced_frame(live)?;
+        let held = movement_held(&live.front)?;
+        let facing = live
+            .front
+            .world_controls()
+            .ok_or("world controls unavailable")?
+            .mover
+            .heading;
         let own = own(&live.front)?;
         let current = own.motion.displayed.position;
         let delta = current - previous;
-        sample.measured_metres += delta.x.hypot(delta.z);
+        let metres = delta.x.hypot(delta.z);
+        sample.measured_metres += metres;
         previous = current;
-        sample.move_corrections += take_corrections(live);
+        let corrections = take_corrections(live);
+        sample.move_corrections += corrections;
+        watch.frame(metres, held, corrections, current, facing);
         let main = live.renderer.scene.entity_clips(own_id).map(|(main, _)| main);
         sample.mismatched_frames += usize::from(main.is_none_or(|clip| !expected.contains(&clip)));
         let name = main
@@ -212,6 +274,7 @@ fn travel_window(live: &mut Live<'_>, run: bool, seconds: u16, expected_mps: f32
     }
     queue_chord(live, &chord, ButtonState::Released)?;
     paced_frame(live)?;
+    sample.blocked_at = watch.stop();
     Ok(sample)
 }
 
@@ -1147,7 +1210,16 @@ pub(super) fn speed_skill(
     let mut result = preparation
         .and_then(|_| measure_speed_skill(live, measured, skill, &mut assignment))
         .unwrap_or_else(Reading::error);
+    // The cast opened the skills window; the windows step after this one starts with it closed.
+    let closed = super::windows::close_skills(live);
     if let Some(fields) = result.measured.as_object_mut() {
+        fields.insert(
+            "skills_window_closed_by".into(),
+            closed.map_or_else(
+                |error| json!({"error": error.to_string()}),
+                |method| json!(method),
+            ),
+        );
         fields.insert("skill".into(), json!(skill_id));
         fields.insert("requirements".into(), requirements);
         fields.insert("prepared".into(), json!(prepared));
@@ -1181,19 +1253,20 @@ fn measure_speed_skill(
     let baseline = baseline_stat.unwrap_or(100) as f32;
     let expected_stat = baseline * skill.percent + skill.add;
     let nominal_run_mps = MovementSettings::from_profile(&live.front.content.profile).run_speed;
-    let mut baseline_mps = measured.run_mps.ok_or("no baseline run speed")?;
     let mut baseline_heading = None;
-    if baseline != measured.stat.unwrap_or(100) as f32 {
-        let expected = nominal_run_mps * baseline / 100.0;
-        // The attack step leaves the player facing wherever its fight ended, often towards more monsters.
-        baseline_heading = Some(heading::face_clear_heading(
-            live,
-            expected * f32::from(RUN_SECONDS),
-            &[],
-        )?);
-        let run = travel(live, true, RUN_SECONDS, expected)?;
-        baseline_mps = run.measured_metres / run.seconds;
-    }
+    // Step 2's run is the baseline unless the move speed changed since, or that run stopped short or fell outside
+    // its expected distance: then a slow baseline would count as part of the skill's rise.
+    let baseline_mps = match measured.run_mps {
+        Some(mps) if baseline == measured.stat.unwrap_or(100) as f32 => mps,
+        _ => {
+            let expected = nominal_run_mps * baseline / 100.0;
+            // The attack step leaves the player facing wherever its fight ended, often towards more monsters; the
+            // run turns to a clear heading first.
+            let run = travel(live, true, RUN_SECONDS, expected)?;
+            baseline_heading = run.heading;
+            run.measured_metres / run.seconds
+        }
+    };
     let own_id = own(&live.front)?.id;
     let mut bindings = Bindings::new(Some(&live.front.content.profile), 0);
     let model = own(&live.front)?;
@@ -1839,5 +1912,54 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    fn run_window(
+        measured_metres: f32,
+        move_corrections: usize,
+        blocked_at: Option<heading::RunStop>,
+    ) -> Travel {
+        Travel {
+            action: "run",
+            seconds: 5.0,
+            expected_metres: 22.5,
+            measured_metres,
+            frames: 150,
+            mismatched_frames: 0,
+            expected_clips: Vec::new(),
+            measured_clips: BTreeSet::new(),
+            move_corrections,
+            heading: None,
+            blocked_at,
+            corrected_attempts: Vec::new(),
+            blocked_attempts: Vec::new(),
+        }
+    }
+
+    /// A run that moves for a frame, then stands although nothing holds it.
+    fn stop() -> heading::RunStop {
+        let mut watch = heading::StopWatch::default();
+        watch.frame(0.15, false, 0, Vec3::ZERO, 0.0);
+        watch.frame(0.0, false, 0, Vec3::ZERO, 0.0);
+        watch.stop().unwrap()
+    }
+
+    // TST-042 step 2: a window that stopped short with no correction, as a run held by something in its way, is
+    // measured again, as a corrected one is; an unstopped, uncorrected window is the measurement.
+    #[test]
+    fn tst_042_a_walk_or_run_window_that_stopped_short_is_measured_again() {
+        assert!(!run_window(22.5, 0, None).measure_again());
+        assert!(run_window(22.5, 1, None).measure_again());
+        assert!(run_window(17.1, 0, Some(stop())).measure_again());
+    }
+
+    // TST-042 step 4: step 2's run is the speed step's baseline only when it ran unstopped and covered its
+    // expected distance; otherwise the speed step measures its own, so a slow baseline is no part of the rise.
+    #[test]
+    fn tst_042_the_speed_step_takes_only_a_full_unstopped_run_as_its_baseline() {
+        let full = run_window(22.4, 0, None).baseline_mps().unwrap();
+        assert!((full - 4.48).abs() < 1e-4, "{full}");
+        assert_eq!(run_window(17.1, 0, None).baseline_mps(), None);
+        assert_eq!(run_window(22.4, 0, Some(stop())).baseline_mps(), None);
     }
 }

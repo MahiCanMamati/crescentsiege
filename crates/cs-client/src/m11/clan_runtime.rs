@@ -353,6 +353,19 @@ impl FrontRuntime {
                             );
                         }
                     }
+                    // CSC-084 (Q-2176): the registration fee the result reports, as clan creation's cost line.
+                    SocialAction::SymbolUpload
+                        if *code == SocialCode::Ok && amount.is_some_and(|amount| amount > 0) =>
+                    {
+                        if let Some(line) =
+                            self.clan_string("clans.symbol.cost_line", &[("amount", optional_uint(*amount))])
+                        {
+                            self.hud_line(
+                                line,
+                                number(&self.content.profile, "social.fail_colour", 0xffff3b3b) as u32,
+                            );
+                        }
+                    }
                     SocialAction::ClanDonate => self.clan_hide("clan_points"),
                     SocialAction::ClanMethod => {
                         let method = self.clan.pending_method.take();

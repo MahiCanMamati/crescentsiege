@@ -141,6 +141,115 @@ fn t_skc_05_party_pick_prioritizes_self_target_and_row() {
     }
 }
 
+/// How the named target stands when a `friend_or_self` or `target_or_self` skill is triggered.
+#[derive(Clone, Copy, Debug)]
+enum Named {
+    /// Never spawned to the client.
+    Unknown,
+    /// Spawned, then despawned out of range: still in the store, fading out.
+    Despawned,
+    /// An enemy player in stealth the player does not see.
+    UnseenEnemy,
+    /// In view: alive, of the given nation (the player's is 1).
+    Alive(u8),
+    /// In view and dead, of the player's nation.
+    Dead,
+}
+
+fn or_self_session(aim: &str, affects: &str, named: Named, target: Option<u32>) -> (FrontRuntime, Recording) {
+    use cs_client::session::messages::{DespawnReason, state_bits::HIDDEN};
+
+    let mut script = WorldScript::new(OWN);
+    script = match named {
+        Named::Unknown => script,
+        // The despawn comes once the spawn has faded in, so the record is still fading out at the trigger.
+        Named::Despawned => script
+            .at(0, target_spawn(OTHER, EntityKind::Player, 0.0, 5.0, 1, 0))
+            .on_send(
+                ClientMessage::Emote { action: 1 },
+                [(
+                    0,
+                    ServerMessage::EntityDespawn {
+                        id: OTHER,
+                        reason: DespawnReason::OutOfRange,
+                    },
+                )],
+            ),
+        Named::UnseenEnemy => script.at(0, target_spawn(OTHER, EntityKind::Player, 0.0, 5.0, 2, HIDDEN)),
+        Named::Alive(nation) => script.at(0, target_spawn(OTHER, EntityKind::Player, 0.0, 5.0, nation, 0)),
+        Named::Dead => script
+            .at(0, target_spawn(OTHER, EntityKind::Player, 0.0, 5.0, 1, 0))
+            .at(
+                0,
+                ServerMessage::Death {
+                    id: OTHER,
+                    killer: None,
+                },
+            ),
+    };
+    let (aim, affects) = (aim.to_owned(), affects.to_owned());
+    let (mut front, mut clock, log) = movement_session_from(script, &source(""), move |content| {
+        let skill = row(1).with("aim", aim.as_str()).with("affects", affects.as_str());
+        content
+            .tables
+            .insert("skills".into(), table("skills", vec![skill]));
+    });
+    step_player(&mut front, &mut clock);
+    if matches!(named, Named::Despawned) {
+        for _ in 0..6 {
+            step_player(&mut front, &mut clock);
+        }
+        front.send_world(ClientMessage::Emote { action: 1 }).unwrap();
+        step_player(&mut front, &mut clock);
+    }
+    front.request_cast(1, target);
+    step_player(&mut front, &mut clock);
+    (front, log)
+}
+
+/// SKS-032, SKC-041 (Q-2162): under `friend_or_self` and `target_or_self` a named target that is gone or outside
+/// the interest area as the client knows it is refused `no_target` and nothing is sent; it does not fall back to
+/// the player.
+#[test]
+fn skc_041_q_2162_a_gone_named_target_is_no_target_and_sends_nothing() {
+    for (aim, affects, named) in [
+        ("friend_or_self", "friends", Named::Unknown),
+        ("target_or_self", "friends", Named::Unknown),
+        ("friend_or_self", "friends", Named::Despawned),
+        ("target_or_self", "everyone", Named::Despawned),
+        ("target_or_self", "everyone", Named::UnseenEnemy),
+    ] {
+        let (front, log) = or_self_session(aim, affects, named, Some(OTHER));
+        assert!(casts(&log).is_empty(), "{aim} {named:?}");
+        assert_eq!(posted(&front), Some("Target Fixture"), "{aim} {named:?}");
+    }
+}
+
+/// SKS-032, SKC-041 (Q-2162): with nothing selected these aims give the player; a named target still in view that
+/// does not qualify (another relation, failing `affects`, dead) gives the player too; one that qualifies is cast at.
+#[test]
+fn skc_041_q_2162_nothing_selected_or_a_present_target_failing_gives_the_player() {
+    for (aim, affects, named, target, expected) in [
+        ("friend_or_self", "friends", Named::Unknown, None, OWN),
+        ("target_or_self", "friends", Named::Unknown, None, OWN),
+        ("friend_or_self", "friends", Named::Alive(1), None, OWN),
+        ("friend_or_self", "friends", Named::Alive(1), Some(OWN), OWN),
+        ("friend_or_self", "friends", Named::Alive(2), Some(OTHER), OWN),
+        ("target_or_self", "friends", Named::Alive(2), Some(OTHER), OWN),
+        ("friend_or_self", "friends", Named::Dead, Some(OTHER), OWN),
+        ("target_or_self", "friends", Named::Dead, Some(OTHER), OWN),
+        ("friend_or_self", "friends", Named::Alive(1), Some(OTHER), OTHER),
+        ("target_or_self", "everyone", Named::Alive(2), Some(OTHER), OTHER),
+    ] {
+        let (_front, log) = or_self_session(aim, affects, named, target);
+        assert_eq!(
+            casts(&log),
+            [request(1, 1, Some(expected))],
+            "{aim} {affects} {named:?} {target:?}"
+        );
+    }
+}
+
 #[test]
 fn t_skc_05_ordered_checks_and_class_message() {
     use cs_client::session::messages::state_bits;

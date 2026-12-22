@@ -1258,4 +1258,57 @@ mod tests {
         assert_eq!((sent.tick, sent.mode), (8, MoveMode::Stop));
         assert!(pending.is_none());
     }
+
+    #[test]
+    fn gm_002_speed_scales_only_the_move_speed_stat_in_self_stats() {
+        let stat = |id, value| cs_proto::StatValue { id, value };
+        let base = SelfStats {
+            hp: 10,
+            hp_max: 10,
+            mp: 5,
+            mp_max: 5,
+            stats: vec![stat(1, 30), stat(19, 40), stat(20, 7)],
+            experience: 0,
+            hp_source: None,
+            attack_interval: None,
+            attack_reach: None,
+            attack_centre_limit: None,
+        };
+        let scaled = speed_stats(&base, Some(19), 2.5);
+        assert_eq!(scaled.stats, [stat(1, 30), stat(19, 100), stat(20, 7)]);
+        assert_eq!(speed_stats(&base, None, 2.5), base);
+        assert_eq!(speed_stats(&base, Some(21), 2.5), base);
+    }
+
+    /// WAR-054: a closed gate's `block` rectangle refuses a move whose straight segment from the
+    /// last accepted position to the reported one crosses the rectangle's boundary: entering,
+    /// leaving or passing through it, along an axis or diagonally; a segment wholly inside,
+    /// wholly beside it or stopping short does not cross.
+    #[test]
+    fn war_054_a_move_crosses_a_gate_block_when_its_segment_meets_the_boundary() {
+        let block = [4.0, 3.0, 5.0, 5.0];
+        let at = |x: f32, z: f32| [x, 0.0, z];
+        for (from, to, crossing) in [
+            // Along x, through the block; stopping short of it; from inside out.
+            (at(3.0, 4.0), at(6.0, 4.0), true),
+            (at(1.0, 4.0), at(3.9, 4.0), false),
+            (at(4.5, 4.0), at(7.0, 4.0), true),
+            // Along z, through it; beside it; stopping short of it from below.
+            (at(4.5, 1.0), at(4.5, 7.0), true),
+            (at(6.0, 1.0), at(6.0, 7.0), false),
+            (at(4.5, -1.0), at(4.5, 2.9), false),
+            // Wholly inside.
+            (at(4.2, 4.0), at(4.8, 4.5), false),
+            // Diagonals through it, ending in it, and passing by its corners.
+            (at(3.0, 2.5), at(6.0, 6.0), true),
+            (at(2.0, 1.0), at(7.0, 6.0), true),
+            (at(0.5, 0.5), at(4.5, 4.5), true),
+            (at(6.0, 6.0), at(4.6, 4.6), true),
+            (at(3.0, 2.0), at(4.4, 6.5), false),
+            (at(2.0, 6.0), at(3.0, 1.0), false),
+            (at(3.5, 6.6), at(6.6, 3.5), false),
+        ] {
+            assert_eq!(crosses(block, from, to), crossing, "{from:?} -> {to:?}");
+        }
+    }
 }

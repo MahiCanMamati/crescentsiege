@@ -566,7 +566,48 @@ fn run_step(
             }
         })
         .apply(&mut reading);
+    list_failures(&mut reading.measured);
     report.record(index, start, reading, frame);
+}
+
+/// A step that lists its own `failures` (step 5) also lists there every other condition that failed it, so it never
+/// fails with an empty list: each required control that did not resolve (Q-1242), and each rule fallback and
+/// unresolved control path the step's warnings named (Q-1534). The fields themselves stay as they are.
+fn list_failures(measured: &mut Json) {
+    let Some(fields) = measured.as_object_mut() else {
+        return;
+    };
+    let entries = |name: &str| {
+        fields
+            .get(name)
+            .and_then(Json::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let field = |entry: &Json, name: &str| entry.get(name).cloned().unwrap_or(Json::Null);
+    let mut lines = Vec::new();
+    for control in entries("unresolved_required_controls") {
+        lines.push(json!({
+            "error": "required control did not resolve",
+            "window": field(&control, "window"), "path": field(&control, "path"),
+        }));
+    }
+    for rule in entries("rule_fallbacks") {
+        lines.push(json!({
+            "error": "rule script fell back to its default rule",
+            "rule": field(&rule, "rule"), "reason": field(&rule, "reason"), "count": field(&rule, "count"),
+        }));
+    }
+    for path in entries("unresolved_paths") {
+        let mut line = json!({"error": "control path did not resolve"});
+        if let (Some(line), Some(path)) = (line.as_object_mut(), path.as_object()) {
+            line.extend(path.clone());
+        }
+        lines.push(line);
+    }
+    if let Some(failures) = fields.get_mut("failures").and_then(Json::as_array_mut) {
+        failures.extend(lines);
+    }
 }
 
 fn check_window_controls<'a>(reading: &mut Reading, missing: impl Iterator<Item = (&'a str, &'a str)>) {
@@ -996,6 +1037,40 @@ fn id(row: RowRef<'_>) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // TST-042 step 5: a step that fails on a required control, a rule fallback or an unresolved path names each in
+    // its `failures`, after its own; a step without a `failures` list is left as it is.
+    #[test]
+    fn tst_042_step_five_lists_every_failing_condition_in_its_failures() {
+        let mut measured = json!({
+            "failures": [{"window": "bag", "error": "no visible window opened"}],
+            "unresolved_required_controls": [{"window": "status", "path": "tab_clan"}],
+            "rule_fallbacks": [{"rule": "skill_timing", "reason": "boom", "count": 2}],
+            "unresolved_paths": [
+                {"window": "options", "role": null, "layout": "ui/options.cslayout", "path": "video/apply"},
+            ],
+        });
+        list_failures(&mut measured);
+        assert_eq!(
+            measured["failures"],
+            json!([
+                {"window": "bag", "error": "no visible window opened"},
+                {"error": "required control did not resolve", "window": "status", "path": "tab_clan"},
+                {"error": "rule script fell back to its default rule", "rule": "skill_timing", "reason": "boom",
+                 "count": 2},
+                {"error": "control path did not resolve", "window": "options", "role": null,
+                 "layout": "ui/options.cslayout", "path": "video/apply"},
+            ])
+        );
+        assert_eq!(measured["unresolved_paths"].as_array().unwrap().len(), 1);
+
+        let mut clean = json!({"failures": [], "unresolved_required_controls": []});
+        list_failures(&mut clean);
+        assert_eq!(clean, json!({"failures": [], "unresolved_required_controls": []}));
+        let mut other = json!({"unresolved_paths": [{"window": "login", "role": "quit", "path": "quit"}]});
+        list_failures(&mut other);
+        assert!(other.get("failures").is_none());
+    }
 
     #[test]
     fn step_five_fails_when_the_first_run_cell_is_missing() {

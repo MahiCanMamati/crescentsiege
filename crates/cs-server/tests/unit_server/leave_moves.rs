@@ -268,3 +268,31 @@ async fn zon_103_q1694_a_waiting_move_into_a_warp_at_logout_saves_inside_without
     assert_eq!(change.zone, 2, "{seen:?}");
     world.end().await;
 }
+
+/// SRV-003 (Q-1690), WLD-010: a leave judges its waiting moves as the next tick would, one tick
+/// period after the current tick. Right after a walk applied at a tick (its bound left 1.49 m of
+/// carry), a waiting walk of 0.7 m is within that next tick's bound, 1.5 m/s × 0.05 s × 1.2 +
+/// 0.15 m carry + 0.5 m slack = 0.74 m, and is saved; one of 1.5 m is refused, and the save holds
+/// the walk before it.
+#[tokio::test]
+async fn srv_003_q1690_a_leave_judges_its_waiting_moves_one_tick_period_on() {
+    let _timed = Timed::start("srv_003_leave_clock");
+    let world = World::start(Content::new()).await;
+    for (name, waiting, saved_at) in [
+        ("Pacer", [7.1, 0.0, 4.0], [7.1, 0.0, 4.0]),
+        ("Strider", [7.9, 0.0, 4.0], WALKED),
+    ] {
+        let (mut bot, id, entity) = walker(&world, name).await;
+        step(&world, &mut bot, entity, report(WALKED, 1)).await;
+        send_waiting(&mut bot, entity, &[report(waiting, 2)]).await;
+        bot.send(ClientMessage::Logout(Logout {})).unwrap();
+        until_closed(&mut bot).await;
+        let saved = world.saved(id).await;
+        assert!(
+            same_place(&saved, saved_at),
+            "{name} saved at {:?}",
+            saved.position
+        );
+    }
+    world.end().await;
+}

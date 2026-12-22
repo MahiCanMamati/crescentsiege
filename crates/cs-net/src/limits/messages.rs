@@ -330,9 +330,9 @@ mod tests {
 
     /// CSS-175: every client message of the NPC, quest and party, clan and social ranges is of
     /// class `social`, except `RoomSay` (chat). The class is one bucket of 5 per second with a
-    /// burst of 10 that all those messages share, and `SymbolUpload` takes 10 tokens of it.
+    /// burst of 10 that all those messages share, and `SymbolUpload` takes 5 tokens of it (Q-2175).
     #[test]
-    fn css_175_social_ranges_share_one_bucket_of_five_per_second_and_a_symbol_upload_costs_ten() {
+    fn css_175_social_ranges_share_one_bucket_of_five_per_second_and_a_symbol_upload_costs_five() {
         let config = LimitsConfig::default();
         let rate = config.rate(MessageClass::Social);
         assert_eq!((rate.per_sec, rate.burst), (5, 10));
@@ -403,18 +403,18 @@ mod tests {
         }
         assert_eq!(limiter.check(mixed[1].id, mixed[1]), PreDecodeDecision::Drop);
 
-        // A symbol upload costs the whole burst: a full bucket takes one, and nothing after it.
+        // Q-2175: a symbol upload costs half the burst, five tokens: one second's refill.
         let upload = client_message_info(SYMBOL_UPLOAD_ID).unwrap();
         assert_eq!(upload.name, "SymbolUpload");
-        assert_eq!(limiter.cost(SYMBOL_UPLOAD_ID), 10);
+        assert_eq!(limiter.cost(SYMBOL_UPLOAD_ID), 5);
         assert_eq!(limiter.cost(mixed[0].id), 1);
-        clock.advance(Duration::from_secs(1));
+        clock.advance(Duration::from_millis(999));
         assert_eq!(
             limiter.check(upload.id, upload),
             PreDecodeDecision::Drop,
-            "five tokens are not enough for an upload"
+            "under five tokens are not enough for an upload"
         );
-        clock.advance(Duration::from_secs(2));
+        clock.advance(Duration::from_millis(1));
         assert_eq!(limiter.check(upload.id, upload), PreDecodeDecision::Accept);
         assert_eq!(limiter.check(mixed[2].id, mixed[2]), PreDecodeDecision::Drop);
         assert_eq!(drops(), 6);

@@ -216,11 +216,17 @@ impl FrontRuntime {
         for (ticket, pixels) in self.clan.symbols.distribution.get_mut().finish(now) {
             self.symbol_read(ticket, pixels);
         }
-        if (self.clan.symbols.registration.pixels().is_some()
-            && (self.screen != Screen::World
-                || (!self.clan_visible(PREVIEW) && !self.clan_visible(CHARACTER))))
-            || (matches!(self.clan.symbols.registration, Registration::Reading { .. })
-                && self.screen != Screen::World)
+        // A preview ends when its windows close; a pending confirmation (both windows hidden, Q-2168) ends with its box.
+        let ended = match &self.clan.symbols.registration {
+            Registration::Preview(_) => !self.clan_visible(PREVIEW) && !self.clan_visible(CHARACTER),
+            Registration::Confirm(_) => !self.boxes.iter().any(|posted| posted.role == CONFIRM),
+            _ => false,
+        };
+        if ended
+            || (matches!(
+                self.clan.symbols.registration,
+                Registration::Preview(_) | Registration::Confirm(_) | Registration::Reading { .. }
+            ) && self.screen != Screen::World)
         {
             self.clan.symbols.registration = Registration::Idle;
         }
@@ -417,20 +423,24 @@ impl FrontRuntime {
                 && self.clan_box_string(CONFIRM, CONFIRM, &[], MessageStyle::YesNo)
                 && let Registration::Preview(pixels) = std::mem::take(&mut self.clan.symbols.registration)
             {
+                // Q-2168: the window hides as its box is posted.
+                self.clan_hide(CHARACTER);
                 self.clan.symbols.registration = Registration::Confirm(pixels);
             }
         }
     }
 
     pub(super) fn symbol_confirm(&mut self, answer: BoxAnswer) {
-        if let Registration::Confirm(pixels) = std::mem::take(&mut self.clan.symbols.registration) {
-            if answer == BoxAnswer::Yes && self.clan_send(Request::SymbolCheck {}) {
-                let clan = self.clan.record.as_ref().map(|record| record.id);
-                self.clan.symbols.registration = Registration::Checking { clan, pixels };
-                self.clan_hide(CHARACTER);
-            } else {
-                self.clan.symbols.registration = Registration::Preview(pixels);
-            }
+        // Q-2168: the windows are already hidden; no (or a refused send) ends the registration, nothing reopens.
+        if let Registration::Confirm(pixels) = std::mem::take(&mut self.clan.symbols.registration)
+            && answer == BoxAnswer::Yes
+            && self.clan_send(Request::SymbolCheck {})
+        {
+            let clan = self.clan.record.as_ref().map(|record| record.id);
+            self.clan.symbols.registration = Registration::Checking { clan, pixels };
+        }
+        for name in [SOURCE, PREVIEW, CHARACTER] {
+            self.clan_hide(name);
         }
     }
 
@@ -497,8 +507,14 @@ mod tests {
     use crate::front::social_test::Fixture;
 
     fn fixture() -> Fixture {
+        fixture_with("", "")
+    }
+
+    /// [`fixture`] with more `profile/social.toml` lines and more `strings/en/clans.toml` entries.
+    fn fixture_with(social: &str, strings: &str) -> Fixture {
         Fixture::new(
-            r#"
+            &(social.to_owned()
+                + r#"
 clans.symbol.size=[8,8]
 clans.symbol.pixel_format="a1r5g5b5"
 clans.symbol.sources=[
@@ -507,7 +523,7 @@ clans.symbol.sources=[
     {button="btn_tga", file="shape.tga", label_controls=["text_tga"]},
 ]
 clans.symbol.nation_images=[{nation=1, control="img_own"},{nation=2,control="img_other"}]
-"#,
+"#),
             &[
                 (
                     SOURCE,
@@ -537,7 +553,7 @@ clans.symbol.nation_images=[{nation=1, control="img_own"},{nation=2,control="img
             |source| {
                 source.insert(
                     "strings/en/clans.toml",
-                    "\"clans.symbol.confirm\"='Register this symbol?'",
+                    format!("\"clans.symbol.confirm\"='Register this symbol?'\n{strings}"),
                 );
                 source.insert(
                     "strings/en/social.toml",
@@ -726,6 +742,92 @@ clans.symbol.nation_images=[{nation=1, control="img_own"},{nation=2,control="img
         settle(&mut f);
         f.front.advance_clan();
         assert!(f.requests().is_empty());
+    }
+
+    /// Q-2176 (CSC-084): an `ok` upload result prints `clans.symbol.cost_line` with its `amount` in
+    /// `social.fail_colour`, as clan creation's cost line; an amount of 0, no amount or no bound string prints nothing.
+    #[test]
+    fn q2176_csc_084_an_ok_upload_prints_its_paid_fee() {
+        let upload = |amount| {
+            WireReply::SocialResult(p::SocialResult {
+                action: p::SocialAction::SymbolUpload,
+                code: p::SocialCode::Ok,
+                name: None,
+                amount,
+                ids: vec![],
+                detail: None,
+            })
+        };
+        let lines = |f: &Fixture| {
+            f.front
+                .hud()
+                .unwrap()
+                .lines()
+                .iter()
+                .map(|line| (line.text.clone(), line.colour))
+                .collect::<Vec<_>>()
+        };
+        let mut f = fixture_with(
+            "clans.symbol.cost_line=\"clans.fixture.fee\"\n",
+            "\"clans.fixture.fee\"='Lost {amount} coins'\n",
+        );
+        let before = lines(&f);
+        for amount in [Some(0), None] {
+            f.reply(upload(amount));
+            assert_eq!(lines(&f), before, "{amount:?}");
+        }
+        f.reply(upload(Some(5_000_000)));
+        assert_eq!(
+            lines(&f).last(),
+            Some(&("Lost 5000000 coins".to_owned(), 0xffff_3b3b))
+        );
+        // Without the key the optional line is not printed.
+        let mut f = fixture();
+        let before = lines(&f);
+        f.reply(upload(Some(5_000_000)));
+        assert_eq!(lines(&f), before);
+    }
+
+    /// Q-2168 (CSC-084): each OK hides the window it came from, the confirmation outlives a frame with every window
+    /// hidden, no closes the chain without reopening anything, and yes after a frame still checks.
+    #[test]
+    fn q2168_csc_084_each_ok_hides_its_window_and_no_closes_the_chain() {
+        let mut f = fixture();
+        let _dir = symbol_files(&mut f);
+        f.reply(WireReply::ClanInfo(p::ClanInfo {
+            duty: 1,
+            clan: Some(record(0)),
+        }));
+        let all_hidden = |f: &Fixture| [SOURCE, PREVIEW, CHARACTER].iter().all(|name| !f.visible(name));
+        for answer in [BoxAnswer::No, BoxAnswer::Yes] {
+            f.front.open_symbol_registration();
+            f.front.symbol_input(&f.click(SOURCE, "btn_png"));
+            settle(&mut f);
+            assert!(f.visible(PREVIEW));
+            f.front.symbol_input(&f.click(PREVIEW, "btn_ok"));
+            assert!(!f.visible(PREVIEW));
+            assert!(f.visible(CHARACTER));
+            f.front.symbol_input(&f.click(CHARACTER, "btn_ok"));
+            assert_eq!(
+                f.front.state().boxes.last().unwrap().text,
+                "Register this symbol?"
+            );
+            assert!(all_hidden(&f), "{answer:?}");
+            settle(&mut f);
+            assert!(matches!(
+                f.front.clan.symbols.registration,
+                Registration::Confirm(_)
+            ));
+            f.answer(CONFIRM, answer);
+            settle(&mut f);
+            assert!(all_hidden(&f), "{answer:?}");
+            if answer == BoxAnswer::No {
+                assert!(matches!(f.front.clan.symbols.registration, Registration::Idle));
+                assert!(f.requests().is_empty());
+            } else {
+                assert_eq!(f.requests(), [WireRequest::SymbolCheck(p::SymbolCheck {})]);
+            }
+        }
     }
 
     #[test]

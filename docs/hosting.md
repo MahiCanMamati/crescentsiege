@@ -784,7 +784,7 @@ The defaults apply without a `[limits]` section. Change one setting at a time an
 | LIM-013 | Duplicate chat with the same channel, recipient and text is suppressed for 3 seconds (`chat_duplicate_window`; `0s` turns the check off, Q-1402). Duplicate and bucket-limited sends receive at most one `rate_limited` reply per second. GM mutes return `muted`. | Change the duplicate window to suit moderation needs. The reply cadence stays at one per second. |
 | LIM-020 | Count violations per address and log totals at most once per minute per address (`violation_log_interval`). The tracking caps `max_tracked_addresses` and `max_auto_blocks` default to 100,000 each. | Increase the interval to reduce log volume, or tune the caps to match available memory and observed address counts. |
 
-Set token bucket rates with `rate_<class>_per_sec` and bursts with `rate_<class>_burst`, except chat, whose keys are `chat_rate` and `chat_burst` (Q-1402); `chat_rate = 0` or `chat_burst = 0` turns the chat bucket off, so chat is neither dropped nor counted towards a flood disconnect. The default `message_costs` entry charges 10 tokens for a clan symbol upload. Other messages cost one.
+Set token bucket rates with `rate_<class>_per_sec` and bursts with `rate_<class>_burst`, except chat, whose keys are `chat_rate` and `chat_burst` (Q-1402); `chat_rate = 0` or `chat_burst = 0` turns the chat bucket off, so chat is neither dropped nor counted towards a flood disconnect. The default `message_costs` entry charges 5 tokens for a clan symbol upload, half the social burst, so it can follow its check at once. Other messages cost one.
 
 | Class | Rate per second / burst | Traffic |
 | --- | --- | --- |
