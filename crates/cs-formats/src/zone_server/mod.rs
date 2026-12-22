@@ -155,6 +155,9 @@ pub struct Spawn {
     /// SVD-010, SVD-012: the running index of this spawn's first copy; its copies take `id_index`, `id_index` + 1, …
     /// in copy order. Absent: the copies take indexes above every index the release gives (Q-2014).
     pub id_index: Option<u32>,
+    /// NQS-002 (Q-2192): replaces the template's `talk_arg` (npc_combat) for these copies' talk; 0: their talk runs
+    /// nothing. Absent keeps the template's.
+    pub talk_arg: Option<u32>,
 }
 
 const fn default_count() -> u16 {

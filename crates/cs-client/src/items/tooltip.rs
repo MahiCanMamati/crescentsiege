@@ -496,8 +496,6 @@ pub(crate) struct HoverFrame<'a> {
     /// The item window under the cursor and the units its bag, storage and copy cells draw, when the item windows
     /// know its cells (IWN-001: an empty cell has no tooltip; Q-1909: `{count}` is the cell's).
     pub drawn_cells: Option<(WindowId, Vec<DrawnCell>)>,
-    /// Whether the right mouse button was pressed or released this frame (IWN-050, Q-1908).
-    pub right_click: bool,
 }
 
 #[derive(Debug)]
@@ -512,8 +510,8 @@ pub struct Tooltip {
     extra: ExtraCache,
     /// Whether an item was held in the hand at the last [Self::track_drag].
     held: bool,
-    /// Where the cursor was when the last item drag ended or an icon was last right-clicked; no tooltip shows
-    /// while it stays there (IWN-050, Q-1804, Q-1908).
+    /// Where the cursor was when the last item drag ended; no tooltip shows while it stays there (IWN-050,
+    /// Q-1804). A right click sets no such point (Q-2179).
     drop_point: Option<CursorPosition>,
 }
 
@@ -596,8 +594,7 @@ impl Tooltip {
     }
 
     /// Notes each frame whether an item is held in the hand and where the cursor is (IWN-050, Q-1804).
-    /// When a drag ends, no tooltip shows until the cursor next moves; after that it shows at once. A right click on an
-    /// icon sets the same point in [Self::present] (Q-1908).
+    /// When a drag ends, no tooltip shows until the cursor next moves; after that it shows at once.
     pub(crate) fn track_drag(&mut self, held: bool, cursor: Option<CursorPosition>) {
         if std::mem::replace(&mut self.held, held) && !held {
             self.drop_point = cursor;
@@ -637,7 +634,6 @@ impl Tooltip {
             rules,
             prices,
             drawn_cells,
-            right_click,
         } = hover;
         use cs_formats::layout::WindowStyle;
         let Some(point) = cursor.filter(|_| ui.dragged_window().is_none() && self.drop_point.is_none())
@@ -703,12 +699,10 @@ impl Tooltip {
             }) else {
                 return Self::hide(windows, ui);
             };
-            // IWN-050 (Q-1908): after a right click on an icon, as after a drop, no tooltip shows until the cursor
-            // next moves. The press frame finds the icon before the click's release acts or locks the window.
-            if right_click {
-                self.drop_point = Some(point);
-                return Self::hide(windows, ui);
-            }
+            // IWN-050 (Q-2179): a right click sets no suppression. One that acts on the item shows at once what the
+            // cell still holds, read from this frame's drawn cells after the click's release staged or moved it (an
+            // emptied cell shows none, a partly staged stack its rest); a request locks the window, which shows
+            // none until the reply has changed the cell. An information click leaves the tooltip as it is (Q-2013).
             if hover.item.view.is_none() && !self.money_items.contains(&hover.item.number) {
                 return Self::hide(windows, ui);
             }

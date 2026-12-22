@@ -76,6 +76,7 @@ can use the first corner. A `confine` rectangle must contain the fixed position 
 | `room`, `marks` | u16 defaulting to 0, and up to eight named i32 marks defaulting to an empty table |
 | `objective`, `war` | Optional u32 objective link and u16 war ID |
 | `id_index` | Optional u32: the running index of the spawn's first copy; its copies take the next `count` indexes |
+| `talk_arg` | Optional u32: replaces the template's `talk_arg` (`npc_combat`) when these copies are talked to (NQS-002). 0 means their talk runs nothing; absent keeps the template's |
 
 ## Package checks
 
@@ -84,6 +85,8 @@ The packer checks each warp destination against the `zones` table, each grid ref
 the terrain of each zone row naming the server file and the profile's edge margin (TER-033). A spawn point,
 path point, or entire area outside the terrain fails validation. A partly outside area produces a warning.
 Two spawns whose `id_index` ranges overlap fail validation, whichever server files they are in (SVD-012).
+A spawn's own `talk_arg` is checked as its template's would be: for a template with `talk = event` or `quests` the
+event must exist, and for `warp_list` the warp group must be one of the spawn's zone (SVD-004).
 
 Folder builds with dependencies or overlays can defer checks for assets or tables supplied externally.
 Release composition checks the winning assets and rows after overlays. [Walk grid assets](walk.md)

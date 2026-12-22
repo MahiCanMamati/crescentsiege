@@ -10,10 +10,12 @@ use cs_pack_core::AssetId;
 
 use crate::{ContentDiagnostics, ContentProblem};
 
-/// Checks that each warp list can be reached in a zone where its NPC spawns.
+/// Checks that each warp list can be reached in a zone where its NPC spawns. A spawn's own `talk_arg` (Q-2192)
+/// replaces its template's: it names a group of its own zone (0: none), and a template whose every spawn has one is
+/// not checked.
 pub fn check_warp_groups<'a>(
     combat: &Table,
-    zones: impl IntoIterator<Item = &'a ZoneServer>,
+    zones: impl IntoIterator<Item = (&'a AssetId, &'a ZoneServer)>,
     zone_data_may_be_missing: bool,
     diagnostics: &mut ContentDiagnostics,
 ) {
@@ -32,18 +34,36 @@ pub fn check_warp_groups<'a>(
         return;
     }
     let mut reachable = BTreeSet::new();
-    for zone in zones {
+    // Templates with a spawn that uses their own `talk_arg`, and with one that replaces it.
+    let (mut plain, mut overridden) = (BTreeSet::new(), BTreeSet::new());
+    for (file, zone) in zones {
         let groups: BTreeSet<_> = zone.warps.iter().map(|warp| u64::from(warp.group)).collect();
-        for spawn in &zone.spawns {
-            if let Some((_, group)) = warp_rows.get(&spawn.template)
-                && groups.contains(group)
-            {
-                reachable.insert(spawn.template);
+        for (index, spawn) in zone.spawns.iter().enumerate() {
+            let Some((_, group)) = warp_rows.get(&spawn.template) else {
+                continue;
+            };
+            match spawn.talk_arg.map(u64::from) {
+                None => {
+                    plain.insert(spawn.template);
+                    if groups.contains(group) {
+                        reachable.insert(spawn.template);
+                    }
+                }
+                Some(own) => {
+                    overridden.insert(spawn.template);
+                    if own != 0 && !groups.contains(&own) {
+                        diagnostics.problems.push(ContentProblem::asset(
+                            file.to_string(),
+                            format!("spawn[{index}].talk_arg: no warp group {own} in this zone"),
+                        ));
+                    }
+                }
             }
         }
     }
+    let unreached = |id: &u32| !reachable.contains(id) && (plain.contains(id) || !overridden.contains(id));
     for (id, (row, group)) in warp_rows {
-        if !reachable.contains(&id) {
+        if unreached(&id) {
             if zone_data_may_be_missing {
                 diagnostics.warnings.push(ContentProblem::asset(
                     "tables/npc_combat.cstbl",
@@ -199,8 +219,60 @@ position = [2.0, 0.0, 2.0]
     fn warp_groups(rows: &str, zones: &[ZoneServer], deferred: bool) -> ContentDiagnostics {
         let combat = crate::test_table(COMBAT, rows);
         let mut diagnostics = ContentDiagnostics::default();
-        check_warp_groups(&combat, zones, deferred, &mut diagnostics);
+        let id: AssetId = "zones/dock.cszsrv".parse().unwrap();
+        check_warp_groups(
+            &combat,
+            zones.iter().map(|zone| (&id, zone)),
+            deferred,
+            &mut diagnostics,
+        );
         diagnostics
+    }
+
+    /// NQS-002, SVD-004 (Q-2192): a spawn's own `talk_arg` replaces its `warp_list` template's: it must name a warp
+    /// group of its zone (0 names none), naming the zone file and the spawn; a template whose every spawn has its own
+    /// is not checked, one with a spawn using the template's still is.
+    #[test]
+    fn nqs_002_q2192_spawn_talk_arg_names_a_warp_group_of_its_zone() {
+        let zone = |args: [&str; 2]| {
+            ZoneServer::from_slice(
+                format!(
+                    "format = 1\nstart = {{ position = [2.0, 0.0, 2.0], heading = 0.0 }}\n\
+                     [[warp]]\nid = 5\ngroup = 8\nto_zone = 10\nto_position = [2.0, 0.0, 2.0]\n\
+                     [[spawn]]\ntemplate = 1\nposition = [2.0, 0.0, 2.0]\n{}\n\
+                     [[spawn]]\ntemplate = 1\nposition = [2.0, 0.0, 2.0]\n{}\n",
+                    args[0], args[1]
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        let rows = "[[row]]\nid=1\ntalk='warp_list'\ntalk_arg=9\n";
+        let own = warp_groups(rows, &[zone(["talk_arg = 8", "talk_arg = 0"])], false);
+        assert!(
+            own.problems.is_empty() && own.warnings.is_empty(),
+            "{:?}",
+            own.problems
+        );
+        let missing = warp_groups(rows, &[zone(["talk_arg = 8", "talk_arg = 7"])], false);
+        assert_eq!(
+            messages(&missing.problems),
+            ["zones/dock.cszsrv: spawn[1].talk_arg: no warp group 7 in this zone"]
+        );
+        let template = warp_groups(rows, &[zone(["talk_arg = 8", ""])], false);
+        assert_eq!(
+            messages(&template.problems),
+            [
+                "tables/npc_combat.cstbl: row key 1, column talk_arg: no warp group 9 in a zone where the template spawns"
+            ]
+        );
+        // Only a warp list's talk_arg is a warp group.
+        let event = warp_groups(
+            "[[row]]\nid=1\ntalk='event'\ntalk_arg=9\n",
+            &[zone(["talk_arg = 7", ""])],
+            false,
+        );
+        assert!(event.problems.is_empty());
     }
 
     /// SVD-004: `talk = warp_list` names a warp group that a zone where the template spawns has.

@@ -13374,15 +13374,17 @@ tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_05_status_tabs_pa
 
 [id."IWN-050"]
 file = "2C-item-windows.md"
-# Q-1804, Q-1908: after an item drag ends, and after a right click on an icon, no tooltip shows until the cursor next
-# moves; then it shows at once.
+# Q-1804: after an item drag ends, no tooltip shows until the cursor next moves; then it shows at once.
+# Q-2179 (replacing Q-1908's wait): a right click sets no wait. After one that acts on the item (staging included) the
+# tooltip shows at once for what the cell still holds, read from the cells after the click's release; a request locks
+# the window, which shows none until the reply has changed the cell. An information click leaves it (Q-2013).
 # Q-1909: while an icon is held its source cell draws nothing and shows no tooltip; `{count}` is the count the cell
 # draws (a partly staged service copy cell, a partly offered trade bag cell), read from the item windows each frame.
 # The icon under the cursor is read every frame from what its window draws, so a cell emptied under a still
 # cursor (a unit staged in a service window, an item offered in trade) loses its tooltip at once.
 # A storage cell names the place its window draws on the current page (IWN-070), through the window's own map.
 implemented = ["crates/cs-client/src/items/tooltip.rs::present", "crates/cs-client/src/items/tooltip.rs::hovered", "crates/cs-client/src/items/tooltip.rs::track_drag", "crates/cs-client/src/items/status/runtime.rs::refresh_item_info", "crates/cs-client/src/items/tooltip/source.rs::hover_on_page", "crates/cs-client/src/items/runtime.rs::drawn_item_cells", "crates/cs-client/src/items/service.rs::drawn_cells", "crates/cs-client/src/items/core.rs::drawn_counts", "crates/cs-client/src/items/storage.rs::page_view", "crates/cs-client/src/items/loot.rs::cell_source"]
-tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_right_click_on_an_icon_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_a_copy_cell_emptied_by_right_click_staging_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_trade_bag_cell_emptied_by_an_offer_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_storage_cell_on_a_later_page_names_the_item_drawn_there", "cs-client::items::tooltip::tests::iwn_050_a_partly_staged_copy_cell_tooltip_counts_the_units_the_cell_draws", "cs-client::items::tooltip::tests::iwn_050_a_partly_offered_trade_bag_cell_tooltip_counts_the_units_the_cell_draws", "cs-client::items::tooltip::tests::t_iwn_12_loot_cell_tooltips_follow_the_money_cell_shift", "cs-client/tests/world_session/item_windows/extras.rs::iwn_050_q2013_an_information_right_click_leaves_the_tooltip"]
+tested = ["cs-client/tests/hud_core/items_acceptance.rs::t_iwn_06_live_item_quote_and_repair_tooltips", "cs-client::items::tooltip::tests::t_iwn_06_scripted_tooltip_extra_fills_rule_rows_by_part", "cs-client::items::tooltip::tests::iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves", "cs-client::items::tooltip::tests::iwn_050_q2179_after_a_right_click_the_tooltip_shows_what_the_cell_still_holds", "cs-client::items::tooltip::tests::iwn_050_a_copy_cell_emptied_by_right_click_staging_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_trade_bag_cell_emptied_by_an_offer_shows_no_tooltip", "cs-client::items::tooltip::tests::iwn_050_a_storage_cell_on_a_later_page_names_the_item_drawn_there", "cs-client::items::tooltip::tests::iwn_050_a_partly_staged_copy_cell_tooltip_counts_the_units_the_cell_draws", "cs-client::items::tooltip::tests::iwn_050_a_partly_offered_trade_bag_cell_tooltip_counts_the_units_the_cell_draws", "cs-client::items::tooltip::tests::t_iwn_12_loot_cell_tooltips_follow_the_money_cell_shift", "cs-client/tests/world_session/item_windows/extras.rs::iwn_050_q2013_an_information_right_click_leaves_the_tooltip", "cs-client/tests/world_session/item_windows/extras.rs::iwn_050_q2179_right_click_staging_shows_the_rest_of_the_stack_at_once"]
 
 [id."IWN-051"]
 file = "2C-item-windows.md"
@@ -20280,7 +20282,7 @@ tested = [
 [id."SKS-036"]
 file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/casting.rs::fire_cast", "crates/cs-server/src/zone/skills/casting.rs::pay_skill_cost", "crates/cs-server/src/zone/skills/checks.rs::skill_cost"]
-tested = ["cs-server::t_sks_04_fire_ticks_background_range_and_cooldowns", "cs-server::t_sks_05_interruptions_and_fire_recheck", "cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-server/tests/unit_world/skills/casting.rs::sks_030_034_036_037_fire_ticks_background_range_costs_and_cooldowns", "cs-server/tests/unit_world/skills/casting.rs::sks_035_036_interruptions_and_fire_recheck", "cs-server/tests/unit_world/skills/casting.rs::sks_031_032_040_check_order_aim_affects_codes_and_dead_item_costs", "cs-server/tests/unit_world/skills/casting.rs::sks_036_an_hp_cost_is_taken_and_shown_and_a_zero_item_count_takes_nothing", "cs-server/tests/unit_world/skills/npc.rs::sks_080_081_082_083_085_npc_casters_specials_and_healers_replay_from_the_seed", "cs-server/tests/unit_world/skills/checks.rs::sks_036_q_2162_at_fire_a_target_that_no_longer_qualifies_gives_the_caster"]
+tested = ["cs-server::t_sks_04_fire_ticks_background_range_and_cooldowns", "cs-server::t_sks_05_interruptions_and_fire_recheck", "cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-server/tests/unit_world/skills/casting.rs::sks_030_034_036_037_fire_ticks_background_range_costs_and_cooldowns", "cs-server/tests/unit_world/skills/casting.rs::sks_035_036_interruptions_and_fire_recheck", "cs-server/tests/unit_world/skills/casting.rs::sks_031_032_040_check_order_aim_affects_codes_and_dead_item_costs", "cs-server/tests/unit_world/skills/casting.rs::sks_036_an_hp_cost_is_taken_and_shown_and_a_zero_item_count_takes_nothing", "cs-server/tests/unit_world/skills/npc.rs::sks_080_081_082_083_085_npc_casters_specials_and_healers_replay_from_the_seed", "cs-server/tests/unit_world/skills/checks.rs::sks_036_q_2162_at_fire_a_target_that_no_longer_qualifies_gives_the_caster", "cs-server/tests/unit_world/skills/casting.rs::sks_036_q_2184_the_cost_vitals_update_follows_skill_fire"]
 
 [id."SKS-037"]
 file = "47-skills-server.md"
@@ -20584,8 +20586,10 @@ tested = ["cs-server::t_svd_02_and_03_load_all_fields_in_hosted_release", "cs-se
 
 [id."NQS-002"]
 file = "48-npc-quest-party-server.md"
-implemented = ["crates/cs-server/src/zone/inventory/windows.rs::dispatch_npc_talk", "crates/cs-server/src/zone/objects.rs::use_object", "crates/cs-server/src/zone/objects.rs::npc_object_row", "crates/cs-server/src/zone/inventory/windows.rs::interact"]
-tested = ["cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::t_nqs_01_refuses_talk_during_trade", "cs-server::t_nqs_01_quest_priority_and_single_offer_shortcut", "cs-server::t_nqs_12_stat_reset_quote_refusals_and_skill_dispatch", "cs-server::t_nqs_13_lever_bind_and_saved_respawn", "cs-server::nqs_001_002_004_talk_columns_choose_each_dispatch_case", "cs-server::nqs_002_talk_is_refused_during_a_trade", "cs-server/tests/unit_server/services.rs::nqs_002_linked_npc_without_an_object_row_answers_its_menu", "cs-server/tests/unit_server/npc_events.rs::nqs_002_014_an_empty_quest_talk_starts_no_run"]
+# Q-2192: a zone spawn row's own `talk_arg` replaces the template's for its NPCs' talk (0 runs nothing); the content
+# checks test it as the template's, against the spawn's zone file.
+implemented = ["crates/cs-server/src/zone/inventory/windows.rs::dispatch_npc_talk", "crates/cs-server/src/zone/objects.rs::use_object", "crates/cs-server/src/zone/objects.rs::npc_object_row", "crates/cs-server/src/zone/inventory/windows.rs::interact", "crates/cs-server/src/zone/inventory/windows.rs::spawn_talk_arg", "crates/cs-formats/src/zone_server/mod.rs::Spawn", "crates/cs-server-data/src/events/graph.rs::diagnose", "crates/cs-server-data/src/zones.rs::check_warp_groups"]
+tested = ["cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::t_nqs_01_refuses_talk_during_trade", "cs-server::t_nqs_01_quest_priority_and_single_offer_shortcut", "cs-server::t_nqs_12_stat_reset_quote_refusals_and_skill_dispatch", "cs-server::t_nqs_13_lever_bind_and_saved_respawn", "cs-server::nqs_001_002_004_talk_columns_choose_each_dispatch_case", "cs-server::nqs_002_talk_is_refused_during_a_trade", "cs-server/tests/unit_server/services.rs::nqs_002_linked_npc_without_an_object_row_answers_its_menu", "cs-server/tests/unit_server/npc_events.rs::nqs_002_014_an_empty_quest_talk_starts_no_run", "cs-server/tests/unit_server/npc_events.rs::nqs_002_q2192_a_spawn_talk_arg_replaces_the_template_talk_arg", "cs-formats::zone_server::tests::nqs_002_q2192_spawn_talk_arg_is_an_optional_u32", "cs-server-data::events::graph::tests::nqs_002_q2192_spawn_talk_arg_events_must_exist", "cs-server-data::zones::tests::nqs_002_q2192_spawn_talk_arg_names_a_warp_group_of_its_zone"]
 
 [id."NQS-003"]
 file = "48-npc-quest-party-server.md"
@@ -23448,6 +23452,7 @@ implemented = [
     "crates/cs-client/src/capture/session/server.rs::open_war",
     "crates/cs-client/src/capture/session/server.rs::verify_durability", # Q-1734: a differing max is noted
     "crates/cs-client/src/capture/session/server.rs::presentation",
+    "crates/cs-client/src/capture/session/server.rs::item_extra_window", # select_window kind 11 (MAP-854) and show_icon (IXC-030); other windows are missing features
     "crates/cs-client/src/capture/session/server.rs::nation_id", # Q-1733: nation ID or name
     "crates/cs-client/src/capture/session/start.rs::Nation",
     "crates/cs-client/src/capture/session/server.rs::placed_entity",
@@ -23778,6 +23783,9 @@ tested = [
     "cs-server/tests/unit_world/npc.rs::q_1819_a_respawn_restores_the_npcs_own_routing", # Q-1819
     "cs-client::capture::session::server::setup_tests::ref_020a_party_status_turns_the_member_layer_on_and_off",
     "cs-client::capture::session::server::setup_tests::ref_020a_quest_menu_sends_the_greeting_quest_list",
+    "cs-client::capture::session::setup::tests::ref_020a_select_window_preview_and_show_icon_are_replayed",
+    "cs-client::capture::session::server::setup_tests::ref_020a_select_window_and_show_icon_send_the_item_extra_windows",
+    "cs-client::capture::session::server::setup_tests::ref_020a_unmapped_select_window_refuses_the_setup",
     "cs-client/tests/net_session/reference.rs::ref_020a_setup_hook_events_reach_the_character_client",
     "cs-client::capture::session::server::setup_tests::ref_020a_corpse_beyond_the_view_range_is_noted_not_waited_for",
     "cs-client::capture::session::server::setup_tests::q1764_dead_placement_is_alive_until_its_kill", # Q-1764

@@ -2580,6 +2580,149 @@ fn t_ixc_07_information_from_the_service_context() {
     );
 }
 
+const OPEN_STAGING: u16 = 34;
+
+// IWN-050 (Q-2179): the extras harness with a service window whose one input takes two units per right click into
+// either of two slots, copy cells `copy0` and `copy1` for the first two bag places, and an item tooltip whose title
+// shows the cell's `{count}`. The service opens on the emote `OPEN_STAGING`.
+fn staging_session(script: WorldScript) -> (FrontRuntime, FrameLoop, Recording) {
+    let mut source = extras_source();
+    let items = "profile/ui/items.toml";
+    let settings = String::from_utf8(source.read(items, 32768).unwrap()).unwrap();
+    let settings = settings
+        .replace(
+            "{kind='items_shop',role='shop'},",
+            "{kind='items_shop',role='shop'},\n    {kind='service_copy',role='copy',area='bag',window='item_service'},",
+        )
+        .replace(
+            "{text='{name}',style='title'},",
+            "{text='{name} [{count:int}]',style='title'},",
+        );
+    source.insert(
+        items,
+        format!("{settings}\n[iwn.services.pair_fixture]\ncells = [{{role=0,controls=['in0','in1']}}]\n"),
+    );
+    let (copy, input) = (
+        "kind='area'\narea_kind='service_copy'",
+        "kind='area'\narea_kind='service_input'",
+    );
+    let registry_id = layout::registry::ASSET_ID;
+    let mut registry = String::from_utf8(source.read(registry_id, 32768).unwrap()).unwrap();
+    register(
+        &mut source,
+        &mut registry,
+        "item_service",
+        "[]",
+        "[0,0,180,100]",
+        &[
+            ("copy0", "[5,40,25,60]", copy),
+            ("copy1", "[30,40,50,60]", copy),
+            ("in0", "[60,10,80,30]", input),
+            ("in1", "[85,10,105,30]", input),
+        ],
+    );
+    source.insert(registry_id, registry);
+    companion_table(
+        &mut source,
+        "item_services",
+        r#"
+[[row]]
+id = 4
+key = "pair_fixture"
+inputs = [{ role = 0, key = "target", slots = 2, required = 1, accept = "number = 100", one_per_place = false, count = 2 }]
+outcomes = [{ id = 1, key = "done", animation = "none" }]
+"#,
+    );
+    let script = on(
+        script,
+        ClientMessage::Emote { action: OPEN_STAGING },
+        vec![ServerMessage::ServiceOpen {
+            npc: OTHER,
+            service: 4,
+        }],
+    );
+    seal_click_session_from(source, script, "")
+}
+
+/// IWN-050 (Q-2179): a right click that stages two units of a stack of 5 into the service window shows the copy
+/// cell's tooltip at once, on the release frame with the cursor still, with the 3 units the cell still draws; a
+/// right click that stages the whole stack of 2 empties its cell, which shows no tooltip. Before Q-2179 no tooltip
+/// showed after either click until the cursor moved (Q-1908).
+#[test]
+fn iwn_050_q2179_right_click_staging_shows_the_rest_of_the_stack_at_once() {
+    let pair = ItemInst {
+        serial: 101,
+        ..stack(100, 2)
+    };
+    let script = WorldScript::new(OWN).at(
+        1,
+        snapshot(0, 0, 100, vec![(at(BAG, 0), stack(100, 5)), (at(BAG, 1), pair)]),
+    );
+    let (mut front, mut clock, _) = staging_session(script);
+    send_signal(&mut front, &mut clock, OPEN_STAGING);
+    assert!(shown(&front, "item_service"));
+    let title =
+        |front: &FrontRuntime| shown(front, "item_info").then(|| value(front, "item_info", "string_0"));
+
+    hover(&mut front, &mut clock, "item_service", "copy0");
+    assert_eq!(title(&front).as_deref(), Some("Fixture wares [5]"));
+    let still = point(&front, "item_service", "copy0");
+    mouse(
+        &mut front,
+        &mut clock,
+        MouseButton::Right,
+        ButtonState::Pressed,
+        still,
+    );
+    assert_eq!(
+        title(&front).as_deref(),
+        Some("Fixture wares [5]"),
+        "the press frame: nothing staged yet"
+    );
+    mouse(
+        &mut front,
+        &mut clock,
+        MouseButton::Right,
+        ButtonState::Released,
+        still,
+    );
+    assert_eq!(
+        title(&front).as_deref(),
+        Some("Fixture wares [3]"),
+        "the release frame stages two units and shows the rest at once"
+    );
+    frames(&mut front, &mut clock, 3);
+    assert_eq!(
+        title(&front).as_deref(),
+        Some("Fixture wares [3]"),
+        "the cursor still"
+    );
+
+    hover(&mut front, &mut clock, "item_service", "copy1");
+    assert_eq!(title(&front).as_deref(), Some("Fixture wares [2]"));
+    let still = point(&front, "item_service", "copy1");
+    mouse(
+        &mut front,
+        &mut clock,
+        MouseButton::Right,
+        ButtonState::Pressed,
+        still,
+    );
+    mouse(
+        &mut front,
+        &mut clock,
+        MouseButton::Right,
+        ButtonState::Released,
+        still,
+    );
+    assert_eq!(title(&front), None, "the whole stack moved: its cell is empty");
+    frames(&mut front, &mut clock, 3);
+    assert_eq!(title(&front), None, "the cursor still");
+    // The first cell still shows its rest when the cursor returns.
+    hover(&mut front, &mut clock, "item_service", "copy0");
+    assert_eq!(title(&front).as_deref(), Some("Fixture wares [3]"));
+}
+
 const FORM: &str = "form_choice";
 
 // The form chooser of IXC-013 with the companion rows `form_rows` and `skill_rows`, and `skill_strings`.

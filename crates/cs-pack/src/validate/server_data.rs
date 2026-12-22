@@ -97,9 +97,10 @@ impl Assets<'_> {
                         Some(Value::Asset(asset)) => asset.parse::<AssetId>().ok(),
                         _ => None,
                     })
-                    .filter_map(|id| self.zones.get(&id).map(Arc::as_ref))
+                    .filter_map(|id| self.zones.get_key_value(&id))
+                    .map(|(id, zone)| (id, zone.as_ref()))
                     .collect(),
-                None => self.zones.values().map(Arc::as_ref).collect(),
+                None => self.zones.iter().map(|(id, zone)| (id, zone.as_ref())).collect(),
             };
             let deferred = external_assets || hosted.is_empty();
             check_warp_groups(combat, hosted, deferred, &mut diagnostics);

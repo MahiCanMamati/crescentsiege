@@ -58,6 +58,7 @@ marks = { x = -3 }
 objective = 9
 war = 2
 id_index = 152
+talk_arg = 30
 
 [[spawn]]
 template = 2

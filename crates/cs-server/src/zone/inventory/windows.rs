@@ -347,8 +347,10 @@ impl Zone {
                 return;
             }
             NpcTalk::Event | NpcTalk::Quests => {
-                let arg = npc.combat.talk_arg;
-                let explicit = npc.combat.talk == NpcTalk::Event;
+                // Q-2192: the spawn's own `talk_arg` replaces the template's; its 0 runs nothing.
+                let own = self.spawn_talk_arg(id);
+                let arg = own.unwrap_or(npc.combat.talk_arg);
+                let explicit = npc.combat.talk == NpcTalk::Event && own != Some(0);
                 self.open_event_session(entity, id);
                 if explicit || arg != 0 {
                     self.start_event(entity, Some(id), arg, crate::zone::events::Trigger::Talk);
@@ -359,13 +361,20 @@ impl Zone {
                         npc = id,
                         template,
                         routing,
-                        "npc quests talk has no quest to list and no fallback event: no reply"
+                        "npc talk has no quest to list and no event to run: no reply"
                     );
                 }
                 return;
             }
             NpcTalk::WarpList => {
-                let group = npc.combat.talk_arg;
+                let group = match self.spawn_talk_arg(id) {
+                    // Q-2192: a spawn's `talk_arg` of 0 runs nothing.
+                    Some(0) => {
+                        tracing::info!(%character, npc = id, template, routing, "npc spawn talk_arg is 0: no reply");
+                        return;
+                    }
+                    own => own.unwrap_or(npc.combat.talk_arg),
+                };
                 self.offer_warps(entity, crate::zone::warp::Source::Npc(id, group));
                 return;
             }
@@ -402,6 +411,13 @@ impl Zone {
                 .and_then(|npc_type| self.simulation.data.type_template(npc_type))
                 .unwrap_or(npc.template),
         )
+    }
+
+    /// NQS-002 (Q-2192): the `talk_arg` that `npc`'s zone spawn row gives its copies, replacing its routing template's
+    /// (0: its talk runs nothing). None for an NPC without a spawn row, or whose row has none.
+    pub(in crate::zone) fn spawn_talk_arg(&self, npc: EntityId) -> Option<u32> {
+        let index = self.npcs.entities.get(&npc)?.spawn_index?;
+        self.map.server.data.spawns.get(index)?.talk_arg
     }
 
     /// Opens WAR-007's `feature` window of NPC `id` for `entity`, as the `auto` case does for a

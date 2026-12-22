@@ -247,8 +247,11 @@ impl Zone {
             return None;
         }
         let npc_data = data.npc(template)?;
+        // Q-2192: the spawn's own `talk_arg` replaces the template's; its 0 leaves no other talk.
+        let own = self.spawn_talk_arg(npc);
         let another_talk = match npc_data.combat.talk {
-            NpcTalk::Quests => npc_data.combat.talk_arg != 0,
+            NpcTalk::Quests => own.unwrap_or(npc_data.combat.talk_arg) != 0,
+            NpcTalk::Event | NpcTalk::WarpList => own != Some(0),
             NpcTalk::None => false,
             _ => true,
         };

@@ -46,6 +46,7 @@ fn t_svd_03_reads_every_spawn_field_and_trigger() {
     assert_eq!(spawn.objective, Some(9));
     assert_eq!(spawn.war, Some(2));
     assert_eq!(spawn.id_index, Some(152));
+    assert_eq!(spawn.talk_arg, Some(30));
     assert_eq!(spawn.zone_object, Some(7));
     assert_eq!(
         spawn.area,
@@ -61,6 +62,7 @@ fn t_svd_03_reads_every_spawn_field_and_trigger() {
     assert_eq!(defaulted.movement, SpawnMove::Stand);
     assert!(defaulted.path.is_empty());
     assert_eq!(defaulted.id_index, None);
+    assert_eq!(defaulted.talk_arg, None);
     validate(ALL_FIELDS.as_bytes()).unwrap();
 }
 
@@ -75,6 +77,34 @@ fn q2014_spawn_id_index_is_an_optional_u32() {
         "id_index = 4294967296",
         "id_index = 1.5",
         "id_index = '7'",
+    ] {
+        let source = format!("{MINIMAL}[[spawn]]\ntemplate = 4\nposition = [1, 0, 1]\n{bad}\n");
+        assert!(
+            ZoneServer::from_slice(source.as_bytes()).is_err(),
+            "{bad} was accepted"
+        );
+    }
+}
+
+/// NQS-002 (Q-2192): a spawn's own `talk_arg` is an optional u32; 0 is a value (its talk runs nothing), absent keeps
+/// the template's, and anything that is not a u32 is refused.
+#[test]
+fn nqs_002_q2192_spawn_talk_arg_is_an_optional_u32() {
+    let source = format!(
+        "{MINIMAL}[[spawn]]\ntemplate = 4\nposition = [1, 0, 1]\ntalk_arg = 4294967295\n\
+         [[spawn]]\ntemplate = 4\nposition = [1, 0, 1]\ntalk_arg = 0\n\
+         [[spawn]]\ntemplate = 4\nposition = [2, 0, 2]\n"
+    );
+    let server = ZoneServer::from_slice(source.as_bytes()).unwrap();
+    let args: Vec<_> = server.spawns.iter().map(|spawn| spawn.talk_arg).collect();
+    assert_eq!(args, [Some(u32::MAX), Some(0), None]);
+    validate(source.as_bytes()).unwrap();
+    for bad in [
+        "talk_arg = -1",
+        "talk_arg = 4294967296",
+        "talk_arg = 1.5",
+        "talk_arg = '7'",
+        "talk_arg = true",
     ] {
         let source = format!("{MINIMAL}[[spawn]]\ntemplate = 4\nposition = [1, 0, 1]\n{bad}\n");
         assert!(

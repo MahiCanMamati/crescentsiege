@@ -282,7 +282,7 @@ pub(super) fn check_rows(
     if let Some(combat) = combat {
         cs_server_data::zones::check_warp_groups(
             combat,
-            hosted.values().map(|zone| zone.data.as_ref()),
+            hosted.values().map(|zone| (&zone.asset_id, zone.data.as_ref())),
             false,
             diagnostics,
         );

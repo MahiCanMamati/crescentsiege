@@ -73,16 +73,19 @@ pub(super) fn diagnose<'a>(
             }
         }
         let mut menus = Vec::new();
-        for spawn in &zone.spawns {
+        for (index, spawn) in zone.spawns.iter().enumerate() {
             let Some(row) = table("npc_combat").and_then(|table| table.get(spawn.template)) else {
                 continue;
             };
-            if let Some(id) = talk_event(&row) {
-                if scope != Scope::Server {
-                    spawned.insert(spawn.template);
-                }
+            if scope != Scope::Server && talk_event(&row, None).is_some() {
+                spawned.insert(spawn.template);
+            }
+            if let Some(id) = talk_event(&row, spawn.talk_arg) {
                 if scope != Scope::Server && sets.is_empty() {
                     deferred_talk = true;
+                } else if spawn.talk_arg.is_some() {
+                    // Q-2192: the spawn's own `talk_arg` is a reference of its zone file in every scope.
+                    root(zone_file.as_str(), &format!("spawn[{index}].talk_arg"), id);
                 } else if scope == Scope::Server {
                     root(
                         zone_file.as_str(),
@@ -163,7 +166,7 @@ pub(super) fn diagnose<'a>(
     }
     if scope != Scope::Server && !scope.external_assets() {
         for row in table("npc_combat").into_iter().flat_map(Table::rows) {
-            if let (KeyRef::U32(template), Some(id)) = (row.key(), talk_event(&row))
+            if let (KeyRef::U32(template), Some(id)) = (row.key(), talk_event(&row, None))
                 && !spawned.contains(&template)
             {
                 if sets.is_empty() {
@@ -260,10 +263,15 @@ fn menu_choices<'r>(row: &'r RowRef<'_>) -> Vec<(usize, &'r str, u32)> {
     result
 }
 
-fn talk_event(row: &RowRef<'_>) -> Option<u32> {
-    let id = u32::try_from(uint(row, "talk_arg")?).ok()?;
+/// The event a talk to `row`'s template runs: its `talk_arg`, or `own`, a spawn's own `talk_arg` that replaces it
+/// (Q-2192), whose 0 runs nothing.
+fn talk_event(row: &RowRef<'_>, own: Option<u32>) -> Option<u32> {
+    let id = match own {
+        Some(id) => id,
+        None => u32::try_from(uint(row, "talk_arg")?).ok()?,
+    };
     match row.get("talk") {
-        Some(Value::Enum { name: "event", .. }) => Some(id),
+        Some(Value::Enum { name: "event", .. }) if own != Some(0) => Some(id),
         Some(Value::Enum { name: "quests", .. }) if id != 0 => Some(id),
         _ => None,
     }
@@ -507,6 +515,43 @@ mod tests {
             problems(&content.diagnose(SCOPES[1])),
             ["tables/npc_combat.cstbl: row key 1, column talk_arg in zones/dock.cszsrv: missing event 77"]
         );
+    }
+
+    /// NQS-002, NQS-027 (Q-2192): a spawn's own `talk_arg` replaces its template's: a missing event it names is
+    /// reported against the zone file and the spawn in every scope, while 0 names none and the template's event is
+    /// then not that spawn's reference.
+    #[test]
+    fn nqs_002_q2192_spawn_talk_arg_events_must_exist() {
+        // Spawns of template 1 (`talk = event`, event 20 of the zone set) with these `talk_arg` lines.
+        let with_spawns = |args: &[&str]| {
+            let mut content = Content::new();
+            let spawns: String = args
+                .iter()
+                .map(|arg| format!("[[spawn]]\ntemplate=1\nposition=[2,0,2]\n{arg}\n"))
+                .collect();
+            let zone = ZoneServer::from_slice(
+                format!("format=1\nstart={{position=[2,0,2],heading=0}}\nevents='{LOCAL}'\n{spawns}")
+                    .as_bytes(),
+            )
+            .unwrap();
+            content.zones = BTreeMap::from([(ZONE.parse().unwrap(), Arc::new(zone))]);
+            content
+        };
+        let missing = with_spawns(&["", "talk_arg=77"]);
+        // A spawn's own events resolve like the template's (zone set, then global); 0 runs nothing.
+        let found = with_spawns(&["", "talk_arg=10", "talk_arg=0"]);
+        // The template's own event is missing, but every spawn of it names its own (or none).
+        let mut overridden = with_spawns(&["talk_arg=20", "talk_arg=0"]);
+        overridden.put("npc_combat", COMBAT, "[[row]]\nid=1\ntalk='event'\ntalk_arg=78");
+        for scope in SCOPES {
+            assert_eq!(
+                problems(&missing.diagnose(scope)),
+                ["zones/dock.cszsrv: spawn[1].talk_arg: missing event 77"],
+                "{scope:?}"
+            );
+            assert!(problems(&found.diagnose(scope)).is_empty(), "{scope:?}");
+            assert!(problems(&overridden.diagnose(scope)).is_empty(), "{scope:?}");
+        }
     }
 
     #[test]

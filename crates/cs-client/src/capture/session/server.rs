@@ -44,7 +44,7 @@ use super::{
     Content, Endpoint,
     bots::{Goods, Login, PlayerBot, SeededBot},
     model::Recording,
-    setup::{self, ClanRole, Cloak, Event, Loot, MoveKind, Placement, PlacementKind, TimedEvent},
+    setup::{self, ClanRole, Cloak, Event, Loot, MoveKind, Placement, PlacementKind, TimedEvent, WindowKind},
     start::{Equipment, Id, Inventory, Nation, ServerProfile, Slot, Start, UNSPENT, Zone},
     traffic::{Pump, SYNC_MARK},
 };
@@ -1158,6 +1158,12 @@ impl Embedded {
             | Event::AllianceLeave { .. }
             | Event::RoomJoin { .. }
             | Event::RoomChat { .. } => self.request(event, own).await?,
+            Event::SelectWindow { .. } | Event::ShowIcon { .. } => {
+                let message = self.item_extra_window(event)?;
+                if !server.send_to_character_for_test(player, message).await {
+                    return Err(format!("the server refused {}'s message", event.name()).into());
+                }
+            }
             event => {
                 let sender = match event {
                     Event::NoticeTop { from: Some(from), .. } => self.sender(from),
@@ -1176,6 +1182,49 @@ impl Embedded {
             }
         }
         Ok(None)
+    }
+
+    /// REF-020A: the item-extra window a `select_window` or `show_icon` opens (specs/2K), as the server's own openings
+    /// send it; neither keeps server state. `select_window` kind 11 is the preview at its first tab with no NPC
+    /// (MAP-854, IXC-020: `Zone::feature_open`'s message); `show_icon` is the server's showcase of the item
+    /// (IXS-020, IXC-030, as the GM `showcase` command sends it): no durability, so the client shows the item's
+    /// maximum, the profile's `showcase.delay`, and no text, so the item's name. An item the release lacks is refused
+    /// as that command refuses it. Other windows are missing features.
+    fn item_extra_window(&self, event: &Event) -> Result<ServerMessage> {
+        use cs_proto::{FeatureOpen, FeatureWindow, ItemShowcase};
+        match event {
+            Event::SelectWindow {
+                kind: Some(WindowKind::Number(setup::PREVIEW_KIND)),
+                ..
+            } => Ok(ServerMessage::FeatureOpen(FeatureOpen {
+                window: FeatureWindow::Preview,
+                npc: None,
+                arg: 0,
+            })),
+            Event::ShowIcon { item } => {
+                let content = self.content();
+                let catalog = ItemCatalog::open(
+                    release_items(content)?,
+                    &ReleaseProfile(&content.resolver),
+                    ItemAudience::Server,
+                )?;
+                if catalog.resolve(*item).is_none() {
+                    return Err(format!("show_icon names item {item}, which the release lacks").into());
+                }
+                Ok(ServerMessage::ItemShowcase(ItemShowcase {
+                    item: *item,
+                    durability: None,
+                    delay: content.profile.float("showcase.delay").unwrap_or_default() as f32,
+                    text: None,
+                }))
+            }
+            event => Err(PrerequisiteMissing(
+                event
+                    .missing_feature()
+                    .unwrap_or_else(|| format!("{} opens no item-extra window", event.name())),
+            )
+            .into()),
+        }
     }
 
     /// Q-1926 (REF-020A): `warmap_flags`, `warmap_score` and `warmap_flag_change` also set the server's war state for

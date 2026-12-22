@@ -1651,8 +1651,6 @@ struct Drawn<'a> {
     cells: Option<(WindowId, Vec<DrawnCell>)>,
     /// The pages the paged windows show (IWN-062, IWN-070).
     pages: source::Pages,
-    /// Whether the right button was pressed or released this frame (IWN-050, Q-1908).
-    right_click: bool,
     /// The shared price rules' inputs (ISV-140).
     prices: Option<Prices<'a>>,
 }
@@ -1666,12 +1664,7 @@ fn present_drawn(
     inventory: &Inventory,
     (x, y): (f64, f64),
     rules: Option<&Mutex<ScriptHost>>,
-    Drawn {
-        cells,
-        pages,
-        right_click,
-        prices,
-    }: Drawn<'_>,
+    Drawn { cells, pages, prices }: Drawn<'_>,
 ) -> Vec<(String, u32)> {
     let profile = fixture.profile.profile();
     let status = Status::default();
@@ -1708,7 +1701,6 @@ fn present_drawn(
             rules,
             prices,
             drawn_cells: cells,
-            right_click,
         },
     );
     let Some(window) = ui.window(info).filter(|window| window.visible()) else {
@@ -1940,11 +1932,13 @@ lines = [{text='{name} {count:int}'}]
     }
 }
 
-// IWN-050 (Q-1908): after a right click on an icon, as after a drop, no tooltip shows while the cursor stays still,
-// also once the window locked by the click's request unlocks; when the cursor moves one pixel it shows at once.
+// IWN-050 (Q-2179, replacing Q-1908's wait for the cursor to move): after a right click on an icon that acts on
+// the item, the tooltip shows at once for what the cell still holds, with the cursor still. The click's request
+// locks the window, which shows none; once the reply unlocks it, a cell that still holds the item shows it at once,
+// and a cell the reply emptied (a frame before the unlock) shows none.
 #[test]
-fn iwn_050_no_tooltip_after_a_right_click_on_an_icon_until_the_cursor_moves() {
-    use cs_ui::input::MouseButtonState;
+fn iwn_050_q2179_after_a_right_click_the_tooltip_shows_what_the_cell_still_holds() {
+    use crate::session::messages::{InventoryReason, SlotChange};
     let fixture = Fixture::new(
         r#"
 [iwn]
@@ -1982,41 +1976,49 @@ lines = [{text='{name}'}]
     let window = windows.id("inventory").unwrap();
     ui.show(window, true);
     let inventory = Inventory::default();
-    let press = MouseButtonState {
-        press: true,
-        held: true,
-        ..MouseButtonState::default()
-    };
-    let release = MouseButtonState {
-        release: true,
-        ..MouseButtonState::default()
-    };
-    let idle = MouseButtonState::default();
     let shown = Some("Test armour");
-    // `locked`: whether the inventory is locked by the click's request on that frame.
-    for (step, (x, y), right, locked, expected) in [
-        ("hovering the bag item", (20., 20.), idle, false, shown),
-        ("the right press", (20., 20.), press, false, None),
+    let moved_out = ServerMessage::InventoryUpdate {
+        reason: InventoryReason::Move,
+        changes: vec![SlotChange { pos: BAG, inst: None }],
+        money: None,
+        weight: None,
+        areas: None,
+        notice: None,
+    };
+    // The tooltip takes no right-click input since Q-2179: each frame it reads the cell and the window's lock.
+    // `locked`: whether the inventory is locked by the click's request on that frame; `reply`: a server message
+    // that arrives before that frame.
+    for (step, (x, y), locked, reply, expected) in [
+        ("hovering the bag item", (20., 20.), false, None, shown),
+        // Before Q-2179 no tooltip showed from the press until the cursor moved (Q-1908).
+        ("the right press", (20., 20.), false, None, shown),
+        ("the right release sends a request", (20., 20.), true, None, None),
+        ("the request is pending", (20., 20.), true, None, None),
         (
-            "the right release sends a request",
+            "the request ends with the item still in its cell",
             (20., 20.),
-            release,
-            true,
-            None,
-        ),
-        ("the request is pending", (20., 20.), idle, true, None),
-        (
-            "the request ends and the window unlocks",
-            (20., 20.),
-            idle,
             false,
             None,
+            shown,
         ),
-        ("the cursor stays still", (20., 20.), idle, false, None),
-        ("and still", (20., 20.), idle, false, None),
-        ("the cursor moves one pixel", (21., 20.), idle, false, shown),
-        ("and stays", (21., 20.), idle, false, shown),
+        ("the cursor stays still", (20., 20.), false, None, shown),
+        ("a second right press", (20., 20.), false, None, shown),
+        ("its release sends a move", (20., 20.), true, None, None),
+        ("the move is pending", (20., 20.), true, None, None),
+        (
+            "the reply empties the cell, still locked",
+            (20., 20.),
+            true,
+            Some(&moved_out),
+            None,
+        ),
+        ("the window unlocks", (20., 20.), false, None, None),
+        ("the cursor stays still", (20., 20.), false, None, None),
+        ("the cursor moves one pixel", (21., 20.), false, None, None),
     ] {
+        if let Some(message) = reply {
+            tooltip.observe(message);
+        }
         ui.set_locked(window, locked);
         tooltip.track_drag(false, Some(CursorPosition { x, y }));
         let lines = present_drawn(
@@ -2026,10 +2028,7 @@ lines = [{text='{name}'}]
             &inventory,
             (x, y),
             None,
-            Drawn {
-                right_click: right.press || right.release,
-                ..Drawn::default()
-            },
+            Drawn::default(),
         );
         assert_eq!(
             lines.first().map(|(text, _)| text.as_str()),
@@ -2784,7 +2783,8 @@ outcomes = [{ id = 1, key = "done", animation = "none" }]
 "#;
 
 // IWN-050 (Q-1909), IWN-087: a stack of 5 with 2 units staged by a right click draws 3 in its copy cell, and the
-// tooltip's `{count}` is that 3, not the bag's 5; after the click it shows once the cursor moves (Q-1908).
+// tooltip's `{count}` is that 3, not the bag's 5; it shows at once on the click's release, the cursor still (Q-2179;
+// before, Q-1908 hid it until the cursor moved).
 #[test]
 fn iwn_050_a_partly_staged_copy_cell_tooltip_counts_the_units_the_cell_draws() {
     use crate::items::{core::Core, service::Service};
@@ -2865,8 +2865,24 @@ lines = [{text='{ctx} {name} {count:int}'}]
     let idle = MouseButtonState::default();
     for (step, point, right, expected) in [
         ("the whole stack", (20., 20.), idle, Some("service Test armour 5")),
-        ("the right press", (20., 20.), press, None),
-        ("the right release stages two units", (20., 20.), release, None),
+        (
+            "the right press",
+            (20., 20.),
+            press,
+            Some("service Test armour 5"),
+        ),
+        (
+            "the right release stages two units",
+            (20., 20.),
+            release,
+            Some("service Test armour 3"),
+        ),
+        (
+            "the cursor stays still",
+            (20., 20.),
+            idle,
+            Some("service Test armour 3"),
+        ),
         (
             "the cursor moves",
             (21., 20.),
@@ -2896,7 +2912,6 @@ lines = [{text='{ctx} {name} {count:int}'}]
             None,
             Drawn {
                 cells: Some((window, drawn)),
-                right_click: right.press || right.release,
                 ..Drawn::default()
             },
         );

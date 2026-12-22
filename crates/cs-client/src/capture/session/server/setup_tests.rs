@@ -4524,6 +4524,108 @@ fn q_1750_quest_menu_template_the_release_lacks_is_refused_naming_it() {
     local.shutdown().unwrap();
 }
 
+fn select_window(kind: u16) -> Event {
+    Event::SelectWindow {
+        kind: Some(WindowKind::Number(kind)),
+        magic: None,
+    }
+}
+
+/// REF-020A: `select_window` kind 11 sends the character the preview's `FeatureOpen` at its first tab with no NPC
+/// (MAP-854, IXC-020), and `show_icon` the item's showcase with no durability (the item's maximum), the profile's
+/// `showcase.delay` and no text (IXS-020, IXC-030). A `show_icon` of an item the release lacks is refused, naming the
+/// item; a window with no mapping is refused as a missing feature, naming its kind.
+#[test]
+fn ref_020a_select_window_and_show_icon_send_the_item_extra_windows() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = replay_files(
+        temp.path(),
+        &placement_start("", ""),
+        (None, "per_level"),
+        &[("profile/item_extras.toml", "[showcase]\ndelay = 4.0\n")],
+    )
+    .unwrap();
+    let mut own = Own::enter(&local);
+    assert_eq!(own.fire(&local, select_window(11)).unwrap(), None);
+    let opened = own.receives(&local, "the preview", |message| match message {
+        ServerMessage::FeatureOpen(open) => Some((open.window, open.npc, open.arg)),
+        _ => None,
+    });
+    assert_eq!(opened, (cs_proto::FeatureWindow::Preview, None, 0));
+    assert_eq!(own.fire(&local, Event::ShowIcon { item: 1001 }).unwrap(), None);
+    let shown = own.receives(&local, "the showcase", |message| match message {
+        ServerMessage::ItemShowcase(showcase) => Some(showcase.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        (shown.item, shown.durability, shown.delay, shown.text),
+        (1001, None, 4.0, None)
+    );
+    let error = own
+        .fire(&local, Event::ShowIcon { item: 999 })
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "show_icon names item 999, which the release lacks");
+    for (event, reason) in [
+        (
+            select_window(16),
+            "select_window kind 16 (the fortune) needs a server replay hook",
+        ),
+        (
+            select_window(9),
+            "select_window kind 9 (the familiar service, MAP-755) needs the NPC",
+        ),
+        (
+            select_window(3),
+            "select_window kind 3 has no engine window mapping",
+        ),
+        (
+            Event::SelectWindow {
+                kind: Some(WindowKind::Name("disguise".into())),
+                magic: Some(200),
+            },
+            "select_window disguise (magic 200) needs a server replay hook",
+        ),
+    ] {
+        let error = own.fire(&local, event).unwrap_err().to_string();
+        assert!(
+            error.starts_with(&format!("prerequisite missing: {reason}")),
+            "{reason:?}: {error}"
+        );
+    }
+    local.shutdown().unwrap();
+}
+
+/// REF-020A: a setup whose `select_window` has no mapping is refused before the replay starts, with the event's
+/// reason; one with the preview and a showcase starts.
+#[test]
+fn ref_020a_unmapped_select_window_refuses_the_setup() {
+    let temp = tempfile::tempdir().unwrap();
+    let event = |body: &str| format!("[[session.start.server_events]]\nt = 1\n{body}\n");
+    let error = replay(
+        &temp.path().join("fortune"),
+        &placement_start("", &event("event = 'select_window'\nkind = 16")),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(
+        error.starts_with(
+            "prerequisite missing: select_window kind 16 (the fortune) needs a server replay hook"
+        ),
+        "{error}"
+    );
+    let mapped = format!(
+        "{}{}",
+        event("event = 'select_window'\nkind = 11"),
+        event("event = 'show_icon'\nitem = 1001")
+    );
+    replay(&temp.path().join("mapped"), &placement_start("", &mapped))
+        .unwrap()
+        .shutdown()
+        .unwrap();
+}
+
 /// Q-1761 (REF-020A): placed monsters do not attack on their own during a replay; events drive any fight. An
 /// aggressive monster placed beside the character without `hold` strikes nothing on its own, and a `remote_attack`
 /// event makes it strike. Released to its own behaviour, the same monster attacks the character, so the fixture's

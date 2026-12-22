@@ -1552,6 +1552,8 @@ impl<'a> Live<'a> {
             Event::WarmapFlags { .. } => Some("WarObjectives"),
             Event::WarmapScore { .. } => Some("WarScore"),
             Event::WarmapFlagChange { .. } => Some("WarObjectiveChange"),
+            Event::SelectWindow { .. } => Some("FeatureOpen"),
+            Event::ShowIcon { .. } => Some("ItemShowcase"),
             // A placed player's request: what the character's client gets from it.
             Event::TradeRequest { .. } => Some("TradeAsked"),
             Event::TradeOffer { .. } => Some("TradeOffers"),

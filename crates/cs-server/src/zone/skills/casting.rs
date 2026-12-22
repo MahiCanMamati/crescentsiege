@@ -485,10 +485,10 @@ impl Zone {
             Ok((check, timing, key, speed)) => self
                 .pay_skill_cost(cast.caster, check.cost)
                 .await
-                .map(|()| (timing, key, speed, check.target)),
+                .map(|paid| (timing, key, speed, check.target, paid)),
             Err(failure) => Err(failure),
         };
-        let ((cooldown, action_time), key, speed, target) = match result {
+        let ((cooldown, action_time), key, speed, target, vitals_paid) = match result {
             Ok(plan) => plan,
             Err(failure) => {
                 self.skill_failed(
@@ -545,6 +545,11 @@ impl Zone {
                 cooldown: if own { cooldown } else { None },
             })
         });
+        // SKS-036 (Q-2184): the caster's own vitals update carrying the cost follows its
+        // `SkillFire`, so the cast's "Using" line comes before its cost line.
+        if vitals_paid && let Some(player) = self.residents.get(&cast.caster) {
+            player.send_vitals(None);
+        }
         if flight.ready == self.tick {
             self.apply_effects(flight, true).await;
         } else {
@@ -555,7 +560,9 @@ impl Zone {
         true
     }
 
-    async fn pay_skill_cost(&mut self, caster: EntityId, cost: checks::Cost) -> Result<(), Failure> {
+    /// Takes the cast's costs; `Ok(true)` when a player's hp or mp changed, whose own vitals
+    /// update the caller sends after `SkillFire` (Q-2184).
+    async fn pay_skill_cost(&mut self, caster: EntityId, cost: checks::Cost) -> Result<bool, Failure> {
         if let Some(owner) = self.companion_owner(caster)
             && let Some(item) = cost.item.filter(|_| cost.count > 0)
         {
@@ -570,7 +577,7 @@ impl Zone {
             if npc.vitals.hp_percent() != before {
                 self.publish_state_at(caster, position);
             }
-            return Ok(());
+            return Ok(false);
         }
         let player = self.residents.get(&caster).ok_or(SkillCode::Other)?;
         if let Some(item) = cost.item.filter(|_| cost.count > 0) {
@@ -595,13 +602,13 @@ impl Zone {
             state.mp = state.mp.saturating_sub(cost.mp);
             player.spawn.hp_pct = player.vitals().hp_percent();
             player.publish_snapshot();
-            player.send_vitals(None);
             if cost.hp != 0 {
                 let position = player.spawn.position;
                 self.publish_state_at(caster, position);
             }
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn start_cast_cooldown(&mut self, cast: Cast, key: CooldownKey, duration: f64) -> Option<f32> {

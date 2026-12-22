@@ -2414,6 +2414,58 @@ async fn nqs_002_014_an_empty_quest_talk_starts_no_run() {
     talk.end().await;
 }
 
+/// NQS-002 (Q-2192): a zone spawn row's own `talk_arg` replaces its template's for that spawn's NPCs. Three spawns
+/// of the `talk = event` template 1 (event 1, a menu): one with `talk_arg = 2` runs the zone set's event 2, one
+/// without runs the template's event 1, and one with `talk_arg = 0` runs nothing; a spawn of the `warp_list`
+/// template 6 with `talk_arg = 0` lists no warps either.
+#[tokio::test]
+async fn nqs_002_q2192_a_spawn_talk_arg_replaces_the_template_talk_arg() {
+    let _timed = Timed::start("nqs_002_q2192");
+    let spawns = "[[spawn]]\ntemplate=1\nposition=[5.0,0.0,4.0]\nheading=0.0\ntalk_arg=2\n\
+                  [[spawn]]\ntemplate=1\nposition=[4.0,0.0,5.0]\nheading=0.0\ntalk_arg=0\n\
+                  [[spawn]]\ntemplate=6\nposition=[5.0,0.0,5.0]\nheading=0.0\ntalk_arg=0\n";
+    let content = talk_content(TALK, "return {}", "[warp]\nalways_list=true", spawns);
+    let world = Talk::world(content).await;
+    let character = world.player(Seed::new("StorySage").at(4.0, 4.0)).await;
+    let (mut bot, id, entry) = world.join("StorySage", character).await;
+    let at = |template: u32, x: f32, z: f32| {
+        entry
+            .npcs()
+            .find(|npc| npc.template == template && npc.position[0] == x && npc.position[2] == z)
+            .map(|npc| npc.id)
+            .unwrap()
+    };
+    let (own, template, nothing, no_warps) =
+        (at(1, 5.0, 4.0), at(1, 4.0, 4.0), at(1, 4.0, 5.0), at(6, 5.0, 5.0));
+    zone_barrier(&mut bot, id).await;
+    let mut talk = Talk {
+        world,
+        bot,
+        id,
+        character,
+        npcs: BTreeMap::new(),
+    };
+    talk.bot.interact(own).unwrap();
+    let local = talk.dialogue().await;
+    assert_eq!((local.text.as_str(), local.npc), ("test.local", Some(own)));
+    talk.bot.interact(template).unwrap();
+    let menu = talk.dialogue().await;
+    assert_eq!((menu.text.as_str(), menu.npc), ("test.menu", Some(template)));
+    for npc in [nothing, no_warps] {
+        talk.bot.interact(npc).unwrap();
+        let seen = talk.no_dialogue().await;
+        assert!(
+            !seen.iter().any(|message| match message {
+                ServerMessage::WarpList(_) => true,
+                ServerMessage::EntityAction(action) => action.id == npc,
+                _ => false,
+            }),
+            "{npc}: {seen:?}"
+        );
+    }
+    talk.end().await;
+}
+
 /// REF-020A (Q-1819, Q-1822): a replay placement that clears its routing feature (type 167, which no
 /// template carries) keeps the template's own `auto` routing without a feature: NPC 8 still opens
 /// its shop, and no war board.

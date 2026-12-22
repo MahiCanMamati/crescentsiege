@@ -966,6 +966,40 @@ end
     a.server.shutdown().await.unwrap();
 }
 
+/// SKS-036 (Q-2184): the caster's own vitals update carrying a cast's cost (`SelfStats` with the
+/// lowered mp) comes after the cast's `SkillFire`, never before it.
+#[tokio::test]
+async fn sks_036_q_2184_the_cost_vitals_update_follows_skill_fire() {
+    let _timed = Timed::start("sks_036_q_2184");
+    let rules = "rules.skill_cost = function(caster, skill)
+    if skill.id == 31 then return {mp = 5, hp = 0, item_count = 1} end
+    return {mp = 0, hp = 0, item_count = 1}
+end
+";
+    let mut a = Arena::with_rules(1, true, false, false, rules, "").await;
+    let owner = a.owner;
+    let Reply::PlayerVitals { mp, .. } = a.command(Command::PlayerVitals(owner)).await else {
+        unreachable!()
+    };
+    let paid = mp - 5;
+    a.caster.skill_cast(request(31, None, None)).unwrap();
+    let order = timeout(WATCHDOG, async {
+        let mut order = Vec::new();
+        while order.len() < 2 {
+            match a.caster.recv().await.unwrap() {
+                ServerMessage::SkillFire(fire) if fire.skill == 31 => order.push("fire"),
+                ServerMessage::SelfStats(stats) if stats.mp == paid => order.push("cost"),
+                _ => {}
+            }
+        }
+        order
+    })
+    .await
+    .unwrap();
+    assert_eq!(order, ["fire", "cost"]);
+    a.server.shutdown().await.unwrap();
+}
+
 /// SKS-035 (`moved`): with `cancel_on_move` an accepted `MoveInput` whose mode is not `stop`, or
 /// a `stop` more than `skills.move_tolerance` (0.5 m here) from where the cast started, interrupts
 /// the main cast; a `stop` within it, or exactly at it, does not; without `cancel_on_move`

@@ -449,7 +449,6 @@ impl FrontRuntime {
             return;
         }
         self.familiar_bar_after_input(frame.input.left.release);
-        self.seal_info_click = false;
         if self.seal_info_input(frame) || self.merchant_input(frame) {
             if let Some(hud) = &mut self.hud {
                 frame.events.extend(
@@ -689,7 +688,6 @@ impl FrontRuntime {
         {
             self.inspect_char_seal(window, item.serial);
         }
-        self.seal_info_click = true;
         true
     }
 
