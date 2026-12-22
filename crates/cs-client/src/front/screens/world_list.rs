@@ -128,8 +128,12 @@ impl FrontRuntime {
             .profile
             .bool("front.login.centre_panels")
             .unwrap_or(false);
-        let list = self.control(window, "world_list");
-        let intro = self.control(window, "introduction");
+        // GST-052, GST-052A (Q-2132): GST-052 places the world list and introduction windows. A list-form world list
+        // names a list control of the login layout instead, which stays where its layout puts it, inside its own
+        // group; the introduction, placed beside the world list window, is then left where its layout puts it too.
+        let list_form = self.world_list_control(window).is_some();
+        let list = self.control(window, "world_list").filter(|_| !list_form);
+        let intro = self.control(window, "introduction").filter(|_| !list_form);
         let panel = self.control(window, "panel");
         let notices = (1..=3)
             .filter_map(|i| self.control(window, &format!("notice.{i}")))

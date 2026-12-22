@@ -116,6 +116,21 @@ pub struct WorldEffects {
     preloaded: Option<(Arc<PreloadedSet>, Arc<Resolver>)>,
     /// Preloaded assets asked for since the last [`Self::poll_loads`], which installs them.
     from_preload: BTreeSet<String>,
+    /// The effect table and its `preload` rows loading on the pool for a hosted scene with no world set
+    /// ([`Self::load_library_on_pool`]), with the release they come from.
+    library_load: Option<(std::sync::mpsc::Receiver<Result<PreloadedSet>>, Arc<Resolver>)>,
+    /// The effect rows characters asked for ([`Self::request_characters`]) that wait for the effect table, in
+    /// request order.
+    unresolved_rows: Vec<CharacterRow>,
+}
+
+/// An effect row a character shows, which the effect table resolves to its asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CharacterRow {
+    /// A plug's effect: the row's bundle.
+    PlugEffect(NonZeroU32),
+    /// A weapon glow: the row's glow descriptor.
+    Glow(NonZeroU32),
 }
 
 /// FXR-100's preloaded effects, held by the world set (ENG-063) from the first loading screen after entering the
@@ -573,6 +588,8 @@ impl WorldEffects {
             waiting_status: BTreeMap::new(),
             preloaded: None,
             from_preload: BTreeSet::new(),
+            library_load: None,
+            unresolved_rows: Vec::new(),
         };
         effects.add(assets, bundles, objects)?;
         Ok(effects)
@@ -583,15 +600,124 @@ impl WorldEffects {
     /// waiting, until its bundle is loaded and its meshes are resident, while its textures show TEX-014's
     /// placeholder until uploaded (Q-1641). A scene that is never hosted (the viewer, captures, tests) keeps
     /// loading when asked, so its starts never depend on load times. Call it before the first frame.
-    pub(in crate::scene) fn host(&mut self) {
+    pub(crate) fn host(&mut self) {
         if let Some((tasks, resolver)) = self.host_pool.take() {
             let source = self.library.source(&resolver);
             self.loader = Some(EffectTasks::new(tasks, source, resolver));
         }
     }
 
-    pub(in crate::scene) fn is_hosted(&self) -> bool {
+    pub(crate) fn is_hosted(&self) -> bool {
         self.loader.is_some()
+    }
+
+    /// In a hosted scene that has not read the effect table yet and gets no world set's preload (the character
+    /// selection scene), queues the table and its `preload` rows on the host's worker pool (ENG-041, ENG-067), as the
+    /// world set's preload does: the effect rows its characters' plug effects and weapon glows name then resolve once
+    /// it has loaded, and their attachment waits until then ([`Self::character_ready`]), instead of the table being
+    /// read on the frame thread when a character first needs it. A refused submission (ENG-047) leaves the table to
+    /// be read when first needed.
+    pub(crate) fn load_library_on_pool(&mut self, assets: &Assets) {
+        if self.loader.is_none() || self.library.library.is_some() || self.library_load.is_some() {
+            return;
+        }
+        let Some(tasks) = &assets.tasks else {
+            return;
+        };
+        let source = self.library.source(&assets.resolver);
+        match loader::submit_preload(
+            tasks,
+            assets.profile.profile.tables().clone(),
+            source,
+            Arc::clone(&assets.resolver),
+        ) {
+            Ok(load) => self.library_load = Some((load, Arc::clone(&assets.resolver))),
+            Err(error) => tracing::warn!(%error, "the effect table could not be queued"),
+        }
+    }
+
+    /// Whether the effect table [`Self::load_library_on_pool`] queued is still loading: the character-select context
+    /// waits for it with the scene (ENG-067, Q-2154).
+    pub(crate) fn library_loading(&self) -> bool {
+        self.library_load.is_some()
+    }
+
+    /// Takes the effect table [`Self::load_library_on_pool`] queued once it has loaded, and resolves the rows that
+    /// waited for it. A table that fails to load is logged, and the rows that waited have no visual (ENG-056).
+    fn poll_library(&mut self, assets: &Assets) {
+        let Some((load, resolver)) = &self.library_load else {
+            return;
+        };
+        let loaded = match load.try_recv() {
+            Ok(loaded) => loaded,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("internal: the effect table task ended without a result".into())
+            }
+        };
+        let resolver = Arc::clone(resolver);
+        self.library_load = None;
+        match loaded {
+            Ok(set) => {
+                for (asset, error) in set.effects.failed() {
+                    tracing::warn!(%asset, %error, "preloaded effect asset could not load");
+                }
+                for (asset, error) in &set.failed {
+                    tracing::warn!(%asset, %error, "preloaded effect bundle could not load");
+                }
+                self.keep_preload(Some((Arc::new(set), resolver)));
+                if let Err(error) = self.resolve_rows(assets) {
+                    tracing::warn!(%error, "character effect rows could not resolve");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the effect table could not load");
+                for row in std::mem::take(&mut self.unresolved_rows) {
+                    match row {
+                        CharacterRow::PlugEffect(id) => {
+                            self.plug_effect_bundles.insert(id, None);
+                        }
+                        CharacterRow::Glow(id) => {
+                            self.glow_assets.insert(id, None);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Resolves the effect rows characters asked for to the bundles and glow descriptors they show and queues those
+    /// on the pool, unless the effect table is still loading on it ([`Self::load_library_on_pool`]).
+    fn resolve_rows(&mut self, assets: &Assets) -> Result<()> {
+        if self.library_load.is_some() {
+            return Ok(());
+        }
+        for row in std::mem::take(&mut self.unresolved_rows) {
+            let (id, glow) = match row {
+                CharacterRow::PlugEffect(id) => (id, false),
+                CharacterRow::Glow(id) => (id, true),
+            };
+            let asset = self
+                .library
+                .get(assets)?
+                .table()
+                .get(id.get())
+                .and_then(|row| row.effect)
+                .filter(|asset| asset.ends_with(GLOW_SUFFIX) == glow)
+                .map(str::to_owned);
+            if glow {
+                if let Some(asset) = &asset {
+                    self.request(asset, Kind::Glow);
+                }
+                self.glow_assets.insert(id, asset);
+            } else {
+                if let Some(bundle) = &asset {
+                    self.request_bundle(bundle);
+                }
+                self.plug_effect_bundles.insert(id, asset);
+            }
+        }
+        Ok(())
     }
 
     /// Takes the effect table and its `preload` rows from the world set's preload (ENG-063, ENG-067) instead of
@@ -644,6 +770,7 @@ impl WorldEffects {
             Some(loader) => loader.finished(),
             None => return,
         };
+        self.poll_library(assets);
         if let Some((set, _)) = &self.preloaded {
             let known = self.known_shapes();
             for asset in std::mem::take(&mut self.from_preload) {
@@ -829,19 +956,10 @@ impl WorldEffects {
                 }
             }
             for (id, _, _) in character.plug_effects() {
-                if !self.plug_effect_bundles.contains_key(&id) {
-                    let bundle = self
-                        .library
-                        .get(assets)?
-                        .table()
-                        .get(id.get())
-                        .and_then(|row| row.effect)
-                        .filter(|asset| !asset.ends_with(GLOW_SUFFIX))
-                        .map(str::to_owned);
-                    if let Some(bundle) = &bundle {
-                        self.request_bundle(bundle);
-                    }
-                    self.plug_effect_bundles.insert(id, bundle);
+                let row = CharacterRow::PlugEffect(id);
+                if !self.plug_effect_bundles.contains_key(&id) && !self.unresolved_rows.contains(&row) {
+                    self.unresolved_rows.push(row);
+                    self.resolve_rows(assets)?;
                 }
             }
             for (visuals, mesh) in character.glow_specs() {
@@ -853,19 +971,10 @@ impl WorldEffects {
                 }
                 if let Some(id) = visuals.glow_effect
                     && !self.glow_assets.contains_key(&id)
+                    && !self.unresolved_rows.contains(&CharacterRow::Glow(id))
                 {
-                    let glow = self
-                        .library
-                        .get(assets)?
-                        .table()
-                        .get(id.get())
-                        .and_then(|row| row.effect)
-                        .filter(|asset| asset.ends_with(GLOW_SUFFIX))
-                        .map(str::to_owned);
-                    if let Some(glow) = &glow {
-                        self.request(glow, Kind::Glow);
-                    }
-                    self.glow_assets.insert(id, glow);
+                    self.unresolved_rows.push(CharacterRow::Glow(id));
+                    self.resolve_rows(assets)?;
                 }
             }
         }

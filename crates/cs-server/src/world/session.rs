@@ -389,10 +389,18 @@ fn retryable(error: &CharacterError) -> bool {
 
 impl WorldSession {
     /// WLD-098 (Q-2008): a message from the client arrived; with `regen.check = client` every one
-    /// counts, whatever its fate.
+    /// counts, whatever its fate. Q-2171: the count goes through the zone's command queue, behind
+    /// any command the message sent there, so the zone has handled the message before a
+    /// regeneration tick sees it; straight to the counter when the queue can't take it.
     pub(crate) fn client_message(&self) {
         if let Some(presence) = &self.presence {
-            presence.session.client_message();
+            let queued = self
+                .online
+                .as_ref()
+                .is_some_and(|online| online.zone.client_message(&presence.session));
+            if !queued {
+                presence.session.client_message();
+            }
         }
     }
 

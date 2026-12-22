@@ -261,6 +261,8 @@ fn effects_with_flags(flags: u8) -> WorldEffects {
         waiting_status: BTreeMap::new(),
         preloaded: None,
         from_preload: BTreeSet::new(),
+        library_load: None,
+        unresolved_rows: Vec::new(),
     }
 }
 

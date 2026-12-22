@@ -1,9 +1,18 @@
-//! Resolver-backed slot dressing and GST-093 clip playback.
+//! Resolver-backed slot dressing and GST-093 clip playback. A host without a worker pool loads the slot models with
+//! the scene, in place; one with a pool reads each on a task ([`SlotModel::read`]) and builds it from memory
+//! ([`super::SelectScene::show_slot`], ENG-041).
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use cs_formats::{character::plug::JointRef, table::Value};
-use cs_profile::engine::looks::{DEFAULT_HAIR_SLOT, HAIR_SLOT};
+use cs_formats::{
+    character::{descriptor, plug::JointRef},
+    table::Value,
+};
+use cs_pack_core::{AssetId, Resolver};
+use cs_profile::{
+    Profile,
+    engine::looks::{DEFAULT_HAIR_SLOT, HAIR_SLOT},
+};
 use cs_world::{
     animation::StartOptions,
     items::{ItemCatalog, SlotRole, outfit::Outfit},
@@ -11,12 +20,12 @@ use cs_world::{
 };
 use glam::Vec3;
 
-use super::{SelectCamera, descriptor::HandJoints};
+use super::{SelectCamera, SelectSlot, descriptor::HandJoints};
 use crate::{
-    assets::{Assets, LOAD_TIMEOUT, ReleaseProfile, Result},
+    assets::{Assets, LOAD_TIMEOUT, ReleaseProfile, Result, RuntimeProfile},
     scene::{
         Character, Object, Placement, Preview,
-        character::{AnimationSource, PoseRequest},
+        character::{AnimationSource, OutfitReader, OutfitReads, PoseRequest},
     },
 };
 
@@ -43,7 +52,7 @@ impl SlotSummary<'_> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum State {
+pub(super) enum State {
     Waiting,
     InView,
     Chosen,
@@ -64,6 +73,11 @@ struct ClipIds {
 }
 
 impl SlotActor {
+    /// The GST-093 clip state the actor is in.
+    pub(super) fn state(&self) -> State {
+        self.state
+    }
+
     fn initial_state(slot: u8, camera: &SelectCamera, created: bool) -> State {
         if created {
             State::InView
@@ -121,12 +135,99 @@ impl SlotActor {
     }
 }
 
-pub(super) fn load(
-    assets: &mut Assets,
+/// One used slot's model to load (GST-091): the scene's slot, the race's select character, the look the race and
+/// class wear, and the summary's appearance and equipment. Made from the CharacterList summaries without reading
+/// anything ([`super::SelectScene::slot_models`]); a host with a worker pool reads it on a task
+/// ([`Self::read`]) and builds it from memory ([`super::SelectScene::show_slot`]).
+#[derive(Debug, Clone)]
+pub struct SlotModel {
+    place: SelectSlot,
+    character: AssetId,
+    look: u32,
+    appearance: Appearance,
+    equipment: Vec<(u8, u32)>,
+    created: bool,
+    joints: HandJoints,
+}
+
+impl SlotModel {
+    /// The scene slot it stands in.
+    pub fn slot(&self) -> u8 {
+        self.place.index
+    }
+
+    /// Reads, on a pool task, what the model is built from (ENG-041, ENG-042): its descriptor (and the look's base
+    /// character's parts and plugs), its animation, and every part and plug its outfit may draw. `None` when the
+    /// look shows no model: the slot stays empty, as a scene loaded with its slot models leaves it.
+    pub fn read(&self, catalog: &SlotCatalog, reader: &OutfitReader) -> Result<Option<SlotReads>> {
+        let dressed = dress(
+            catalog,
+            &reader.profile().profile,
+            self,
+            |id| reader.descriptor(id),
+            |descriptor| reader.animation(descriptor),
+        )?;
+        Ok(dressed.map(|(descriptor, animation, outfit)| {
+            let reads = reader.outfit(&descriptor, &outfit);
+            SlotReads {
+                model: self.clone(),
+                descriptor,
+                animation: Arc::new(animation),
+                outfit,
+                reads,
+            }
+        }))
+    }
+}
+
+/// The tables the slot models are dressed from (GST-091): the looks table and the client's item catalogue.
+#[derive(Debug)]
+pub struct SlotCatalog {
+    looks: LooksTable,
+    items: ItemCatalog,
+}
+
+impl SlotCatalog {
+    /// Reads the tables through `reader`'s release and profile, on a pool task in a host with one.
+    pub fn read(reader: &OutfitReader) -> Result<Self> {
+        Self::open(reader.resolver(), reader.profile())
+    }
+
+    fn open(resolver: &Resolver, profile: &RuntimeProfile) -> Result<Self> {
+        let source = ReleaseProfile(resolver);
+        Ok(Self {
+            looks: LooksTable::open_from(profile.profile.tables(), &source)?,
+            items: profile.client_items(&source)?,
+        })
+    }
+}
+
+/// What a slot model's pool task read ([`SlotModel::read`]), which the frame thread builds it from without reading
+/// the release ([`super::SelectScene::show_slot`]).
+#[derive(Debug)]
+pub struct SlotReads {
+    model: SlotModel,
+    descriptor: descriptor::Character,
+    animation: Arc<AnimationSource>,
+    outfit: Outfit,
+    reads: OutfitReads,
+}
+
+impl SlotReads {
+    /// The model these reads are of.
+    pub fn model(&self) -> &SlotModel {
+        &self.model
+    }
+}
+
+/// The slot models `summaries` ask for, in summary order: those whose race names a select character and whose race
+/// and class have a look. Reads nothing. Fails for a summary of a slot the scene lacks, or two of one slot.
+pub(super) fn models(
+    profile: &Profile,
     camera: &SelectCamera,
     summaries: &[SlotSummary<'_>],
-) -> Result<(Vec<SlotActor>, Vec<Object>)> {
-    let creation = &assets.profile.profile.front_data().creation;
+) -> Result<Vec<SlotModel>> {
+    let creation = &profile.front_data().creation;
     let mut present = std::collections::BTreeSet::new();
     let mut models = Vec::new();
     for summary in summaries {
@@ -144,83 +245,140 @@ pub(super) fn load(
                 Some(Value::Asset(id) | Value::Str(id)) => Some(id),
                 _ => None,
             });
-        if let Some((id, looks)) = character.zip(creation.looks(summary.race, summary.class)) {
-            models.push((*summary, *slot, id.parse()?, looks));
+        if let Some((id, look)) = character.zip(creation.looks(summary.race, summary.class)) {
+            models.push(SlotModel {
+                place: *slot,
+                character: id.parse()?,
+                look,
+                appearance: summary.appearance(),
+                equipment: summary.equipment.to_vec(),
+                created: summary.created,
+                joints: camera.descriptor.data.plug_joints,
+            });
         }
     }
+    Ok(models)
+}
+
+/// The descriptor, animation and outfit of `model` (GST-091), its descriptor and animation read by `descriptor` and
+/// `animation`; `None` when the looks table lacks its look or the look dresses no outfit.
+fn dress(
+    catalog: &SlotCatalog,
+    profile: &Profile,
+    model: &SlotModel,
+    descriptor: impl Fn(&AssetId) -> Result<descriptor::Character>,
+    animation: impl FnOnce(&descriptor::Character) -> Result<AnimationSource>,
+) -> Result<Option<(descriptor::Character, AnimationSource, Outfit)>> {
+    let Some(look_row) = catalog.looks.get(model.look) else {
+        return Ok(None);
+    };
+    let mut character = descriptor(&model.character)?;
+    if look_row.character != model.character.as_str() {
+        let base = descriptor(&look_row.character.parse()?)?;
+        character.parts = base.parts;
+        character.plugs = base.plugs;
+    }
+    if look_row.hair_pattern.is_none() {
+        let hair_slot = profile.str(HAIR_SLOT).unwrap_or(DEFAULT_HAIR_SLOT);
+        character.parts.remove(hair_slot);
+    }
+    let animation = animation(&character)?;
+    let Some(mut outfit) = catalog.looks.dress(
+        &catalog.items,
+        LookSource::Player {
+            race_class_look: Some(model.look),
+            appearance: model.appearance,
+            form: None,
+        },
+        &model.equipment,
+        &character,
+        animation.skeleton(),
+    ) else {
+        return Ok(None);
+    };
+    override_joints(&mut outfit, &catalog.items, &model.equipment, model.joints);
+    Ok(Some((character, animation, outfit)))
+}
+
+/// Poses `character`, the model of the scene slot `place`, on its GST-093 clip: the clip of `state`, else of the
+/// state a slot starts in.
+fn place(
+    camera: &SelectCamera,
+    id: &AssetId,
+    place: &SelectSlot,
+    created: bool,
+    state: Option<State>,
+    mut character: Character,
+) -> Result<(SlotActor, Object)> {
+    // GST-091 step 4 (Q-1588): LOD 0 whatever the distance; frustum culling still applies.
+    character.set_lod_rule(crate::scene::character::LodRule::Slot);
+    let names = &camera.descriptor.data.clips;
+    let clip = |name: &str| {
+        character
+            .clips()
+            .index_of(name)
+            .ok_or_else(|| format!("{}: {id} has no clip {name:?}", camera.descriptor.id))
+    };
+    let actor = SlotActor {
+        slot: place.index,
+        clips: ClipIds {
+            waiting: clip(&names.waiting)?,
+            in_view: clip(&names.in_view)?,
+            chosen: clip(&names.chosen)?,
+        },
+        state: state.unwrap_or_else(|| SlotActor::initial_state(place.index, camera, created)),
+    };
+    actor.start(&mut character, camera.descriptor.data.chosen_blend, true)?;
+    character.step_capture(0.0)?;
+    let object = Object {
+        placement: Placement {
+            position: Vec3::from_array(place.position),
+            heading: place.heading,
+            ..Placement::default()
+        },
+        pose: Some(PoseRequest::CapturePlayback),
+        ..Object::from(Preview::Character(Box::new(character)))
+    };
+    Ok((actor, object))
+}
+
+/// Loads the slot models of `summaries` in place (a host without a worker pool, and the start of one): reads them,
+/// and waits for their textures.
+pub(super) fn load(
+    assets: &mut Assets,
+    camera: &SelectCamera,
+    summaries: &[SlotSummary<'_>],
+) -> Result<(Vec<SlotActor>, Vec<Object>)> {
+    let models = models(&assets.profile.profile, camera, summaries)?;
     if models.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let source = ReleaseProfile(&assets.resolver);
-    let looks = LooksTable::open_from(assets.profile.profile.tables(), &source)?;
-    let items = assets.profile.client_items(&source)?;
+    let catalog = SlotCatalog::open(&assets.resolver, &assets.profile)?;
     assets.with_texture_quality(assets.texture_groups.characters, |assets| {
         let mut actors = Vec::new();
         let mut objects = Vec::new();
-        for (summary, slot, id, look) in models {
-            let Some(look_row) = looks.get(look) else { continue };
-            let mut descriptor = Character::read_descriptor(assets, &id)?;
-            if look_row.character != id.as_str() {
-                let base = Character::read_descriptor(assets, &look_row.character.parse()?)?;
-                descriptor.parts = base.parts;
-                descriptor.plugs = base.plugs;
-            }
-            if look_row.hair_pattern.is_none() {
-                let hair_slot = assets.profile.profile.str(HAIR_SLOT).unwrap_or(DEFAULT_HAIR_SLOT);
-                descriptor.parts.remove(hair_slot);
-            }
-            let animation = AnimationSource::load(&assets.resolver, &assets.profile, &descriptor)?;
-            let Some(mut outfit) = looks.dress(
-                &items,
-                LookSource::Player {
-                    race_class_look: Some(look),
-                    appearance: summary.appearance(),
-                    form: None,
-                },
-                summary.equipment,
-                &descriptor,
-                animation.skeleton(),
-            ) else {
+        for model in models {
+            let dressed = dress(
+                &catalog,
+                &assets.profile.profile,
+                &model,
+                |id| Character::read_descriptor(assets, id),
+                |descriptor| AnimationSource::load(&assets.resolver, &assets.profile, descriptor),
+            )?;
+            let Some((descriptor, animation, outfit)) = dressed else {
                 continue;
             };
-            override_joints(
-                &mut outfit,
-                &items,
-                summary.equipment,
-                camera.descriptor.data.plug_joints,
-            );
-            let mut character = Character::load_outfit(assets, &id, descriptor, animation, outfit)?;
-            // GST-091 step 4 (Q-1588): LOD 0 whatever the distance; frustum culling still applies.
-            character.set_lod_rule(crate::scene::character::LodRule::Slot);
-            let names = &camera.descriptor.data.clips;
-            let clip = |name: &str| {
-                character
-                    .clips()
-                    .index_of(name)
-                    .ok_or_else(|| format!("{}: {id} has no clip {name:?}", camera.descriptor.id))
-            };
-            let actor = SlotActor {
-                slot: slot.index,
-                clips: ClipIds {
-                    waiting: clip(&names.waiting)?,
-                    in_view: clip(&names.in_view)?,
-                    chosen: clip(&names.chosen)?,
-                },
-                state: SlotActor::initial_state(slot.index, camera, summary.created),
-            };
-            actor.start(&mut character, camera.descriptor.data.chosen_blend, true)?;
-            character.step_capture(0.0)?;
-
+            let character = Character::load_outfit(assets, &model.character, descriptor, animation, outfit)?;
+            let (actor, object) = place(
+                camera,
+                &model.character,
+                &model.place,
+                model.created,
+                None,
+                character,
+            )?;
             actors.push(actor);
-            objects.push(Object {
-                placement: Placement {
-                    position: Vec3::from_array(slot.position),
-                    heading: slot.heading,
-                    ..Placement::default()
-                },
-                pose: Some(PoseRequest::CapturePlayback),
-                ..Object::from(Preview::Character(Box::new(character)))
-            });
+            objects.push(object);
         }
         assets.textures.finish_pending(LOAD_TIMEOUT)?;
         for object in &objects {
@@ -230,6 +388,117 @@ pub(super) fn load(
         }
         Ok((actors, objects))
     })
+}
+
+/// Builds the slot model `reads` read from memory (ENG-041, ENG-071): it reads nothing and waits for no texture or
+/// mesh, which stream in with stand-ins until uploaded. A piece listed in `failed` falls back to its slot's default
+/// ([`Character::build_outfit`]). The model keeps the clip state `state` of the model it replaces, if any.
+pub(super) fn build(
+    assets: &mut Assets,
+    camera: &SelectCamera,
+    reads: &SlotReads,
+    failed: &std::collections::BTreeSet<String>,
+    state: Option<State>,
+) -> Result<(SlotActor, Object)> {
+    let SlotReads {
+        model,
+        descriptor,
+        animation,
+        outfit,
+        reads,
+    } = reads;
+    let character = assets.with_texture_quality(assets.texture_groups.characters, |assets| {
+        Character::build_outfit(
+            assets,
+            &model.character,
+            descriptor.clone(),
+            Arc::clone(animation),
+            outfit.clone(),
+            reads,
+            failed,
+        )
+    })?;
+    place(
+        camera,
+        &model.character,
+        &model.place,
+        model.created,
+        state,
+        character,
+    )
+}
+
+/// A slot model built from its reads ([`super::SelectScene::stage_slot`]) but not yet shown: its textures and plug
+/// meshes stream while the scene still shows the slots it replaces, and it is shown with the rest of its list in one
+/// frame ([`super::SelectScene::swap_slots`], ENG-067).
+#[derive(Debug)]
+pub struct StagedSlot {
+    actor: SlotActor,
+    object: Object,
+    created: bool,
+}
+
+impl StagedSlot {
+    pub(super) fn new(actor: SlotActor, object: Object, reads: &SlotReads) -> Self {
+        Self {
+            actor,
+            object,
+            created: reads.model.created,
+        }
+    }
+
+    /// The scene slot it stands in.
+    pub fn slot(&self) -> u8 {
+        self.actor.slot
+    }
+
+    /// `None` while its textures or plug meshes are loading; then the pieces whose textures or mesh failed
+    /// ([`Character::failed_pieces`]).
+    pub fn failed_pieces(&self) -> Option<std::collections::BTreeSet<String>> {
+        match &self.object.preview {
+            Preview::Character(character) => character.failed_pieces(),
+            Preview::Geometry(_) => Some(std::collections::BTreeSet::new()),
+        }
+    }
+}
+
+/// Replaces the shown slot models, `actors` and `objects` (the slot models in slot order, then the create preview),
+/// with `staged`, all at once. A staged model whose slot was shown keeps that model's clip state; one in a slot that
+/// was empty starts as a newly loaded model does.
+pub(super) fn swap(
+    camera: &SelectCamera,
+    actors: &mut Vec<SlotActor>,
+    objects: &mut Vec<Object>,
+    mut staged: Vec<StagedSlot>,
+) -> Result<()> {
+    staged.sort_by_key(StagedSlot::slot);
+    let shown: std::collections::BTreeMap<u8, State> =
+        actors.iter().map(|actor| (actor.slot, actor.state)).collect();
+    let preview = objects.split_off(actors.len().min(objects.len()));
+    actors.clear();
+    objects.clear();
+    for StagedSlot {
+        mut actor,
+        mut object,
+        created,
+    } in staged
+    {
+        let state = shown
+            .get(&actor.slot)
+            .copied()
+            .unwrap_or_else(|| SlotActor::initial_state(actor.slot, camera, created));
+        if state != actor.state
+            && let Preview::Character(character) = &mut object.preview
+        {
+            actor.state = state;
+            actor.start(character, camera.descriptor.data.chosen_blend, true)?;
+            character.step_capture(0.0)?;
+        }
+        actors.push(actor);
+        objects.push(object);
+    }
+    objects.extend(preview);
+    Ok(())
 }
 
 fn override_joints(outfit: &mut Outfit, items: &ItemCatalog, equipment: &[(u8, u32)], joints: HandJoints) {

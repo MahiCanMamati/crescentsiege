@@ -34,7 +34,7 @@ use toml::Value;
 use crate::front::{
     FrontRuntime, Screen,
     messages::CharacterSummary,
-    screens::{create::CreatePreview, world::PlaceholderWorld},
+    screens::{create::CreatePreview, select::slots::SlotModels, world::PlaceholderWorld},
 };
 
 use super::content::Content;
@@ -63,6 +63,9 @@ pub struct Scene {
     /// The client's asset manager, which the hosted scenes' short sounds load through (ENG-050).
     manager: Option<AssetManager>,
     select: Option<SelectScene>,
+    /// The select scene's slot models loading on the worker pool (ENG-041); a host without one loads them with the
+    /// scene.
+    slot_models: SlotModels,
     create_preview: CreatePreview,
     world: Option<WorldScene>,
     /// The zone sets (ENG-063, ENG-075): each is the world scene of its zone, which owns the handles zone entry
@@ -90,6 +93,9 @@ pub struct Scene {
     zone_row: Option<u32>,
     omit: Vec<Omit>,
     slots: Vec<Option<CharacterSummary>>,
+    /// The list whose slot models the select scene shows: with the worker pool, a newer list's show once all are built
+    /// (ENG-067).
+    shown_slots: Vec<Option<CharacterSummary>>,
     nation: Option<u8>,
     /// The presentation random source's seed (ENG-100), which the scenes' assets carry.
     presentation_seed: u64,
@@ -142,6 +148,7 @@ impl Scene {
             tasks: None,
             manager: None,
             select: None,
+            slot_models: SlotModels::default(),
             create_preview: CreatePreview::default(),
             world: None,
             zones: ZoneSets::default(),
@@ -162,6 +169,7 @@ impl Scene {
             zone_row: None,
             omit: Vec::new(),
             slots: Vec::new(),
+            shown_slots: Vec::new(),
             nation: None,
             presentation_seed: 0,
             expect_scene: false,
@@ -569,6 +577,7 @@ impl Scene {
 
     fn tick_frame(&mut self, front: &mut FrontRuntime) -> Result<()> {
         self.apply_video_settings(front)?;
+        front.set_select_scene_host(self.tasks.is_some());
         self.screen = front.screen();
         // IWN-023 (Q-2040): the inventory preview's `idle` clock runs in the frame's update, whether or not it is drawn.
         self.inventory_preview.tick_idle_clock(front);
@@ -684,21 +693,39 @@ impl Scene {
         if front.screen() != Screen::CharacterSelect {
             return Ok(());
         }
-        if front.loading_context() == LoadingContext::SelectBlack {
+        // ENG-067 (Q-2154): the character-selection scene and its slot characters are `blocking` in the
+        // character-select context. With the worker pool the scene loads there once the list has arrived, its slot
+        // models read on the pool while frames keep running, and the context ends once they are all built, so the
+        // scene shows with every slot built (FrontRuntime::set_select_scene_ready). A host without a pool loads it in
+        // place once the context ends.
+        let loading = front.loading_context() == LoadingContext::SelectBlack;
+        if loading && (self.tasks.is_none() || !front.select_list_arrived()) {
             return Ok(());
         }
+        let settled = self.tick_select(front, loading)?;
+        if loading {
+            front.set_select_scene_ready(settled);
+        }
+        Ok(())
+    }
+
+    /// The character-selection scene's frame: loads it for the current list and nation, or, with the pool, starts a
+    /// newer list's slot models for the scene shown; then [`Self::tick_shown_select`]. Whether the scene shows every
+    /// slot model of its list, or has none to show.
+    fn tick_select(&mut self, front: &mut FrontRuntime, loading: bool) -> Result<bool> {
         let state = front.state();
-        let Some(nation) = state.nation else { return Ok(()) };
+        let Some(nation) = state.nation else {
+            return Ok(true);
+        };
         if self.select.is_none() && self.nation == Some(nation) {
-            return Ok(());
+            return Ok(true);
         }
-        let step = Duration::from_secs_f32(front.front_time().dt);
         let Some(camera) = front.select_camera() else {
             self.nation = Some(nation);
             if self.expect_scene {
                 return Err(PrerequisiteMissing(format!("select scene for nation {nation}")).into());
             }
-            return Ok(());
+            return Ok(true);
         };
         if self.nation != Some(nation) || self.slots != state.slots {
             self.load_assets()?;
@@ -722,14 +749,42 @@ impl Scene {
                     appearance: &character.appearance,
                     equipment,
                     created: self.nation == Some(nation)
-                        && self.slots.get(usize::from(slot)).is_some_and(Option::is_none),
+                        && self
+                            .shown_slots
+                            .get(usize::from(slot))
+                            .is_some_and(Option::is_none),
                 })
                 .collect();
+            if self.nation == Some(nation)
+                && let Some(scene) = &mut self.select
+                && assets.tasks.is_some()
+            {
+                // ENG-067 (Q-2161): a newer list while the scene shows builds in place, with no loading screen: the
+                // shown slots stay until every new slot model is built, then all swap in one frame. A still newer
+                // list drops this one's loads and staged models (ENG-046), the shown slots staying.
+                let models = scene.slot_models(&assets.profile.profile, &summaries)?;
+                self.slot_models = SlotModels::start(assets, models);
+                self.slots = state.slots;
+                return self.tick_shown_select(front, loading);
+            }
             // ENG-067: the character-selection scene, its textures and meshes, is `blocking` in its loading context.
+            // With the worker pool the slot models and the scene's effect table are read there instead (ENG-041): the
+            // scene loads without them and each slot shows its model once built; a newer list drops the older one's
+            // loads, which cancels them (ENG-046).
             let (options, size, video) = (self.options, self.size, self.video);
-            let scene = assets.with_request_class(TaskClass::Blocking, |assets| {
-                SelectScene::load(assets, camera.clone(), &summaries, options, size, video)
+            let pooled = assets.tasks.is_some();
+            let mut scene = assets.with_request_class(TaskClass::Blocking, |assets| {
+                let slots = if pooled { &[][..] } else { &summaries[..] };
+                SelectScene::load(assets, camera.clone(), slots, options, size, video)
             })?;
+            self.slot_models = if pooled {
+                scene.use_host_pool(assets);
+                let models = scene.slot_models(&assets.profile.profile, &summaries)?;
+                SlotModels::start(assets, models)
+            } else {
+                SlotModels::default()
+            };
+            self.shown_slots.clone_from(&state.slots);
             self.slots = state.slots;
             self.nation = Some(nation);
             self.select_undrawn = Duration::ZERO;
@@ -738,12 +793,34 @@ impl Scene {
                 old.stop_sound_areas(front.mixer());
             }
         }
+        self.tick_shown_select(front, loading)
+    }
 
+    /// The loaded select scene's frame: builds the slot models the pool has read and, out of its loading context,
+    /// advances and updates the scene. Whether its slot models are all shown.
+    fn tick_shown_select(&mut self, front: &mut FrontRuntime, loading: bool) -> Result<bool> {
+        let step = Duration::from_secs_f32(front.front_time().dt);
         let (Some(scene), Some(assets), Some(camera)) =
             (&mut self.select, &mut self.assets, front.select_camera())
         else {
-            return Ok(());
+            return Ok(true);
         };
+        if assets.tasks.is_some() {
+            // ENG-041, ENG-071: the effects and slot models the pool has loaded, built without waiting, their textures
+            // and meshes `blocking` with them (ENG-067); what they and the create preview requested uploads within the
+            // frame's budget (REN-003, ENG-048).
+            scene.poll_effect_loads(assets);
+            let slot_models = &mut self.slot_models;
+            assets.with_request_class(TaskClass::Blocking, |assets| slot_models.update(scene, assets));
+            assets.upload_pending()?;
+            if slot_models.settled() && self.shown_slots != self.slots {
+                self.shown_slots.clone_from(&self.slots);
+            }
+        }
+        if loading {
+            // The context's loading screen draws until then; the scene is neither advanced nor heard.
+            return Ok(self.slot_models.settled() && !scene.effect_table_loading());
+        }
         let chosen_started = scene.camera().chosen().is_none() && camera.chosen().is_some();
         scene.advance_with_camera(camera, if chosen_started { Duration::ZERO } else { step })?;
         let clip_ended = scene.chosen_clip_ended();
@@ -755,7 +832,7 @@ impl Scene {
         scene.update(self.size, assets, step, self.video)?;
         self.select_undrawn += step;
         front.report_chosen_clip(clip_ended);
-        Ok(())
+        Ok(true)
     }
 
     /// Drop the staged select scene and release its voices from the front-end mixer.
@@ -763,6 +840,8 @@ impl Scene {
         if let Some(mut select) = self.select.take() {
             select.stop_sound_areas(front.mixer());
         }
+        // ENG-046: the slot models' loads still pending are cancelled.
+        self.slot_models = SlotModels::default();
         self.nation = None;
     }
 
@@ -1072,6 +1151,10 @@ impl Scene {
                     ..WorldFrame::default()
                 },
             )?));
+        }
+        if front.loading_context() == LoadingContext::SelectBlack {
+            // ENG-067 (Q-2154): the select scene loading behind the character-select context is not drawn.
+            return Ok(None);
         }
         match (&mut self.select, &self.assets) {
             (Some(scene), Some(assets)) => Ok(Some(scene.prepare(

@@ -879,3 +879,167 @@ async fn sks_080_an_npc_ground_skill_is_aimed_at_its_targets_position() {
     assert_eq!(point, Some([12.0, 0.0, 10.0]));
     arena.stop().await;
 }
+
+/// The departed-caster content (Q-2162): skill 110 flies at 1 m/s and heals, on landing, the
+/// caster's friends within 3 m of its target (an effect `affects` of `friends`). Template 1 (nation
+/// 2) casts it, or stands peaceful when `npc_casts` is false; templates 2 (nation 2), 3 (nation 1)
+/// and 4 (nation 1, not attackable) stand by, peaceful. `combat.protect_own_nation` as given.
+fn departed_fixture(protect_own_nation: bool, npc_casts: bool) -> Content {
+    let skills = format!(
+        "{SKILLS}\n[[row]]\nid = 110\nname = 'test.slow_balm'\naim = 'target'\naffects = 'enemies'\nrange = 20.0\nflight_speed = 1.0\n"
+    );
+    let effects = format!(
+        "{EFFECTS}\n[[row]]\nskill = 110\norder = 0\nkind = 'spell'\namount = 5\nradius = 3\naffects = 'friends'\n"
+    );
+    let templates = "[[row]]\nid = 1\nnation = 2\n[[row]]\nid = 2\nnation = 2\n\
+         [[row]]\nid = 3\nnation = 1\n[[row]]\nid = 4\nnation = 1\nattackable = false\n";
+    let mut spawns = String::new();
+    for (template, x, z) in [(1, 4.0, 10.0), (2, 11.0, 11.0), (3, 13.0, 9.0), (4, 11.5, 9.0)] {
+        writeln!(
+            spawns,
+            "[[spawn]]\ntemplate = {template}\nposition = [{x:.1}, 0.0, {z:.1}]\nheading = 0.0\nmove = 'stand'"
+        )
+        .unwrap();
+    }
+    // The fixture's rule refuses players' casts; here they may cast.
+    let rules = RULES.replace("caster.kind == \"player\" or ", "");
+    fixture_with_skills(
+        "",
+        templates,
+        &format!(
+            "[[row]]\nid = 1\n{}\n[[row]]\nid = 2\naggression = 'peaceful'\n\
+             [[row]]\nid = 3\naggression = 'peaceful'\n[[row]]\nid = 4\naggression = 'peaceful'\n",
+            if npc_casts {
+                "attack_style = 'ranged'\ncast_skill = 110"
+            } else {
+                "aggression = 'peaceful'"
+            }
+        ),
+        &spawns,
+        &rules,
+    )
+    .part("combat", &format!("protect_own_nation = {protect_own_nation}\n"))
+    .file("tables/skills.toml", &skills)
+    .file("tables/skill_effects.toml", &effects)
+}
+
+/// Ticks until skill 110's landing reaches player `seen_by`, and the entities it healed.
+async fn departed_landing(arena: &mut Arena, seen_by: usize) -> Vec<u32> {
+    for _ in 0..400 {
+        arena.tick(1).await;
+        for message in arena.messages(seen_by).await {
+            if let ServerMessage::SkillEffect(effect) = message
+                && effect.skill == 110
+            {
+                let mut healed: Vec<_> = effect.entries.iter().map(|entry| entry.target).collect();
+                healed.sort_unstable();
+                return healed;
+            }
+        }
+    }
+    panic!("skill 110 never landed");
+}
+
+/// SKS-032, SKS-038 (Q-2162): a landing whose NPC caster has despawned judges `affects` by the
+/// caster's relation as last seen. Its friends: an NPC of its nation 2 and, with
+/// `combat.protect_own_nation` (else it is opposed to every player), a player of nation 2; not
+/// its target (a nation-1 player), a nation-1 NPC, nor a nation-1 NPC that cannot be attacked.
+#[tokio::test]
+async fn sks_032_q_2162_a_departed_npc_casters_landing_keeps_its_relations() {
+    let _timed = Timed::start("sks_032_q_2162_npc");
+    for protect in [true, false] {
+        let mut arena = Arena::start(
+            departed_fixture(protect, true),
+            &[player("Target", 12.0, 10.0), player("Kin", 12.5, 11.0).nation(2)],
+        )
+        .await;
+        let caster = arena.npcs[&1];
+        order(&arena, 1).await;
+        let mut fired = false;
+        for _ in 0..100 {
+            arena.tick(1).await;
+            if arena.messages(0).await.iter().any(|event| {
+                matches!(event,
+                ServerMessage::SkillFire(fire) if fire.caster == caster && fire.skill == 110)
+            }) {
+                fired = true;
+                break;
+            }
+        }
+        assert!(fired, "the NPC never cast skill 110");
+        arena.apply(Command::DespawnNpc(caster)).await;
+        let healed = departed_landing(&mut arena, 0).await;
+        let mut expected = vec![arena.npcs[&2]];
+        if protect {
+            expected.push(arena.ids[1]);
+        }
+        expected.sort_unstable();
+        assert_eq!(healed, expected, "protect_own_nation: {protect}");
+        arena.stop().await;
+    }
+}
+
+/// SKS-032, SKS-038 (Q-2162): a landing whose player caster has left judges `affects` by the
+/// caster's relation as last seen. The nation-1 caster's friends: a nation-1 player, a nation-1
+/// NPC (own-nation protection) and a nation-2 NPC that cannot be attacked; not a nation-2 player
+/// nor its target, a nation-2 NPC.
+#[tokio::test]
+async fn sks_032_q_2162_a_departed_player_casters_landing_keeps_its_relations() {
+    let _timed = Timed::start("sks_032_q_2162_player");
+    // The player's target is the nation-2 NPC 2 at (11, 11), with nation-1 NPC 3 at (13, 9) and
+    // the non-attackable NPC 4 (made nation 2) at (11.5, 9) around it.
+    let mut arena = Arena::start(
+        departed_fixture(true, false),
+        &[
+            player("Fellow", 12.0, 12.0),
+            player("Foe", 10.0, 11.5).nation(2),
+            player("Shooter", 4.0, 13.0),
+        ],
+    )
+    .await;
+    let (target, own_nation, unattackable) = (arena.npcs[&2], arena.npcs[&3], arena.npcs[&4]);
+    arena.apply(Command::SetNpcNation(unattackable, 2)).await;
+    arena.bots[2]
+        .skill_cast(SkillCast {
+            seq: 1,
+            skill: 110,
+            target: Some(target),
+            point: None,
+            power: None,
+            status: None,
+            familiar: None,
+        })
+        .unwrap();
+    let shooter = arena.ids[2];
+    let mut fired = false;
+    for _ in 0..20 {
+        arena.tick(1).await;
+        if arena.messages(0).await.iter().any(|event| {
+            matches!(event,
+            ServerMessage::SkillFire(fire) if fire.caster == shooter && fire.skill == 110)
+        }) {
+            fired = true;
+            break;
+        }
+    }
+    assert!(fired, "the player never cast skill 110");
+    // The caster leaves before its landing (8 s away).
+    drop(arena.bots.pop());
+    let mut gone = false;
+    for _ in 0..40 {
+        arena.tick(1).await;
+        if arena.messages(0).await.iter().any(|event| {
+            matches!(event,
+            ServerMessage::EntityDespawn(despawn) if despawn.id == shooter)
+        }) {
+            gone = true;
+            break;
+        }
+    }
+    assert!(gone, "the caster did not leave");
+    let healed = departed_landing(&mut arena, 0).await;
+    let mut expected = vec![arena.ids[0], own_nation, unattackable];
+    expected.sort_unstable();
+    assert_eq!(healed, expected);
+    arena.stop().await;
+}

@@ -16,8 +16,8 @@ use serde_json::{Value as Json, json};
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
 use super::{
-    Embedded, Live, RATE, Reading, SELECT, binding, click_role, click_world, heading, id, paced_frame,
-    prepare, press_action, queue_chord, string, uint,
+    Embedded, Live, RATE, Reading, binding, click_world, heading, id, paced_frame, prepare, press_action,
+    queue_chord, string, uint,
 };
 use crate::{
     front::FrontRuntime,
@@ -97,7 +97,8 @@ pub(super) fn walk_and_run(live: &mut Live<'_>, measurements: &mut Measurements)
 /// Enters the world from character select with the selected character, as a player would: `start`, then past the
 /// entry overlays and story windows, until the own model has loaded.
 pub(super) fn enter_world(live: &mut Live<'_>) -> Result<()> {
-    click_role(live, SELECT, "start")?;
+    // GST-101, GST-104A: the bar's `start`, or Enter where the select window has none.
+    super::press_start(live)?;
     live.until("world entry", super::super::live::world_ready)?;
     // Entry may display a profile-authored overlay before the player can move.
     for _ in 0..6 {

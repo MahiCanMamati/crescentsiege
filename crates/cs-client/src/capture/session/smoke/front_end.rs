@@ -5,18 +5,19 @@ use std::{fs, path::Path, time::Duration};
 
 use cs_engine::assets::Result;
 use cs_platform::{
-    input::{InputEvent, TextEvent},
+    input::{CursorPosition, InputEvent, MouseButton, TextEvent},
     window::{DisplayCapabilities, MonitorInfo, PixelRect, PixelSize, VideoModeInfo, WindowMode},
 };
 use cs_profile::{
     Profile, ProfileSource, SourceError,
     engine::{engine_tables, profile_schema, settings::FILE as SETTINGS_FILE},
 };
+use cs_ui::controls::ControlState;
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 use toml::Value;
 
-use super::{Live, Reading, click_role, tap};
+use super::{Live, Reading, click, click_role, tap};
 use crate::{
     front::{Screen, ScreenAction, messages::WorldSummary},
     settings::{
@@ -315,6 +316,66 @@ pub(super) fn check_entries(worlds: &[String], entries: &[Row]) -> Vec<String> {
     problems
 }
 
+/// GST-052A: the rows a list-form world list shows, one per world in the list's order: each world's name after the
+/// profile's separator (the whole name without one).
+pub(super) fn expected_world_names(worlds: &[WorldSummary], separator: &str) -> Vec<String> {
+    worlds
+        .iter()
+        .take(64)
+        .map(|world| {
+            if separator.is_empty() {
+                world.name.clone()
+            } else {
+                world
+                    .name
+                    .split_once(separator)
+                    .map_or(world.name.as_str(), |(_, name)| name)
+                    .to_owned()
+            }
+        })
+        .collect()
+}
+
+/// TST-042A, GST-052A: a list-form world list's rows hold the worlds' names in order, and none is empty. Returns the
+/// problems found.
+pub(super) fn check_list_rows(names: &[String], rows: &[String]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if names.is_empty() {
+        problems.push("the world list has no world".to_owned());
+    }
+    if rows.len() != names.len() {
+        problems.push(format!(
+            "the list shows {} rows for {} worlds",
+            rows.len(),
+            names.len()
+        ));
+    }
+    for (index, (name, row)) in names.iter().zip(rows).enumerate() {
+        let n = index + 1;
+        if row.trim().is_empty() {
+            problems.push(format!("row {n}: the world name is empty"));
+        } else if row != name {
+            problems.push(format!("row {n}: shows {row:?}, expected {name:?}"));
+        }
+    }
+    problems
+}
+
+/// GST-052A: the list control the login's `world_list` role names, with its rect, rows and selected row; none when
+/// the world list is not a list control.
+fn world_list_control(
+    live: &mut Live<'_>,
+    window: cs_ui::windows::WindowId,
+) -> Option<([i32; 4], Vec<String>, Option<usize>)> {
+    let node = live.front.control(window, "world_list")?;
+    let node = live.front.ui.windows.window(window)?.tree.node(node)?;
+    let ControlState::List(list) = &node.control else {
+        return None;
+    };
+    let rows = list.rows().iter().map(|row| row.text.clone()).collect();
+    Some((node.rect, rows, list.selected()))
+}
+
 fn row(
     live: &mut Live<'_>,
     window: cs_ui::windows::WindowId,
@@ -456,25 +517,59 @@ pub(super) fn login_to_world(live: &mut Live<'_>, account: &str, password: &str)
         .int("front.world_list.max_groups")
         .unwrap_or(20)
         .max(0) as usize;
-    let slots = (1..=max)
-        .take_while(|n| live.front.control(window, &format!("group_name.{n}")).is_some())
-        .count();
-    let flat = flat(live, slots);
-    let groups = expected_groups(&sent, &separator, slots);
-    let shown_rows = rows(live, window, flat);
-    let mut problems = check_rows(&groups, &shown_rows);
-    if slots == 0 {
-        problems.push("the login window has no group_name.1 row".into());
-    }
-    click_role(live, LOGIN, "group_name.1")?;
-    let entry_window = live.front.ui.windows.registered("world_entry");
-    let shown_entries = if !shows_entries(flat, entry_window) {
-        Vec::new()
+    let mut problems = Vec::new();
+    let form = if let Some((rect, rows, _)) = world_list_control(live, window) {
+        // GST-052A: the list form's rows are the worlds' names; a click on the first row selects it.
+        let names = expected_world_names(&sent, &separator);
+        problems.extend(check_list_rows(&names, &rows));
+        let [left, top, right, _] = rect;
+        click(
+            live,
+            CursorPosition {
+                x: f64::from(left) + f64::from(right.saturating_sub(left)) / 2.0,
+                y: f64::from(top) + 2.0,
+            },
+            MouseButton::Left,
+        )?;
+        let selected = world_list_control(live, window).and_then(|(_, _, selected)| selected);
+        if selected != Some(0) {
+            problems.push(format!("a click on the first row left row {selected:?} selected"));
+        }
+        json!({
+            "form": "list",
+            "worlds_sent": names,
+            "list_rows": rows,
+            "selected_row": selected,
+        })
     } else {
-        let worlds = groups.first().map_or(&[][..], |(_, worlds)| worlds);
-        let shown = entries(live);
-        problems.extend(check_entries(worlds, &shown));
-        shown
+        let slots = (1..=max)
+            .take_while(|n| live.front.control(window, &format!("group_name.{n}")).is_some())
+            .count();
+        let flat = flat(live, slots);
+        let groups = expected_groups(&sent, &separator, slots);
+        let shown_rows = rows(live, window, flat);
+        problems.extend(check_rows(&groups, &shown_rows));
+        if slots == 0 {
+            problems.push("the login window has no group_name.1 row".into());
+        }
+        click_role(live, LOGIN, "group_name.1")?;
+        let entry_window = live.front.ui.windows.registered("world_entry");
+        let shown_entries = if !shows_entries(flat, entry_window) {
+            Vec::new()
+        } else {
+            let worlds = groups.first().map_or(&[][..], |(_, worlds)| worlds);
+            let shown = entries(live);
+            problems.extend(check_entries(worlds, &shown));
+            shown
+        };
+        json!({
+            "form": "groups",
+            "flat": flat,
+            "groups_sent": groups.iter().map(|(name, worlds)| json!({"group": name, "worlds": worlds})).collect::<Vec<Json>>(),
+            "rows": shown_rows,
+            "entries": shown_entries,
+            "entry_window": entry_window,
+        })
     };
     if live.front.control(window, "connect").is_some() {
         click_role(live, LOGIN, "connect")?;
@@ -500,19 +595,13 @@ pub(super) fn login_to_world(live: &mut Live<'_>, account: &str, password: &str)
     if reached.is_none() && problems.is_empty() {
         problems.push("the character screens were not reached".into());
     }
-    Ok(Reading::new(
-        problems.is_empty() && reached.is_some(),
-        json!({
-            "typed_account": typed,
-            "flat": flat,
-            "groups_sent": groups.iter().map(|(name, worlds)| json!({"group": name, "worlds": worlds})).collect::<Vec<Json>>(),
-            "rows": shown_rows,
-            "entries": shown_entries,
-            "entry_window": entry_window,
-            "reached": reached,
-            "problems": problems,
-        }),
-    ))
+    let mut measured = form;
+    if let Some(fields) = measured.as_object_mut() {
+        fields.insert("typed_account".into(), json!(typed));
+        fields.insert("reached".into(), json!(reached));
+        fields.insert("problems".into(), json!(problems));
+    }
+    Ok(Reading::new(problems.is_empty() && reached.is_some(), measured))
 }
 
 #[cfg(test)]
@@ -686,6 +775,34 @@ mod tests {
             check_entries(&worlds, &[shown("one")]),
             ["1 world entries shown for 2 worlds"]
         );
+    }
+
+    /// TST-042A, GST-052A: a list-form world list's rows are the worlds' names after the separator, in the list's
+    /// order; a row that differs, a missing row or an empty name fails.
+    #[test]
+    fn tst_042a_gst_052a_list_rows_hold_the_world_names_and_a_blank_name_fails() {
+        let names = expected_world_names(&[world(1, "A|one"), world(2, "two"), world(3, "B|three")], "|");
+        assert_eq!(names, ["one", "two", "three"]);
+        assert_eq!(expected_world_names(&[world(1, "A|one")], ""), ["A|one"]);
+        let rows = |texts: &[&str]| texts.iter().map(|&text| text.to_owned()).collect::<Vec<_>>();
+        assert!(check_list_rows(&names, &rows(&["one", "two", "three"])).is_empty());
+        assert_eq!(
+            check_list_rows(&names, &rows(&["one", "three", "two"])),
+            [
+                "row 2: shows \"three\", expected \"two\"",
+                "row 3: shows \"two\", expected \"three\"",
+            ]
+        );
+        assert_eq!(
+            check_list_rows(&names, &rows(&["one", "two"])),
+            ["the list shows 2 rows for 3 worlds"]
+        );
+        let blank = expected_world_names(&[world(1, "one"), world(2, " ")], "");
+        assert_eq!(
+            check_list_rows(&blank, &rows(&["one", " "])),
+            ["row 2: the world name is empty"]
+        );
+        assert_eq!(check_list_rows(&[], &[]), ["the world list has no world"]);
     }
 
     // TST-042A, GST-055/GST-059: only a grouped list whose package has a `world_entry` window shows entries, so only

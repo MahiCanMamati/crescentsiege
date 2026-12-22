@@ -2682,3 +2682,95 @@ fn gst_052a_q2132_the_profile_check_accepts_the_list_form_and_refuses_an_ambiguo
     nations.insert("ui/login-other.cslayout", list_layout);
     Profile::load(&nations, &schema, &tables).unwrap();
 }
+
+/// A login layout whose world list is a list control inside an offset group window, `servers`, beside the group's own
+/// `pick` button, both bound by `profile/ui/screens.toml` (GST-052A), as an older login authors it.
+fn grouped_list_form_source() -> MemorySource {
+    use cs_formats::layout::{self, LayoutNode, NodeKind};
+    use cs_profile::ProfileSource;
+
+    let mut source = fixture(false, false);
+    let mut login = layout::read(&source.read("ui/login.cslayout", 1 << 20).unwrap()).unwrap();
+    let at = login
+        .root
+        .children
+        .iter()
+        .position(|node| node.id == "world_list")
+        .unwrap();
+    let old = login.root.children.remove(at);
+    let find = |id: &str| old.children.iter().find(|node| node.id == id).unwrap().clone();
+    let (name, mut pick) = (find("group_1"), find("connect"));
+    let NodeKind::Text(text) = &name.kind else {
+        panic!("expected a text control");
+    };
+    let mut list = name.clone();
+    list.id = "server_list".into();
+    list.rect = [30, 40, 180, 220];
+    list.kind = NodeKind::List {
+        font: text.font.clone(),
+        row_colour: 0xffff_ffff,
+    };
+    pick.id = "pick".into();
+    pick.rect = [30, 225, 110, 245];
+    let group = LayoutNode {
+        id: "servers".into(),
+        rect: [120, 40, 330, 290],
+        kind: NodeKind::Window { styles: vec![] },
+        children: vec![list, pick],
+        ..old.clone()
+    };
+    login.root.children.insert(at, group);
+    source.insert("ui/login.cslayout", layout::write(&login).unwrap());
+    source.insert(
+        cs_profile::engine::front::SCREENS_FILE,
+        "[login]\nworld_list = 'servers/server_list'\nconnect = 'servers/pick'\n",
+    );
+    source
+}
+
+// GST-052A, GST-052 (Q-2132): a list-form world list is a control of the login layout, not GST-052's world list
+// window: it stays where its layout puts it inside its group, and its rows are drawn inside it. The selected row's
+// outline lies inside the list's rect on screen, the group's on-screen origin plus the list's authored rect.
+#[test]
+fn gst_052a_q2132_a_list_in_an_offset_group_draws_its_rows_inside_the_list() {
+    let source = grouped_list_form_source();
+    let (mut driver, _) = flat_list_driver(&source);
+    let cs_ui::controls::ControlState::List(rows) = &driver.panel("servers/server_list").control else {
+        panic!("expected a list control");
+    };
+    let names: Vec<_> = rows.rows().iter().map(|row| row.text.as_str()).collect();
+    assert_eq!(names, ["one", "two", "three", "four"]);
+    assert_eq!(rows.selected(), Some(0));
+    let [left, top, _, _] = driver.front.ui.windows.window(driver.id("login")).unwrap().rect();
+    let [gl, gt, gr, gb] = driver.panel("servers").rect;
+    assert_eq!([gl, gt, gr, gb], [left + 120, top + 40, left + 330, top + 290]);
+    // The list's rect on screen: the group's origin plus the list's authored rect.
+    let list = [gl + 30, gt + 40, gl + 180, gt + 220];
+
+    // A fixed row height, so the rows' place does not hang on the font's line height.
+    let window = driver.id("login");
+    let node = driver.node_id("login", "servers/server_list");
+    let tree = &mut driver.front.ui.windows.window_mut(window).unwrap().tree;
+    let cs_ui::controls::ControlState::List(rows) = &mut tree.node_mut(node).unwrap().control else {
+        panic!("expected a list control");
+    };
+    rows.set_row_height(ROW as f32);
+    let mut draw = UiDrawList::default();
+    driver.front.draw_ui(&mut draw);
+    let outline: Vec<_> = draw
+        .quads
+        .iter()
+        .filter(|quad| quad.texture == UiTexture::Solid && quad.colour == 0xff00_ff00)
+        .map(|quad| quad.rect)
+        .collect();
+    assert!(!outline.is_empty(), "the selected row draws no outline");
+    let [l, t, r, b] = list.map(|n| n as f32);
+    for [ql, qt, qr, qb] in &outline {
+        assert!(
+            l <= *ql && *qr <= r && t <= *qt && *qb <= b,
+            "row outline {:?} outside the list {list:?}",
+            [ql, qt, qr, qb]
+        );
+    }
+    assert_eq!(driver.panel("servers/server_list").rect, list);
+}

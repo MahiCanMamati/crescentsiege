@@ -361,6 +361,9 @@ pub struct FrontRuntime {
     camera_time: f64,
     select_slot: u8,
     select: SelectState,
+    /// The scene host builds the select scene's slot models on its worker pool (ENG-041, ENG-067, Q-2154): selection's
+    /// loading state then also waits for the scene ([`Self::set_select_scene_ready`]). The host sets it each frame.
+    select_scene_host: bool,
     help_tab: screens::HelpTab,
     rename: Option<Rename>,
     create: Option<CreateDraft>,
@@ -588,6 +591,7 @@ impl FrontRuntime {
             camera_time: 0.0,
             select_slot: 0,
             select: SelectState::default(),
+            select_scene_host: false,
             help_tab: screens::HelpTab::default(),
             rename: None,
             create: None,
@@ -1083,6 +1087,13 @@ impl FrontRuntime {
                 config::RoleCondition::Registration => registration,
             },
         )
+    }
+
+    /// The control `role` resolves to in `window`, without GST-012's report when it does not resolve: for a role the
+    /// open layout need not hold (GST-115, Q-2165).
+    pub(crate) fn control_unreported(&self, window: WindowId, role: &str) -> Option<cs_ui::NodeId> {
+        let window = self.ui.windows.window(window)?;
+        ControlRoles::find(&self.content.profile, window.name(), &window.tree, role)
     }
 
     /// GST-041's registration condition (SES-004): what the login role's last `HelloOk` said, and

@@ -4011,14 +4011,19 @@ file = "20-engine-core.md"
 # stream on the caller's thread. Still on the frame thread: reading and parsing zones, terrain and environments
 # through Assets::read (assets/loading.rs); the world profile, loaded again at world entry (capture/scene.rs
 # load_assets); and the developer reload's strings, layouts and fonts, and its whole reload after a lost watch event
-# (app.rs hot_reload); the item ground bundle model (scene/entities.rs load_bundle); the character select slots'
-# parts and plugs (Character::load_outfit reads them in place); and the outfit effect plugs of the create preview,
-# which the select scene's unhosted effects read when it is shown (front_scene/render.rs set_create_preview,
-# WorldEffects::add). With the client's pool, the UI character previews (item, inventory, cloak and clan symbol
-# previews, and the create preview's race, class, face and hair changes) read their tables, descriptor, animation,
-# parts and plugs on the pool (items/preview/pool.rs PoolLoad, scene/character/reads.rs OutfitReader) and the frame
-# thread builds them from memory (Character::build_outfit, Character::set_part); a host without a pool (captures,
-# tools) loads them in place. Moving the rest is the asset manager's work (ENG-050, ENG-052).
+# (app.rs hot_reload); and the item ground bundle model (scene/entities.rs load_bundle). With the client's pool, the
+# UI character previews (item, inventory, cloak and clan symbol previews, and the create preview's race, class, face
+# and hair changes) read their tables, descriptor, animation, parts and plugs on the pool (items/preview/pool.rs
+# PoolLoad, scene/character/reads.rs OutfitReader) and the frame thread builds them from memory
+# (Character::build_outfit, Character::set_part); the character select scene loads without its slot models, whose
+# tables, descriptors, animations, parts and plugs are read on the pool as `blocking` tasks (front_scene/slots.rs
+# SlotModel::read, front/screens/select/slots.rs SlotModels) and each built from memory when its reads arrive
+# (SelectScene::show_slot), the character-select context's loading screen drawing until every slot is built
+# (ENG-067); and the select scene's effects are hosted as the
+# world's are, so the effect plugs, plug effects and weapon glows of its slot models and of the create preview, and
+# the effect table and its `preload` rows they name, are read on the pool (SelectScene::use_host_pool,
+# WorldEffects::load_library_on_pool). A host without a pool (captures, tools) loads them in place. Moving the rest
+# is the asset manager's work (ENG-050, ENG-052).
 status = "todo"
 implemented = [
     "crates/cs-platform/src/log.rs::LogQueue",
@@ -4035,6 +4040,11 @@ implemented = [
     "crates/cs-client/src/items/preview/pool.rs::PoolLoad",
     "crates/cs-client/src/items/preview.rs::advance",
     "crates/cs-client/src/front/screens/create.rs::start_model",
+    "crates/cs-engine/src/front_scene/slots.rs::SlotModel",
+    "crates/cs-engine/src/front_scene/render.rs::show_slot",
+    "crates/cs-engine/src/front_scene/render.rs::use_host_pool",
+    "crates/cs-engine/src/scene/world/effects.rs::load_library_on_pool",
+    "crates/cs-client/src/front/screens/select/slots.rs::SlotModels",
 ]
 tested = [
     "cs-engine::sounds::tests::eng_068_a_first_play_returns_while_the_sound_loads_on_a_cs_worker",
@@ -4064,6 +4074,11 @@ tested = [
     "cs-client::front::screens::create::preview_tests::eng_041_gst_120_a_race_or_class_change_is_read_on_the_pool_and_never_waited_for",
     "cs-client::front::screens::create::preview_tests::eng_041_gst_117_a_newer_race_supersedes_an_older_ones_load",
     "cs-client::front::screens::create::preview_tests::eng_041_gst_119_a_face_or_hair_change_reads_its_parts_on_the_pool",
+    "cs-engine::front_scene::tests::eng_041_gst_091_a_slot_model_read_on_a_worker_is_shown_without_reading_or_waiting",
+    "cs-engine::front_scene::tests::eng_041_gst_091_a_failed_slot_piece_falls_back_to_its_default",
+    "cs-engine::front_scene::tests::eng_041_eng_067_a_slot_models_effect_plug_is_read_on_the_pool",
+    "cs-engine::front_scene::tests::eng_041_gst_120_the_create_previews_effects_are_read_on_the_pool",
+    "cs-client::capture::scene::tests::eng_041_eng_067_with_the_pool_the_select_scene_shows_once_every_slot_read_off_the_frame_thread_is_built",
 ]
 
 [id."ENG-042"]
@@ -4177,8 +4192,10 @@ file = "20-engine-core.md"
 # ENG-075), which cancels its load's task or drops its held load, and the dropped job tells its cache
 # (cs-render LoadJob); an entity that leaves the store cancels its outfit task (Loads::retain_requests); a UI
 # character preview's newer dressing, race or class drops the older one's load, which cancels its task and drops its
-# result unseen (items/preview/pool.rs PoolLoad). The other kinds still load whole on the frame thread (ENG-041), so no
-# load of theirs is in flight to cancel.
+# result unseen (items/preview/pool.rs PoolLoad); a newer character list, or leaving character selection, drops the
+# select scene's slot model loads, which cancels those still queued, and its staged models, the scene keeping the
+# slots it shows until the newer list's are all built (front/screens/select/slots.rs SlotModels). The
+# other kinds still load whole on the frame thread (ENG-041), so no load of theirs is in flight to cancel.
 implemented = [
     "crates/cs-engine/src/tasks.rs::cancel",
     "crates/cs-engine/src/tasks.rs::finish",
@@ -4190,6 +4207,7 @@ implemented = [
     "crates/cs-render/src/texture/mod.rs::dispatch_pending",
     "crates/cs-render/src/mesh/cache.rs::schedule",
     "crates/cs-render/src/resources.rs::LoadJob",
+    "crates/cs-client/src/front/screens/select/slots.rs::SlotModels",
 ]
 tested = [
     "cs-engine::tasks::tests::eng_046_a_cancelled_queued_task_is_removed",
@@ -4200,6 +4218,8 @@ tested = [
     "cs-client::front::screens::create::preview_tests::eng_041_gst_117_a_newer_race_supersedes_an_older_ones_load",
     "cs-render/tests/texture_streaming.rs::eng_046_a_texture_dropped_while_queued_is_never_read",
     "cs-render/tests/mesh_gpu.rs::eng_046_a_mesh_dropped_while_queued_is_never_read",
+    "cs-client::capture::scene::tests::eng_046_gst_091_a_newer_character_list_cancels_the_older_lists_slot_loads",
+    "cs-client::capture::scene::tests::eng_046_eng_067_a_still_newer_list_cancels_the_pending_slot_loads_and_the_shown_slots_stay",
 ]
 
 [id."ENG-047"]
@@ -5052,7 +5072,17 @@ file = "20-engine-core.md"
 # and meshes, whose loads their caches run, are requested with the class their request site sets on the caches'
 # ledgers, which a hosted scene's texture and mesh caches share (assets/classes.rs RequestClasses;
 # Assets::with_request_class): zone entry, its shapes, preloads and target marker included (front/screens/world.rs
-# load_zone_with), and the character-selection scene (capture/scene.rs) `blocking`; the preloaded effects' meshes
+# load_zone_with), and the character-selection scene (capture/scene.rs) `blocking`. With the client's pool the
+# select scene loads in the character-select context once the list has arrived, and its slot characters (the tables,
+# then each model, front/screens/select/slots.rs SlotModels) and its effect table (WorldEffects::load_library_on_pool,
+# one `blocking` task) are `blocking` pool tasks; the context's loading screen draws, the frames running and the scene
+# not drawn, until every slot model is built with its textures and plug meshes finished and its failed pieces fallen
+# back, or has failed, and the table has loaded (Scene::tick_select, FrontRuntime::set_select_scene_ready,
+# SelectScene::effect_table_loading); a slot whose model fails shows none, with a warning (ENG-056). A list's slot
+# models are built off the scene (SelectScene::stage_slot) and all shown in one frame once every one is
+# (SelectScene::swap_slots): a newer list while the scene shows builds in place, with no loading screen, the shown
+# slots staying until then; a still newer list drops the pending loads and staged models and starts over. The create
+# preview's reads stay `high` (PoolLoad::start). The preloaded effects' meshes
 # `blocking` (effects.rs EffectPreload::poll); an effect's textures and meshes, on its first use, `high`, a preloaded
 # effect's textures too, since the preload reads bundles and meshes only (effects.rs poll_loads); an outfit's the
 # outfit's class (entities.rs build), the entity placeholder's `blocking`, built once at the first zone entry and held
@@ -5096,6 +5126,15 @@ implemented = [
     "crates/cs-client/src/front/screens/splash.rs::front_streams",
     "crates/cs-client/src/front/screens/splash.rs::start_front_music",
     "crates/cs-engine/src/assets/manager.rs::load_external",
+    "crates/cs-client/src/items/preview/pool.rs::PoolLoad::start_as",
+    "crates/cs-client/src/front/screens/select/slots.rs::SlotModels::settled",
+    "crates/cs-client/src/front/screens/select.rs::FrontRuntime::set_select_scene_ready",
+    "crates/cs-client/src/capture/scene.rs::Scene::tick_select",
+    "crates/cs-engine/src/front_scene/render.rs::SelectScene::effect_table_loading",
+    "crates/cs-engine/src/front_scene/render.rs::SelectScene::stage_slot",
+    "crates/cs-engine/src/front_scene/render.rs::SelectScene::swap_slots",
+    "crates/cs-engine/src/front_scene/slots.rs::StagedSlot",
+    "crates/cs-engine/src/scene/world/effects.rs::WorldEffects::load_library_on_pool",
 ]
 tested = [
     "cs-client/tests/front_runtime.rs::eng_067_and_070_to_073_front_sets_and_completions",
@@ -5116,6 +5155,12 @@ tested = [
     "cs-engine::assets::manager::tests::eng_067_an_external_entry_records_the_most_urgent_class_asked_for",
     "cs-engine::assets::textures::tests::eng_067_a_texture_entry_has_the_class_its_request_site_set",
     "cs-engine::assets::meshes::tests::eng_067_a_mesh_entry_has_the_class_its_request_site_set",
+    "cs-client::capture::scene::tests::eng_041_eng_067_with_the_pool_the_select_scene_shows_once_every_slot_read_off_the_frame_thread_is_built",
+    "cs-client::capture::scene::tests::eng_067_gst_091_a_slot_model_that_fails_leaves_its_slot_empty_and_the_scene_still_shows",
+    "cs-client::capture::scene::tests::eng_067_with_the_pool_the_character_select_context_waits_for_the_select_scenes_effect_table",
+    "cs-client::capture::scene::tests::eng_067_a_newer_list_while_select_shows_keeps_its_slots_until_every_new_slot_is_built_then_swaps_them_at_once",
+    "cs-client::capture::scene::tests::eng_046_eng_067_a_still_newer_list_cancels_the_pending_slot_loads_and_the_shown_slots_stay",
+    "cs-client::front::screens::create::preview_tests::eng_041_gst_120_a_race_or_class_change_is_read_on_the_pool_and_never_waited_for",
     "cs-engine::assets::textures::tests::eng_067_a_held_texture_is_raised_by_a_more_urgent_hold",
     "cs-engine::assets::textures::tests::eng_065_a_texture_load_is_held_over_budget_until_a_more_urgent_request_raises_it",
     "cs-client::capture::scene::tests::eng_067_a_zone_entry_requests_its_meshes_blocking",
@@ -5194,7 +5239,12 @@ file = "20-engine-core.md"
 # there was none) until its pool reads arrive, the new model is built from them in that frame with its textures and
 # plug meshes streaming in (stand-ins until the preview's per-frame uploads make them resident), and once they finish
 # the pieces that failed fall back to their slots' defaults by a build again from the same reads
-# (Character::failed_pieces). A host without a pool (captures, tools) still loads them in place, waiting.
+# (Character::failed_pieces). The character select scene's slot models are built the same way, off the scene, and
+# shown together once all are built: first behind the character-select context, which waits for them while frames
+# keep running, and for a newer list in place, the shown slots staying meanwhile (front/screens/select/slots.rs
+# SlotModels, ENG-067); a slot whose model fails shows none. The select scene's effects request their meshes without
+# waiting and attach once loaded (SelectScene::use_host_pool). A host without a pool (captures, tools) still
+# loads them in place, waiting.
 implemented = [
     "crates/cs-engine/src/loading.rs",
     "crates/cs-client/src/front/mod.rs::StartupChecks",
@@ -5203,6 +5253,7 @@ implemented = [
     "crates/cs-engine/src/scene/character.rs::failed_pieces",
     "crates/cs-client/src/items/preview.rs::settle",
     "crates/cs-client/src/front/screens/create.rs::settle",
+    "crates/cs-client/src/front/screens/select/slots.rs::settle",
 ]
 tested = [
     "cs-client/tests/front_runtime.rs::eng_071_wait_in_play_obeys_the_developer_build_setting",
@@ -5211,6 +5262,8 @@ tested = [
     "cs-engine::scene::world::tests::eng_071_an_effect_first_used_in_play_does_not_wait_for_its_queued_assets",
     "cs-client::items::preview::tests::gpu::eng_041_iwn_023_a_dressing_change_is_read_on_the_pool_and_never_waited_for",
     "cs-client::front::screens::create::preview_tests::eng_041_gst_120_a_race_or_class_change_is_read_on_the_pool_and_never_waited_for",
+    "cs-engine::front_scene::tests::eng_041_gst_091_a_slot_model_read_on_a_worker_is_shown_without_reading_or_waiting",
+    "cs-client::capture::scene::tests::eng_041_eng_067_with_the_pool_the_select_scene_shows_once_every_slot_read_off_the_frame_thread_is_built",
 ]
 
 [id."ENG-072"]
@@ -9576,11 +9629,15 @@ tested = [
 
 [id."GST-010"]
 file = "28-game-states.md"
-implemented = ["crates/cs-client/src/front/roles.rs", "crates/cs-formats/src/layout/registry.rs"]
+implemented = [
+    "crates/cs-client/src/front/roles.rs",
+    "crates/cs-formats/src/layout/registry.rs",
+    "crates/cs-client/src/front/screens/create.rs::open_create", # Q-2158: character_create by nation
+]
 tested = [
     "cs-client::front::roles::loading_war_tests::named_war_supplies_both_predicates_and_does_not_inherit_zone_state",
+    "cs-client/tests/front_create.rs::gst_010_q2158_create_opens_the_layout_of_the_players_nation", # Q-2158
 ]
-source = "auto"
 
 [id."GST-011"]
 file = "28-game-states.md"
@@ -9612,6 +9669,8 @@ implemented = [
     "crates/cs-profile/src/engine/front.rs::screen_role_condition",
     "crates/cs-profile/src/engine/front.rs::screen_role_mark",
     "crates/cs-profile/src/engine/front.rs::screen_mapping",
+    "crates/cs-client/src/front/roles.rs::ControlRoles::find", # Q-2165: a lookup without the report
+    "crates/cs-client/src/front/mod.rs::FrontRuntime::control_unreported", # Q-2165
 ]
 tested = [
     "cs-viewer/tests/integration.rs::t_lay_04_preview_uses_release_text_and_reports_missing_ids",
@@ -9626,6 +9685,8 @@ tested = [
     "cs-profile::engine::ui_bindings::tests::gst_012_nqp_001_helper_roles_bind_their_screens_path_unless_ids_maps_them",
     "cs-client::hud::windows::tests::gst_012_a_helper_role_mapped_in_screens_is_resolved_and_not_reported",
     "cs-viewer::layouts::tests::lay_060_gst_012_a_helper_role_mapped_in_screens_is_not_listed",
+    "cs-client/tests/front_create.rs::gst_115_q2165_a_layout_per_nation_reports_only_its_own_roles_and_hides_the_others_present", # Q-2165
+    "cs-client/tests/front_create.rs::gst_115_a_shared_layout_binds_and_hides_the_other_nations_race_buttons",
 ]
 
 [id."GST-013"]
@@ -9833,6 +9894,8 @@ tested = [
     "cs-client/tests/front_login.rs::gst_052a_q2132_a_double_click_on_a_row_connects_to_its_world",
     "cs-client/tests/front_login.rs::gst_052a_q2132_the_profile_check_accepts_the_list_form_and_refuses_an_ambiguous_one",
     "cs-client::front::screens::world_list::tests::gst_052a_q2132_a_new_world_list_refills_the_rows",
+    "cs-client/tests/front_login.rs::gst_052a_q2132_a_list_in_an_offset_group_draws_its_rows_inside_the_list", # Q-2158: the list and introduction stay where the layout puts them
+    "cs-client/tests/smoke_session.rs::tst_042a_gst_052a_login_selects_the_first_row_of_a_list_world_list", # Q-2158
 ]
 
 [id."GST-053"]
@@ -10172,6 +10235,8 @@ tested = [
     "cs-client/tests/front_select.rs::gst_104a_q2132_select_or_create_opens_create_on_an_empty_slot_and_starts_an_occupied_one",
     "cs-client/tests/front_select.rs::gst_104a_q2132_without_select_or_create_a_start_on_an_empty_slot_opens_create_as_gst_101",
     "cs-client::front::roles::control_role_tests::map_198a_gst_104a_q2132_start_is_not_required_with_select_or_create",
+    "cs-client/tests/smoke_session.rs::tst_042_gst_104a_create_opens_with_a_start_on_an_empty_slot",
+    "cs-client/tests/smoke_session.rs::tst_042_gst_104a_world_entry_starts_with_enter_without_a_start_control",
 ]
 
 [id."GST-110"]
@@ -10232,8 +10297,13 @@ file = "28-game-states.md"
 implemented = [
     "crates/cs-client/src/front/actions.rs",
     "crates/cs-client/src/front/screens/create.rs",
+    "crates/cs-client/src/front/screens/create.rs::bind_create", # Q-2165: the other nation's roles in a layout per nation
 ]
-tested = ["cs-client/tests/front_create.rs::t_gst_11_creation_controls_follow_tables_and_the_pointer"]
+tested = [
+    "cs-client/tests/front_create.rs::t_gst_11_creation_controls_follow_tables_and_the_pointer",
+    "cs-client/tests/front_create.rs::gst_115_q2165_a_layout_per_nation_reports_only_its_own_roles_and_hides_the_others_present", # Q-2165
+    "cs-client/tests/front_create.rs::gst_115_a_shared_layout_binds_and_hides_the_other_nations_race_buttons",
+]
 
 [id."GST-116"]
 file = "28-game-states.md"
@@ -20136,7 +20206,7 @@ tested = ["cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-serve
 [id."SKS-032"]
 file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/checks.rs::aim_target", "crates/cs-server/src/zone/skills/checks.rs::relation_from", "crates/cs-server/src/zone/skills/checks.rs::affects", "crates/cs-server/src/zone/skills/checks.rs::check_aim"]
-tested = ["cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-server::t_sks_07_area_centres_radius_ties_order_caps_and_immunity", "cs-server/tests/zone/skills_cast.rs::t_skc_05_q_1434_party_pick_takes_the_caster_without_a_party", "cs-server/tests/unit_world/skills/casting.rs::sks_031_032_040_check_order_aim_affects_codes_and_dead_item_costs", "cs-server/tests/unit_world/skills/effects.rs::sks_051_052_053_068_area_ties_immunity_spells_and_death_by_a_skill", "cs-server/tests/unit_world/skills/casting.rs::sks_032_q_1434_party_pick_takes_the_caster_without_a_party", "cs-server/tests/unit_world/skills/learned.rs::sks_020_031_032_hotkey_casts_of_learned_area_skills_damage_npcs", "cs-server/tests/unit_world/skills/checks.rs::sks_032_the_relation_rule_self_and_friend_answers_decide_friends_other", "cs-server/tests/unit_world/skills/checks.rs::sks_032_party_pick_takes_a_member_of_the_casters_party", "cs-server/tests/unit_world/skills/checks.rs::sks_032_target_or_self_falls_back_to_the_caster_for_a_target_failing_affects", "cs-server/tests/unit_world/skills/npc.rs::sks_032_an_npc_area_spares_a_player_of_its_own_nation", "cs-server/tests/unit_server/war_arenas.rs::war_084_085_sks_032_match_opponents_are_skill_enemies_and_spectators_harm_nothing", "cs-server/tests/unit_world/skills/checks.rs::sks_032_a_gm_of_level_two_a_dead_other_and_a_distant_one_cannot_be_targeted", "cs-server/tests/unit_server/war_life.rs::war_102_sks_032_an_open_siege_decides_player_relations_by_its_hostility"]
+tested = ["cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-server::t_sks_07_area_centres_radius_ties_order_caps_and_immunity", "cs-server/tests/zone/skills_cast.rs::t_skc_05_q_1434_party_pick_takes_the_caster_without_a_party", "cs-server/tests/unit_world/skills/casting.rs::sks_031_032_040_check_order_aim_affects_codes_and_dead_item_costs", "cs-server/tests/unit_world/skills/effects.rs::sks_051_052_053_068_area_ties_immunity_spells_and_death_by_a_skill", "cs-server/tests/unit_world/skills/casting.rs::sks_032_q_1434_party_pick_takes_the_caster_without_a_party", "cs-server/tests/unit_world/skills/learned.rs::sks_020_031_032_hotkey_casts_of_learned_area_skills_damage_npcs", "cs-server/tests/unit_world/skills/checks.rs::sks_032_the_relation_rule_self_and_friend_answers_decide_friends_other", "cs-server/tests/unit_world/skills/checks.rs::sks_032_party_pick_takes_a_member_of_the_casters_party", "cs-server/tests/unit_world/skills/checks.rs::sks_032_target_or_self_falls_back_to_the_caster_for_a_target_failing_affects", "cs-server/tests/unit_world/skills/npc.rs::sks_032_an_npc_area_spares_a_player_of_its_own_nation", "cs-server/tests/unit_server/war_arenas.rs::war_084_085_sks_032_match_opponents_are_skill_enemies_and_spectators_harm_nothing", "cs-server/tests/unit_world/skills/checks.rs::sks_032_a_gm_of_level_two_a_dead_other_and_a_distant_one_cannot_be_targeted", "cs-server/tests/unit_server/war_life.rs::war_102_sks_032_an_open_siege_decides_player_relations_by_its_hostility", "cs-server/tests/unit_world/skills/checks.rs::sks_032_q_2162_a_gone_or_distant_named_target_is_no_target_not_the_caster", "cs-server/tests/unit_world/skills/checks.rs::sks_036_q_2162_at_fire_a_target_that_no_longer_qualifies_gives_the_caster", "cs-server/tests/unit_world/skills/npc.rs::sks_032_q_2162_a_departed_npc_casters_landing_keeps_its_relations", "cs-server/tests/unit_world/skills/npc.rs::sks_032_q_2162_a_departed_player_casters_landing_keeps_its_relations"]
 
 [id."SKS-033"]
 file = "47-skills-server.md"
@@ -20179,7 +20249,7 @@ tested = [
 [id."SKS-036"]
 file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/casting.rs::fire_cast", "crates/cs-server/src/zone/skills/casting.rs::pay_skill_cost", "crates/cs-server/src/zone/skills/checks.rs::skill_cost"]
-tested = ["cs-server::t_sks_04_fire_ticks_background_range_and_cooldowns", "cs-server::t_sks_05_interruptions_and_fire_recheck", "cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-server/tests/unit_world/skills/casting.rs::sks_030_034_036_037_fire_ticks_background_range_costs_and_cooldowns", "cs-server/tests/unit_world/skills/casting.rs::sks_035_036_interruptions_and_fire_recheck", "cs-server/tests/unit_world/skills/casting.rs::sks_031_032_040_check_order_aim_affects_codes_and_dead_item_costs", "cs-server/tests/unit_world/skills/casting.rs::sks_036_an_hp_cost_is_taken_and_shown_and_a_zero_item_count_takes_nothing", "cs-server/tests/unit_world/skills/npc.rs::sks_080_081_082_083_085_npc_casters_specials_and_healers_replay_from_the_seed"]
+tested = ["cs-server::t_sks_04_fire_ticks_background_range_and_cooldowns", "cs-server::t_sks_05_interruptions_and_fire_recheck", "cs-server::t_sks_03_order_aim_affects_and_dead_item_costs", "cs-server/tests/unit_world/skills/casting.rs::sks_030_034_036_037_fire_ticks_background_range_costs_and_cooldowns", "cs-server/tests/unit_world/skills/casting.rs::sks_035_036_interruptions_and_fire_recheck", "cs-server/tests/unit_world/skills/casting.rs::sks_031_032_040_check_order_aim_affects_codes_and_dead_item_costs", "cs-server/tests/unit_world/skills/casting.rs::sks_036_an_hp_cost_is_taken_and_shown_and_a_zero_item_count_takes_nothing", "cs-server/tests/unit_world/skills/npc.rs::sks_080_081_082_083_085_npc_casters_specials_and_healers_replay_from_the_seed", "cs-server/tests/unit_world/skills/checks.rs::sks_036_q_2162_at_fire_a_target_that_no_longer_qualifies_gives_the_caster"]
 
 [id."SKS-037"]
 file = "47-skills-server.md"
@@ -20189,7 +20259,7 @@ tested = ["cs-server::t_sks_04_fire_ticks_background_range_and_cooldowns", "cs-s
 [id."SKS-038"]
 file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/casting.rs::flight_speed", "crates/cs-server/src/zone/skills/flight.rs::landing_tick", "crates/cs-server/src/zone/skills/flight.rs::projectile_hit"]
-tested = ["cs-server::t_sks_06_timer_and_report_ownership_window_obstacles_and_death", "cs-server::sks_130_seventeenth_landing_for_a_caster_lands_at_fire"]
+tested = ["cs-server::t_sks_06_timer_and_report_ownership_window_obstacles_and_death", "cs-server::sks_130_seventeenth_landing_for_a_caster_lands_at_fire", "cs-server/tests/unit_world/skills/npc.rs::sks_032_q_2162_a_departed_npc_casters_landing_keeps_its_relations", "cs-server/tests/unit_world/skills/npc.rs::sks_032_q_2162_a_departed_player_casters_landing_keeps_its_relations"]
 
 [id."SKS-039"]
 file = "47-skills-server.md"
@@ -22784,6 +22854,10 @@ implemented = [
     "crates/cs-client/src/capture/session/smoke/motion.rs::attempts", # Q-1990
     "crates/cs-client/src/capture/session/smoke/motion.rs::UnreachableWatch::frame", # Q-1990, Q-1991
     "crates/cs-client/src/world/pick.rs::world_unreachable_reports", # Q-1990, Q-1991
+    "crates/cs-client/src/capture/session/smoke/mod.rs::open_create", # GST-104A: create opens by a start on an empty slot
+    "crates/cs-client/src/capture/session/smoke/mod.rs::run_smoke_create",
+    "crates/cs-client/src/capture/session/smoke/mod.rs::race_button_resolves", # GST-010, GST-117: the create window's race button
+    "crates/cs-client/src/capture/session/smoke/mod.rs::press_start", # GST-104A: start, else Enter
 ]
 tested = [
     "cs-client::capture::session::smoke::tests::step_five_fails_when_the_first_run_cell_is_missing",
@@ -22836,6 +22910,10 @@ tested = [
     "cs-client::capture::session::smoke::motion::tests::q1991_tst_042_standing_or_creeping_under_half_a_metre_is_skipped", # Q-1990, Q-1991
     "cs-client::capture::session::smoke::motion::tests::q1991_tst_042_a_half_metre_fall_restarts_the_wait", # Q-1990, Q-1991
     "cs-client::capture::session::smoke::motion::tests::q1990_tst_042_skipped_monster_counts_against_the_five_and_the_next_is_taken", # Q-1990
+    "cs-client/tests/smoke_session.rs::tst_042_gst_104a_create_opens_with_a_start_on_an_empty_slot", # GST-104A
+    "cs-client/tests/smoke_session.rs::tst_042_create_names_the_layout_that_lacks_the_race_button",
+    "cs-client/tests/smoke_session.rs::tst_042_gst_104a_world_entry_starts_with_enter_without_a_start_control", # GST-104A
+    "cs-client/tests/smoke_session.rs::tst_042_gst_080_create_without_a_select_scene_logs_the_skipped_heading_checks", # Q-2111
 ]
 
 [id."TST-042A"]
@@ -22845,7 +22923,11 @@ implemented = [
     "crates/cs-client/src/capture/session/smoke/mod.rs::WalkerPass",
     "crates/cs-client/src/capture/session/smoke/front_end.rs::first_window",
     "crates/cs-client/src/capture/session/smoke/front_end.rs::login_to_world",
+    "crates/cs-client/src/capture/session/smoke/front_end.rs::expected_world_names", # GST-052A, Q-2158: the list form
+    "crates/cs-client/src/capture/session/smoke/front_end.rs::check_list_rows", # GST-052A, Q-2158: rows = world names in order
+    "crates/cs-client/src/capture/session/smoke/front_end.rs::world_list_control", # GST-052A, Q-2158
     "crates/cs-client/src/capture/session/smoke/bottom_bar.rs::judge",
+    "crates/cs-client/src/capture/session/smoke/bottom_bar.rs::missing_task_bar",
     "crates/cs-client/src/capture/session/smoke/walk.rs::LegWatch",
     "crates/cs-client/src/capture/session/smoke/walk.rs::route", # Q-1959: routes come from --walk-routes
     "crates/cs-client/src/capture/session/smoke/walk.rs::walker_problem", # Q-1964: a fresh level-1 non-GM walker
@@ -22879,6 +22961,9 @@ tested = [
     "cs-client::capture::session::smoke::hud_checks::tests::tst_042a_nameless_monsters_warn_and_no_name_at_all_fails",
     "cs-client::capture::session::smoke::hud_checks::tests::tst_042a_names_check_holding_none_skips",
     "cs-client/tests/smoke_session.rs::tst_042a_front_end_pass_logs_in_through_the_login_screen",
+    "cs-client::capture::session::smoke::front_end::tests::tst_042a_gst_052a_list_rows_hold_the_world_names_and_a_blank_name_fails", # Q-2158
+    "cs-client/tests/smoke_session.rs::tst_042a_gst_052a_login_selects_the_first_row_of_a_list_world_list", # Q-2158
+    "cs-client/tests/smoke_session.rs::tst_042a_bottom_bar_measures_a_task_bar_with_a_layout_per_nation",
 ]
 
 [id."TST-043"]

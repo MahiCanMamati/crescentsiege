@@ -611,7 +611,14 @@ impl Session {
     }
 
     async fn dispatch(&mut self, message: ClientMessage) -> bool {
+        let keep = self.dispatch_message(message).await;
+        // WLD-098 (Q-2171): counted once the message is handled, so a regeneration tick it
+        // triggers follows its effects (a cast's cost first, then the recovery).
         self.world_state.client_message();
+        keep
+    }
+
+    async fn dispatch_message(&mut self, message: ClientMessage) -> bool {
         match &message {
             ClientMessage::GmCommand(command) if lock_verdicts(&self.gm_verdicts).over(message.id()) => {
                 return self.gm_rate_limited(&command.line);

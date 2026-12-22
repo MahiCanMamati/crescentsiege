@@ -11,7 +11,7 @@ pub use camera::{CameraPose, SelectCamera};
 pub use descriptor::{SelectDescriptor, SelectSlot};
 pub use music::FrontMusic;
 pub use render::{SelectScene, SelectVideo};
-pub use slots::SlotSummary;
+pub use slots::{SlotCatalog, SlotModel, SlotReads, SlotSummary, StagedSlot};
 
 pub(crate) use presentation::SelectZone;
 

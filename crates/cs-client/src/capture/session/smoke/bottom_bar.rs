@@ -1,7 +1,7 @@
 //! TST-042A's bottom bar: the task bar placed at 1024 x 768 and at the default window size.
 
 use cs_engine::assets::Result;
-use cs_formats::layout::registry::{AnchorEdge, Placement};
+use cs_formats::layout::registry::{AnchorEdge, Placement, WindowLayout};
 use cs_ui::{NodeId, tree::UiTree};
 use serde::Serialize;
 use serde_json::{Value as Json, json};
@@ -106,12 +106,49 @@ fn visible_controls(tree: &UiTree, node: NodeId, out: &mut Vec<(String, [i32; 4]
     }
 }
 
-fn measure(live: &Live<'_>) -> Result<Bar> {
+/// Why no task_bar window is open: the screen, whether the HUD is up, the player's nation, the registry entry's layout
+/// (one shared asset or one per nation) and the windows that are open.
+fn missing_task_bar(live: &Live<'_>) -> String {
+    let front = &live.front;
+    let entry = match front
+        .content
+        .profile
+        .front_data()
+        .windows
+        .get(TASK_BAR)
+        .map(|entry| &entry.layout)
+    {
+        None => "no registry entry".to_owned(),
+        Some(None) => "a registry entry without a layout".to_owned(),
+        Some(Some(WindowLayout::Shared(asset))) => format!("a registry entry with layout {asset:?}"),
+        Some(Some(WindowLayout::ByNation(assets))) => {
+            format!("a registry entry with a layout per nation {assets:?}")
+        }
+    };
+    let open: Vec<_> = front
+        .ui
+        .windows
+        .visible()
+        .map(|(_, window)| window.name())
+        .collect();
+    format!(
+        "no task_bar window is open: screen {}, HUD {}, player nation {:?}, {entry}; open windows {open:?}",
+        front.screen().name(),
+        if front.hud.is_some() { "up" } else { "down" },
+        front.state().nation,
+    )
+}
+
+fn measure(live: &Live<'_>) -> Result<(Bar, String, Option<u32>)> {
     let ui = &live.front.ui.windows;
-    let id = ui
-        .named_window(TASK_BAR)
-        .ok_or("the release has no task_bar window")?;
+    let id = ui.named_window(TASK_BAR).ok_or_else(|| missing_task_bar(live))?;
     let window = ui.window(id).ok_or("task_bar window unavailable")?;
+    // LAY-040: a registry entry may give a layout per nation; the window holds the one for its nation.
+    let nation = window.tree.nation();
+    let layout = window
+        .layout_asset()
+        .ok_or_else(|| format!("the task_bar window has no layout for nation {nation:?}"))?
+        .to_owned();
     let bottom = matches!(
         live.front
             .content
@@ -126,12 +163,16 @@ fn measure(live: &Live<'_>) -> Result<Bar> {
     if let Some(root) = window.tree.root() {
         visible_controls(&window.tree, root, &mut controls);
     }
-    Ok(Bar {
-        viewport: ui.viewport(),
-        bottom,
-        root: window.rect(),
-        controls,
-    })
+    Ok((
+        Bar {
+            viewport: ui.viewport(),
+            bottom,
+            root: window.rect(),
+            controls,
+        },
+        layout,
+        nation,
+    ))
 }
 
 /// Lays the UI out at each of `sizes` in turn, judges the task bar there, and restores the session's size.
@@ -142,6 +183,7 @@ pub(super) fn check(live: &mut Live<'_>, sizes: &[[u32; 2]]) -> Result<Reading> 
     let mut sizes = sizes.to_vec();
     sizes.dedup();
     let mut result = Ok(());
+    let mut used = None;
     for &size in &sizes {
         live.front.resize_ui(size, scale);
         if let Err(error) = live.step().and_then(|()| live.step()) {
@@ -149,7 +191,10 @@ pub(super) fn check(live: &mut Live<'_>, sizes: &[[u32; 2]]) -> Result<Reading> 
             break;
         }
         match measure(live) {
-            Ok(bar) => readings.push(judge(&bar)),
+            Ok((bar, layout, nation)) => {
+                readings.push(judge(&bar));
+                used = Some((layout, nation));
+            }
             Err(error) => {
                 result = Err(error);
                 break;
@@ -174,7 +219,12 @@ pub(super) fn check(live: &mut Live<'_>, sizes: &[[u32; 2]]) -> Result<Reading> 
     }
     Ok(Reading::new(
         passed,
-        json!({"sizes": readings, "warnings": warnings}),
+        json!({
+            "layout": used.as_ref().map(|(layout, _)| layout),
+            "nation": used.and_then(|(_, nation)| nation),
+            "sizes": readings,
+            "warnings": warnings,
+        }),
     ))
 }
 

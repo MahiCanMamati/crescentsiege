@@ -23,6 +23,7 @@ use cs_platform::input::{
     ButtonState, CursorPosition, InputEvent, KeyCode, KeyEvent, KeyLocation, LogicalKey, MouseButton,
     NamedKey, PhysicalKey, TextEvent,
 };
+use cs_platform::log::{LogSettings, build_subscriber};
 use cs_profile::{
     MemorySource, Profile,
     engine::{engine_tables, profile_schema},
@@ -1139,6 +1140,146 @@ fn t_gst_12_request_and_each_stub_result() {
 /// GST-080, GST-104, GST-110, MAP-191 (Q-2111): the fixture's nations name no select scene. Create opens on the empty
 /// slot in view and its character fills the slot; `create` again, with that slot in view, opens create on the first
 /// free slot with no camera move; the created character starts and enters the world.
+/// The fixture with `character_create` given a layout per nation; each nation's layout is the create layout with only
+/// the listed nodes of `races` and `classes` among its race buttons and class slots.
+fn per_nation_source(layouts: [(u8, &[&str]); 2]) -> MemorySource {
+    let mut source = fixture("");
+    source.insert(
+        "profile/ui/windows.toml",
+        "
+        [character_create]
+        layout = { \"1\" = 'ui/create-1.cslayout', \"2\" = 'ui/create-2.cslayout' }
+        place = 'full_viewport'
+        [message_box]
+        layout = 'ui/message.cslayout'
+    ",
+    );
+    for (id, keep) in layouts {
+        let mut layout = create_layout();
+        for group in &mut layout.root.children {
+            group.children.retain(|node| {
+                let choice = node.id.starts_with("species_") || node.id.starts_with("class_");
+                !choice || keep.contains(&node.id.as_str())
+            });
+        }
+        source.insert(
+            format!("ui/create-{id}.cslayout"),
+            layout::write(&layout).unwrap(),
+        );
+    }
+    source
+}
+
+/// A login whose first listed character is of `nation`, which sets the player's nation (GST-070).
+fn nation_stub(nation: u8, race: u16) -> String {
+    cs_testdata::front::login::stub(
+        &format!(
+            "[[characters]]\nslot = 0\nname = 'Elder'\nnation = {nation}\nrace = {race}\nclass = {BASIC}\nlevel = 1\nzone = 1"
+        ),
+        "[answers.create]\nresult = 'ok'\ndelay = 0.1",
+    )
+}
+
+/// Opens create from `source` for a player of `nation` and returns the driver with the warnings logged meanwhile.
+fn open_create_logged(source: &MemorySource, nation: u8, race: u16) -> (Driver, String) {
+    let temp = tempfile::tempdir().unwrap();
+    let (subscriber, log) = build_subscriber(&LogSettings {
+        level: "warn".into(),
+        file_dir: Some(temp.path().into()),
+        console: false,
+        ..LogSettings::default()
+    })
+    .unwrap();
+    let driver = tracing::subscriber::with_default(subscriber, || {
+        let mut driver = Driver::with_source(source, &nation_stub(nation, race), 30.0);
+        driver.act(ScreenAction::SelectCreate);
+        driver
+    });
+    log.flush().unwrap();
+    assert!(driver.window_shown(CREATE), "nation {nation}");
+    (driver, log.recent_lines().join("\n"))
+}
+
+const ALL_CLASSES: [&str; 6] = [
+    "class_1",
+    "class_1_off",
+    "class_2",
+    "class_2_off",
+    "class_3",
+    "class_3_off",
+];
+
+/// GST-010 (Q-2158): `character_create` is by nation. With a layout per nation, each holding only its nation's race
+/// buttons, a nation-1 player gets nation 1's layout and a nation-2 player nation 2's, and each can choose its race.
+#[test]
+fn gst_010_q2158_create_opens_the_layout_of_the_players_nation() {
+    let nation_1 = [&["species_7", "species_8"][..], &ALL_CLASSES].concat();
+    let nation_2 = [&["species_9"][..], &ALL_CLASSES].concat();
+    let source = per_nation_source([(1, &nation_1), (2, &nation_2)]);
+    for (nation, race, foreign) in [(1_u8, 7_u16, 9_u16), (2, 9, 7)] {
+        let mut driver = Driver::with_source(&source, &nation_stub(nation, race), 30.0);
+        driver.act(ScreenAction::SelectCreate);
+        assert!(driver.window_shown(CREATE), "nation {nation}");
+        assert_eq!(driver.tree().nation(), Some(u32::from(nation)));
+        let own = format!("races/species_{race}");
+        assert!(
+            driver.tree().find(own.split('/')).is_some(),
+            "nation {nation}: the create window lacks {own}"
+        );
+        assert!(
+            driver
+                .tree()
+                .find(["races", &format!("species_{foreign}")])
+                .is_none(),
+            "nation {nation}"
+        );
+        driver.click(&own);
+        assert!(driver.checked(&own), "nation {nation}");
+    }
+}
+
+/// GST-115 (Q-2165): in a layout per nation, the other nation's race buttons and its class slot are not required: a
+/// nation-1 layout without them reports none, while its own race button that is missing is still reported. A
+/// layout that does hold another nation's race button still hides it.
+#[test]
+fn gst_115_q2165_a_layout_per_nation_reports_only_its_own_roles_and_hides_the_others_present() {
+    // Nation 1: race 8's button is missing (reported); race 9 and class slot 2 belong to nation 2 (not reported).
+    let nation_1 = ["species_7", "class_1", "class_1_off", "class_3", "class_3_off"];
+    // Nation 2: holds nation 1's race 7 button, which stays hidden.
+    let nation_2 = [&["species_9", "species_7"][..], &ALL_CLASSES].concat();
+    let source = per_nation_source([(1, &nation_1), (2, &nation_2)]);
+
+    let (_, warnings) = open_create_logged(&source, 1, 7);
+    assert!(warnings.contains("race_button.8"), "{warnings}");
+    for foreign in ["race_button.9", "class_button.2", "class_disabled.2"] {
+        assert!(!warnings.contains(foreign), "{foreign}: {warnings}");
+    }
+
+    let (driver, warnings) = open_create_logged(&source, 2, 9);
+    assert!(!warnings.contains("race_button.7"), "{warnings}");
+    assert!(driver.visible("races/species_9"));
+    assert!(!driver.visible("races/species_7"));
+}
+
+/// GST-115: a shared layout binds every race button, hiding the other nation's, and reports one that is missing.
+#[test]
+fn gst_115_a_shared_layout_binds_and_hides_the_other_nations_race_buttons() {
+    let source = fixture("");
+    let (driver, warnings) = open_create_logged(&source, 1, 7);
+    assert!(!warnings.contains("race_button."), "{warnings}");
+    assert!(driver.visible("races/species_7"));
+    assert!(!driver.visible("races/species_9"));
+
+    let mut source = fixture("");
+    let mut layout = create_layout();
+    for group in &mut layout.root.children {
+        group.children.retain(|node| node.id != "species_9");
+    }
+    source.insert("ui/create.cslayout", layout::write(&layout).unwrap());
+    let (_, warnings) = open_create_logged(&source, 1, 7);
+    assert!(warnings.contains("race_button.9"), "{warnings}");
+}
+
 #[test]
 fn gst_080_q2111_create_without_a_select_scene_creates_and_starts() {
     let mut driver = Driver::new("", "ok", 30.0);

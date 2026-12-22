@@ -12,6 +12,8 @@ use cs_formats::{strings::format::Value, table::Value as TableValue};
 use cs_ui::{UiEvent, UiFrame, input::NamedKey, windows::WindowId};
 
 use super::world_list::clicked;
+
+pub(crate) mod slots;
 use crate::front::{
     CharacterSummary, FrontRuntime, Screen, ScreenAction,
     messages::{ClientMessage, DeleteResult, SessionRole},
@@ -35,6 +37,8 @@ pub(in crate::front) struct SelectState {
     delete: Option<Deletion>,
     /// The front-end set's entries the loading state still waits for, by request ID (ENG-063, ENG-067).
     front_end_set: Vec<(u64, HeldState)>,
+    /// The scene host has built the select scene with every slot model (ENG-067, Q-2154).
+    scene_ready: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +51,26 @@ impl FrontRuntime {
     /// The camera sampled at F6, also used by the scene host to drive slot poses.
     pub fn select_camera(&self) -> Option<&SelectCamera> {
         self.select.camera.as_ref()
+    }
+
+    /// Whether the scene host builds the select scene's slot models on its worker pool (ENG-041): if so, the
+    /// character-select context also waits until the host reports the scene built
+    /// ([`Self::set_select_scene_ready`]), its `blocking` slot characters read on the pool while frames keep running
+    /// (ENG-067, ENG-070, Q-2154). A host without a pool loads the scene in place once the context has ended.
+    pub fn set_select_scene_host(&mut self, pooled: bool) {
+        self.select_scene_host = pooled;
+    }
+
+    /// The scene host reports, each frame of the character-select context, whether the select scene is built with every
+    /// slot model (or has none to build): the context may end once it is (GST-081, ENG-067). A newer list makes it
+    /// unbuilt again.
+    pub fn set_select_scene_ready(&mut self, ready: bool) {
+        self.select.scene_ready = ready;
+    }
+
+    /// Whether character selection has its `CharacterList` (GST-081), which the select scene's slot models come from.
+    pub fn select_list_arrived(&self) -> bool {
+        self.select.has_list
     }
 
     pub(in crate::front) fn enter_select(&mut self) {
@@ -120,7 +144,10 @@ impl FrontRuntime {
     pub(in crate::front) fn tick_select(&mut self) {
         if !self.select.loaded {
             self.poll_front_end_set();
-            if !self.select.has_list || !self.loading.blocking_done() {
+            if !self.select.has_list
+                || !self.loading.blocking_done()
+                || (self.select_scene_host && !self.select.scene_ready)
+            {
                 return;
             }
             self.select.loaded = true;

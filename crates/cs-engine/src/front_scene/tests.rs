@@ -1730,3 +1730,311 @@ fn eng_012_the_select_scene_advances_once_per_frame_in_its_update_and_its_draw_o
         }
     }
 }
+
+/// The backdrop scene of `assets` without its slot models, loaded and hosted on `pool` as a host with a worker pool
+/// loads it (ENG-041, ENG-067).
+#[cfg(feature = "gpu")]
+fn hosted_backdrop(
+    assets: &mut Assets,
+    pool: &crate::tasks::TaskPool,
+    options: cs_render::RenderOptions,
+) -> SelectScene {
+    assets.tasks = Some(pool.sender());
+    let backdrop = SelectDescriptor::load(&assets.profile.profile, BACKDROP_ID).unwrap();
+    let camera = SelectCamera::new(backdrop, &assets.profile.profile).unwrap();
+    let video = SelectVideo {
+        shadows: false,
+        ..SelectVideo::default()
+    };
+    let mut scene = SelectScene::load(assets, camera, &[], options, PixelSize::new(96, 72), video).unwrap();
+    scene.use_host_pool(assets);
+    scene
+}
+
+/// What the pool reads for the slot models `summaries` ask for in `scene`: the tables, then each model, on another
+/// thread, with the asset IDs it read there.
+#[cfg(feature = "gpu")]
+fn read_slots(
+    scene: &SelectScene,
+    assets: &Assets,
+    summaries: &[SlotSummary<'_>],
+) -> (Vec<super::SlotReads>, Vec<String>) {
+    let models = scene.slot_models(&assets.profile.profile, summaries).unwrap();
+    let reader = crate::scene::character::OutfitReader::new(assets);
+    std::thread::spawn(move || {
+        crate::assets::read_log::record(|| {
+            let catalog = super::SlotCatalog::read(&reader).unwrap();
+            models
+                .iter()
+                .filter_map(|model| model.read(&catalog, &reader).unwrap())
+                .collect()
+        })
+    })
+    .join()
+    .unwrap()
+}
+
+/// Slot 1's character wearing the helmet (item 3001, the hair part `looks/parts/hair00.part.glb`) over face and hair 7.
+#[cfg(feature = "gpu")]
+const HELMETED: SlotSummary<'static> = SlotSummary {
+    slot: 1,
+    race: 1,
+    class: 1,
+    appearance: &[7, 7],
+    equipment: &[(3, 3001)],
+    created: false,
+};
+
+#[cfg(feature = "gpu")]
+fn part(character: &crate::scene::Character, slot: &str) -> Option<String> {
+    character
+        .part_slots()
+        .find(|(name, _)| *name == slot)
+        .and_then(|(_, id)| Some(id?.as_str().to_owned()))
+}
+
+/// ENG-041, ENG-071, GST-091: in a host with a worker pool the select scene loads without its slot models; each is
+/// read on another thread (its tables, descriptor, animation, parts and plugs) and shown from memory: showing it
+/// reads nothing and waits for no texture, which is still loading when it returns. Until then the slot shows
+/// nothing. Once the textures are uploaded, every piece is ready and none failed.
+#[cfg(feature = "gpu")]
+#[test]
+fn eng_041_gst_091_a_slot_model_read_on_a_worker_is_shown_without_reading_or_waiting() {
+    use std::{collections::BTreeSet, time::Instant};
+
+    use crate::tasks::{PoolConfig, TaskPool};
+
+    let (_folder, mut assets, options) = armed_assets(|_| String::new());
+    let pool = TaskPool::start(&PoolConfig::new(2, 65_536, 512).unwrap()).unwrap();
+    let mut scene = hosted_backdrop(&mut assets, &pool, options);
+    assert!(
+        scene.character(1).is_none(),
+        "the slot showed a model before it was read"
+    );
+
+    let (reads, worker_reads) = read_slots(&scene, &assets, &[HELMETED]);
+    for id in [
+        "characters/hero/hero.cschr",
+        "looks/1.cschr",
+        "looks/parts/hair00.part.glb",
+        "looks/parts/hair07.part.glb",
+        "looks/parts/face07.part.glb",
+    ] {
+        assert!(
+            worker_reads.iter().any(|read| read == id),
+            "{id} not read: {worker_reads:?}"
+        );
+    }
+    assert_eq!(reads.len(), 1);
+    assert!(
+        scene.character(1).is_none(),
+        "the slot showed a model before it was built"
+    );
+
+    let (shown, frame_reads) =
+        crate::assets::read_log::record(|| scene.show_slot(&mut assets, &reads[0], &BTreeSet::new()));
+    shown.unwrap();
+    assert!(frame_reads.is_empty(), "showing the slot read {frame_reads:?}");
+    let character = scene.character(1).expect("slot 1 shows its model");
+    assert_eq!(
+        part(character, "hair").as_deref(),
+        Some("looks/parts/hair00.part.glb")
+    );
+    assert!(scene.character(0).is_none());
+    assert_eq!(
+        scene.slot_failed_pieces(1),
+        None,
+        "showing the slot waited for its textures"
+    );
+    assert!(
+        assets.textures.has_pending_work(),
+        "showing the slot waited for its textures"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let failed = loop {
+        assets.upload_pending().unwrap();
+        if let Some(failed) = scene.slot_failed_pieces(1) {
+            break failed;
+        }
+        assert!(Instant::now() < deadline, "the textures did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(failed, BTreeSet::new());
+    scene.character(1).unwrap().check().unwrap();
+    drop(pool);
+}
+
+/// ENG-041 (ENT-092, Q-2138), GST-091: a slot model shown again with a worn piece listed as failed wears its slot's
+/// default in its place, reading nothing, and keeps its clip state; a failing default fails the build, and the model
+/// shown stays.
+#[cfg(feature = "gpu")]
+#[test]
+fn eng_041_gst_091_a_failed_slot_piece_falls_back_to_its_default() {
+    use std::collections::BTreeSet;
+
+    use crate::tasks::{PoolConfig, TaskPool};
+
+    let (_folder, mut assets, options) = armed_assets(|_| String::new());
+    let pool = TaskPool::start(&PoolConfig::new(2, 65_536, 512).unwrap()).unwrap();
+    let mut scene = hosted_backdrop(&mut assets, &pool, options);
+    let (reads, _) = read_slots(&scene, &assets, &[HELMETED]);
+    scene.show_slot(&mut assets, &reads[0], &BTreeSet::new()).unwrap();
+    let state = scene.actors[0].state();
+
+    let worn = "looks/parts/hair00.part.glb".to_owned();
+    let (shown, frame_reads) = crate::assets::read_log::record(|| {
+        scene.show_slot(&mut assets, &reads[0], &BTreeSet::from([worn.clone()]))
+    });
+    shown.unwrap();
+    assert!(frame_reads.is_empty(), "the fallback read {frame_reads:?}");
+    assert_eq!(scene.actors.len(), 1, "the fallback added a second model");
+    assert_eq!(scene.actors[0].state(), state);
+    assert_eq!(
+        part(scene.character(1).unwrap(), "hair").as_deref(),
+        Some("looks/parts/hair07.part.glb")
+    );
+
+    // The body part is its slot's own default: failing it fails the build, and the fallback model stays.
+    let body = part(scene.character(1).unwrap(), "upper").unwrap();
+    assert!(
+        scene
+            .show_slot(&mut assets, &reads[0], &BTreeSet::from([worn, body]))
+            .is_err()
+    );
+    assert_eq!(
+        part(scene.character(1).unwrap(), "hair").as_deref(),
+        Some("looks/parts/hair07.part.glb")
+    );
+    drop(pool);
+}
+
+/// Runs the hosted scene's frames (its pool's effect loads taken, uploads, its update) until `attached` says the
+/// character of `object_index` has attached its effects; no frame waits for a load.
+#[cfg(feature = "gpu")]
+fn run_until_attached(
+    scene: &mut SelectScene,
+    assets: &mut Assets,
+    object_index: usize,
+    attached: impl Fn(&crate::scene::Character) -> bool,
+) {
+    use std::time::Instant;
+
+    let size = PixelSize::new(96, 72);
+    let video = SelectVideo {
+        shadows: false,
+        ..SelectVideo::default()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let started = Instant::now();
+        scene.poll_effect_loads(assets);
+        assets.upload_pending().unwrap();
+        scene
+            .update(size, assets, Duration::from_millis(16), video)
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5), "the frame waited");
+        let crate::scene::Preview::Character(character) = &scene.objects[object_index].preview else {
+            panic!("not a character");
+        };
+        if attached(character) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the character's effects never attached"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// ENG-041, ENG-067, GST-091: in a hosted select scene a slot model's effect plug is read and parsed on the pool, not
+/// when the model is shown, and the model attaches it once loaded; the frame never waits for it.
+#[cfg(feature = "gpu")]
+#[test]
+fn eng_041_eng_067_a_slot_models_effect_plug_is_read_on_the_pool() {
+    use std::collections::BTreeSet;
+
+    use crate::tasks::{PoolConfig, TaskPool};
+
+    let (_folder, mut assets, options) = effect_plug_assets();
+    let pool = TaskPool::start(&PoolConfig::new(2, 65_536, 512).unwrap()).unwrap();
+    let mut scene = hosted_backdrop(&mut assets, &pool, options);
+    let armed = SlotSummary {
+        equipment: &[(0, 1002)],
+        ..HELMETED
+    };
+    let (reads, _) = read_slots(&scene, &assets, &[armed]);
+    let (shown, frame_reads) =
+        crate::assets::read_log::record(|| scene.show_slot(&mut assets, &reads[0], &BTreeSet::new()));
+    shown.unwrap();
+    assert!(frame_reads.is_empty(), "showing the slot read {frame_reads:?}");
+    run_until_attached(&mut scene, &mut assets, 0, |character| {
+        !character.effect_plug_clocks().is_empty()
+    });
+
+    let caller = std::thread::current().name().unwrap_or_default().to_owned();
+    let effects = scene.effects_mut();
+    let reads = effects.library_read_threads();
+    assert!(
+        reads.iter().any(|(id, _)| id == EFFECT_PLUG),
+        "the plug was never read: {reads:?}"
+    );
+    assert!(
+        reads
+            .iter()
+            .all(|(_, thread)| thread.starts_with("cs-worker-") && *thread != caller),
+        "{reads:?}"
+    );
+    assert!(effects.load_errors().is_empty());
+    drop(pool);
+}
+
+/// ENG-041, ENG-067, GST-120: in a hosted select scene the create preview's weapon glow, the effect table that names
+/// it and the bundle it shows are read on the pool, not when the preview is set, and the preview attaches the glow
+/// once they are loaded; the frame never waits for them.
+#[cfg(feature = "gpu")]
+#[test]
+fn eng_041_gst_120_the_create_previews_effects_are_read_on_the_pool() {
+    use crate::tasks::{PoolConfig, TaskPool};
+
+    let (_folder, mut assets, options) = weapon_glow_assets("preload = false\n");
+    let size = PixelSize::new(96, 72);
+    let video = SelectVideo {
+        shadows: false,
+        ..SelectVideo::default()
+    };
+    let preview = armed_scene(&mut assets, options, size, video, &[(0, 1002)])
+        .objects
+        .remove(0);
+    let pool = TaskPool::start(&PoolConfig::new(2, 65_536, 512).unwrap()).unwrap();
+    let mut scene = hosted_backdrop(&mut assets, &pool, options);
+
+    let (set, frame_reads) =
+        crate::assets::read_log::record(|| scene.set_create_preview(&mut assets, Some(preview)));
+    set.unwrap();
+    assert!(frame_reads.is_empty(), "setting the preview read {frame_reads:?}");
+    run_until_attached(
+        &mut scene,
+        &mut assets,
+        0,
+        crate::scene::Character::has_attached_glow,
+    );
+
+    let caller = std::thread::current().name().unwrap_or_default().to_owned();
+    let effects = scene.effects_mut();
+    let reads = effects.library_read_threads();
+    for id in ["fx/blade.csglow", BOARDS] {
+        assert!(
+            reads.iter().any(|(read, _)| read == id),
+            "{id} was never read: {reads:?}"
+        );
+    }
+    assert!(
+        reads
+            .iter()
+            .all(|(_, thread)| thread.starts_with("cs-worker-") && *thread != caller),
+        "{reads:?}"
+    );
+    drop(pool);
+}

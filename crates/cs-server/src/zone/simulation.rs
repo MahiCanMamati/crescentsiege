@@ -1150,6 +1150,11 @@ impl ZoneSession {
         self.client_messages.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// WLD-098 (Q-2171): the counter itself, for the zone to count a message in queue order.
+    pub(crate) fn message_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.client_messages)
+    }
+
     pub(super) fn client_messages(&self) -> u64 {
         self.client_messages.load(Ordering::Relaxed)
     }

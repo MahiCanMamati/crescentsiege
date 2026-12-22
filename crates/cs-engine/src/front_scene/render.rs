@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use cs_audio::{listener::Listener, mixer::Mixer};
 use cs_platform::window::PixelSize;
+use cs_profile::Profile;
 use cs_render::{
     RenderOptions,
     character::CharacterDrawer,
@@ -15,7 +16,7 @@ use glam::Mat3;
 
 use super::{
     SelectCamera, SelectShadow, SelectZone, SlotSummary, prepare_select,
-    slots::{self, SlotActor},
+    slots::{self, SlotActor, SlotModel, SlotReads, StagedSlot},
 };
 use crate::{
     assets::{Assets, Result},
@@ -174,18 +175,131 @@ impl SelectScene {
     }
 
     /// Set the GST-120 actor without reloading the camera, backdrop or slot actors. The actor's effect plugs
-    /// and weapon glows are loaded into the scene's effects.
+    /// and weapon glows are loaded into the scene's effects: in a hosted scene ([`Self::use_host_pool`]) on the pool,
+    /// attached once loaded; otherwise at once.
     pub fn set_create_preview(&mut self, assets: &mut Assets, preview: Option<Object>) -> Result<()> {
         self.objects.truncate(self.actors.len());
         if let Some(object) = &preview {
-            let effects = match &mut self.background {
-                Background::Zone(world) => world.effects_mut(),
-                Background::Backdrop(backdrop) => &mut backdrop.effects,
-            };
-            effects.add_characters(assets, std::slice::from_ref(object))?;
+            self.add_effects(assets, object)?;
         }
         self.objects.extend(preview);
         Ok(())
+    }
+
+    pub(super) fn effects_mut(&mut self) -> &mut WorldEffects {
+        match &mut self.background {
+            Background::Zone(world) => world.effects_mut(),
+            Background::Backdrop(backdrop) => &mut backdrop.effects,
+        }
+    }
+
+    /// Loads the effect plugs, plug effects and weapon glows of `object`, a character placed after the scene was
+    /// loaded, into the scene's effects. A hosted scene queues them on the pool and requests their meshes without
+    /// waiting (ENG-041, ENG-067, ENG-071); the character attaches them once they are ready. A scene that is not
+    /// hosted reads them at once, as it always has.
+    fn add_effects(&mut self, assets: &mut Assets, object: &Object) -> Result<()> {
+        let effects = self.effects_mut();
+        if effects.is_hosted() {
+            assets.with_streamed_loads(|assets| effects.add_characters(assets, std::slice::from_ref(object)))
+        } else {
+            effects.add_characters(assets, std::slice::from_ref(object))
+        }
+    }
+
+    /// Loads the scene's effects as tasks of the host's worker pool from now on (ENG-041, ENG-042, ENG-067), when the
+    /// assets the scene was made from have one, as a hosted world's are ([`WorldScene::use_host_pool`]): the effect
+    /// plugs, plug effects and weapon glows of characters placed from now on (the slot models a host builds from pool
+    /// reads, [`Self::show_slot`], and the create preview) are read and parsed on the pool, and attach once loaded.
+    /// The effect table those name rows of, unless the scene's zone has read it, loads on the pool too. The host
+    /// takes the finished loads each frame ([`Self::poll_effect_loads`]). Call it before the first frame. A scene that
+    /// is never hosted (captures, tools) loads them when asked.
+    pub fn use_host_pool(&mut self, assets: &Assets) {
+        match &mut self.background {
+            Background::Zone(world) => world.use_host_pool(),
+            Background::Backdrop(backdrop) => backdrop.effects.host(),
+        }
+        self.effects_mut().load_library_on_pool(assets);
+    }
+
+    /// Takes the effect loads the pool has finished in a hosted scene ([`Self::use_host_pool`]) and requests their
+    /// meshes and textures, which the host's per-frame uploads make resident. Never waits.
+    pub fn poll_effect_loads(&mut self, assets: &mut Assets) {
+        self.effects_mut().poll_loads(assets);
+    }
+
+    /// Whether the scene's effect table, queued on the pool by [`Self::use_host_pool`], is still loading: it is
+    /// `blocking` in the character-select context with the slot characters (ENG-067, Q-2154).
+    pub fn effect_table_loading(&self) -> bool {
+        match &self.background {
+            Background::Zone(world) => world.effects().library_loading(),
+            Background::Backdrop(backdrop) => backdrop.effects.library_loading(),
+        }
+    }
+
+    /// The slot models `summaries` ask for (GST-091), for a host that reads them on its worker pool
+    /// ([`SlotModel::read`]) and shows each once read ([`Self::show_slot`]). Reads nothing. Fails as [`Self::load`]
+    /// does for a summary of a slot the scene lacks, or two summaries of one slot.
+    pub fn slot_models(&self, profile: &Profile, summaries: &[SlotSummary<'_>]) -> Result<Vec<SlotModel>> {
+        slots::models(profile, &self.camera, summaries)
+    }
+
+    /// Shows the slot model `reads` read on a pool task (ENG-041, ENG-071), built from memory: it reads nothing and
+    /// waits for nothing, its textures and plug meshes streaming in with stand-ins until uploaded. A piece listed in
+    /// `failed` falls back to its slot's default; a failing default fails the build. It takes the place of the
+    /// slot's model, keeping its clip state, or stands in the empty slot; its effects load as the create preview's
+    /// do ([`Self::set_create_preview`]).
+    pub fn show_slot(
+        &mut self,
+        assets: &mut Assets,
+        reads: &SlotReads,
+        failed: &std::collections::BTreeSet<String>,
+    ) -> Result<()> {
+        let slot = reads.model().slot();
+        let shown = self.actors.iter().position(|actor| actor.slot == slot);
+        let state = shown
+            .and_then(|index| self.actors.get(index))
+            .map(SlotActor::state);
+        let (actor, object) = slots::build(assets, &self.camera, reads, failed, state)?;
+        self.add_effects(assets, &object)?;
+        if let Some(index) = shown
+            && let (Some(shown_actor), Some(shown_object)) =
+                (self.actors.get_mut(index), self.objects.get_mut(index))
+        {
+            *shown_actor = actor;
+            *shown_object = object;
+        } else {
+            // Slot models stand before the create preview, in slot order.
+            let index = self.actors.partition_point(|actor| actor.slot < slot);
+            self.actors.insert(index, actor);
+            self.objects.insert(index, object);
+        }
+        Ok(())
+    }
+
+    /// Builds the slot model `reads` read on a pool task from memory, as [`Self::show_slot`] does, without showing it:
+    /// the scene keeps the slots it shows while the model's textures and plug meshes stream (ENG-067). Its effects
+    /// load as a shown model's do. [`Self::swap_slots`] shows it with the rest of its list.
+    pub fn stage_slot(
+        &mut self,
+        assets: &mut Assets,
+        reads: &SlotReads,
+        failed: &std::collections::BTreeSet<String>,
+    ) -> Result<StagedSlot> {
+        let (actor, object) = slots::build(assets, &self.camera, reads, failed, None)?;
+        self.add_effects(assets, &object)?;
+        Ok(StagedSlot::new(actor, object, reads))
+    }
+
+    /// Shows `staged`, the slot models of a character list, in place of every slot model shown, in one frame (ENG-067):
+    /// a slot with no staged model is left empty. A model in a slot that was shown keeps that slot's clip state.
+    pub fn swap_slots(&mut self, staged: Vec<StagedSlot>) -> Result<()> {
+        slots::swap(&self.camera, &mut self.actors, &mut self.objects, staged)
+    }
+
+    /// After [`Self::show_slot`]: `None` while the slot's model has textures or plug meshes loading, or the slot has
+    /// none; then the pieces whose textures or mesh failed ([`crate::scene::Character::failed_pieces`]).
+    pub fn slot_failed_pieces(&self, slot: u8) -> Option<std::collections::BTreeSet<String>> {
+        self.character(slot)?.failed_pieces()
     }
 
     /// The preview at the create slot, if the current draft has a drawable race.

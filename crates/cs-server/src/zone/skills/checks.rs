@@ -74,8 +74,7 @@ impl Zone {
         let usable_dead = skill.flags.contains(SkillFlag::UsableDead);
         if !input.gm
             && !source.alive()
-            && !(usable_dead
-                && self.aim_target(caster, input.target, aim, skill.affects, request) == Some(caster))
+            && !(usable_dead && self.aim_target(caster, input.target, aim, skill.affects) == Some(caster))
         {
             return Err(SkillCode::Dead.into());
         }
@@ -116,7 +115,7 @@ impl Zone {
         } else {
             self.check_cast_requirements(caster, &source, input, skill, request, strikes)?
         };
-        let target = self.aim_target(caster, input.target, aim, skill.affects, request);
+        let target = self.aim_target(caster, input.target, aim, skill.affects);
         if aim == Aim::OwnStatus {
             self.check_extension(caster, input.status)?;
         }
@@ -233,13 +232,13 @@ impl Zone {
         Ok(())
     }
 
+    /// SKS-032: the target an aim resolves to, at the request and again at fire (SKS-036).
     fn aim_target(
         &self,
         caster: EntityId,
         named: Option<EntityId>,
         aim: Aim,
         affects: Affects,
-        request: bool,
     ) -> Option<EntityId> {
         if affects == Affects::Owner
             && let Some(owner) = self.companion_owner(caster)
@@ -249,21 +248,25 @@ impl Zone {
         match aim {
             Aim::SelfOnly | Aim::OwnStatus => Some(caster),
             Aim::Target | Aim::PartyPick => named,
-            Aim::FriendOrSelf if request => named
-                .filter(|&target| {
-                    self.target_exists(target) && self.relation(caster, target) == Relation::Friend
-                })
-                .or(Some(caster)),
-            Aim::TargetOrSelf if request => named
-                .filter(|&target| self.target_exists(target) && self.affects(caster, target, affects, None))
-                .or(Some(caster)),
-            Aim::FriendOrSelf | Aim::TargetOrSelf => named,
+            Aim::FriendOrSelf | Aim::TargetOrSelf => {
+                let Some(target) = named.filter(|&target| target != caster) else {
+                    return Some(caster);
+                };
+                // Q-2162: a named target that is gone or out of the interest area stays named, so
+                // the aim check refuses it `no_target` instead of falling back to the caster.
+                if !self.in_interest(caster, target) {
+                    return Some(target);
+                }
+                // Q-2162: at fire too, a target that no longer qualifies gives the caster.
+                let qualifies = if aim == Aim::FriendOrSelf {
+                    self.relation(caster, target) == Relation::Friend
+                } else {
+                    self.affects(caster, target, affects, None)
+                };
+                Some(if qualifies { target } else { caster })
+            }
             Aim::Ground | Aim::AroundSelf => None,
         }
-    }
-
-    fn target_exists(&self, target: EntityId) -> bool {
-        self.entity_ref(target).is_some()
     }
 
     fn check_aim(
@@ -349,7 +352,7 @@ impl Zone {
             return false;
         };
         let point = self.npc_skill_point(Some(target), skill.aim);
-        let target = self.aim_target(caster, Some(target), skill.aim, skill.affects, true);
+        let target = self.aim_target(caster, Some(target), skill.aim, skill.affects);
         self.skill_in_range(&source, &skill, skill.aim, target, point)
     }
 

@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cs_client::capture::{run_smoke, run_smoke_front_end, run_smoke_without_item_spawns};
+use cs_client::capture::{run_smoke, run_smoke_create, run_smoke_front_end, run_smoke_without_item_spawns};
 use cs_formats::layout::registry;
 use cs_pack_core::{ClientVersions, Limits, ReleaseIdentity, ReleaseManifest, ReleasePackage};
 use cs_render::GpuDevice;
@@ -65,6 +65,250 @@ fn tst_042a_front_end_pass_logs_in_through_the_login_screen() {
         let window = &report.steps[0];
         assert!(!window.passed);
         assert_eq!(window.measured["file"], "profile/ui/settings.toml");
+    });
+}
+
+/// Turns the synthetic release's login world list into GST-052A's list form, as an older login authors it: one list
+/// control inside a group window beside the group's own connect button, with the group roles turned off.
+fn use_list_world_list(input: &Path) {
+    use cs_formats::layout::{self, LayoutNode, NodeKind};
+
+    let path = input.join("ui/login.cslayout");
+    let mut login = layout::read(&fs::read(&path).unwrap()).unwrap();
+    let at = login
+        .root
+        .children
+        .iter()
+        .position(|node| node.id == "world_list")
+        .unwrap();
+    let old = login.root.children.remove(at);
+    let find = |id: &str| old.children.iter().find(|node| node.id == id).unwrap().clone();
+    let (name, mut connect) = (find("group_1"), find("connect"));
+    let NodeKind::Text(text) = &name.kind else {
+        panic!("expected a text control");
+    };
+    let mut list = name.clone();
+    list.id = "server_list".into();
+    list.rect = [20, 20, 150, 200];
+    list.kind = NodeKind::List {
+        font: text.font.clone(),
+        row_colour: 0xffff_ffff,
+    };
+    connect.id = "pick".into();
+    connect.rect = [20, 205, 100, 229];
+    login.root.children.insert(
+        at,
+        LayoutNode {
+            id: "servers".into(),
+            rect: [40, 20, 200, 270],
+            children: vec![list, connect],
+            ..old.clone()
+        },
+    );
+    fs::write(&path, layout::write(&login).unwrap()).unwrap();
+    let screens = input.join(cs_profile::engine::front::SCREENS_FILE);
+    let mut text = fs::read_to_string(&screens).unwrap();
+    text.push_str(
+        "\n[login]\nworld_list='servers/server_list'\nconnect='servers/pick'\n'group_name.{n}'=''\n\
+         'group_mark_left.{n}'=''\n'group_mark_right.{n}'=''\n",
+    );
+    fs::write(screens, text).unwrap();
+}
+
+/// TST-042A, GST-052A: with a list-form world list the login step checks that the list's rows hold the worlds'
+/// names, selects the first row with a click, and connects to reach the character screens.
+#[test]
+fn tst_042a_gst_052a_login_selects_the_first_row_of_a_list_world_list() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        use_list_world_list(&input);
+        let release = build_release(&input, &temp.path().join("store"));
+        let report = run_smoke_front_end(&release, &temp.path().join("report"), gpu).unwrap();
+        eprintln!("{}", serde_json::to_string_pretty(&report).unwrap());
+        assert!(report.session_error.is_none());
+        let login = report.steps.iter().find(|step| step.step == 8).unwrap();
+        assert!(login.passed, "{:#}", login.measured);
+        assert_eq!(login.measured["form"], "list");
+        let sent = login.measured["worlds_sent"].as_array().unwrap();
+        assert!(!sent.is_empty());
+        assert_eq!(login.measured["list_rows"].as_array().unwrap(), sent);
+        assert!(sent.iter().all(|name| !name.as_str().unwrap().trim().is_empty()));
+        assert_eq!(login.measured["selected_row"], 0);
+        assert!(login.measured["reached"].is_string());
+    });
+}
+
+/// GST-104A as an older select window has it: `front.select.select_or_create`, and a select bar without `start` or
+/// `create` controls (`create` turned off, `start` left at its default path, which resolves to nothing).
+fn use_select_or_create(input: &Path) {
+    use cs_formats::layout;
+
+    let path = input.join("ui/smoke/character_select.cslayout");
+    let mut select = layout::read(&fs::read(&path).unwrap()).unwrap();
+    select
+        .root
+        .children
+        .retain(|node| !matches!(node.id.as_str(), "start" | "create"));
+    fs::write(&path, layout::write(&select).unwrap()).unwrap();
+    let screens = input.join(cs_profile::engine::front::SCREENS_FILE);
+    let text = fs::read_to_string(&screens).unwrap();
+    fs::write(
+        &screens,
+        text.replacen("[character_select]\n", "[character_select]\ncreate=''\n", 1),
+    )
+    .unwrap();
+    let front = input.join(cs_profile::engine::front::FRONT_FILE);
+    let text = fs::read_to_string(&front).unwrap();
+    fs::write(&front, format!("{text}\n[select]\nselect_or_create=true\n")).unwrap();
+}
+
+/// TST-042, GST-101, GST-104A: without a `start` control the session enters the world with Enter on the selected
+/// character, so the world steps run.
+#[test]
+fn tst_042_gst_104a_world_entry_starts_with_enter_without_a_start_control() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        use_select_or_create(&input);
+        let report = run_case(gpu, &input, &temp);
+        assert!(report.session_error.is_none(), "{report:#?}");
+        let create = &report.steps[0];
+        assert!(create.passed, "{:#}", create.measured);
+        assert!(
+            create
+                .measured
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|race| race["result"]["opened_by"] == "enter"),
+            "{:#}",
+            create.measured
+        );
+        let walk = &report.steps[1];
+        assert_eq!(walk.name, "walk and run");
+        assert!(walk.passed, "{:#}", walk.measured);
+    });
+}
+
+/// TST-042, GST-080 (Q-2111): a nation without a select scene draws no slot or creation model, so the create step
+/// creates the character, logs that the heading checks could not run, and passes.
+#[test]
+fn tst_042_gst_080_create_without_a_select_scene_logs_the_skipped_heading_checks() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        let nations = input.join("tables/nations.toml");
+        let text = fs::read_to_string(&nations).unwrap();
+        let scene = "\nselect_scene='profile/front/scenes/smoke.toml'";
+        assert!(text.contains(scene), "{text}");
+        fs::write(&nations, text.replace(scene, "")).unwrap();
+
+        let release = build_release(&input, &temp.path().join("store"));
+        let report = run_smoke_create(&release, &temp.path().join("report"), gpu).unwrap();
+        let [create] = report.steps.as_slice() else {
+            panic!("{report:#?}");
+        };
+        assert!(create.passed, "{:#}", create.measured);
+        assert_eq!(create.measured["creation"], Value::Null);
+        assert!(
+            create.measured["headings_skipped"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("no select scene")),
+            "{:#}",
+            create.measured
+        );
+    });
+}
+
+/// TST-042, GST-101, GST-104A: with `front.select.select_or_create` and a select window without `start` or `create`
+/// controls, the create step opens create with Enter on the empty slot in view, and creates the character.
+#[test]
+fn tst_042_gst_104a_create_opens_with_a_start_on_an_empty_slot() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        use_select_or_create(&input);
+
+        let release = build_release(&input, &temp.path().join("store"));
+        let report = run_smoke_create(&release, &temp.path().join("report"), gpu).unwrap();
+        eprintln!("{}", serde_json::to_string_pretty(&report).unwrap());
+        assert!(report.session_error.is_none());
+        let [create] = report.steps.as_slice() else {
+            panic!("{report:#?}");
+        };
+        assert_eq!((create.step, create.name), (1, "create"));
+        assert!(create.passed, "{:#}", create.measured);
+        assert_eq!(create.measured["opened_by"], "enter");
+    });
+}
+
+/// TST-042, GST-010, GST-117: when the create window opens without the race's button, the create step fails at once,
+/// naming the race, its nation and the layout the window opened with, rather than waiting for the control.
+#[test]
+fn tst_042_create_names_the_layout_that_lacks_the_race_button() {
+    with_gpu(|gpu| {
+        use cs_formats::layout;
+
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        let path = input.join("ui/smoke/character_create.cslayout");
+        let mut create = layout::read(&fs::read(&path).unwrap()).unwrap();
+        create.root.children.retain(|node| node.id != "race_1");
+        fs::write(&path, layout::write(&create).unwrap()).unwrap();
+
+        let release = build_release(&input, &temp.path().join("store"));
+        let report = run_smoke_create(&release, &temp.path().join("report"), gpu).unwrap();
+        let [create] = report.steps.as_slice() else {
+            panic!("{report:#?}");
+        };
+        assert!(!create.passed);
+        let measured = create.measured.to_string();
+        assert!(
+            measured.contains(
+                "character_create has no race_button.1 for race 1 of nation 1: the window opened with layout \\\"ui/smoke/character_create.cslayout\\\" of nation Some(1)"
+            ),
+            "{measured}"
+        );
+        assert!(!measured.contains("timed out"), "{measured}");
+    });
+}
+
+/// TST-042A, LAY-040: a task bar whose registry entry gives a layout per nation is the character's nation's window;
+/// the bottom bar step finds and measures it.
+#[test]
+fn tst_042a_bottom_bar_measures_a_task_bar_with_a_layout_per_nation() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        let path = input.join(registry::ASSET_ID);
+        let text = fs::read_to_string(&path).unwrap();
+        let shared = "[task_bar]\nlayout = \"ui/hud/task_bar.cslayout\"\n";
+        assert!(text.contains(shared), "{text}");
+        fs::write(
+            &path,
+            text.replace(
+                shared,
+                "[task_bar]\nlayout = { \"1\" = \"ui/hud/task_bar.cslayout\" }\n",
+            ),
+        )
+        .unwrap();
+        let report = run_case(gpu, &input, &temp);
+        let bar = report.steps.iter().find(|step| step.step == 9).unwrap();
+        assert!(bar.passed, "{:#}", bar.measured);
+        assert_eq!(bar.measured["layout"], "ui/hud/task_bar.cslayout");
+        assert_eq!(bar.measured["nation"], 1);
+        assert!(
+            bar.measured["sizes"]
+                .as_array()
+                .is_some_and(|sizes| !sizes.is_empty())
+        );
     });
 }
 

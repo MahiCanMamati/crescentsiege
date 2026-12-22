@@ -576,3 +576,77 @@ async fn sks_064_a_friend_keeps_seeing_a_stealth_holder() {
     a.caster.status_cancel(status.instance).unwrap();
     a.server.shutdown().await.unwrap();
 }
+
+/// SKS-032 (Q-2162): under `friend_or_self` and `target_or_self` a named target that is gone or
+/// outside the caster's interest area is `no_target`; it does not fall back to the caster.
+#[tokio::test]
+async fn sks_032_q_2162_a_gone_or_distant_named_target_is_no_target_not_the_caster() {
+    let _timed = Timed::start("sks_032_q_2162_gone");
+    let skills = format!(
+        "{}\n{}\n[[row]]\nid = 60\nname = 'test.helper_or_self'\naim = 'target_or_self'\naffects = 'friends'\nrange_mode = 'unlimited'\n",
+        include_str!("../../zone/skills_cast.toml"),
+        include_str!("../../zone/skills_effects.toml"),
+    );
+    let mut a = Arena::configured(
+        1,
+        false,
+        false,
+        false,
+        None,
+        ArenaExtras {
+            files: &[("tables/skills.toml", &skills)],
+            ..ArenaExtras::default()
+        },
+    )
+    .await;
+    let id = seed(&a.server.0, "Wanderer", GmLevel::Player, placed([60.0, 0.0, 4.0])).await;
+    let (wanderer_bot, wanderer, _) = join(&a.server.0, "Wanderer", id).await;
+    // Skill 3 is `friend_or_self`, skill 60 `target_or_self`; 999999 names no entity.
+    for skill in [3, 60] {
+        for named in [wanderer, 999_999] {
+            a.caster.skill_cast(request(skill, Some(named), None)).unwrap();
+            failed(&mut a.caster, SkillCode::NoTarget).await;
+        }
+    }
+    drop(wanderer_bot);
+    a.server.shutdown().await.unwrap();
+}
+
+/// SKS-036 (Q-2162): at fire the aim is resolved again, so under `friend_or_self` and
+/// `target_or_self` a named target that stopped qualifying during the cast time gives the
+/// caster: the NPC named while it is of the caster's nation turns to nation 2 before fire, and
+/// the cast fires at the caster.
+#[tokio::test]
+async fn sks_036_q_2162_at_fire_a_target_that_no_longer_qualifies_gives_the_caster() {
+    let _timed = Timed::start("sks_036_q_2162_fire");
+    let skills = format!(
+        "{}\n{}\n[[row]]\nid = 58\nname = 'test.slow_mend'\naim = 'friend_or_self'\naffects = 'friends'\nrange_mode = 'unlimited'\ncast_time = 0.5\ncast_keep = 100\n\
+         [[row]]\nid = 59\nname = 'test.slow_aid'\naim = 'target_or_self'\naffects = 'friends'\nrange_mode = 'unlimited'\ncast_time = 0.5\ncast_keep = 100\n",
+        include_str!("../../zone/skills_cast.toml"),
+        include_str!("../../zone/skills_effects.toml"),
+    );
+    let mut a = Arena::configured(
+        1,
+        false,
+        false,
+        false,
+        None,
+        ArenaExtras {
+            files: &[("tables/skills.toml", &skills)],
+            ..ArenaExtras::default()
+        },
+    )
+    .await;
+    let (owner, npc) = (a.owner, a.npc);
+    for skill in [58, 59] {
+        a.command(Command::SetNpcNation(npc, 1)).await;
+        a.caster.skill_cast(request(skill, Some(npc), None)).unwrap();
+        assert_eq!(start(&mut a.caster, skill).await.target, Some(npc));
+        a.command(Command::SetNpcNation(npc, 2)).await;
+        a.tick(10).await;
+        let shot = fire(&mut a.caster, skill).await;
+        assert_eq!(shot.target, Some(owner));
+        effect(&mut a.caster, shot.cast).await;
+    }
+    a.server.shutdown().await.unwrap();
+}

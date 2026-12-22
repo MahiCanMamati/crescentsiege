@@ -1433,6 +1433,10 @@ impl WorldScene {
         &mut self.zone.effects
     }
 
+    pub(crate) fn effects(&self) -> &WorldEffects {
+        &self.zone.effects
+    }
+
     pub fn set_weapon_effects(&mut self, enabled: bool) {
         self.controls.weapon_effects = enabled;
     }

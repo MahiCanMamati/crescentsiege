@@ -59,7 +59,7 @@ mod warp;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{
     Arc,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicU32, AtomicU64, Ordering},
 };
 
 use cs_proto::{
@@ -637,6 +637,8 @@ enum Command {
     SaleBoardRequest(CharId, crate::world::board::Request, inventory::board::Reply),
     RemoteTrade(inventory::trade::remote::Command),
     StallRequest(CharId, stalls::Request, oneshot::Sender<()>),
+    /// WLD-098 (Q-2171): a client message, counted after the commands queued before it.
+    ClientMessage(Arc<AtomicU64>),
     StallAdvert(CharId, Option<cs_proto::ChatReceive>, oneshot::Sender<bool>),
     ProfileReload {
         stall_enabled: bool,
@@ -1308,6 +1310,14 @@ impl ZoneHandle {
             .is_ok()
     }
 
+    /// WLD-098 (Q-2171): counts a client message once the zone has handled the commands sent
+    /// before it.
+    pub(crate) fn client_message(&self, session: &ZoneSession) -> bool {
+        self.commands
+            .try_send(Command::ClientMessage(session.message_counter()))
+            .is_ok()
+    }
+
     pub(crate) fn skill_request(&self, character: CharId, request: skills::Request) -> bool {
         self.commands
             .try_send(Command::SkillRequest(character, request))
@@ -1925,6 +1935,9 @@ impl Zone {
                     let _ = reply.send(());
                 }
                 Command::InventoryRequest(character) => self.send_inventory(character),
+                Command::ClientMessage(counter) => {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
                 Command::StallRequest(character, request, done) => {
                     if matches!(request, stalls::Request::Open(_))
                         && let Ok(entity) = self.entity(character)

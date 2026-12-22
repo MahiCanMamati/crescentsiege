@@ -61,6 +61,8 @@ struct Port {
     stub: StubPort,
     lose_world: Rc<Cell<bool>>,
     inject: Rc<RefCell<VecDeque<ServerMessage>>>,
+    /// Front-end messages a test queues, delivered on the world connection at the next poll.
+    inject_front: Rc<RefCell<VecDeque<crate::front::messages::ServerMessage>>>,
     sent: Rc<RefCell<Vec<FrontRequest>>>,
     hold_returns: Rc<Cell<bool>>,
     held: Vec<FrontRequest>,
@@ -103,6 +105,12 @@ impl SessionPort for Port {
         }
         if let Some(message) = self.inject.borrow_mut().pop_front() {
             return Some(SessionEvent::WorldMessage(message));
+        }
+        if let Some(message) = self.inject_front.borrow_mut().pop_front() {
+            return Some(SessionEvent::Message {
+                role: SessionRole::World,
+                message,
+            });
         }
         if !self.hold_returns.get() {
             for message in std::mem::take(&mut self.held) {
@@ -157,6 +165,7 @@ struct Session {
     scene: Scene,
     lose_world: Rc<Cell<bool>>,
     inject: Rc<RefCell<VecDeque<ServerMessage>>>,
+    inject_front: Rc<RefCell<VecDeque<crate::front::messages::ServerMessage>>>,
     sent: Rc<RefCell<Vec<FrontRequest>>>,
     hold_returns: Rc<Cell<bool>>,
     /// The client's worker pool and asset manager, when attached as `App` attaches them.
@@ -230,8 +239,31 @@ impl Session {
     }
 
     /// A stub session at character selection, whose `CharacterList` holds `characters` (the stub's
-    /// `[[characters]]` rows).
+    /// `[[characters]]` rows), shown: its loading context has ended (ENG-067).
     fn start_at_select(
+        fixture: impl FnOnce(&std::path::Path),
+        profile: impl FnOnce(&mut cs_profile::MemorySource),
+        tasks: Option<crate::tasks::ClientTasks>,
+        released: bool,
+        characters: &str,
+    ) -> Self {
+        let mut session = Self::start_at_world_list(fixture, profile, tasks, released, characters);
+        session.connect_to_select();
+        session.until("select shown", |front, _| {
+            front.loading_context() == LoadingContext::Play
+        });
+        session
+    }
+
+    /// Connects from the world list to character selection, until its screen shows.
+    fn connect_to_select(&mut self) {
+        self.front
+            .queue_action(ScreenAction::WorldListConnect { world: 1 });
+        self.until("select", |front, _| front.screen() == Screen::CharacterSelect);
+    }
+
+    /// As [`Self::start_at_select`], at the world list before connecting.
+    fn start_at_world_list(
         fixture: impl FnOnce(&std::path::Path),
         profile: impl FnOnce(&mut cs_profile::MemorySource),
         tasks: Option<crate::tasks::ClientTasks>,
@@ -264,12 +296,14 @@ impl Session {
             .with_world_script(script);
         let lose_world = Rc::new(Cell::new(false));
         let inject = Rc::default();
+        let inject_front = Rc::default();
         let sent = Rc::default();
         let hold_returns = Rc::default();
         let port = Port {
             stub,
             lose_world: Rc::clone(&lose_world),
             inject: Rc::clone(&inject),
+            inject_front: Rc::clone(&inject_front),
             sent: Rc::clone(&sent),
             hold_returns: Rc::clone(&hold_returns),
             held: Vec::new(),
@@ -316,6 +350,7 @@ impl Session {
             scene,
             lose_world,
             inject,
+            inject_front,
             sent,
             hold_returns,
             tasks,
@@ -326,10 +361,6 @@ impl Session {
             password: Credential(fixture::PASSWORD.into()),
         });
         session.until("world list", |front, _| !front.worlds().is_empty());
-        session
-            .front
-            .queue_action(ScreenAction::WorldListConnect { world: 1 });
-        session.until("select", |front, _| front.screen() == Screen::CharacterSelect);
         session
     }
 
@@ -3025,5 +3056,554 @@ fn hud_014_world_text_anchors_are_projected_without_the_pixel_centre_shift() {
     assert!(
         crossing > 0,
         "no anchor where the half-pixel shift crosses a pixel boundary on both axes"
+    );
+}
+
+/// Two characters for the select scene's slots 0 and 1: slot 0 wears the blade in its right hand, slot 1 nothing.
+const TWO_LISTED: &str = r#"
+[[characters]]
+slot = 0
+id = 42
+name = "Dressed"
+nation = 1
+race = 1
+class = 1
+level = 7
+zone = 1
+equipment = [[0, 1001], [1, 2001]]
+[[characters]]
+slot = 1
+id = 43
+name = "Bare"
+nation = 1
+race = 1
+class = 1
+level = 3
+zone = 1
+"#;
+
+/// A stub session at the world list with `characters` and the client's worker pool of two workers and asset
+/// manager attached as `App` attaches them; then the pool held and character selection entered, its list arrived and
+/// its scene loaded behind the character-select context, the slot loads queued behind the hold. Also the sender that
+/// releases the hold.
+fn pooled_select_held(
+    fixture: impl FnOnce(&std::path::Path),
+    characters: &str,
+) -> (Session, std::sync::mpsc::Sender<()>) {
+    let tasks = crate::tasks::ClientTasks::start(
+        &cs_engine::tasks::PoolConfig::new(2, 65_536, 512).unwrap(),
+        cs_engine::assets::manager::AssetConfig::default(),
+    )
+    .unwrap();
+    let sender = tasks.sender();
+    let mut session = Session::start_at_world_list(
+        |root| {
+            with_select_race(root);
+            fixture(root);
+        },
+        with_select_clips,
+        Some(tasks),
+        false,
+        characters,
+    );
+    let release = hold_workers(&sender);
+    session.connect_to_select();
+    for _ in 0..1_000 {
+        if session.scene.select.is_some() {
+            break;
+        }
+        session.timed_frame();
+    }
+    assert!(
+        session.scene.select.is_some(),
+        "the select scene did not load behind the character-select context"
+    );
+    session.assert_select_loading();
+    (session, release)
+}
+
+/// Holds both of the pool's workers, for at most 30 s, until the returned sender is dropped.
+fn hold_workers(tasks: &cs_engine::tasks::TaskSender) -> std::sync::mpsc::Sender<()> {
+    use std::sync::{Mutex, mpsc};
+
+    use cs_engine::tasks::{Next, Owner, Stage, Task, TaskClass};
+
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    let (started, running) = mpsc::channel();
+    for _ in 0..2 {
+        let (wait, started) = (Arc::clone(&wait), started.clone());
+        let stage = Stage::new(move || {
+            started.send(()).unwrap();
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            Next::done(())
+        });
+        let task = Task::new(Owner("test hold"), TaskClass::Blocking, "hold", stage).detached();
+        tasks.submit(task).unwrap();
+    }
+    for _ in 0..2 {
+        running.recv_timeout(Duration::from_secs(30)).unwrap();
+    }
+    release
+}
+
+impl Session {
+    /// One host frame, which must not wait.
+    fn timed_frame(&mut self) {
+        let started = std::time::Instant::now();
+        self.frame();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(5), "the frame waited {took:?}");
+    }
+
+    /// The character-select context still loading: its loading screen draws, not the select scene.
+    fn assert_select_loading(&mut self) {
+        assert_eq!(
+            self.front.loading_context(),
+            LoadingContext::SelectBlack,
+            "the character-select context ended"
+        );
+        assert!(!self.draws_scene(), "the select scene was drawn");
+    }
+
+    /// Whether the host prepares a scene to draw this frame (`App::render`).
+    fn draws_scene(&mut self) -> bool {
+        let (gpu, options, size) = (self.scene.gpu.clone(), self.scene.options, self.scene.size);
+        let mut ui = cs_render::ui::UiRenderer::new(&gpu, options).unwrap();
+        let prepared = ui
+            .prepare_with_textures(size, &cs_ui::draw::UiDrawList::default(), |_| {
+                UiTextureView::Pending
+            })
+            .unwrap();
+        self.scene
+            .prepare_with_categories(&self.front, false, &prepared)
+            .unwrap()
+            .is_some()
+    }
+
+    /// Frames, none waiting, until the character-select context ends; then the select scene is shown, with a model
+    /// in each of `built` and none in `empty`, on that first frame.
+    fn until_select_shown(&mut self, built: &[u8], empty: &[u8]) {
+        for _ in 0..1_000 {
+            if self.front.loading_context() == LoadingContext::Play {
+                break;
+            }
+            self.timed_frame();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            self.front.loading_context(),
+            LoadingContext::Play,
+            "the character-select context never ended"
+        );
+        let select = self.scene.select.as_ref().unwrap();
+        for slot in built {
+            assert!(select.character(*slot).is_some(), "slot {slot} was shown unbuilt");
+            assert!(
+                select.slot_failed_pieces(*slot).is_some(),
+                "slot {slot} was shown with its textures or plug meshes still loading"
+            );
+        }
+        for slot in empty {
+            assert!(select.character(*slot).is_none(), "slot {slot} has a model");
+        }
+        assert!(
+            !select.effect_table_loading(),
+            "the select scene was shown with its effect table still loading"
+        );
+        assert!(self.draws_scene(), "the select scene is not drawn");
+    }
+}
+
+/// The right hand plug of the select scene's slot `slot`.
+fn right_plug(scene: &Scene, slot: u8) -> Option<String> {
+    scene
+        .select
+        .as_ref()?
+        .character(slot)?
+        .plug_slots()
+        .find(|(name, _)| *name == "right")
+        .and_then(|(_, plug)| plug.map(|(id, _)| id.to_owned()))
+}
+
+/// ENG-041, ENG-067, ENG-070, GST-091 (Q-2154): with the client's worker pool the select scene's slot models are
+/// read on the pool as `blocking` tasks (the tables, then each model), never on the frame thread. The character-select
+/// context waits for them, not the frame: while they load its loading screen keeps drawing, frames keep running and
+/// the scene is not shown; it shows with every slot built, each dressed by its summary.
+#[test]
+fn eng_041_eng_067_with_the_pool_the_select_scene_shows_once_every_slot_read_off_the_frame_thread_is_built() {
+    let (mut session, release) = pooled_select_held(|_| {}, TWO_LISTED);
+    for _ in 0..5 {
+        session.timed_frame();
+        session.assert_select_loading();
+    }
+    let select = session.scene.select.as_ref().unwrap();
+    assert!(
+        select.character(0).is_none() && select.character(1).is_none(),
+        "a slot showed a model before it was read"
+    );
+    assert!(session.scene.slot_models.log.threads().is_empty());
+
+    // The reads run; their textures and plug meshes, requested once the models are built (from the frame after the
+    // reads started), are held in turn.
+    drop(release);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while session.scene.slot_models.reading() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the slot reads did not start"
+        );
+        session.timed_frame();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    while session.scene.slot_models.log.threads().len() < 3 {
+        assert!(std::time::Instant::now() < deadline, "the slot reads did not run");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let release = hold_workers(&session.tasks.as_ref().unwrap().sender());
+    for _ in 0..5 {
+        session.timed_frame();
+        session.assert_select_loading();
+    }
+    assert_eq!(
+        session.scene.slot_models.staged(),
+        2,
+        "the slot model reads were not built"
+    );
+    let select = session.scene.select.as_ref().unwrap();
+    assert!(
+        select.character(0).is_none() && select.character(1).is_none(),
+        "a slot model was shown before its textures and plug meshes finished"
+    );
+
+    drop(release);
+    session.until_select_shown(&[0, 1], &[]);
+    assert_eq!(
+        right_plug(&session.scene, 0).as_deref(),
+        Some("characters/hero/sword.csplug")
+    );
+    assert_eq!(right_plug(&session.scene, 1), None);
+    let threads = session.scene.slot_models.log.threads();
+    assert_eq!(threads.len(), 3, "the tables and two models: {threads:?}");
+    assert!(
+        threads.iter().all(|thread| thread.starts_with("cs-worker-")),
+        "loads ran on {threads:?}"
+    );
+    let classes = session.scene.slot_models.log.classes();
+    assert!(
+        classes.iter().all(|class| *class == TaskClass::Blocking),
+        "loads ran as {classes:?}"
+    );
+}
+
+/// One character, whose race names no select character: the select scene has no slot model to build.
+const UNSHOWN: &str = r#"
+[[characters]]
+slot = 0
+id = 44
+name = "Unshown"
+nation = 1
+race = 2
+class = 1
+level = 2
+zone = 1
+"#;
+
+/// ENG-067 (Q-2154): the select scene's effect table, read on the pool as a `blocking` task, is waited for by the
+/// character-select context with its slot characters: with none to build, the scene still shows only once the table
+/// has loaded.
+#[test]
+fn eng_067_with_the_pool_the_character_select_context_waits_for_the_select_scenes_effect_table() {
+    let (mut session, release) = pooled_select_held(
+        |root| {
+            std::fs::write(
+                root.join("tables/races.toml"),
+                "[[row]]\nid = 1\nnation = 1\nname = 'race.one'\ndefault_class = 1\nlooks = 1\n\
+                 select_character = 'characters/hero/hero.cschr'\n\
+                 [[row]]\nid = 2\nnation = 1\nname = 'race.two'\ndefault_class = 1\nlooks = 1\n",
+            )
+            .unwrap();
+        },
+        UNSHOWN,
+    );
+    for _ in 0..5 {
+        session.timed_frame();
+        session.assert_select_loading();
+    }
+    assert!(session.scene.select.as_ref().unwrap().effect_table_loading());
+
+    drop(release);
+    session.until_select_shown(&[], &[0]);
+    assert!(session.scene.slot_models.log.threads().is_empty());
+}
+
+/// ENG-056, GST-091 (Q-2154): a slot whose model fails to load is left without one, with a warning: the
+/// character-select context still ends, and the scene shows with the other slots built.
+#[test]
+fn eng_067_gst_091_a_slot_model_that_fails_leaves_its_slot_empty_and_the_scene_still_shows() {
+    let (mut session, release) = pooled_select_held(
+        |root| {
+            std::fs::write(
+                root.join("tables/races.toml"),
+                "[[row]]\nid = 1\nnation = 1\nname = 'race.one'\ndefault_class = 1\nlooks = 1\n\
+             select_character = 'characters/hero/hero.cschr'\n\
+             [[row]]\nid = 2\nnation = 1\nname = 'race.two'\ndefault_class = 1\nlooks = 1\n\
+             select_character = 'characters/hero/missing.cschr'\n",
+            )
+            .unwrap();
+        },
+        TWO_LISTED,
+    );
+    let mut slots = session.scene.slots.clone();
+    slots[1].as_mut().unwrap().race = 2;
+    session
+        .inject_front
+        .borrow_mut()
+        .push_back(crate::front::messages::ServerMessage::CharacterList {
+            slots: slots.clone(),
+            last_winner: 0,
+        });
+    for _ in 0..400 {
+        if session.scene.slots == slots {
+            break;
+        }
+        session.timed_frame();
+    }
+    assert_eq!(
+        session.scene.slots, slots,
+        "the list with the failing slot did not arrive"
+    );
+    session.assert_select_loading();
+
+    drop(release);
+    session.until_select_shown(&[0], &[1]);
+    assert_eq!(session.scene.slot_models.log.threads().len(), 3);
+}
+
+/// ENG-046, GST-091: a newer character list makes the scene again and drops the older list's slot loads, which
+/// cancels those still queued: they never run, and the slots show the newer list's characters.
+#[test]
+fn eng_046_gst_091_a_newer_character_list_cancels_the_older_lists_slot_loads() {
+    use crate::front::messages::EquippedItem;
+
+    let (mut session, release) = pooled_select_held(|_| {}, TWO_LISTED);
+    let older = session.scene.slot_models.log.clone();
+    let mut slots = session.scene.slots.clone();
+    let newer = slots[1].as_mut().unwrap();
+    newer.equipment = vec![EquippedItem { slot: 0, item: 1001 }];
+    slots[0] = None;
+    session
+        .inject_front
+        .borrow_mut()
+        .push_back(crate::front::messages::ServerMessage::CharacterList {
+            slots: slots.clone(),
+            last_winner: 0,
+        });
+    for _ in 0..400 {
+        if session.scene.slots == slots {
+            break;
+        }
+        session.timed_frame();
+    }
+    assert_eq!(session.scene.slots, slots, "the newer list did not arrive");
+    session.assert_select_loading();
+
+    drop(release);
+    session.until_select_shown(&[1], &[0]);
+    assert_eq!(
+        right_plug(&session.scene, 1).as_deref(),
+        Some("characters/hero/sword.csplug")
+    );
+    assert!(
+        older.threads().is_empty(),
+        "the older list's loads ran: {:?}",
+        older.threads()
+    );
+    assert_eq!(session.scene.slot_models.log.threads().len(), 2);
+}
+
+/// Each of the select scene's three slots' shown model, by identity.
+fn shown_models(scene: &Scene) -> Vec<Option<*const cs_engine::scene::Character>> {
+    let select = scene.select.as_ref().unwrap();
+    (0..3)
+        .map(|slot| select.character(slot).map(std::ptr::from_ref))
+        .collect()
+}
+
+impl Session {
+    /// Sends the front a newer `CharacterList` of `slots`, and runs frames until the scene has it.
+    fn receive_list(&mut self, slots: &[Option<CharacterSummary>]) {
+        self.inject_front
+            .borrow_mut()
+            .push_back(crate::front::messages::ServerMessage::CharacterList {
+                slots: slots.to_vec(),
+                last_winner: 0,
+            });
+        for _ in 0..400 {
+            if self.scene.slots == slots {
+                return;
+            }
+            self.timed_frame();
+        }
+        panic!("the newer list did not arrive");
+    }
+
+    /// Frames, none waiting, the select scene shown with `models` throughout.
+    fn assert_slots_kept(&mut self, models: &[Option<*const cs_engine::scene::Character>]) {
+        for frame in 0..5 {
+            self.timed_frame();
+            assert_eq!(
+                self.front.loading_context(),
+                LoadingContext::Play,
+                "frame {frame}"
+            );
+            assert!(self.draws_scene(), "frame {frame}: the select scene is not drawn");
+            assert_eq!(
+                shown_models(&self.scene),
+                models,
+                "frame {frame}: the shown slots changed before every new slot was built (loads ran on {:?}, {} staged)",
+                self.scene.slot_models.log.threads(),
+                self.scene.slot_models.staged(),
+            );
+        }
+    }
+
+    /// Frames, none waiting, until the select scene's slots change from `old`; then, on that frame, the slots of
+    /// `slots` all show new models, finished, and the others none.
+    fn until_slots_swap(
+        &mut self,
+        old: &[Option<*const cs_engine::scene::Character>],
+        slots: &[Option<CharacterSummary>],
+    ) {
+        for _ in 0..1_000 {
+            if shown_models(&self.scene) != old {
+                break;
+            }
+            self.timed_frame();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let shown = shown_models(&self.scene);
+        let select = self.scene.select.as_ref().unwrap();
+        for (slot, ((model, listed), old)) in (0_u8..).zip(shown.iter().zip(slots).zip(old)) {
+            if listed.is_some() {
+                assert!(
+                    model.is_some() && model != old,
+                    "slot {slot} did not change with the others"
+                );
+                assert!(
+                    select.slot_failed_pieces(slot).is_some(),
+                    "slot {slot} was shown with its textures or plug meshes still loading"
+                );
+            } else {
+                assert!(model.is_none(), "slot {slot} kept a model");
+            }
+        }
+    }
+}
+
+/// The newer list of the in-place swap tests: slot 0 bare, slot 1 wearing the blade, slot 2 a new character wearing
+/// it too.
+fn newer_list(slots: &[Option<CharacterSummary>]) -> Vec<Option<CharacterSummary>> {
+    use crate::front::messages::EquippedItem;
+
+    let mut slots = slots.to_vec();
+    let slot = |index: usize| slots.get(index).cloned().flatten().unwrap();
+    let mut bare = slot(0);
+    bare.equipment.clear();
+    let mut armed = slot(1);
+    armed.equipment = vec![EquippedItem { slot: 0, item: 1001 }];
+    let mut created = armed.clone();
+    created.id = 45;
+    created.name = "Created".into();
+    for (index, character) in [bare, armed, created].into_iter().enumerate() {
+        *slots.get_mut(index).unwrap() = Some(character);
+    }
+    slots
+}
+
+/// ENG-067, ENG-071 (Q-2161): a newer character list while the select scene shows builds in place, with no loading
+/// screen: frames keep running and the shown slot models stay drawn, no new one appearing, while the new models are
+/// read, and while one of them is still being read when the others are built; then every new model shows on the same
+/// frame.
+#[test]
+fn eng_067_a_newer_list_while_select_shows_keeps_its_slots_until_every_new_slot_is_built_then_swaps_them_at_once()
+ {
+    let (mut session, release) = pooled_select_held(|_| {}, TWO_LISTED);
+    drop(release);
+    session.until_select_shown(&[0, 1], &[]);
+    let old = shown_models(&session.scene);
+    let sender = session.tasks.as_ref().unwrap().sender();
+
+    // The newer list's tables and model reads are held.
+    let release = hold_workers(&sender);
+    let slots = newer_list(&session.scene.slots);
+    session.receive_list(&slots);
+    session.assert_slots_kept(&old);
+    assert!(session.scene.slot_models.log.threads().is_empty());
+
+    // Then slot 2's read is slow: slots 0 and 1 are built and finished, and still not shown.
+    let open = session.scene.slot_models.gate_slot(2);
+    drop(release);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while session.scene.slot_models.staged() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "slots 0 and 1 were not built"
+        );
+        session.timed_frame();
+        assert_eq!(shown_models(&session.scene), old, "a new slot showed on its own");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    session.assert_slots_kept(&old);
+    let select = session.scene.select.as_ref().unwrap();
+    assert_eq!(
+        right_plug(&session.scene, 0).as_deref(),
+        Some("characters/hero/sword.csplug")
+    );
+    assert!(select.character(2).is_none());
+
+    drop(open);
+    session.until_slots_swap(&old, &slots);
+    assert_eq!(right_plug(&session.scene, 0), None);
+    for slot in [1, 2] {
+        assert_eq!(
+            right_plug(&session.scene, slot).as_deref(),
+            Some("characters/hero/sword.csplug")
+        );
+    }
+    assert_eq!(session.scene.slot_models.log.threads().len(), 4);
+}
+
+/// ENG-046, ENG-067 (Q-2161): a still newer list while a newer one's slot models load drops those loads, which cancels
+/// them, and starts over: the shown slots stay until the still newer list's models are all built, then swap at once.
+#[test]
+fn eng_046_eng_067_a_still_newer_list_cancels_the_pending_slot_loads_and_the_shown_slots_stay() {
+    let (mut session, release) = pooled_select_held(|_| {}, TWO_LISTED);
+    drop(release);
+    session.until_select_shown(&[0, 1], &[]);
+    let old = shown_models(&session.scene);
+    let sender = session.tasks.as_ref().unwrap().sender();
+
+    let release = hold_workers(&sender);
+    let newer = newer_list(&session.scene.slots);
+    session.receive_list(&newer);
+    let pending = session.scene.slot_models.log.clone();
+    let mut still_newer = newer.clone();
+    *still_newer.get_mut(2).unwrap() = None;
+    session.receive_list(&still_newer);
+    session.assert_slots_kept(&old);
+
+    drop(release);
+    session.until_slots_swap(&old, &still_newer);
+    assert!(
+        pending.threads().is_empty(),
+        "the newer list's loads ran: {:?}",
+        pending.threads()
+    );
+    assert_eq!(session.scene.slot_models.log.threads().len(), 3);
+    assert_eq!(right_plug(&session.scene, 0), None);
+    assert_eq!(
+        right_plug(&session.scene, 1).as_deref(),
+        Some("characters/hero/sword.csplug")
     );
 }

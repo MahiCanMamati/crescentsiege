@@ -463,7 +463,7 @@ impl Zone {
         Some(cast)
     }
 
-    async fn fire_cast(&mut self, cast: Cast) -> bool {
+    async fn fire_cast(&mut self, mut cast: Cast) -> bool {
         let plan = (|| {
             let skill = self.skill_row(cast.input.skill).ok_or(SkillCode::Unknown)?;
             let source = self.entity_ref(cast.caster).ok_or(SkillCode::Other)?;
@@ -485,10 +485,10 @@ impl Zone {
             Ok((check, timing, key, speed)) => self
                 .pay_skill_cost(cast.caster, check.cost)
                 .await
-                .map(|()| (timing, key, speed)),
+                .map(|()| (timing, key, speed, check.target)),
             Err(failure) => Err(failure),
         };
-        let ((cooldown, action_time), key, speed) = match result {
+        let ((cooldown, action_time), key, speed, target) = match result {
             Ok(plan) => plan,
             Err(failure) => {
                 self.skill_failed(
@@ -504,6 +504,8 @@ impl Zone {
                 return false;
             }
         };
+        // SKS-036 (Q-2162): the aim resolved again at fire decides the target.
+        cast.target = target;
         if let Some(target) = cast.target
             && self.skill_enemies(cast.caster, target)
         {

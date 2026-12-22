@@ -653,6 +653,16 @@ impl ControlRoles {
         })
     }
 
+    /// The control `role`'s path (GST-012) finds in `tree`, with no report when it finds none.
+    pub fn find(profile: &Profile, window: &str, tree: &UiTree, role: &str) -> Option<NodeId> {
+        let root = tree.root()?;
+        let path = front::screen_path(profile, window, role)?;
+        if path.is_empty() {
+            return None;
+        }
+        tree.find_from(root, path.split('/'))
+    }
+
     fn resolve_reporting(
         &mut self,
         profile: &Profile,
@@ -664,12 +674,12 @@ impl ControlRoles {
     ) -> Option<NodeId> {
         // GST-010: a window with no registry entry or no layout is empty and its features are inert. LAY-030 warns
         // per layout, so an empty window reports none of its roles.
-        let root = tree.root()?;
+        tree.root()?;
         let path = front::screen_path(profile, window, role)?;
         if path.is_empty() {
             return None;
         }
-        let node = tree.find_from(root, path.split('/'));
+        let node = Self::find(profile, window, tree, role);
         if node.is_none()
             && front::screen_role_mark(window, role).reported(holds)
             && !front::screen_role_unused(profile, window, role)

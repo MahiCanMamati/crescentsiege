@@ -68,7 +68,7 @@ const STEPS: [(&str, &str); 13] = [
     ),
     (
         "login to world",
-        "Typed login on the login screen; each used world-list row shows its group's name (each open entry its world's), no name is empty, unused rows show none, and the first row and connect reach the character screens",
+        "Typed login on the login screen; each used world-list row shows its group's name (each open entry its world's; a list control's rows the worlds' names), no name is empty, unused rows show none, and the first row and connect reach the character screens",
     ),
     (
         "bottom bar",
@@ -238,6 +238,37 @@ pub fn run_smoke_front_end(release: &Path, dir: &Path, gpu: &GpuDevice) -> Resul
     server.shutdown()?;
     report.elapsed_seconds = start.elapsed().as_secs_f64();
     report.steps.sort_by_key(|step| step.step);
+    fs::write(dir.join("report.json"), serde_json::to_vec_pretty(&report)?)?;
+    Ok(report)
+}
+
+/// Runs only TST-042's create step for the profile's first race against an embedded server, for tests; the steps it
+/// does not run are left out of the report.
+#[doc(hidden)]
+pub fn run_smoke_create(release: &Path, dir: &Path, gpu: &GpuDevice) -> Result<SmokeReport> {
+    fs::create_dir_all(dir)?;
+    let warnings = Warnings::default();
+    let dispatch = warnings.dispatch(dir)?;
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    let mut report = SmokeReport::default();
+    let start = Instant::now();
+    let source = Content::open(release)?;
+    let profile = source.profile()?;
+    let race = *profile
+        .front_data()
+        .creation
+        .race_ids()
+        .first()
+        .ok_or("the profile has no races")?;
+    let account = "Smoke0".to_owned();
+    let server = Embedded::start_smoke(&source, release, std::slice::from_ref(&account))?;
+    let mut live = Live::open_smoke(source.clone(), &server.endpoint, gpu)?;
+    run_step(&mut live, dir, &mut report, &warnings, 0, |live| {
+        create(live, &account, 0, race, false)
+    });
+    drop(live);
+    server.shutdown()?;
+    report.elapsed_seconds = start.elapsed().as_secs_f64();
     fs::write(dir.join("report.json"), serde_json::to_vec_pretty(&report)?)?;
     Ok(report)
 }
@@ -583,13 +614,24 @@ fn create_character(live: &mut Live<'_>, index: usize, race: u32, will_enter_wor
     live.until("character select", |front| {
         front.screen() == Screen::CharacterSelect && front.state().ui_input_enabled
     })?;
+    // GST-070, GST-072: the race's nation is the player's, chosen at nation select or by the only nation.
+    let player_nation = live.front.state().nation.map(u32::from);
+    if player_nation != Some(nation) {
+        return Err(format!(
+            "race {race} belongs to nation {nation}, but character select opened for nation {player_nation:?}"
+        )
+        .into());
+    }
     if live.front.select_camera().is_some_and(|camera| camera.playing()) {
         tap(live, "Escape")?;
     }
-    click_role(live, SELECT, "create")?;
+    // GST-080 (Q-2111): whether the nation has a select scene, whose models the heading checks measure.
+    let scene = live.front.select_camera().is_some();
+    let opened_by = open_create(live)?;
     live.until("creation window", |front| {
         front.state().visible_windows.iter().any(|name| name == CREATE)
     })?;
+    race_button_resolves(live, race, nation)?;
     click_role(live, CREATE, &format!("race_button.{race}"))?;
     click_role(live, CREATE, &format!("class_button.{class_slot}"))?;
     let slot = live.front.active_slot();
@@ -616,11 +658,92 @@ fn create_character(live: &mut Live<'_>, index: usize, race: u32, will_enter_wor
             .is_some_and(|row| u32::from(row.race) == race)
     })?;
     let selected = headings(live, slot, false);
+    // GST-080 (Q-2111): a nation without a select scene draws no slot or preview models, so the heading checks
+    // cannot run; TST-042 logs a check a release cannot run with its reason (Q-1958) and the creation still counts.
+    let headings_checked = scene;
+    let mut measured = json!({"slot": slot, "opened_by": opened_by, "creation": heading_json(creation), "select": heading_json(selected)});
+    if !headings_checked && let Some(fields) = measured.as_object_mut() {
+        fields.insert(
+            "headings_skipped".into(),
+            json!(format!(
+                "nation {nation} has no select scene (GST-080): no slot or creation model to measure"
+            )),
+        );
+    }
     Ok(Reading::new(
-        creation.is_some_and(|(_, _, delta)| delta <= 10.0)
-            && selected.is_some_and(|(_, _, delta)| delta <= 10.0),
-        json!({"slot": slot, "creation": heading_json(creation), "select": heading_json(selected)}),
+        !headings_checked
+            || (creation.is_some_and(|(_, _, delta)| delta <= 10.0)
+                && selected.is_some_and(|(_, _, delta)| delta <= 10.0)),
+        measured,
     ))
+}
+
+/// GST-010, GST-117: the open create window must hold the race's button; else the step names the layout it opened
+/// with (its nation) and the player's nation, rather than waiting for a control that cannot appear.
+fn race_button_resolves(live: &mut Live<'_>, race: u32, nation: u32) -> Result<()> {
+    let window = live
+        .front
+        .ui
+        .windows
+        .named_window(CREATE)
+        .ok_or("no character_create window")?;
+    if live
+        .front
+        .control(window, &format!("race_button.{race}"))
+        .is_some()
+    {
+        return Ok(());
+    }
+    let opened = live.front.ui.windows.window(window);
+    let layout = opened.and_then(|window| window.layout_asset()).unwrap_or("none");
+    let layout_nation = opened.and_then(|window| window.tree.nation());
+    Err(format!(
+        "character_create has no race_button.{race} for race {race} of nation {nation}: the window opened with layout \
+         {layout:?} of nation {layout_nation:?}"
+    )
+    .into())
+}
+
+/// Opens create from character select and names the input used. A `create` control opens it (GST-104). A select
+/// window without one, as `front.select.select_or_create` allows, opens it with a start on the empty slot in view
+/// (GST-101, GST-104A): a click on `start` where that resolves, else Enter.
+fn open_create(live: &mut Live<'_>) -> Result<&'static str> {
+    let window = live
+        .front
+        .ui
+        .windows
+        .named_window(SELECT)
+        .ok_or("no character_select window")?;
+    if live.front.control(window, "create").is_some() {
+        click_role(live, SELECT, "create")?;
+        return Ok("create");
+    }
+    let slot = usize::from(live.front.active_slot());
+    if live.front.state().slots.get(slot).is_some_and(Option::is_some) {
+        return Err(format!(
+            "character_select has no create control and slot {slot} in view holds a character, so a start would not open create"
+        )
+        .into());
+    }
+    press_start(live)
+}
+
+/// GST-101, GST-104A: a start on character select: a click on `start` where that resolves, else Enter (with
+/// `front.select.select_or_create` the select bar may have no `start` control). Names the input used.
+pub(super) fn press_start(live: &mut Live<'_>) -> Result<&'static str> {
+    let window = live
+        .front
+        .ui
+        .windows
+        .named_window(SELECT)
+        .ok_or("no character_select window")?;
+    if live.front.control(window, "start").is_some() {
+        click_role(live, SELECT, "start")?;
+        Ok("start")
+    } else {
+        tap(live, "Enter")?;
+        Ok("enter")
+    }
 }
 
 fn headings(live: &Live<'_>, slot: u8, creating: bool) -> Option<(f32, f32, f32)> {

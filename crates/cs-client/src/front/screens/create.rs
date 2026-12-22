@@ -17,7 +17,7 @@ use cs_engine::{
 };
 use cs_formats::{
     character::{Skeleton, descriptor},
-    layout::{ButtonMode, NodeKind},
+    layout::{ButtonMode, NodeKind, registry::WindowLayout},
     strings::player::NameRule,
     table::{KeyRef, RowRef, Value},
 };
@@ -101,7 +101,8 @@ struct Stat {
 impl FrontRuntime {
     pub(super) fn open_create(&mut self) {
         self.hide_select_bar();
-        let window = self.open_window(CREATE, false, true);
+        // GST-010 (Q-2158): the create overlay takes the player's nation's layout.
+        let window = self.open_window(CREATE, true, true);
         let ui = self.bind_create(window);
         if let Some(window) = window.and_then(|id| self.ui.windows.window_mut(id)) {
             window.tree.focus_entry(ui.name);
@@ -125,6 +126,17 @@ impl FrontRuntime {
     fn bind_create(&mut self, window: Option<WindowId>) -> CreateUi {
         let tables = &self.content.profile.front_data().creation;
         let nation = self.cursor_nation();
+        // GST-115 (Q-2165): in a layout per nation (Q-2158), a role tied to another nation is not required: a missing
+        // control is not reported, and one the layout does hold is still hidden. A shared layout reports them all.
+        let by_nation = matches!(
+            self.content
+                .profile
+                .front_data()
+                .windows
+                .get(CREATE)
+                .and_then(|entry| entry.layout.as_ref()),
+            Some(WindowLayout::ByNation(_))
+        );
         let races: Vec<_> = tables
             .race_ids()
             .into_iter()
@@ -144,13 +156,15 @@ impl FrontRuntime {
                     .collect()
             },
         );
+        let has_classes = tables.table("classes").is_some();
         let classes: Vec<_> = slots
             .into_iter()
             .map(|slot| {
-                let id = tables
-                    .class_for_slot(nation, slot)
-                    .and_then(|id| u16::try_from(id).ok());
-                (slot, id)
+                let class = tables.class_for_slot(nation, slot);
+                // A slot of the classes table with no class of the player's nation and none without a nation holds
+                // only the other nation's classes (GST-117), so it is tied to that nation.
+                let foreign = has_classes && class.is_none();
+                (slot, class.and_then(|id| u16::try_from(id).ok()), foreign)
             })
             .collect();
         let stats: Vec<_> = tables
@@ -166,6 +180,23 @@ impl FrontRuntime {
             .collect();
         let mut slide = Slide::from_profile(&self.content.profile);
         let name_rule = fonts::name_rule(&self.content.profile);
+        let quiet = |front: &Self, role: &str| window.and_then(|id| front.control_unreported(id, role));
+        let foreign_races: Vec<_> = races
+            .iter()
+            .filter(|(_, shown)| by_nation && !shown)
+            .map(|&(id, _)| (id, quiet(self, &format!("race_button.{id}"))))
+            .collect();
+        let foreign_slots: Vec<_> = classes
+            .iter()
+            .filter(|&&(_, _, foreign)| by_nation && foreign)
+            .map(|&(slot, _, _)| {
+                (
+                    slot,
+                    quiet(self, &format!("class_button.{slot}")),
+                    quiet(self, &format!("class_disabled.{slot}")),
+                )
+            })
+            .collect();
         let mut resolve = |role: &str| window.and_then(|id| self.control(id, role));
         let mut ui = CreateUi {
             window,
@@ -187,18 +218,21 @@ impl FrontRuntime {
             }
         }
         for (id, shown) in races {
-            ui.races.push(RaceButton {
-                id,
-                shown,
-                node: resolve(&format!("race_button.{id}")),
-            });
+            let node = match foreign_races.iter().find(|(race, _)| *race == id) {
+                Some(&(_, node)) => node,
+                None => resolve(&format!("race_button.{id}")),
+            };
+            ui.races.push(RaceButton { id, shown, node });
         }
-        for (slot, id) in classes {
-            ui.classes.push(ClassButton {
-                id,
-                node: resolve(&format!("class_button.{slot}")),
-                disabled: resolve(&format!("class_disabled.{slot}")),
-            });
+        for (slot, id, _) in classes {
+            let (node, disabled) = match foreign_slots.iter().find(|(foreign, _, _)| *foreign == slot) {
+                Some(&(_, node, disabled)) => (node, disabled),
+                None => (
+                    resolve(&format!("class_button.{slot}")),
+                    resolve(&format!("class_disabled.{slot}")),
+                ),
+            };
+            ui.classes.push(ClassButton { id, node, disabled });
         }
         for (id, key, order) in stats {
             ui.stats.push(Stat {
@@ -1794,6 +1828,12 @@ mod preview_tests {
         assert!(
             threads.iter().all(|thread| thread.starts_with("cs-worker-")),
             "loads ran on {threads:?}"
+        );
+        // ENG-067 (Q-2138, Q-2154): the create preview's reads are `high`; only the select scene's slots block.
+        let classes = preview.log.classes();
+        assert!(
+            classes.iter().all(|class| *class == TaskClass::High),
+            "loads ran as {classes:?}"
         );
         threads
     }

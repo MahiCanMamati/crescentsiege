@@ -12,9 +12,10 @@ use cs_engine::{
 /// The owner of the previews' loads in the pool (ENG-043).
 const OWNER: Owner = Owner("character previews");
 
-/// One load of a preview: queued on the pool as a `high` task (ENG-067: what an open window shows), or, for a host
-/// with no pool (captures, tools), already run in place. Dropping it cancels a load not yet run (ENG-046), and the
-/// result of one running is dropped with its channel, so a newer request that replaces it never sees it.
+/// One load of a preview: queued on the pool as a `high` task (ENG-067: what an open window shows; the select scene's
+/// slot models are `blocking`, [`Self::start_as`]), or, for a host with no pool (captures, tools), already run in
+/// place. Dropping it cancels a load not yet run (ENG-046), and the result of one running is dropped with its channel,
+/// so a newer request that replaces it never sees it.
 pub(crate) struct PoolLoad<T> {
     state: State<T>,
 }
@@ -46,7 +47,19 @@ impl<T: Send + 'static> PoolLoad<T> {
         description: impl Into<Arc<str>>,
         load: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Self {
-        let load = log.wrap(load);
+        Self::start_as(TaskClass::High, tasks, log, description, load)
+    }
+
+    /// [`Self::start`] in the priority class `class` (ENG-044): the select scene's slot models are `blocking` in the
+    /// character-select context (ENG-067, Q-2154).
+    pub(crate) fn start_as(
+        class: TaskClass,
+        tasks: Option<&TaskSender>,
+        log: &LoadLog,
+        description: impl Into<Arc<str>>,
+        load: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Self {
+        let load = log.wrap(class, load);
         let Some(tasks) = tasks else {
             return Self {
                 state: State::Done(Some(load())),
@@ -57,7 +70,7 @@ impl<T: Send + 'static> PoolLoad<T> {
             let _ = send.send(load());
             Next::done(())
         });
-        let task = Task::new(OWNER, TaskClass::High, description, stage).detached();
+        let task = Task::new(OWNER, class, description, stage).detached();
         let state = match tasks.submit(task) {
             Ok(task) => State::Queued {
                 tasks: tasks.clone(),
@@ -103,13 +116,14 @@ impl<T> Drop for PoolLoad<T> {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct LoadLog {
     #[cfg(test)]
-    ran_on: Arc<std::sync::Mutex<Vec<String>>>,
+    ran_on: Arc<std::sync::Mutex<Vec<(String, TaskClass)>>>,
 }
 
 impl LoadLog {
     #[cfg(not(test))]
     fn wrap<T>(
         &self,
+        _class: TaskClass,
         load: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> impl FnOnce() -> Result<T> + Send + 'static {
         load
@@ -118,6 +132,7 @@ impl LoadLog {
     #[cfg(test)]
     fn wrap<T>(
         &self,
+        class: TaskClass,
         load: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> impl FnOnce() -> Result<T> + Send + 'static {
         let ran_on = Arc::clone(&self.ran_on);
@@ -126,7 +141,7 @@ impl LoadLog {
             ran_on
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(thread.name().unwrap_or_default().to_owned());
+                .push((thread.name().unwrap_or_default().to_owned(), class));
             load()
         }
     }
@@ -134,6 +149,17 @@ impl LoadLog {
     /// The name of the thread each load ran on, in the order they ran.
     #[cfg(all(test, feature = "gpu", feature = "dev"))]
     pub(crate) fn threads(&self) -> Vec<String> {
+        self.ran().into_iter().map(|(thread, _)| thread).collect()
+    }
+
+    /// The priority class each load ran in, in the order they ran (ENG-044).
+    #[cfg(all(test, feature = "gpu", feature = "dev"))]
+    pub(crate) fn classes(&self) -> Vec<TaskClass> {
+        self.ran().into_iter().map(|(_, class)| class).collect()
+    }
+
+    #[cfg(all(test, feature = "gpu", feature = "dev"))]
+    fn ran(&self) -> Vec<(String, TaskClass)> {
         self.ran_on
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
