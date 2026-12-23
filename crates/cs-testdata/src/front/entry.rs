@@ -166,6 +166,7 @@ mod tests {
                 save_position: false,
                 slide: None,
                 template: false,
+                form: Default::default(),
             };
             let mut windows = WindowManager::new(
                 [("test".to_owned(), window)].into(),

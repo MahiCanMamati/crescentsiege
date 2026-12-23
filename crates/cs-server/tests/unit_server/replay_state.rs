@@ -869,3 +869,123 @@ async fn q_1822_a_replay_feature_opens_before_the_npcs_quests() {
     assert!(!replies.iter().any(is_quest_list), "{replies:?}");
     talk.end().await;
 }
+
+/// REF-020A (Q-2187), IXS-011: `open_fortune_for_test` opens the fortune through the server's
+/// own opening, as an event's `open` action does: `FortuneOpen` with no NPC and `fortune.cards`,
+/// whose token the server holds, so a draw on it is answered (a pick past the cards
+/// `not_allowed`, pick 0 the card and `ok`) and one on another token is `stale`. A character
+/// not in the zone has no entity; with `fortune.enabled` off the opening refuses `unavailable`.
+#[tokio::test]
+async fn ref_020a_fortune_hook_opens_a_session_the_server_holds() {
+    use super::item_extras::{Fixture, item_result, receive};
+    use cs_bot::proto::{FortuneDraw, ItemCode};
+    let _timed = Timed::start("ref_020a_fortune_hook");
+    let mut f = Fixture::new(true, true, false).await;
+    f.world
+        .server()
+        .open_fortune_for_test(WORLD, 1, f.first)
+        .await
+        .unwrap();
+    let open = f.fortune_open().await;
+    assert_eq!((open.npc, open.cards), (None, 4));
+    for (seq, token, pick, code) in [
+        (1, open.token + 1, 0, ItemCode::Stale),
+        (2, open.token, 4, ItemCode::NotAllowed),
+    ] {
+        f.a.fortune_draw(FortuneDraw { seq, token, pick }).unwrap();
+        item_result(&mut f.a, seq, code).await;
+    }
+    f.a.fortune_draw(FortuneDraw {
+        seq: 3,
+        token: open.token,
+        pick: 0,
+    })
+    .unwrap();
+    let ServerMessage::FortuneCard(card) = receive(&mut f.a, |message| {
+        matches!(message, ServerMessage::FortuneCard(_))
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!((card.token, card.fortune), (open.token, 1));
+    item_result(&mut f.a, 3, ItemCode::Ok).await;
+    // Finch never logs in.
+    assert_eq!(
+        kind(f.world.server().open_fortune_for_test(WORLD, 1, f.target).await),
+        ReplayHookErrorKind::NoEntity
+    );
+    f.end().await;
+
+    let mut off = Fixture::new(false, true, false).await;
+    let error = off
+        .world
+        .server()
+        .open_fortune_for_test(WORLD, 1, off.first)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.to_string().as_str()),
+        (
+            ReplayHookErrorKind::Refused,
+            "item operation failed (Unavailable)"
+        )
+    );
+    let seen = zone_barrier(&mut off.a, off.actor).await;
+    assert!(
+        !seen
+            .iter()
+            .any(|message| matches!(message, ServerMessage::FortuneOpen(_))),
+        "{seen:?}"
+    );
+    off.end().await;
+}
+
+/// REF-020A (Q-2187), IXS-001, IXS-002: `form_choice_for_test` opens a skill's chooser through
+/// the server's own opening, as the skill's landing does: `FormChoiceOpen` of the skill's
+/// `choice_list` with the rows a cast of it offers, replacing the open session, and holding a
+/// new token, so a `FormChoose` on it is answered (a row above the level `requirements`) and
+/// one on the replaced token is `stale`. A skill without a `choice` effect is refused, an
+/// unknown one too, and a character not in the zone has no entity.
+#[tokio::test]
+async fn ref_020a_form_choice_hook_opens_the_skills_choice_list() {
+    use super::item_extras::{Fixture, item_result};
+    use cs_bot::proto::{FormChoose, ItemCode};
+    let _timed = Timed::start("ref_020a_form_choice_hook");
+    let mut f = Fixture::new(true, true, false).await;
+    let cast = f.form_open().await;
+    let server = f.world.server();
+    server.form_choice_for_test(WORLD, 1, f.first, 601).await.unwrap();
+    let ServerMessage::FormChoiceOpen(open) = super::item_extras::receive(&mut f.a, |message| {
+        matches!(message, ServerMessage::FormChoiceOpen(_))
+    })
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!((open.list, open.skill), (4, 601));
+    assert_eq!(open.rows, cast.rows);
+    assert_ne!(open.token, cast.token);
+    for (seq, token, code) in [
+        (1, cast.token, ItemCode::Stale),
+        (2, open.token, ItemCode::Requirements),
+    ] {
+        f.a.form_choose(FormChoose { seq, token, row: 3 }).unwrap();
+        item_result(&mut f.a, seq, code).await;
+    }
+    for (character, skill, expected) in [
+        (f.first, 602, ReplayHookErrorKind::Refused),
+        (f.first, 999, ReplayHookErrorKind::Refused),
+        (f.target, 601, ReplayHookErrorKind::NoEntity),
+    ] {
+        let error = server
+            .form_choice_for_test(WORLD, 1, character, skill)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), expected, "{skill}: {error}");
+        if expected == ReplayHookErrorKind::Refused {
+            assert_eq!(error.to_string(), "the skill has no choice list");
+        }
+    }
+    f.end().await;
+}

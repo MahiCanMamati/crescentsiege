@@ -4,6 +4,7 @@ pub(super) mod actions;
 mod conditions;
 mod dialogue;
 mod extensions;
+pub(super) mod members;
 pub(super) mod quests;
 mod recommend;
 mod world;
@@ -113,6 +114,8 @@ pub(super) enum Effect {
     Place(Placement, Option<std::sync::Arc<crate::war::Place>>),
     /// The built-in offer dialogue of a quest whose `offer_event` declined (NQS-041, Q-1935).
     Offer(EntityId, u32),
+    /// `take_item` and `teleport` work for the runner's other party or clan members (Q-2193).
+    Members(Vec<(cs_storage::CharId, members::MemberAction)>),
 }
 
 /// NQS-024 (Q-2081): `effects` less the dialogues and windows a run shows, for a character that is

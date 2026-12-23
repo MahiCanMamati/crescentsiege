@@ -66,7 +66,7 @@ use super::{
     model::{self, Action, ArrivalKind, Direction, Recording},
     report::{Report, Run, Window},
     server::{Embedded, EventContext, InvitePacing, Placed},
-    setup::{self, Event, PlacementKind, TimedEvent},
+    setup::{self, Event, PlacementKind, SelectedWindow, TimedEvent},
     start::{Camera, Equipment, Hotkey, Slot, Start, WeatherChange, Zone, clockwise_radians},
     traffic::{self, Connection, Deadline, Link, Port},
 };
@@ -1552,7 +1552,8 @@ impl<'a> Live<'a> {
             Event::WarmapFlags { .. } => Some("WarObjectives"),
             Event::WarmapScore { .. } => Some("WarScore"),
             Event::WarmapFlagChange { .. } => Some("WarObjectiveChange"),
-            Event::SelectWindow { .. } => Some("FeatureOpen"),
+            // Q-2187: the server's opening of the window.
+            Event::SelectWindow { .. } => timed.event.selected_window().and_then(SelectedWindow::opened),
             Event::ShowIcon { .. } => Some("ItemShowcase"),
             // A placed player's request: what the character's client gets from it.
             Event::TradeRequest { .. } => Some("TradeAsked"),

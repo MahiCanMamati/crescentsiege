@@ -318,6 +318,7 @@ mod tests {
             save_position: false,
             slide: None,
             template: false,
+            form: Default::default(),
         };
         // A base layout with variants from 1600 and 1280, listed in any order.
         let sized = window(

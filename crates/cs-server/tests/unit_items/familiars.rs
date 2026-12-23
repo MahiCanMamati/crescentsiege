@@ -28,6 +28,10 @@ mod records;
 mod requests;
 #[path = "familiars/seed.rs"]
 mod seed;
+#[path = "familiars/statuses.rs"]
+mod statuses;
+#[path = "familiars/targets.rs"]
+mod targets;
 
 const KINDS: &str = "
 [[row]]

@@ -4,6 +4,13 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Window registry entries take `form` (LAY-040, Q-2196): `"current"` (the default) or `"older"`, read into the new
+  `layout::registry::WindowForm` on `Window::form`. It only picks the way-in route `check-content` checks a window
+  by. Breaking: `Window` has the new field `form`, so code that builds it with a struct literal must set it.
+
+- Event sets: new action `national_points { amount: i32 }`; `take_item` accepts `whole_place` and `for`; `teleport`
+  accepts `for` and, with `for = 'clan'`, a non-empty `for_zones` (NQS-022, Q-2193).
+
 - Effect format version 2 (FXF-010, Q-1879): the particle block gains `thin_near` and `thin_far` (f32 metres,
   0 to 10,000 each, finite) after `emitter_rate`, a part's own thinning range (FXR-032), per side: a 0 side means
   the profile's value for that side (Q-1881). When both are non-zero, `thin_near` < `thin_far`; `read`,

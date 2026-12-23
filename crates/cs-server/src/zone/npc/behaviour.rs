@@ -61,7 +61,13 @@ pub(super) async fn think(id: EntityId, zone: &mut Zone) {
             }
         }
         State::Attacking | State::Tracing | State::Fighting => engage(id, zone, state, step_ticks).await,
-        State::Fainting => transition(zone, id, State::Standing, 0),
+        // WLD-075, SKS-084: a `stunned` NPC faints for as long as the stun lasts; its end stands it
+        // up (`refresh_npc_statuses`). Only a faint without a stun ends here, when its time is up.
+        State::Fainting => {
+            if !zone.skill_active(id, crate::data::skills::StatusState::Stunned) {
+                transition(zone, id, State::Standing, 0);
+            }
+        }
         State::Sleeping => {
             let settings = &zone.simulation.npc;
             let hour = f64::from(zone.time.hours(zone.map.server.id));

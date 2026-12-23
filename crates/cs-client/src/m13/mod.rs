@@ -46,6 +46,7 @@ pub(crate) fn apply_window_layouts(profile: &Profile, registry: &mut WindowRegis
                 save_position: false,
                 slide: None,
                 template: false,
+                form: Default::default(),
             },
         );
     }

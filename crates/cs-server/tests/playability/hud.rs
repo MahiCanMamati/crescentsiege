@@ -107,6 +107,8 @@ struct Found {
     warnings: Vec<String>,
     /// Every warning of the report, not only the HUD binding ones.
     all_warnings: Vec<String>,
+    /// Every error of the report, not only the HUD binding ones.
+    all_errors: Vec<String>,
 }
 
 impl Found {
@@ -170,10 +172,12 @@ fn check(case: Case) -> Found {
         .collect();
     assert!(other.is_empty(), "{other:?}");
     let all_warnings = report.warnings.iter().map(ToString::to_string).collect();
+    let all_errors = report.problems.iter().map(ToString::to_string).collect();
     Found {
         errors: hud(report.problems),
         warnings: hud(report.warnings),
         all_warnings,
+        all_errors,
     }
 }
 
@@ -604,4 +608,78 @@ fn t_tst_041_q2027_a_registry_without_a_tooltip_entry_warns() {
         ..Case::default()
     });
     assert!(!tooltip_warning(&with), "{with:?}");
+}
+
+/// TST-041 (Q-2194): `check-content` fails a release whose front end gives one nation no way in: nation 2's
+/// `character_select` layout lacks `start`, and the error names that nation, the window and the role. With the
+/// control in both nations' layouts the way in is clean.
+#[test]
+fn t_tst_041_q2194_a_nation_without_a_select_start_fails_check_content() {
+    let front = |select_two: Vec<N>| {
+        check(Case {
+            files: PLAYERS.to_vec(),
+            windows: "[login]\nlayout = 'ui/login.cslayout'\n\
+                      [character_select]\nlayout = { 1 = 'ui/select_one.cslayout', 2 = 'ui/select_two.cslayout' }\n\
+                      [character_create]\nlayout = 'ui/create.cslayout'\n",
+            layouts: vec![
+                (
+                    "ui/login.cslayout",
+                    layout(&[
+                        G(
+                            "panel_account",
+                            vec![C("account", "button"), C("password", "button")],
+                        ),
+                        G("world_list", Vec::new()),
+                    ]),
+                ),
+                (
+                    "ui/select_one.cslayout",
+                    layout(&[
+                        C("start", "button"),
+                        C("create", "button"),
+                        C("info_class", "text"),
+                        C("info_level", "text"),
+                    ]),
+                ),
+                ("ui/select_two.cslayout", layout(&select_two)),
+                (
+                    "ui/create.cslayout",
+                    layout(&[
+                        G("races", Vec::new()),
+                        G("classes", Vec::new()),
+                        G("name", Vec::new()),
+                    ]),
+                ),
+            ],
+            ..Case::default()
+        })
+    };
+    let way_in = |found: &Found| {
+        found
+            .all_errors
+            .iter()
+            .filter(|line| line.contains("TST-041 way in:"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let broken = front(vec![
+        C("create", "button"),
+        C("info_class", "text"),
+        C("info_level", "text"),
+    ]);
+    assert_eq!(
+        way_in(&broken),
+        [
+            "ui/select_two.cslayout: TST-041 way in: window character_select: role start (path start) did not \
+          resolve, for nation 2 (Q-2194)"
+        ],
+        "{broken:?}"
+    );
+    let complete = front(vec![
+        C("start", "button"),
+        C("create", "button"),
+        C("info_class", "text"),
+        C("info_level", "text"),
+    ]);
+    assert_eq!(way_in(&complete), Vec::<String>::new(), "{complete:?}");
 }

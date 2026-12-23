@@ -1813,14 +1813,15 @@ lines = [{{text='{{ctx}} {{name}}'}}]
     }
 }
 
-// IWN-050 (Q-1804, Q-1909): while an icon is held, its emptied source cell shows no tooltip and another filled cell
-// still shows its own; after the drag ends, no tooltip shows while the cursor stays still; once it moves the tooltip
-// shows at once, as before the drag.
+// IWN-050 (Q-1909, Q-2191): while an icon is held, its emptied source cell shows no tooltip and another filled cell
+// still shows its own. After the drag ends there is no wait for the cursor to move (Q-2191, replacing Q-1804): the
+// drop's request locks the window, which shows none; once the answer unlocks it, the tooltip shows at once with the
+// cursor still, for what the cell under the cursor holds then.
 #[test]
-fn iwn_050_no_tooltip_after_a_drop_until_the_cursor_moves() {
+fn iwn_050_after_a_drop_the_tooltip_shows_once_the_window_is_idle() {
     use crate::{
         items::core::{Core, Hand, Source},
-        session::messages::AreaSize,
+        session::messages::{AreaSize, InventoryReason, SlotChange},
     };
     let fixture = Fixture::new(
         r#"
@@ -1838,6 +1839,24 @@ lines = [{text='{name} {count:int}'}]
         20,
     );
     other.inst.count = 4;
+    // The answer to dropping the bag item on the other cell: the two swap places.
+    let swapped = ServerMessage::InventoryUpdate {
+        reason: InventoryReason::Move,
+        changes: vec![
+            SlotChange {
+                pos: BAG,
+                inst: Some(other.inst.clone()),
+            },
+            SlotChange {
+                pos: other.pos,
+                inst: Some(entry(BAG, 19).inst),
+            },
+        ],
+        money: None,
+        weight: None,
+        areas: None,
+        notice: None,
+    };
     let message = ServerMessage::Inventory {
         money: 0,
         weight: 0,
@@ -1882,14 +1901,19 @@ lines = [{text='{name} {count:int}'}]
         .into_iter()
         .find(|cell| cell.source == Source::Place((BAG.area, BAG.index)))
         .expect("the bag cell");
-    // One client frame: the hand as the inventory left it, then the tooltip over what the inventory draws.
-    let mut frame = |held: bool, (x, y): (f64, f64)| {
+    // One client frame: the server's answer if one arrives, the hand and the window's lock as the inventory left
+    // them, then the tooltip over what the inventory draws.
+    let mut frame = |held: bool, locked: bool, answer: Option<&ServerMessage>, (x, y): (f64, f64)| {
+        if let Some(message) = answer {
+            tooltip.observe(message);
+            core.observe(&mut ui, &data, message, None);
+        }
         core.hand = held.then(|| Hand {
             cell: source.clone(),
             item: entry(BAG, 19).inst,
             size: [40, 40],
         });
-        tooltip.track_drag(core.hand.is_some(), Some(CursorPosition { x, y }));
+        ui.set_locked(window, locked);
         let drawn = core.drawn_counts(&inventory.cells(&ui, &windows, &data, &core));
         present_drawn(
             &mut tooltip,
@@ -1909,26 +1933,59 @@ lines = [{text='{name} {count:int}'}]
     };
     let shown = Some("Test armour 1");
     let other = Some("Test armour 4");
-    for (step, held, point, expected) in [
-        ("hovering the bag item", false, (20., 20.), shown),
+    // `locked`: whether the drop's request locks the inventory on that frame; `answer`: the server's answer, which
+    // arrives before that frame.
+    for (step, held, locked, answer, point, expected) in [
+        ("hovering the bag item", false, false, None, (20., 20.), shown),
         (
             "its icon held, over its emptied source cell",
             true,
+            false,
+            None,
             (20., 20.),
             None,
         ),
-        ("another filled cell during the hold", true, (70., 20.), other),
-        ("back over the source cell", true, (20., 20.), None),
-        ("the drop frame", false, (20., 20.), None),
-        ("the cursor stays still", false, (20., 20.), None),
-        ("the cursor moved", false, (21., 20.), shown),
-        ("and stays", false, (21., 20.), shown),
-        // A drop with the cursor elsewhere shows it again when the cursor returns over the item.
-        ("held away from the cells", true, (60., 60.), None),
-        ("dropped there", false, (60., 60.), None),
-        ("back over the item", false, (20., 20.), shown),
+        (
+            "another filled cell during the hold",
+            true,
+            false,
+            None,
+            (70., 20.),
+            other,
+        ),
+        ("back over the source cell", true, false, None, (20., 20.), None),
+        // Dropped back on its own cell: nothing to ask, so the window stays idle.
+        ("the drop frame", false, false, None, (20., 20.), shown),
+        ("the cursor stays still", false, false, None, (20., 20.), shown),
+        // Before Q-2191 none showed until the cursor moved (Q-1804).
+        ("and still", false, false, None, (20., 20.), shown),
+        // Dropped on the other cell: the move's request locks the window until the answer swaps the two.
+        ("held over the other cell", true, false, None, (70., 20.), other),
+        (
+            "dropped there, the request sent",
+            false,
+            true,
+            None,
+            (70., 20.),
+            None,
+        ),
+        ("the request is pending", false, true, None, (70., 20.), None),
+        (
+            "the answer swaps them and unlocks",
+            false,
+            false,
+            Some(&swapped),
+            (70., 20.),
+            shown,
+        ),
+        ("the cursor stays still", false, false, None, (70., 20.), shown),
+        ("over the first cell", false, false, None, (20., 20.), other),
+        // A drop away from the cells shows the item again when the cursor returns over it.
+        ("held away from the cells", true, false, None, (60., 60.), None),
+        ("dropped there", false, false, None, (60., 60.), None),
+        ("back over the item", false, false, None, (70., 20.), shown),
     ] {
-        assert_eq!(frame(held, point).as_deref(), expected, "{step}");
+        assert_eq!(frame(held, locked, answer, point).as_deref(), expected, "{step}");
     }
 }
 
@@ -2020,7 +2077,6 @@ lines = [{text='{name}'}]
             tooltip.observe(message);
         }
         ui.set_locked(window, locked);
-        tooltip.track_drag(false, Some(CursorPosition { x, y }));
         let lines = present_drawn(
             &mut tooltip,
             (&windows, &mut ui),
@@ -2525,7 +2581,6 @@ lines = [{text='{ctx} {name}'}]
             &frame,
             (0.0, &mut Mono, &mut random),
         );
-        tooltip.track_drag(core.hand.is_some(), frame.input.cursor);
         let drawn = service.drawn_cells(&core, &ui, &windows, &data);
         let empty = empty_nodes(&drawn);
         let lines = present_drawn(
@@ -2901,7 +2956,6 @@ lines = [{text='{ctx} {name} {count:int}'}]
             &frame,
             (0.0, &mut Mono, &mut random),
         );
-        tooltip.track_drag(core.hand.is_some(), frame.input.cursor);
         let drawn = service.drawn_cells(&core, &ui, &windows, &data);
         let lines = present_drawn(
             &mut tooltip,

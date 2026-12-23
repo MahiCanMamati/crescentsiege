@@ -9,7 +9,7 @@ use cs_storage::{EventLog, ItemLogKind};
 use toml::{Table, Value};
 
 use super::{Audience, Effect, Flow, Placement, Run, Window, Zone, args, boolean, integer, text, values};
-use crate::inventory::{ItemError, ItemOutcome, ItemPlayer, balance, check_weight, initial_item, log, take};
+use crate::inventory::{ItemError, ItemOutcome, ItemPlayer, balance, check_weight, initial_item, log};
 use crate::zone::{ZoneSession, party_award::LevelGain};
 
 impl Run<'_> {
@@ -43,20 +43,11 @@ impl Run<'_> {
             ),
             "set_var" | "set_world_var" => return self.variable(op, name == "set_world_var"),
             "teleport" => {
-                let Some(destination) = self.destination(op) else {
+                if !self.teleport(op) {
                     return Flow::Fail;
-                };
-                let place = match self.zone.war_reserve(self.player, destination.zone) {
-                    Ok(place) => place,
-                    Err(refusal) => {
-                        refusal.send(&self.player.output);
-                        return Flow::Fail;
-                    }
-                };
-                self.character.state.position = destination.position;
-                self.character.state.heading = destination.heading;
-                self.effects.push(Effect::Place(destination, place));
+                }
             }
+            "national_points" => self.add_national_points(integer(op, "amount").unwrap_or_default()),
             "open" => return self.open(op),
             "notice" => self.notice(op),
             "story_scene" => self.effects.push(Effect::Message(
@@ -385,37 +376,30 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn take_item(&mut self, op: &Table) -> ItemOutcome<()> {
-        let mut count = integer(op, "count").unwrap_or(1u32);
-        let mut places = self.places.clone();
-        let mut removed = Vec::new();
-        let profile = &self.zone.simulation.inventory;
-        for (place, item) in self.carried(op, "bag").rev() {
-            if self.player.inventory.place_locked(place) {
-                return Err(ItemError::Busy);
+    /// NQS-022 `teleport` for the runner: false when the arrival check fails.
+    pub(super) fn teleport_own(&mut self, op: &Table) -> bool {
+        let Some(destination) = self.destination(op) else {
+            return false;
+        };
+        let place = match self.zone.war_reserve(self.player, destination.zone) {
+            Ok(place) => place,
+            Err(refusal) => {
+                refusal.send(&self.player.output);
+                return false;
             }
-            let units = count.min(item.count);
-            if units == item.count && !profile.can_remove(place, &places) {
-                return Err(ItemError::NotAllowed);
-            }
-            removed.push(take(&mut places, place, item.serial, units)?);
-            count -= units;
-            if count == 0 {
-                break;
-            }
-        }
-        if count != 0 {
-            return Err(ItemError::NotAllowed);
-        }
-        let now = crate::login::now();
-        self.item_log.extend(
-            removed
-                .into_iter()
-                .map(|item| log(&self.character, ItemLogKind::Script, Some(item), 0, false, now)),
-        );
-        self.places = places;
-        self.refresh_items();
-        Ok(())
+        };
+        self.character.state.position = destination.position;
+        self.character.state.heading = destination.heading;
+        self.effects.push(Effect::Place(destination, place));
+        true
+    }
+
+    /// NQS-022 `national_points` (Q-2193): `amount` added to the character's national points,
+    /// floored at 0 and not capped; `points_month` is left as it is. The commit sends the points
+    /// stats (WAR-042's `points.stat`) as it does for a quest's national points.
+    fn add_national_points(&mut self, amount: i32) {
+        let standing = &mut self.character.state.standing;
+        standing.points = standing.points.saturating_add(i64::from(amount)).max(0);
     }
 
     pub(super) fn refresh_items(&mut self) {
@@ -542,7 +526,7 @@ impl Run<'_> {
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-    fn destination(&self, op: &Table) -> Option<Placement> {
+    pub(super) fn destination(&self, op: &Table) -> Option<Placement> {
         let state = &self.character.state;
         let mut seed = self.zone.npcs.rng.next_u64();
         let mut placement = if let Some(id) = integer::<u32>(op, "warp") {
@@ -829,6 +813,7 @@ impl Zone {
                 Effect::Place(destination, place) => {
                     self.event_placements.push((entity, destination, place));
                 }
+                Effect::Members(actions) => self.send_member_actions(actions),
                 Effect::Offer(npc, quest) => self.show_quest_offer(entity, npc, quest, false),
             }
         }

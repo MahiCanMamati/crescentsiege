@@ -616,6 +616,7 @@ pub(super) fn signatures() -> Vec<RuleSignature> {
                             "run",
                             "give_item",
                             "take_item",
+                            "national_points",
                             "give_money",
                             "take_money",
                             "give_experience",

@@ -255,10 +255,13 @@ impl HelpTab {
         self.clear_rows(tree, controls);
         let Some(tree_id) = controls.tree else { return };
         if let Some(ControlState::Tree(state)) = tree.node_mut(tree_id).map(|node| &mut node.control) {
-            // Q-2086: Q-1807's tree rule with item gap 3, line gap 3 and indent 35.
+            // Q-2086: Q-1807's tree rule with item gap 3, line gap 3 and indent 35; the first entry starts the item gap
+            // right of the tree, and each entry's text draws by its template's alignment (Q-2190).
             state.metrics = RowMetrics {
                 min_pitch: heading_min_pitch(&controls.heading),
                 button_gap: ITEM_GAP,
+                item_gap: ITEM_GAP,
+                aligned_text: true,
             };
             state.lists = Some(ListMetrics {
                 indent: INDENT,

@@ -44,7 +44,9 @@ use super::{
     Content, Endpoint,
     bots::{Goods, Login, PlayerBot, SeededBot},
     model::Recording,
-    setup::{self, ClanRole, Cloak, Event, Loot, MoveKind, Placement, PlacementKind, TimedEvent, WindowKind},
+    setup::{
+        self, ClanRole, Cloak, Event, Loot, MoveKind, Placement, PlacementKind, SelectedWindow, TimedEvent,
+    },
     start::{Equipment, Id, Inventory, Nation, ServerProfile, Slot, Start, UNSPENT, Zone},
     traffic::{Pump, SYNC_MARK},
 };
@@ -74,9 +76,10 @@ pub(super) struct Embedded {
     war_opens: BTreeMap<usize, u16>,
     /// Q-1733: the start's `war`, open before the character entered.
     war: Option<u16>,
-    /// REF-020A: the npc and monster placements that are alive, by ID and template, in the setup's order: the NPCs a
-    /// `quest_menu` opens at.
-    npcs: Vec<(String, u32)>,
+    /// REF-020A: the npc and monster placements that are alive, by ID and template, in the setup's order, with the
+    /// `item_services` id the server's routing gives the NPC ([`offered_service`]): the NPCs a `quest_menu` opens at, and a
+    /// `select_window` of the familiar service (Q-2187).
+    npcs: Vec<(String, u32, Option<u16>)>,
     /// Q-1905 (REF-020A): the PKG-042 digest of the release the server runs, where the start's `[server]` values made
     /// it a copy of the client's; `None` when the server runs the client's release.
     pub release_hash: Option<[u8; 32]>,
@@ -545,6 +548,18 @@ impl Embedded {
             let _ = stop(&runtime, server);
             return Err(error);
         }
+        let npcs = start
+            .into_iter()
+            .flat_map(|start| &start.placements)
+            .filter(|placement| placement.kind != PlacementKind::Player && !placement.dead)
+            .filter_map(|placement| {
+                Some((
+                    placement.id.clone(),
+                    placement.template?,
+                    offered_service(server.content(), placement),
+                ))
+            })
+            .collect();
         Ok(Self {
             server,
             runtime,
@@ -559,12 +574,7 @@ impl Embedded {
             party_character,
             war_opens,
             war,
-            npcs: start
-                .into_iter()
-                .flat_map(|start| &start.placements)
-                .filter(|placement| placement.kind != PlacementKind::Player && !placement.dead)
-                .filter_map(|placement| Some((placement.id.clone(), placement.template?)))
-                .collect(),
+            npcs,
             account_name,
             character_name,
             notes,
@@ -1158,12 +1168,28 @@ impl Embedded {
             | Event::AllianceLeave { .. }
             | Event::RoomJoin { .. }
             | Event::RoomChat { .. } => self.request(event, own).await?,
-            Event::SelectWindow { .. } | Event::ShowIcon { .. } => {
-                let message = self.item_extra_window(event)?;
-                if !server.send_to_character_for_test(player, message).await {
-                    return Err(format!("the server refused {}'s message", event.name()).into());
+            // Q-2187: the familiar service, the fortune and the form chooser through the server's own openings.
+            Event::SelectWindow { .. } => match event.selected_window() {
+                Some(SelectedWindow::FamiliarService) => {
+                    self.familiar_service(player, placed, (zone, player_zone)).await?;
                 }
-            }
+                Some(SelectedWindow::Fortune) => {
+                    let what = "select_window kind 16 (the fortune)";
+                    server
+                        .open_fortune_for_test(world, player_zone, player)
+                        .await
+                        .map_err(|error| opening_refusal(what, &error))?;
+                }
+                Some(SelectedWindow::FormChoice(skill)) => {
+                    let what = format!("select_window disguise (magic {skill})");
+                    server
+                        .form_choice_for_test(world, player_zone, player, skill)
+                        .await
+                        .map_err(|error| opening_refusal(&what, &error))?;
+                }
+                _ => self.send_item_extra_window(event, player).await?,
+            },
+            Event::ShowIcon { .. } => self.send_item_extra_window(event, player).await?,
             event => {
                 let sender = match event {
                     Event::NoticeTop { from: Some(from), .. } => self.sender(from),
@@ -1184,23 +1210,32 @@ impl Embedded {
         Ok(None)
     }
 
-    /// REF-020A: the item-extra window a `select_window` or `show_icon` opens (specs/2K), as the server's own openings
-    /// send it; neither keeps server state. `select_window` kind 11 is the preview at its first tab with no NPC
-    /// (MAP-854, IXC-020: `Zone::feature_open`'s message); `show_icon` is the server's showcase of the item
+    /// Sends the character the message of [`Self::item_extra_window`].
+    async fn send_item_extra_window(&self, event: &Event, player: cs_storage::CharId) -> Result<()> {
+        let message = self.item_extra_window(event)?;
+        if !self.server.send_to_character_for_test(player, message).await {
+            return Err(format!("the server refused {}'s message", event.name()).into());
+        }
+        Ok(())
+    }
+
+    /// REF-020A: the item-extra window a `select_window` or `show_icon` opens (specs/2K) where it keeps no server
+    /// state, as the server's own openings send it. `select_window` kind 11 is the preview at its first tab with no
+    /// NPC (MAP-854, IXC-020: `Zone::feature_open`'s message); `show_icon` is the server's showcase of the item
     /// (IXS-020, IXC-030, as the GM `showcase` command sends it): no durability, so the client shows the item's
     /// maximum, the profile's `showcase.delay`, and no text, so the item's name. An item the release lacks is refused
-    /// as that command refuses it. Other windows are missing features.
+    /// as that command refuses it. A kind with no window mapping is a missing feature; the windows whose session the
+    /// server holds open through its hooks instead (Q-2187).
     fn item_extra_window(&self, event: &Event) -> Result<ServerMessage> {
         use cs_proto::{FeatureOpen, FeatureWindow, ItemShowcase};
         match event {
-            Event::SelectWindow {
-                kind: Some(WindowKind::Number(setup::PREVIEW_KIND)),
-                ..
-            } => Ok(ServerMessage::FeatureOpen(FeatureOpen {
-                window: FeatureWindow::Preview,
-                npc: None,
-                arg: 0,
-            })),
+            Event::SelectWindow { .. } if event.selected_window() == Some(SelectedWindow::Preview) => {
+                Ok(ServerMessage::FeatureOpen(FeatureOpen {
+                    window: FeatureWindow::Preview,
+                    npc: None,
+                    arg: 0,
+                }))
+            }
             Event::ShowIcon { item } => {
                 let content = self.content();
                 let catalog = ItemCatalog::open(
@@ -1224,6 +1259,61 @@ impl Embedded {
                     .unwrap_or_else(|| format!("{} opens no item-extra window", event.name())),
             )
             .into()),
+        }
+    }
+
+    /// Q-2187 (REF-020A, MAP-755): a `select_window` of kind 9 opens the release's `familiar` service through the
+    /// server's own opening of a service at an NPC (`open_service_for_test`: alive, not trading, the NPC in range,
+    /// then `ServiceOpen` and the service window), at the first live npc placement whose routing gives it that
+    /// service ([`offered_service`]), else the zone's own spawn of the lowest template whose `service` it is, as a `quest_menu` finds its NPC
+    /// ([`Self::quest_npc`]). A release without the service, or a zone with no such NPC, is a missing prerequisite.
+    async fn familiar_service(
+        &self,
+        player: cs_storage::CharId,
+        placed: &BTreeMap<String, Placed>,
+        (start, current): (u16, u16),
+    ) -> Result<()> {
+        const WHAT: &str = "select_window kind 9 (the familiar service, MAP-755)";
+        let content = self.content();
+        let service = service_id(content, FAMILIAR_SERVICE).ok_or_else(|| {
+            PrerequisiteMissing(format!("{WHAT}: the release has no {FAMILIAR_SERVICE:?} service"))
+        })?;
+        let mut npc = None;
+        if start == current {
+            for (id, _, _) in self
+                .npcs
+                .iter()
+                .filter(|(_, _, offered)| *offered == Some(service))
+            {
+                if let Some(placed) = placed.get(id)
+                    && npc_alive(&self.server, self.world, current, placed.id).await
+                {
+                    npc = Some(placed.id);
+                    break;
+                }
+            }
+        }
+        if npc.is_none() {
+            for template in service_templates(content, service) {
+                if let Some((id, _)) = zone_spawn(&self.server, self.world, current, template).await {
+                    npc = Some(id);
+                    break;
+                }
+            }
+        }
+        let npc = npc.ok_or_else(|| {
+            PrerequisiteMissing(format!(
+                "{WHAT}: no live NPC offering the {FAMILIAR_SERVICE:?} service is placed or spawned in the \
+                 character's zone"
+            ))
+        })?;
+        match self
+            .server
+            .open_service_for_test(self.world, current, player, npc, service)
+            .await
+        {
+            cs_proto::ItemCode::Ok => Ok(()),
+            code => Err(format!("{WHAT}: the server refused the service at NPC {npc} ({code:?})").into()),
         }
     }
 
@@ -1648,7 +1738,7 @@ impl Embedded {
         (start, current): (u16, u16),
     ) -> Option<EntityId> {
         if start == current {
-            for (id, _) in self.npcs.iter().filter(|(_, of)| *of == template) {
+            for (id, _, _) in self.npcs.iter().filter(|(_, of, _)| *of == template) {
                 if let Some(placed) = placed.get(id)
                     && npc_alive(&self.server, self.world, current, placed.id).await
                 {
@@ -3822,6 +3912,20 @@ fn placement_service(content: &ContentBundle, placement: &Placement) -> Result<O
     let Some(key) = &placement.service else {
         return Ok(None);
     };
+    service_id(content, key).map(Some).ok_or_else(|| {
+        format!(
+            "placement {:?}: the release has no service {key:?} (Q-1940)",
+            placement.id
+        )
+        .into()
+    })
+}
+
+/// MAP-749: the `item_services` key of the familiar service, which a `select_window` of kind 9 opens (Q-2187).
+const FAMILIAR_SERVICE: &str = "familiar";
+
+/// The id of the release's `item_services` row whose `key` is `key`.
+fn service_id(content: &ContentBundle, key: &str) -> Option<u16> {
     content
         .tables
         .get(cs_profile::engine::companion_tables::ITEM_SERVICES)
@@ -3833,14 +3937,66 @@ fn placement_service(content: &ContentBundle, placement: &Placement) -> Result<O
             }
             _ => None,
         })
-        .map(Some)
-        .ok_or_else(|| {
-            format!(
-                "placement {:?}: the release has no service {key:?} (Q-1940)",
-                placement.id
-            )
-            .into()
+}
+
+/// Q-2187 (REF-020A): the `item_services` id the server's routing gives the talk of `placement`'s NPC (Q-1749,
+/// Q-1940): the placement's `service` while no template of the release has its `type`, else the `service` column
+/// of its routing template, the lowest template of its `type` or its own.
+fn offered_service(content: &ContentBundle, placement: &Placement) -> Option<u16> {
+    let routing = placement.npc_type.and_then(|kind| type_template(content, kind));
+    if placement.npc_type.is_some()
+        && routing.is_none()
+        && let Ok(Some(service)) = placement_service(content, placement)
+    {
+        return Some(service);
+    }
+    let template = routing.or(placement.template)?;
+    let combat = content.tables.get(cs_profile::engine::npcs::NPC_COMBAT)?;
+    match combat.get(template)?.get("service")? {
+        Value::UInt(service) => u16::try_from(service).ok(),
+        _ => None,
+    }
+}
+
+/// Q-1749: the lowest-id NPC template of the release whose `type` is `kind`.
+fn type_template(content: &ContentBundle, kind: u16) -> Option<u32> {
+    content
+        .tables
+        .get("npc_templates")?
+        .rows()
+        .filter_map(|row| match (row.key(), row.get("type")) {
+            (KeyRef::U32(id), Some(Value::UInt(of))) if of == u64::from(kind) => Some(id),
+            _ => None,
         })
+        .min()
+}
+
+/// Q-2187: the NPC templates whose own `service` column is `service`, lowest id first: the zone spawns a
+/// `select_window` of kind 9 opens at when no placement offers it.
+fn service_templates(content: &ContentBundle, service: u16) -> Vec<u32> {
+    let mut templates: Vec<u32> = content
+        .tables
+        .get(cs_profile::engine::npcs::NPC_COMBAT)
+        .into_iter()
+        .flat_map(|table| table.rows())
+        .filter_map(|row| match (row.key(), row.get("service")) {
+            (KeyRef::U32(id), Some(Value::UInt(of))) if of == u64::from(service) => Some(id),
+            _ => None,
+        })
+        .collect();
+    templates.sort_unstable();
+    templates
+}
+
+/// Q-2187 (REF-020A): a refusal of the server's fortune or form-choice opening. The opening's own refusal (the
+/// fortune off or used up, a skill without a choice list) is a missing prerequisite of the setup; the rest keep
+/// [`hook_refusal`]'s reasons.
+fn opening_refusal(what: &str, error: &ReplayHookError) -> Box<dyn std::error::Error + Send + Sync> {
+    let reason = hook_refusal(what, error, "the character is not alive in its zone");
+    match error.kind() {
+        ReplayHookErrorKind::Refused => PrerequisiteMissing(reason).into(),
+        _ => reason.into(),
+    }
 }
 
 /// Whether the release has a text for the string key `key` in `language`.

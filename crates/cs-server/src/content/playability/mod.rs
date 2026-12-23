@@ -5,6 +5,7 @@ mod damageability;
 mod effects;
 mod hud;
 mod links;
+mod way_in;
 
 use std::collections::BTreeMap;
 
@@ -24,6 +25,7 @@ pub(super) fn check(
     clips::check(bundle, &mut diagnostics.problems);
     links::check(bundle, &mut diagnostics.problems);
     hud::check(bundle, tables, diagnostics);
+    way_in::check(bundle, diagnostics);
     damageability::check(bundle, diagnostics);
     effects::check(bundle, &mut diagnostics.problems);
 }

@@ -2723,6 +2723,95 @@ fn iwn_050_q2179_right_click_staging_shows_the_rest_of_the_stack_at_once() {
     assert_eq!(title(&front).as_deref(), Some("Fixture wares [3]"));
 }
 
+const OPEN_DEPOSIT: u16 = 35;
+
+/// IWN-050 (Q-2191, replacing Q-1804's wait for the cursor to move): a bag item dragged into storage sends its move
+/// and locks the window, which shows no tooltip while the request is pending; once the storage answer places the
+/// item and unlocks the window, the moved item's tooltip shows at once with the cursor still over the storage cell.
+#[test]
+fn iwn_050_q2191_a_drop_into_storage_shows_the_moved_item_once_the_answer_places_it() {
+    let item = stack(100, 1);
+    let bag = at(BAG, 0);
+    let stored = at(2, 0);
+    let deposit = ClientMessage::ItemMove {
+        seq: 0,
+        from: bag,
+        to: stored,
+        serial: item.serial,
+        count: 1,
+    };
+    let placed = ServerMessage::InventoryUpdate {
+        reason: InventoryReason::Storage,
+        changes: vec![
+            SlotChange { pos: bag, inst: None },
+            SlotChange {
+                pos: stored,
+                inst: Some(item.clone()),
+            },
+        ],
+        money: None,
+        weight: None,
+        areas: None,
+        notice: None,
+    };
+    let script = on(
+        WorldScript::new(OWN).at(1, snapshot(0, 0, 100, vec![(bag, item)])),
+        ClientMessage::Emote { action: OPEN_DEPOSIT },
+        vec![ServerMessage::StorageOpen {
+            npc: OTHER,
+            area: 2,
+            size: 2,
+            pages: 1,
+            money: 0,
+            slots: vec![],
+        }],
+    )
+    .on_send(deposit.clone(), [(8, placed), (9, ack(0, ItemCode::Ok))]);
+    let mut source = extras_source();
+    let (store, bag_cell) = (
+        "kind='area'\narea_kind='items_storage'",
+        "kind='area'\narea_kind='items_bag'",
+    );
+    let storage = [
+        node("root.children", "store0", "[5,40,25,60]", store),
+        node("root.children", "store1", "[35,40,55,60]", store),
+        node("root.children", "bag0", "[5,68,25,88]", bag_cell),
+    ]
+    .concat();
+    source.insert(
+        "ui/merchant/storage.cslayout",
+        layout::write(&layout_source("[0,0,180,100]", &storage)).unwrap(),
+    );
+    let (mut front, mut clock, recording) = seal_click_session_from(source, script, "");
+    send_signal(&mut front, &mut clock, OPEN_DEPOSIT);
+    assert!(shown(&front, "storage"));
+    let window = front.ui.windows.named_window("storage").unwrap();
+    let title =
+        |front: &FrontRuntime| shown(front, "item_info").then(|| value(front, "item_info", "string_0"));
+    hover(&mut front, &mut clock, "storage", "bag0");
+    assert_eq!(title(&front).as_deref(), Some("Fixture wares"));
+
+    drag(&mut front, &mut clock, "storage", "bag0", "store0");
+    assert_eq!(item_requests(&recording), [deposit]);
+    assert!(item_core(&front).locked(window), "the request is pending");
+    assert_eq!(title(&front), None, "no tooltip while the request is pending");
+    run_until(&mut front, &mut clock, |front| !item_core(front).locked(window));
+    // Before Q-2191 none showed here until the cursor moved (Q-1804).
+    assert_eq!(
+        title(&front).as_deref(),
+        Some("Fixture wares"),
+        "the answer placed the item: its tooltip at once, the cursor still"
+    );
+    frames(&mut front, &mut clock, 3);
+    assert_eq!(
+        title(&front).as_deref(),
+        Some("Fixture wares"),
+        "the cursor still"
+    );
+    hover(&mut front, &mut clock, "storage", "bag0");
+    assert_eq!(title(&front), None, "the bag cell the item left");
+}
+
 const FORM: &str = "form_choice";
 
 // The form chooser of IXC-013 with the companion rows `form_rows` and `skill_rows`, and `skill_strings`.

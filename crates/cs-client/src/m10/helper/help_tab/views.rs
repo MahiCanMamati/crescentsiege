@@ -1459,8 +1459,9 @@ faq_view={group='faq',replaces=['list'],title='faq/title',find='faq/find',result
             .iter()
             .map(|(topic, row)| (*topic, row.text[0] - l))
             .collect();
-        // 1's list and 7's list hold headings; 9's list (page 10) holds none.
-        assert_eq!(texts, [(2, 26), (7, 26), (8, 61), (9, 61), (10, 73), (11, 26)]);
+        // Q-2190: the first entry starts 3 px right of the tree. 1's list and 7's list hold headings; 9's list
+        // (page 10) holds none.
+        assert_eq!(texts, [(2, 29), (7, 29), (8, 64), (9, 64), (10, 76), (11, 29)]);
         for (topic, row) in &rows {
             assert_eq!(row.text[1], row.hit[1], "topic {topic}");
             if let Some((_, rect)) = row.button {
@@ -1476,7 +1477,44 @@ faq_view={group='faq',replaces=['list'],title='faq/title',find='faq/find',result
             .into_iter()
             .map(|(topic, row)| (topic, row.text[0] - l))
             .collect();
-        assert_eq!(texts, [(4, 3), (5, 3)]);
+        assert_eq!(texts, [(4, 6), (5, 6)]);
+    }
+
+    /// HLP-014 (Q-2190): an entry's text draws by its `txt_default` copy's own alignment in the copy's 19-px
+    /// rectangle, which starts at the entry's text start and the button's top: a single-line middle-aligned
+    /// template draws (19 − the cell) ÷ 2 px lower, rounded down; a top-aligned one at the rectangle's top.
+    #[test]
+    fn hlp_014_tree_help_text_draws_by_the_templates_alignment() {
+        use cs_ui::text::TextMetrics;
+        let (tree, controls, tab, _) = tree_fixture(LAYOUT);
+        for (_, row) in laid_rows(&tree, &tab, &controls) {
+            assert_eq!(row.glyphs, row.text, "top-aligned");
+        }
+        let layout = LAYOUT.replace(
+            "colour=0xff102030\nrect=[0,0,180,19]",
+            "colour=0xff102030\nsingle_line=true\nvalign='middle'\nrect=[0,0,180,19]",
+        );
+        assert_ne!(layout, LAYOUT);
+        let (mut tree, controls, tab, _) = tree_fixture(&layout);
+        expand(&mut tree, entry(&tab, 7));
+        let NodeKind::Text(spec) = tree.node(controls.row.unwrap()).unwrap().kind.clone() else {
+            panic!("text template")
+        };
+        let cell = ui_controls()
+            .text_metrics()
+            .measure(&spec.font, 1.0, "")
+            .line_height;
+        let down = ((19.0 - cell) / 2.0).floor() as i32;
+        assert_ne!(down, 0, "the cell is shorter than 19 px");
+        let rows = laid_rows(&tree, &tab, &controls);
+        assert_eq!(rows.len(), 5);
+        for (topic, row) in &rows {
+            assert_eq!(row.glyphs, [row.text[0], row.text[1] + down], "topic {topic}");
+            assert_eq!(row.text[1], row.hit[1], "topic {topic}");
+            if let Some((_, rect)) = row.button {
+                assert_eq!(rect[1], row.text[1], "topic {topic}");
+            }
+        }
     }
 
     /// HLP-014 (Q-2086): an entry without children carries the template's buttons hidden; one with children shows

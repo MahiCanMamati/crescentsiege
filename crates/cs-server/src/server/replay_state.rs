@@ -1,5 +1,5 @@
-//! Capture replay hooks for party status and the quest menu (REF-020A). Each runs the zone's own
-//! rule, which sends its normal messages.
+//! Capture replay hooks for party status, the quest menu, the fortune and the form chooser
+//! (REF-020A). Each runs the zone's own rule, which sends its normal messages.
 //!
 //! A war's provisions have no hook: no provisions state or message exists (specs/32 has none,
 //! and no operator or GM command sets one; Q-171, Q-850).
@@ -88,6 +88,49 @@ impl Server {
         )
         .await
         .map(|_| ())
+    }
+
+    /// Opens a fortune for `character` with no NPC through the server's own opening (specs/4E
+    /// IXS-011, as an event's `open` action of window `fortune` does; REF-020A, Q-2187): the
+    /// opening checks (`fortune.enabled`, alive, not trading, `fortune_allowed` and
+    /// `fortune.per_day`), then a session that replaces any open fortune and is sent as
+    /// `FortuneOpen { npc: None, token, cards }`; the server holds its token, so the character's
+    /// `FortuneDraw` and `FortuneAccept` on it are answered as at an NPC.
+    ///
+    /// Errors: `NoEntity` when the character is not in this zone or is dead; `Refused` with the
+    /// opening's item code (`unavailable` with the fortune off, `trading`, `not_allowed` past the
+    /// day's limit); `ZoneUnavailable` for an unknown or closed zone.
+    pub async fn open_fortune_for_test(
+        &self,
+        world: WorldId,
+        zone: ZoneId,
+        character: CharId,
+    ) -> Result<(), ReplayHookError> {
+        self.replay_state(world, zone, StateAction::Fortune { character })
+            .await
+            .map(|_| ())
+    }
+
+    /// Opens `skill`'s form chooser for `character` through the server's own opening (specs/4E
+    /// IXS-001, IXS-002; REF-020A, Q-2187): as the skill's landing does, one `open_form_choice`
+    /// per `choice` effect of the skill with its `choice_list`, in effect order, so the session
+    /// holds the list's rows that `form_choice_allowed` allows and is sent as `FormChoiceOpen`;
+    /// the server holds its token and rows, so the character's `FormChoose` on it is answered as
+    /// after a cast. Nothing is cast and no cost is paid.
+    ///
+    /// Errors: `NoEntity` when the character is not in this zone or is dead; `Refused` when the
+    /// skill has no `choice` effect with a list (an unknown skill included); `ZoneUnavailable`
+    /// for an unknown or closed zone.
+    pub async fn form_choice_for_test(
+        &self,
+        world: WorldId,
+        zone: ZoneId,
+        character: CharId,
+        skill: u32,
+    ) -> Result<(), ReplayHookError> {
+        self.replay_state(world, zone, StateAction::FormChoice { character, skill })
+            .await
+            .map(|_| ())
     }
 
     async fn replay_state(

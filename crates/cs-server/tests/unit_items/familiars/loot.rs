@@ -727,3 +727,70 @@ async fn fms_082_b_the_supply_is_consumed_across_places_until_the_count_is_met()
     assert_eq!(left, [(1, 851, 3)]);
     world.end().await;
 }
+
+/// FMS-081 with WLD-075 and SKS-084: a `fainting` familiar takes no step, also toward a bundle it
+/// would loot. Stunned for 2 s (its own `stunned` status) in `loot` stance with a bundle 3 m away,
+/// past the 1.5 s `npc.step_time` its next step would wait for, it stays where it is; once it
+/// stands again it walks to the bundle.
+#[tokio::test]
+async fn fms_081_wld_075_a_fainting_familiar_does_not_walk_to_loot() {
+    let _timed = Timed::start("fms_081_faint");
+    let skills = format!(
+        "{SKILLS}\n[[row]]\nid=9\nname='skill.self_daze'\ncaster='familiar'\npage=0\naim='self'\naffects='self'"
+    );
+    let effects = format!("{EFFECTS}\n[[row]]\nskill=9\norder=0\nkind='status'\nstatus=1\nduration=2");
+    let world = loot_world_with(
+        16,
+        &[
+            ("tables/skills.toml", &skills),
+            ("tables/skill_effects.toml", &effects),
+            (
+                "tables/statuses.toml",
+                "[[row]]\nid=1\nkey='daze'\nstates=['stunned']",
+            ),
+        ],
+    )
+    .await;
+    const SERIAL: u64 = 700;
+    let keeper = owner(
+        &world,
+        "Keeper",
+        GmLevel::Administrator,
+        holding(vec![worn(SERIAL, 600), instance(1, 7, 850, 604, 4)]),
+    )
+    .await;
+    record(&world, keeper, SERIAL, 1, "Finder", |_| ()).await;
+    let (mut bot, entity, _) = world.join("Keeper", keeper).await;
+    world
+        .server()
+        .place_character_for_test(keeper, 1, [12.0, 0.0, 12.0], 0.0)
+        .await
+        .unwrap();
+    let pet = summon(&mut bot, 2, 1).await;
+    let start_at = npc_position(&world, pet.id).await;
+    move_between(&mut bot, 3, (1, 7), (5, 0), 850, ItemCode::Ok).await;
+    leave_drop(
+        &world,
+        &mut bot,
+        entity,
+        [start_at[0] + 3.0, start_at[1], start_at[2]],
+    )
+    .await;
+    bot.familiar_cast(skill(4, 9)).unwrap();
+    message(&mut bot, |message| match message {
+        ServerMessage::SkillEffect(effect) if effect.caster == Some(pet.id) => Some(effect),
+        ServerMessage::SkillFailed(failure) if failure.seq == Some(4) => panic!("{failure:?}"),
+        _ => None,
+    })
+    .await;
+    match run(&world, Command::InspectBrain(pet.id)).await {
+        cs_server::server::CombatTestReply::Brain { state, .. } => assert_eq!(state, "fainting"),
+        reply => panic!("{reply:?}"),
+    }
+    set_stance(&mut bot, 5, pet.id, Stance::Loot, CompanionCode::Ok).await;
+    ticks(&world, 36).await;
+    assert_eq!(npc_position(&world, pet.id).await, start_at);
+    ticks(&world, 60).await;
+    assert_ne!(npc_position(&world, pet.id).await, start_at);
+    world.end().await;
+}

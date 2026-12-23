@@ -64,6 +64,8 @@ pub(crate) enum Edit {
         serial: u64,
         count: u32,
     },
+    /// NQS-022 `take_item` for another member of a run's party (Q-2193).
+    Script(super::events::members::ScriptTake),
     Move {
         from: ItemPlace,
         to: ItemPlace,
@@ -533,6 +535,16 @@ impl Zone {
                         .map(|item| log(&player.character, kind, Some(item), 0, false, time)),
                 );
                 (places, reason)
+            }
+            Edit::Script(take) => {
+                let (places, taken) =
+                    take.plan(profile, &before, |place| player.inventory.place_locked(place))?;
+                audit.extend(
+                    taken
+                        .into_iter()
+                        .map(|item| log(&player.character, edit_kind, Some(item), 0, false, time)),
+                );
+                (places, edit_reason)
             }
             Edit::Take { serial, count } => {
                 let mut places = before;

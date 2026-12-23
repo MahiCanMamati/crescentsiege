@@ -1,6 +1,6 @@
 //! Tree rows and expansion (UIS-039).
 
-use cs_formats::layout::{ButtonMode, Font, NodeKind, Rect, Text};
+use cs_formats::layout::{ButtonMode, Font, HorizontalAlign, NodeKind, Rect, Text, VerticalAlign};
 
 use crate::{
     NodeId,
@@ -52,6 +52,12 @@ pub struct RowMetrics {
     pub min_pitch: i32,
     /// Pixels between a row's button and its text.
     pub button_gap: i32,
+    /// Pixels from the tree's left to its root rows' left: the item gap, 3 px under Q-1807's rule (Q-2190). Child
+    /// rows keep their indent from their heading, so they move with it.
+    pub item_gap: i32,
+    /// Whether a row's single-line text label draws by its own alignment in its rectangle, which starts at the
+    /// row's text start and top (UIS-033, Q-2190); otherwise the text draws at that top-left.
+    pub aligned_text: bool,
 }
 
 #[derive(Debug, Default)]
@@ -68,8 +74,10 @@ pub struct TreeRow {
     pub node: NodeId,
     /// The row's click rectangle.
     pub hit: Rect,
-    /// The text's top-left.
+    /// The text item's top-left: where the row's text label is placed.
     pub text: [i32; 2],
+    /// Where the text draws: the text item's top-left moved by the label's alignment (Q-2190).
+    pub glyphs: [i32; 2],
     /// The row's own button and where it is drawn.
     pub button: Option<(NodeId, Rect)>,
     /// The trailing button and where it is drawn.
@@ -86,6 +94,9 @@ pub(super) struct Row {
     pub trailing: Option<NodeId>,
     pub trailing_offset: [i32; 2],
     pub hit: Rect,
+    /// The text item's top-left.
+    pub item: [i32; 2],
+    /// Where the text draws.
     pub origin: [f32; 2],
     pub advance: f32,
     pub styled: StyledText,
@@ -187,7 +198,9 @@ pub(super) fn rows(
                     .is_some_and(|child| !child.hidden && matches!(child.kind, NodeKind::Button { .. }))
         });
         let button = row_button(tree, node, state.expanded, expandable, trailing);
-        let x = l.saturating_add(depth.saturating_mul(indent));
+        let x = l
+            .saturating_add(row_metrics.item_gap)
+            .saturating_add(depth.saturating_mul(indent));
         let mut text_x = x;
         let mut button_height = 0;
         let mut button_offset = [0, 0];
@@ -216,6 +229,13 @@ pub(super) fn rows(
         let styled = StyledText::new(&value, None, &spec.font, spec.colour, factor);
         let lines = styled.lines(metrics, r.saturating_sub(text_x).max(0) as f32, false);
         let advance = (cell + 3.0).max(1.0);
+        let item = [text_x.min(r), y];
+        let [dx, dy] = match label {
+            Some((node, label)) if row_metrics.aligned_text && label.single_line => {
+                aligned_offset(node.rect, label, lines.first(), cell)
+            }
+            _ => [0.0; 2],
+        };
         let height = (lines.len() as f32 * advance).ceil() as i32;
         let bottom = if let Some(lists) = lists {
             // The text item's height: its label's rectangle, else one line.
@@ -243,7 +263,8 @@ pub(super) fn rows(
                 trailing,
                 trailing_offset,
                 hit: [x, y, r, bottom.saturating_sub(3)],
-                origin: [text_x.min(r) as f32, y as f32],
+                item,
+                origin: [item[0] as f32 + dx, item[1] as f32 + dy],
                 advance,
                 styled,
                 lines,
@@ -254,6 +275,32 @@ pub(super) fn rows(
         y = bottom;
     }
     rows
+}
+
+/// Where a single-line label's text draws from its item's top-left, by its alignment in its rectangle's size as a
+/// text control places it (UIS-033, Q-2190): a line wider than the rectangle draws left-aligned. A zero-sized
+/// rectangle leaves that axis at the item's edge.
+fn aligned_offset(rect: Rect, label: &Text, line: Option<&Line>, cell: f32) -> [f32; 2] {
+    let [l, t, r, b] = rect.map(|axis| axis as f32);
+    let (width, height) = (r - l, b - t);
+    let dx = match line {
+        Some(line) if width > 0.0 && line.width() <= width => match label.align {
+            HorizontalAlign::Left => 0.0,
+            HorizontalAlign::Centre => ((width - line.width()) / 2.0).floor(),
+            HorizontalAlign::Right => width - line.width(),
+        },
+        _ => 0.0,
+    };
+    let dy = if height > 0.0 {
+        match label.valign {
+            VerticalAlign::Top => 0.0,
+            VerticalAlign::Middle => ((height - cell) / 2.0).floor(),
+            VerticalAlign::Bottom => height - cell,
+        }
+    } else {
+        0.0
+    };
+    [dx, dy]
 }
 
 /// A row's visible child rows.
@@ -330,10 +377,152 @@ impl Row {
         TreeRow {
             node: self.id,
             hit: self.hit,
-            text: [self.origin[0] as i32, self.origin[1] as i32],
+            text: self.item,
+            glyphs: [self.origin[0] as i32, self.origin[1] as i32],
             button: place(self.button, self.button_offset),
             trailing: place(self.trailing, self.trailing_offset),
             colour: self.colour,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{placement::UiScale, text::TextMeasurement};
+
+    /// Every character 7 px wide in a 13-px cell, shorter than the 19-px text items below.
+    struct Cell13;
+
+    impl TextMetrics for Cell13 {
+        fn measure(&mut self, _: &Font, _: f32, text: &str) -> TextMeasurement {
+            TextMeasurement {
+                width: 7.0 * text.chars().count() as f32,
+                line_height: 13.0,
+                ..Default::default()
+            }
+        }
+    }
+
+    /// A tree at (10, 20) holding root row `a` (a heading over `child`) and root row `b`, each row's text a label
+    /// `text` of `size` with `align`/`valign`, and the heading's 23-px button pair.
+    fn tree(align: &str, valign: &str, size: [i32; 2]) -> UiTree {
+        let [w, h] = size;
+        let label = |path: &str| {
+            format!(
+                "[[{path}]]\nkind='text'\nid='text'\nfont={{role='ui',size=10}}\nsingle_line=true\n\
+                 align='{align}'\nvalign='{valign}'\nrect=[0,0,{w},{h}]\n"
+            )
+        };
+        let mut source = String::from(
+            "format=1\ndesign_size=[800,600]\n[root]\nkind='window'\nrect=[0,0,400,300]\n\
+             [[root.children]]\nkind='tree'\nid='tree'\nrect=[10,20,300,200]\n\
+             [[root.children.children]]\nkind='tree_node'\nid='a'\nrect=[0,0,0,0]\n",
+        );
+        source.push_str(&label("root.children.children.children"));
+        for (role, id) in ["plus", "minus"].into_iter().enumerate() {
+            source.push_str(&format!(
+                "[[root.children.children.children]]\nkind='button'\nid='{id}'\nrole={role}\nrect=[0,0,17,23]\n"
+            ));
+        }
+        source
+            .push_str("[[root.children.children.children]]\nkind='tree_node'\nid='child'\nrect=[0,0,0,0]\n");
+        source.push_str(&label("root.children.children.children.children"));
+        source.push_str("[[root.children.children]]\nkind='tree_node'\nid='b'\nrect=[0,0,0,0]\n");
+        source.push_str(&label("root.children.children.children"));
+        let layout = cs_formats::layout::read(source.as_bytes()).unwrap();
+        let mut tree = UiTree::new(&layout.root, UiScale::default());
+        for (path, text) in [
+            ["tree", "a", "text"].as_slice(),
+            &["tree", "a", "child", "text"],
+            &["tree", "b", "text"],
+        ]
+        .into_iter()
+        .zip(["Head", "Leaf", "Next"])
+        {
+            let id = tree.find(path.to_vec()).unwrap();
+            tree.node_mut(id).unwrap().text = Some(text.into());
+        }
+        let a = tree.find(["tree", "a"]).unwrap();
+        if let ControlState::TreeNode(state) = &mut tree.node_mut(a).unwrap().control {
+            state.expanded = true;
+        }
+        tree
+    }
+
+    /// Lays out the tree with Q-1807's rule (`q1807`) or UIS-039's plain rows.
+    fn laid(tree: &mut UiTree, q1807: bool) -> Vec<TreeRow> {
+        let id = tree.find(["tree"]).unwrap();
+        if let ControlState::Tree(state) = &mut tree.node_mut(id).unwrap().control
+            && q1807
+        {
+            state.metrics = RowMetrics {
+                min_pitch: 23,
+                button_gap: 3,
+                item_gap: 3,
+                aligned_text: true,
+            };
+        }
+        let mut strings = |_: &cs_formats::strings::StringId| None::<String>;
+        rows(tree, id, &mut Cell13, &mut strings)
+            .iter()
+            .map(|row| row.placed(tree))
+            .collect()
+    }
+
+    /// Q-2190 (HLP-014, NQP-048): under Q-1807's rule the first row's top-left is the tree's top-left + (3, 0), its
+    /// button with it; child rows keep their indent from their heading. UIS-039's plain rows keep the tree's left.
+    #[test]
+    fn q2190_root_rows_start_the_item_gap_right_of_the_tree() {
+        let mut plain = tree("left", "top", [150, 19]);
+        let plain = laid(&mut plain, false);
+        let mut q1807 = tree("left", "top", [150, 19]);
+        let q1807 = laid(&mut q1807, true);
+        let lefts = |rows: &[TreeRow]| rows.iter().map(|row| row.hit[0]).collect::<Vec<_>>();
+        assert_eq!(lefts(&plain), [10, 30, 10]);
+        assert_eq!(lefts(&q1807), [13, 33, 13]);
+        assert_eq!(q1807[0].hit[1], 20, "no inset down");
+        assert_eq!(q1807[0].button.map(|(_, rect)| rect), Some([13, 20, 30, 43]));
+        // Text 3 px right of the heading's button; the rows without one start at their left.
+        let texts: Vec<_> = q1807.iter().map(|row| row.text).collect();
+        assert_eq!(texts, [[33, 20], [33, 46], [13, 72]]);
+    }
+
+    /// Q-2190 (HLP-014, NQP-048, UIS-033): under Q-1807's rule a row's single-line label draws by its own alignment
+    /// in its 19-px rectangle placed at the row's text start and top: middle-aligned 13-px text draws 3 px down.
+    /// The text item, button and hit rectangle stay at the row's top.
+    #[test]
+    fn q2190_row_text_draws_by_its_alignment_in_its_rectangle() {
+        let mut middle = tree("left", "middle", [150, 19]);
+        let rows = laid(&mut middle, true);
+        for row in &rows {
+            assert_eq!(row.glyphs, [row.text[0], row.text[1] + 3], "{row:?}");
+            assert_eq!(row.text[1], row.hit[1]);
+        }
+        assert_eq!(rows[0].button.map(|(_, rect)| rect[1]), Some(rows[0].text[1]));
+        // Bottom, and the horizontal alignments of a line narrower than the item ("Head" is 28 px).
+        for (align, valign, offset) in [
+            ("left", "top", [0, 0]),
+            ("left", "bottom", [0, 6]),
+            ("centre", "middle", [61, 3]),
+            ("right", "top", [122, 0]),
+        ] {
+            let mut tree = tree(align, valign, [150, 19]);
+            let row = &laid(&mut tree, true)[0];
+            assert_eq!(
+                row.glyphs,
+                [row.text[0] + offset[0], row.text[1] + offset[1]],
+                "{align} {valign}"
+            );
+        }
+        // A line wider than its item draws left-aligned (UIS-033).
+        let mut narrow = tree("right", "middle", [20, 19]);
+        let row = &laid(&mut narrow, true)[0];
+        assert_eq!(row.glyphs, [row.text[0], row.text[1] + 3]);
+        // UIS-039's plain rows draw the text at the row's top-left.
+        let mut plain = tree("left", "middle", [150, 19]);
+        for row in laid(&mut plain, false) {
+            assert_eq!(row.glyphs, row.text);
         }
     }
 }

@@ -435,10 +435,13 @@ impl FrontRuntime {
             && let ControlState::Tree(state) = &mut node.control
         {
             // Q-1807: rows step by max(the template button's height, the text's) + the item gap, and a heading's
-            // text starts 3 px right of its button.
+            // text starts 3 px right of its button. Q-2190: the first row starts the item gap right of the tree, and
+            // each row's text draws by `txt_default`'s alignment in its rectangle.
             state.metrics = cs_ui::controls::tree::RowMetrics {
                 min_pitch: parts.min_pitch,
                 button_gap: 3,
+                item_gap: 3,
+                aligned_text: true,
             };
         }
         self.nqp.quests.journal_checks.clear();
@@ -450,7 +453,7 @@ impl FrontRuntime {
                 last_heading = heading;
                 parent = tree_id;
                 if let Some((_, _, label)) = &last_heading
-                    && let Some(node) = append_journal_row(tree, tree_id, &default, label)
+                    && let Some(node) = append_journal_row(tree, tree_id, &default, parts.item_size, label)
                 {
                     for button in &parts.heading {
                         tree.append_layout(node, button);
@@ -463,7 +466,7 @@ impl FrontRuntime {
                     parent = node;
                 }
             }
-            let Some(row) = append_journal_row(tree, parent, &default, &label) else {
+            let Some(row) = append_journal_row(tree, parent, &default, parts.item_size, &label) else {
                 continue;
             };
             self.nqp.quests.journal_rows.insert(row, quest);
@@ -519,6 +522,10 @@ impl FrontRuntime {
             min_pitch: heading_min_pitch(&heading),
             heading,
             item_width: width(node(default_text).map(|text| text.rect)),
+            item_size: node(default_text).map(|text| {
+                let [l, t, r, b] = text.rect;
+                [r - l, b - t]
+            }),
             tree_width: width(tree_layout.map(|tree| tree.rect)).unwrap_or_default(),
             check,
         }
@@ -936,6 +943,9 @@ struct RowParts {
     min_pitch: i32,
     /// The `txt_default` template's width: a row's text item.
     item_width: Option<i32>,
+    /// The `txt_default` template's size: each row's text label, in which its text draws by the template's
+    /// alignment (Q-2190).
+    item_size: Option<[i32; 2]>,
     tree_width: i32,
     /// The `check_button` layout's `btn_check`.
     check: Option<LayoutNode>,
@@ -1052,12 +1062,14 @@ fn append_journal_row(
     tree: &mut cs_ui::tree::UiTree,
     parent: NodeId,
     default: &cs_formats::layout::Text,
+    size: Option<[i32; 2]>,
     label: &str,
 ) -> Option<NodeId> {
     let row = tree.append_layout(parent, &layout("quest_row", NodeKind::TreeNode, [0; 4]))?;
+    let [w, h] = size.unwrap_or_default();
     let text = tree.append_layout(
         row,
-        &layout("quest_title", NodeKind::Text(default.clone()), [0; 4]),
+        &layout("quest_title", NodeKind::Text(default.clone()), [0, 0, w, h]),
     )?;
     tree.node_mut(text)?.text = Some(label.to_owned());
     Some(row)
@@ -1793,7 +1805,8 @@ mod tests {
     /// NQP-048 (Q-1807): rows step 26 px (max(23, the text's height) + the item gap 3); a heading row shows the
     /// tree template's expanded button at its left with its text 3 px right of it; quest rows under it are
     /// indented 20 px; each quest row's track box is a copy of `check_button`'s `btn_check`, 17 × 17, right-aligned
-    /// to the row's text item (`txt_default`'s 200 px) and top-aligned to the row; headings have none.
+    /// to the row's text item (`txt_default`'s 200 px) and top-aligned to the row; headings have none. Q-2190: the
+    /// root rows start the item gap (3 px) right of the tree.
     #[test]
     fn q1807_quest_rows_step_26_px_with_heading_button_indent_and_track_box() {
         let (mut front, window) = q1807_front([262, 484], true);
@@ -1809,12 +1822,12 @@ mod tests {
         // The heading: the template's button at the row's left, text at its right + 3, no track box.
         let heading = &rows[1];
         let (button, rect) = heading.button.unwrap();
-        assert_eq!(rect, [l, t + 26, l + 23, t + 49]);
-        assert_eq!(heading.text, [l + 26, t + 26]);
+        assert_eq!(rect, [l + 3, t + 26, l + 26, t + 49]);
+        assert_eq!(heading.text, [l + 29, t + 26]);
         assert!(heading.trailing.is_none());
         assert_eq!(q1807_cell(&front, window, button), Some([262.0, 484.0]));
         // Quest rows: no button of their own, text at the level indent, the box at the text item's right.
-        for (row, indent) in [(&rows[0], 0), (&rows[2], 20), (&rows[3], 20)] {
+        for (row, indent) in [(&rows[0], 3), (&rows[2], 23), (&rows[3], 23)] {
             let top = row.hit[1];
             assert!(row.button.is_none());
             assert_eq!(row.text, [l + indent, top]);
@@ -1826,6 +1839,60 @@ mod tests {
             );
             assert_eq!(q1807_cell(&front, window, check), Some([100.0, 0.0]));
         }
+    }
+
+    /// NQP-048 (Q-2190): each row's text label is `txt_default`'s size (200 × 20) and its text draws by the
+    /// template's alignment in it (UIS-033): multi-line text at the row's top, single-line middle-aligned text
+    /// (20 − the cell) ÷ 2 px lower, rounded down. The text item, the track box and the row's hit stay at the row's top.
+    #[test]
+    fn q2190_quest_row_text_draws_by_the_templates_alignment() {
+        use cs_ui::text::TextMetrics;
+        let (mut front, window) = q1807_front([262, 484], true);
+        let (top, _) = q1807_rows(&mut front, window);
+        for row in &top {
+            assert_eq!(row.glyphs, row.text, "multi-line, top-left");
+        }
+        let (font, labels) = {
+            let tree = &front.ui.windows.window(window).unwrap().tree;
+            let row = top[0].node;
+            let label = tree.node(row).unwrap().children()[0];
+            let label = tree.node(label).unwrap();
+            let [l, t, r, b] = label.rect;
+            let NodeKind::Text(spec) = &label.kind else {
+                panic!("a text label")
+            };
+            (spec.font.clone(), [r - l, b - t])
+        };
+        assert_eq!(labels, [200, 20]);
+        let template = front.nqp_control(JOURNAL, "txt_default").unwrap();
+        if let NodeKind::Text(spec) = &mut front
+            .ui
+            .windows
+            .window_mut(window)
+            .unwrap()
+            .tree
+            .node_mut(template)
+            .unwrap()
+            .kind
+        {
+            spec.single_line = true;
+            spec.valign = cs_formats::layout::VerticalAlign::Middle;
+        }
+        front.draw_nqp_journal();
+        let cell = front.controls.text_metrics().measure(&font, 1.0, "").line_height;
+        let down = ((20.0 - cell) / 2.0).floor() as i32;
+        let (middle, _) = q1807_rows(&mut front, window);
+        assert_eq!(middle.len(), top.len());
+        for (row, before) in middle.iter().zip(&top) {
+            assert_eq!(row.text, before.text);
+            assert_eq!(row.hit, before.hit);
+            assert_eq!(
+                row.trailing.map(|(_, rect)| rect),
+                before.trailing.map(|(_, rect)| rect)
+            );
+            assert_eq!(row.glyphs, [row.text[0], row.text[1] + down], "cell {cell}");
+        }
+        assert_ne!(down, 0, "the test font's cell is shorter than 20 px");
     }
 
     /// NQP-048 (Q-1807): the expanded button is picked by its normal picture, not its role; when neither or both

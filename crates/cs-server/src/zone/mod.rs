@@ -727,6 +727,8 @@ enum Command {
     Posture(CharId, bool),
     Emote(CharId, Emote),
     Place(CharId, Placement, oneshot::Sender<Result<(), ZoneError>>),
+    /// A committed run's `take_item` or `teleport` for a member resident here (Q-2193).
+    ScriptMember(CharId, Box<events::members::MemberAction>),
     WarSpawns(u16, bool, oneshot::Sender<Result<(), ZoneError>>),
     PrepareWaveSpawn(
         u32,
@@ -932,6 +934,20 @@ impl ZoneHandle {
     fn deliver_quest_kills(&self, character: CharId) {
         if let Err(mpsc::error::TrySendError::Full(command)) =
             self.commands.try_send(Command::QuestKills(character))
+        {
+            let commands = self.commands.clone();
+            tokio::spawn(async move {
+                let _ = commands.send(command).await;
+            });
+        }
+    }
+
+    /// NQS-022 (Q-2193): a run's work for `character`, a member resident in this zone; sent
+    /// without waiting, so that zones sending to each other never wait on each other.
+    pub(super) fn script_member(&self, character: CharId, action: events::members::MemberAction) {
+        if let Err(mpsc::error::TrySendError::Full(command)) = self
+            .commands
+            .try_send(Command::ScriptMember(character, Box::new(action)))
         {
             let commands = self.commands.clone();
             tokio::spawn(async move {
@@ -2218,6 +2234,7 @@ impl Zone {
                     self.despawn_waves(war).await;
                     let _ = reply.send(());
                 }
+                Command::ScriptMember(character, action) => self.script_member(character, *action).await,
                 Command::Place(character, position, reply) => {
                     let result = match self.entity(character) {
                         Ok(entity) => self.place_unrestricted(entity, position).await,

@@ -152,8 +152,6 @@ impl FrontRuntime {
         );
         info.status.render(windows, ui, &info.rows, text, &values);
         if let Some(frame) = frame {
-            info.tooltip
-                .track_drag(hud.items.core.hand.is_some(), frame.input.cursor);
             let cursor = frame.input.cursor.filter(|_| self.boxes.is_empty());
             let merchant = cursor.and_then(|point| hud.items.merchants.hover(&hud.items.core, ui, point));
             let options = Options::from_profile(&self.content.profile);

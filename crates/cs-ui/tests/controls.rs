@@ -1119,6 +1119,8 @@ rect = [100, 0, 117, 17]
         state.metrics = cs_ui::controls::tree::RowMetrics {
             min_pitch: 23,
             button_gap: 3,
+            item_gap: 3,
+            aligned_text: true,
         };
     }
     if let ControlState::TreeNode(state) = &mut ui.tree().node_mut(head).unwrap().control {
@@ -1131,18 +1133,19 @@ rect = [100, 0, 117, 17]
     let rows = ui.controls.tree_rows(&window.tree, tree);
     let tops: Vec<_> = rows.iter().map(|row| (row.node, row.hit[1])).collect();
     assert_eq!(tops, [(head, 10), (leaf, 36), (next, 62)]);
-    // The expanded node's role-1 button at its left, its text 3 px right of it.
-    assert_eq!(rows[0].text, [31, 10]);
-    assert_eq!(rows[0].button.map(|(_, rect)| rect), Some([5, 10, 28, 33]));
+    // Q-2190: the first row starts the item gap (3 px) right of the tree. The expanded node's role-1 button at its
+    // left, its text 3 px right of it.
+    assert_eq!(rows[0].text, [34, 10]);
+    assert_eq!(rows[0].button.map(|(_, rect)| rect), Some([8, 10, 31, 33]));
     // The trailing button sits at its rectangle relative to the row's text and moves no text.
     assert_eq!(rows[1].button, None);
-    assert_eq!(rows[1].text, [25, 36]);
-    assert_eq!(rows[1].trailing, Some((tick, [125, 36, 142, 53])));
+    assert_eq!(rows[1].text, [28, 36]);
+    assert_eq!(rows[1].trailing, Some((tick, [128, 36, 145, 53])));
     let list = ui.draw();
-    assert_eq!(ui.canvas.pixel(&list, [6, 11]), RED);
-    assert_eq!(ui.canvas.pixel(&list, [126, 37]), GREEN);
-    ui.step([130.0, 44.0], 0.0, press());
-    let events = ui.step([130.0, 44.0], 0.0, release());
+    assert_eq!(ui.canvas.pixel(&list, [9, 11]), RED);
+    assert_eq!(ui.canvas.pixel(&list, [129, 37]), GREEN);
+    ui.step([133.0, 44.0], 0.0, press());
+    let events = ui.step([133.0, 44.0], 0.0, release());
     assert!(events.contains(&UiEvent::Toggled {
         node: tick,
         checked: true

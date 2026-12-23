@@ -607,9 +607,9 @@ pub(super) enum Event {
         value: u32,
         max: u32,
     },
-    /// An item-extra window the server opens (specs/2K): `kind` 11 is the preview, which the replay opens as the
-    /// server's `FeatureOpen { window: preview }` does (MAP-854); other kinds, and `disguise` with `magic`, are
-    /// refused as missing features.
+    /// An item-extra window the server opens (specs/2K), as [`SelectedWindow`] reads it (Q-2187): `kind` 11 the
+    /// preview (MAP-854), 9 the familiar service (MAP-755), 16 the fortune (MAP-859) and `disguise` with `magic` the
+    /// form chooser of that skill; other kinds are refused as missing features.
     SelectWindow {
         kind: Option<WindowKind>,
         magic: Option<u32>,
@@ -718,39 +718,63 @@ pub(super) enum MoveKind {
 }
 
 /// The `select_window` kind of the preview (MAP-854).
-pub(super) const PREVIEW_KIND: u16 = 11;
+const PREVIEW_KIND: u16 = 11;
 /// The `select_window` kind of the familiar service (MAP-755).
 const FAMILIAR_SERVICE_KIND: u16 = 9;
 /// The `select_window` kind of the fortune (MAP-859).
 const FORTUNE_KIND: u16 = 16;
 
+/// REF-020A (Q-2187): the window a `select_window` opens, each through the server's own opening.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SelectedWindow {
+    /// Kind 11: the preview at its first tab with no NPC (MAP-854).
+    Preview,
+    /// Kind 9: the familiar service at the NPC that offers it (MAP-755).
+    FamiliarService,
+    /// Kind 16: a fortune session with no NPC (IXS-011).
+    Fortune,
+    /// `disguise` with `magic`: the form chooser of that skill's choice list (IXS-002).
+    FormChoice(u32),
+    /// Any other kind, which no engine window answers.
+    Unmapped(u16),
+}
+
+impl SelectedWindow {
+    /// The message the server's opening sends the character.
+    pub(super) fn opened(self) -> Option<&'static str> {
+        match self {
+            Self::Preview => Some("FeatureOpen"),
+            Self::FamiliarService => Some("ServiceOpen"),
+            Self::Fortune => Some("FortuneOpen"),
+            Self::FormChoice(_) => Some("FormChoiceOpen"),
+            Self::Unmapped(_) => None,
+        }
+    }
+}
+
 impl Event {
+    /// The window a `select_window` opens; None for other events.
+    pub(super) fn selected_window(&self) -> Option<SelectedWindow> {
+        let Self::SelectWindow { kind, magic } = self else {
+            return None;
+        };
+        Some(match kind {
+            Some(WindowKind::Number(PREVIEW_KIND)) => SelectedWindow::Preview,
+            Some(WindowKind::Number(FAMILIAR_SERVICE_KIND)) => SelectedWindow::FamiliarService,
+            Some(WindowKind::Number(FORTUNE_KIND)) => SelectedWindow::Fortune,
+            Some(WindowKind::Number(kind)) => SelectedWindow::Unmapped(*kind),
+            // `validate` takes a name only as `disguise` with a positive `magic`.
+            _ => SelectedWindow::FormChoice(magic.unwrap_or_default()),
+        })
+    }
+
     pub fn missing_feature(&self) -> Option<String> {
         match self {
-            Self::SelectWindow { kind, magic } => match (kind, magic) {
-                (Some(WindowKind::Number(PREVIEW_KIND)), _) => None,
-                // IXS-011: the fortune is a session whose token the server holds, opened by an NPC's menu choice or
-                // an event; a message alone would leave the server without it, so the client's draw would be stale.
-                (Some(WindowKind::Number(FORTUNE_KIND)), _) => Some(format!(
-                    "select_window kind {FORTUNE_KIND} (the fortune) needs a server replay hook that opens a fortune \
-                     session (IXS-011): FortuneOpen carries the session's token"
-                )),
-                // MAP-755: the familiar service opens at the NPC that offers it (ServiceOpen names it); the event
-                // names none.
-                (Some(WindowKind::Number(FAMILIAR_SERVICE_KIND)), _) => Some(format!(
-                    "select_window kind {FAMILIAR_SERVICE_KIND} (the familiar service, MAP-755) needs the NPC it \
-                     opens at: ServiceOpen names an NPC that offers the service"
-                )),
-                (Some(WindowKind::Number(kind)), _) => {
+            Self::SelectWindow { .. } => match self.selected_window() {
+                Some(SelectedWindow::Unmapped(kind)) => {
                     Some(format!("select_window kind {kind} has no engine window mapping"))
                 }
-                // IXS-002: the chooser is a session whose token and offered rows the server holds, opened by the
-                // opening skill's `choice` effect.
-                (_, magic) => Some(format!(
-                    "select_window disguise (magic {}) needs a server replay hook that opens a form choice \
-                     session (IXS-002): FormChoiceOpen carries the session's token and offered rows",
-                    magic.unwrap_or_default()
-                )),
+                _ => None,
             },
             Self::Provisions { nation, points } => Some(format!(
                 "provisions ({points} for nation {nation}) needs a provisions message"
@@ -1770,48 +1794,50 @@ entity = "guard"
         );
     }
 
-    /// REF-020A: `select_window` kind 11 (the preview, MAP-854) and `show_icon` (the showcase, IXC-030) are replayed,
-    /// so they are not refused as missing. The fortune (kind 16, IXS-011) and the form chooser (`disguise`, IXS-002)
-    /// need a server hook that opens their sessions, the familiar service (kind 9, MAP-755) the NPC it opens at, and
-    /// any other kind has no mapping; each reason names its kind.
+    /// REF-020A (Q-2187): `select_window` kinds 11 (the preview, MAP-854), 9 (the familiar service, MAP-755) and 16
+    /// (the fortune, IXS-011), `disguise` with `magic` (the form chooser, IXS-002) and `show_icon` (the showcase,
+    /// IXC-030) are replayed, so they are not refused as missing; each kind reads as its window. Any other kind has
+    /// no mapping, and its reason names it.
     #[test]
-    fn ref_020a_select_window_preview_and_show_icon_are_replayed() {
+    fn ref_020a_select_window_kinds_and_show_icon_are_replayed() {
         let with = |body: &str| format!("{SCENARIO}\n[[server_events]]\nt = 4\n{body}\n");
         let last = |body: &str| {
             let start = parse(&with(body)).unwrap();
-            start.server_events.last().unwrap().event.missing_feature()
+            let event = &start.server_events.last().unwrap().event;
+            (event.missing_feature(), event.selected_window())
         };
-        for body in [
-            "event = 'select_window'\nkind = 11",
-            "event = 'show_icon'\nitem = 12",
-        ] {
-            assert_eq!(last(body), None, "{body}");
-        }
-        for (body, reason) in [
+        for (body, window) in [
             (
-                "event = 'select_window'\nkind = 16",
-                "select_window kind 16 (the fortune) needs a server replay hook that opens a fortune session (IXS-011)",
+                "event = 'select_window'\nkind = 11",
+                Some(SelectedWindow::Preview),
             ),
             (
                 "event = 'select_window'\nkind = 9",
-                "select_window kind 9 (the familiar service, MAP-755) needs the NPC it opens at",
+                Some(SelectedWindow::FamiliarService),
             ),
             (
-                "event = 'select_window'\nkind = 3",
-                "select_window kind 3 has no engine window mapping",
+                "event = 'select_window'\nkind = 16",
+                Some(SelectedWindow::Fortune),
             ),
             (
                 "event = 'select_window'\nkind = 'disguise'\nmagic = 200",
-                "select_window disguise (magic 200) needs a server replay hook that opens a form choice session",
+                Some(SelectedWindow::FormChoice(200)),
             ),
             (
                 "event = 'select_window'\nmagic = 7",
-                "select_window disguise (magic 7) needs a server replay hook that opens a form choice session",
+                Some(SelectedWindow::FormChoice(7)),
             ),
+            ("event = 'show_icon'\nitem = 12", None),
         ] {
-            let found = last(body).unwrap_or_default();
-            assert!(found.starts_with(reason), "{body}: {found}");
+            assert_eq!(last(body), (None, window), "{body}");
         }
+        assert_eq!(
+            last("event = 'select_window'\nkind = 3"),
+            (
+                Some("select_window kind 3 has no engine window mapping".into()),
+                Some(SelectedWindow::Unmapped(3))
+            )
+        );
     }
 
     /// REF-020A: `party_status` and `quest_menu` run through the server's replay hooks, so they are not refused as

@@ -102,7 +102,9 @@ template = true
 
 Each `layout` is an asset ID or a table keyed by unsigned decimal nation ID. Omitting `layout`
 allows an empty window or width-selected layouts. `styles` add to the layout's styles.
-`save_position` and `template` default to false. Slides take `from` (`left`, `right`, `top` or
+`save_position` and `template` default to false. `form` is `"current"` (the default) or `"older"`: an older client's own
+front-end window registered by the mapping, which `check-content` checks by the older way-in route
+(TST-041, Q-2196). It has no effect on drawing or behaviour. Slides take `from` (`left`, `right`, `top` or
 `bottom`), positive finite `speed` and `speed_out` in pixels per second, and nonnegative finite
 `min_step` in pixels. Omit `speed_out` to use `speed`.
 
@@ -153,6 +155,28 @@ whose font, size and weight the tooltip text uses. If nothing is registered
 under that name, the tooltip draws a translucent box with a grey border, and
 `check-content` warns. The client loads the `tooltip` layout with the
 session's windows, so it is there on front-end screens and in the world.
+
+A registry with a `login` or `character_select` window has a front end, and
+`check-content` then checks that every nation can get from login to the world
+(TST-041, Q-2194). Each of these roles must resolve, through
+`profile/ui/screens.toml` or its default path, in the layout that nation gets:
+the login's `account` and `password`; the select bar's `start`, `create`,
+`class` and `level`; and the create screen's `race_group`, `class_group` and
+`name_group`. A role that doesn't resolve is an error naming the window, the
+role and the nations, and so is a role mapped to an empty path (a role turned
+off in the profile), a missing `login`, `character_select` or
+`character_create` entry, or a nation with no layout. With
+`front.select.select_or_create = true` the select bar needs no `start`
+(GST-104A).
+
+A window entry with `form = "older"` (an older client's own front-end window)
+is checked by the older route instead (Q-2195, Q-2196). An older select window
+needs `front.select.select_or_create = true`, and a `start_region` in the
+nation's select scene where that nation has one; it needs none of the select
+bar's roles. An older create window needs `name`, `create`, and at least one
+`race_button.{race}` and one `class_button.{slot}` of the nation, in place of
+the three groups. The form comes only from the entry: a current-form window
+that lacks a role fails, whatever `select_or_create` says.
 
 ## Message box controls
 

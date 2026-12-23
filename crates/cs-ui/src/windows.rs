@@ -533,6 +533,7 @@ impl WindowManager {
             save_position: false,
             slide: None,
             template: false,
+            form: Default::default(),
         })
     }
 

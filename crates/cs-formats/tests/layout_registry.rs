@@ -149,3 +149,33 @@ fn rejects_invalid_entries_variants_and_anchor_chains() {
         assert!(registry::read(invalid.as_bytes()).is_err(), "{invalid}");
     }
 }
+
+#[test] // LAY-040 (Q-2196): `form` is "current" by default or "older"; nothing else reads.
+fn lay_040_q2196_form_defaults_to_current_and_takes_older() {
+    let windows = registry::read(
+        br#"
+[select]
+layout = {1 = "ui/select-a.cslayout", 2 = "ui/select-b.cslayout"}
+form = "older"
+
+[create]
+form = "current"
+
+[login]
+"#,
+    )
+    .unwrap();
+    assert_eq!(windows["select"].form, registry::WindowForm::Older);
+    assert_eq!(windows["create"].form, registry::WindowForm::Current);
+    assert_eq!(windows["login"].form, registry::WindowForm::Current);
+
+    for bad in [
+        r#"form = "Older""#,
+        r#"form = "old""#,
+        "form = true",
+        r#"form = """#,
+    ] {
+        let text = format!("[select]\n{bad}\n");
+        assert!(registry::read(text.as_bytes()).is_err(), "{bad}");
+    }
+}

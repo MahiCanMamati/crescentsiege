@@ -100,6 +100,8 @@ mod quests;
 mod replay_state;
 #[path = "unit_server/runtime.rs"]
 mod runtime;
+#[path = "unit_server/script_targets.rs"]
+mod script_targets;
 #[path = "unit_server/script_verbs.rs"]
 mod script_verbs;
 #[path = "unit_server/services.rs"]

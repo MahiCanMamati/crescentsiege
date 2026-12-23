@@ -29,6 +29,22 @@ pub struct Window {
     pub slide: Option<Slide>,
     #[serde(default)]
     pub template: bool,
+    /// Which way-in route `check-content` checks the window by (LAY-040, TST-041, Q-2196): an
+    /// older client's own front-end window registered by MAP-198A says [`WindowForm::Older`].
+    /// No effect on drawing or behaviour.
+    #[serde(default)]
+    pub form: WindowForm,
+}
+
+/// A registry entry's `form` (LAY-040, Q-2196).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowForm {
+    /// The default: the window's roles are checked as they are.
+    #[default]
+    Current,
+    /// An older client's own front-end window, checked by TST-041's older route.
+    Older,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

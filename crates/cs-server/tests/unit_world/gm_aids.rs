@@ -525,6 +525,49 @@ async fn t_gm_02_q_1791_weaken_scales_a_monsters_strikes_rounding_up_to_at_least
     arena.stop().await;
 }
 
+/// GM-002 (Q-1791): `weaken` keeps a hit that would deal no damage at none; the 1-hp minimum is
+/// only for hits that would deal damage. With strikes the rules make worth 0 hp, a monster under
+/// `weaken 10` (and under `weaken 1000`) still deals 0.
+#[tokio::test]
+async fn gm_002_q_1791_weaken_leaves_a_hit_that_deals_nothing_at_nothing() {
+    let _timed = Timed::start("gm_002_weaken_nothing");
+    const NOTHING: &str = r#"
+return {
+    hit_chance = function() return "normal" end,
+    damage = function() return {hp = 0, mp = 0, attacker_hp = 0, attacker_mp = 0, stun = 0} end,
+}
+"#;
+    let mut arena = Arena::start(
+        weaken_content(&spawns(&[(11, POST[0], POST[2])])).rules(NOTHING),
+        &[
+            player("Target", IN_REACH[0], IN_REACH[2]),
+            player("Warden", 10.0, 4.0).gm(),
+        ],
+    )
+    .await;
+    let (monster, target) = (arena.npcs[&11], arena.ids[0]);
+    arena.select(1, monster).await;
+    let (full, _, _) = arena.player_vitals(0).await;
+    for percent in [10, 1000] {
+        let answer = arena.gm_answer(1, &format!("weaken {percent}")).await;
+        assert_eq!(answer.text, format!("monster.grimtooth deals {percent}%"));
+        arena.messages(0).await;
+        arena.npc_strike(monster, target).await;
+        let hits: Vec<_> = arena
+            .messages(0)
+            .await
+            .into_iter()
+            .filter_map(|message| match message {
+                ServerMessage::AttackResult(hit) if hit.attacker == monster => Some(hit.damage),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hits, [0], "weaken {percent}");
+        assert_eq!(arena.player_vitals(0).await.0, full, "weaken {percent}");
+    }
+    arena.stop().await;
+}
+
 /// GM-002, T-GM-02 (Q-1791): a monster's spell that takes 15 hp from an immortal player takes 2
 /// after `weaken 10`, 1 after `weaken 0`, and 15 again after `weaken 100`.
 #[tokio::test]

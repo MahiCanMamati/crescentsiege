@@ -45,6 +45,8 @@ mod gm_aids;
 mod messages;
 #[path = "unit_world/npc.rs"]
 mod npc;
+#[path = "unit_world/npc_core.rs"]
+mod npc_core;
 #[path = "unit_world/skills.rs"]
 mod skills;
 #[path = "unit_world/zone_live.rs"]

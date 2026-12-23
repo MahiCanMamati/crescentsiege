@@ -14,6 +14,20 @@ impl ClanService {
         Some(self.0.lock().group(character)?.record.clone())
     }
 
+    /// NQS-022 `teleport` `for = clan` (Q-2193): the online members of `character`'s clan, the
+    /// character included; none without a clan.
+    pub(crate) fn online_members(&self, character: CharId) -> Vec<CharId> {
+        let state = self.0.lock();
+        state.group(character).map_or_else(Vec::new, |group| {
+            group
+                .members
+                .keys()
+                .copied()
+                .filter(|id| state.online.contains_key(id))
+                .collect()
+        })
+    }
+
     pub(crate) fn siege_rank(&self, clan: u32) -> Option<u16> {
         self.0
             .lock()

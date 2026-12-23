@@ -4,7 +4,7 @@ use cs_storage::{
     world::{WorldRequest, WorldResponse},
 };
 
-use super::{rank_mark_tests::fixture, *};
+use super::{rank_mark_tests::fixture, setup::WindowKind, *};
 
 /// The first-login quest of the synthetic release (`auto_offer = start`).
 const INTRO: u32 = 91;
@@ -4531,10 +4531,27 @@ fn select_window(kind: u16) -> Event {
     }
 }
 
+fn disguise(magic: u32) -> Event {
+    Event::SelectWindow {
+        kind: Some(WindowKind::Name("disguise".into())),
+        magic: Some(magic),
+    }
+}
+
+/// The `ItemResult` code the character's client gets for its request `seq`.
+fn item_code(own: &mut Own, local: &Embedded, seq: u16) -> cs_proto::ItemCode {
+    own.receives(local, "the request's ItemResult", |message| match message {
+        ServerMessage::ItemResult(result) if result.seq == seq => Some(result.code),
+        _ => None,
+    })
+}
+
 /// REF-020A: `select_window` kind 11 sends the character the preview's `FeatureOpen` at its first tab with no NPC
 /// (MAP-854, IXC-020), and `show_icon` the item's showcase with no durability (the item's maximum), the profile's
 /// `showcase.delay` and no text (IXS-020, IXC-030). A `show_icon` of an item the release lacks is refused, naming the
-/// item; a window with no mapping is refused as a missing feature, naming its kind.
+/// item; a kind with no mapping is refused as a missing feature, naming its kind. Q-2187: the windows the server
+/// opens through its own openings are missing prerequisites where the release refuses them: no `familiar` service
+/// (kind 9), the fortune off (kind 16), a skill without a choice list (`disguise`).
 #[test]
 fn ref_020a_select_window_and_show_icon_send_the_item_extra_windows() {
     let temp = tempfile::tempdir().unwrap();
@@ -4568,58 +4585,218 @@ fn ref_020a_select_window_and_show_icon_send_the_item_extra_windows() {
     assert_eq!(error, "show_icon names item 999, which the release lacks");
     for (event, reason) in [
         (
-            select_window(16),
-            "select_window kind 16 (the fortune) needs a server replay hook",
-        ),
-        (
-            select_window(9),
-            "select_window kind 9 (the familiar service, MAP-755) needs the NPC",
-        ),
-        (
             select_window(3),
             "select_window kind 3 has no engine window mapping",
         ),
         (
-            Event::SelectWindow {
-                kind: Some(WindowKind::Name("disguise".into())),
-                magic: Some(200),
-            },
-            "select_window disguise (magic 200) needs a server replay hook",
+            select_window(9),
+            "select_window kind 9 (the familiar service, MAP-755): the release has no \"familiar\" service",
+        ),
+        (
+            select_window(16),
+            "select_window kind 16 (the fortune): the server refused it (item operation failed (Unavailable))",
+        ),
+        (
+            disguise(200),
+            "select_window disguise (magic 200): the server refused it (the skill has no choice list)",
         ),
     ] {
         let error = own.fire(&local, event).unwrap_err().to_string();
-        assert!(
-            error.starts_with(&format!("prerequisite missing: {reason}")),
-            "{reason:?}: {error}"
-        );
+        assert_eq!(error, format!("prerequisite missing: {reason}"));
     }
     local.shutdown().unwrap();
 }
 
+/// A release with the fortune on (four cards), skill 601 whose `choice` effect opens form list 4 (rows 1 and 2 at
+/// level 99, row 3 on list 5), skill 602 with no choice effect, and the `familiar` service (id 6), which no NPC
+/// offers.
+const SESSION_WINDOWS: [(&str, &str); 5] = [
+    (
+        "profile/item_extras.toml",
+        "[fortune]\nenabled = true\ncards = 4\n",
+    ),
+    (
+        "tables/skills.toml",
+        "[[row]]\nid = 601\nname = 'test.quest'\naim = 'self'\naffects = 'self'\n\
+         [[row]]\nid = 602\nname = 'test.quest'\naim = 'self'\naffects = 'self'\n",
+    ),
+    (
+        "tables/skill_effects.toml",
+        "[[row]]\nskill = 601\norder = 0\nkind = 'choice'\nchoice_list = 4\n\
+         [[row]]\nskill = 602\norder = 0\nkind = 'spell'\namount = 1\n",
+    ),
+    (
+        "tables/form_choices.toml",
+        "[[row]]\nid = 1\nlist = 4\nname = 'test.quest'\ngroup = 99\nskill = 602\n\
+         [[row]]\nid = 2\nlist = 4\nname = 'test.quest'\ngroup = 99\nskill = 602\n\
+         [[row]]\nid = 3\nlist = 5\nname = 'test.quest'\ngroup = 99\nskill = 602\n",
+    ),
+    ("tables/item_services.toml", "[[row]]\nid = 6\nkey = 'familiar'\n"),
+];
+
+/// Q-2187 (REF-020A): `select_window` kind 16 opens the fortune through the server's own opening (IXS-011): the
+/// character gets `FortuneOpen` with no NPC and the profile's cards, and the server holds its token, so a draw on it
+/// is answered (a pick past the cards `not_allowed`) where one on another token is `stale`. `disguise` with a skill's
+/// ID opens that skill's form chooser (IXS-002): `FormChoiceOpen` of its choice list with the server's rows, whose
+/// `FormChoose` is answered (a row above the level `requirements`), not `stale`. A skill without a choice list, and a
+/// kind 9 no NPC offers, are missing prerequisites with their reasons.
+#[test]
+fn ref_020a_select_window_opens_the_fortune_and_form_choice_sessions() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = replay_files(
+        temp.path(),
+        &placement_start("", ""),
+        (None, "per_level"),
+        &SESSION_WINDOWS,
+    )
+    .unwrap();
+    let mut own = Own::enter(&local);
+    assert_eq!(own.fire(&local, select_window(16)).unwrap(), None);
+    let fortune = own.receives(&local, "the fortune", |message| match message {
+        ServerMessage::FortuneOpen(open) => Some(open.clone()),
+        _ => None,
+    });
+    assert_eq!((fortune.npc, fortune.cards), (None, 4));
+    for (seq, token, pick, code) in [
+        (1, fortune.token + 1, 0, cs_proto::ItemCode::Stale),
+        (2, fortune.token, 4, cs_proto::ItemCode::NotAllowed),
+    ] {
+        own.send(cs_proto::ClientMessage::FortuneDraw(cs_proto::FortuneDraw {
+            seq,
+            token,
+            pick,
+        }));
+        assert_eq!(item_code(&mut own, &local, seq), code, "draw {seq}");
+    }
+    assert_eq!(own.fire(&local, disguise(601)).unwrap(), None);
+    let form = own.receives(&local, "the form chooser", |message| match message {
+        ServerMessage::FormChoiceOpen(open) => Some(open.clone()),
+        _ => None,
+    });
+    assert_eq!((form.list, form.skill, form.rows.clone()), (4, 601, vec![1, 2]));
+    for (seq, token, code) in [
+        (3, form.token + 1, cs_proto::ItemCode::Stale),
+        (4, form.token, cs_proto::ItemCode::Requirements),
+    ] {
+        own.send(cs_proto::ClientMessage::FormChoose(cs_proto::FormChoose {
+            seq,
+            token,
+            row: 1,
+        }));
+        assert_eq!(item_code(&mut own, &local, seq), code, "choice {seq}");
+    }
+    for (event, reason) in [
+        (
+            disguise(602),
+            "select_window disguise (magic 602): the server refused it (the skill has no choice list)",
+        ),
+        (
+            select_window(9),
+            "select_window kind 9 (the familiar service, MAP-755): no live NPC offering the \"familiar\" service \
+             is placed or spawned in the character's zone",
+        ),
+    ] {
+        let error = own.fire(&local, event).unwrap_err().to_string();
+        assert_eq!(error, format!("prerequisite missing: {reason}"));
+    }
+    local.shutdown().unwrap();
+}
+
+/// Q-2187 (REF-020A, MAP-755): `select_window` kind 9 opens the release's `familiar` service through the server's
+/// own opening at an NPC: `ServiceOpen` naming the first live placement whose routing gives it that service (here a
+/// `type` no template has, with `service = 'familiar'`, Q-1940), else the zone's own spawn of a template whose
+/// `service` it is, also once that placement died, as a `quest_menu` finds its NPC.
+#[test]
+fn ref_020a_select_window_familiar_service_opens_at_the_offering_npc() {
+    let mut files = NPC_HOOKS.to_vec();
+    files[2] = (
+        "tables/npc_combat.toml",
+        "[[row]]\nid = 1\nhp_max = 100\naggression = 'passive'\nservice = 6\n\
+         [[row]]\nid = 2\nhp_max = 50\nexperience = 20\naggression = 'passive'\n\
+         [[row]]\nid = 3\nhp_max = 100\naggression = 'passive'\n\
+         [[row]]\nid = 4\nhp_max = 100\naggression = 'peaceful'\ntalk = 'quests'\nquest_text = 'test.quest'\n",
+    );
+    files.push((
+        "tables/item_services.toml",
+        "[[row]]\nid = 3\nkey = 'test_other'\n[[row]]\nid = 6\nkey = 'familiar'\n",
+    ));
+    let tamer =
+        "kind = 'npc'\ntemplate = 4\ntype = 162\nservice = 'familiar'\nground = [6, 4]\nhold = true\n";
+    let temp = tempfile::tempdir().unwrap();
+    let local = replay_files(
+        temp.path(),
+        &placement_start(
+            &format!("[[session.start.placements]]\nid = 'tamer'\n{tamer}"),
+            "",
+        ),
+        (None, "per_level"),
+        &files,
+    )
+    .unwrap();
+    let mut own = Own::enter(&local);
+    let (_, zone) = local.replay.unwrap();
+    let (spawned, _) = local
+        .runtime
+        .block_on(zone_spawn(&local.server, local.world, zone, 1))
+        .unwrap();
+    let opened = |own: &mut Own| {
+        own.receives(&local, "the familiar service", |message| match message {
+            ServerMessage::ServiceOpen(open) => Some((open.npc, open.service)),
+            _ => None,
+        })
+    };
+    // The tamer is not placed yet: the zone's own spawn of template 1.
+    let mut npcs = BTreeMap::new();
+    assert_eq!(own.fire_with(&local, &mut npcs, select_window(9)).unwrap(), None);
+    assert_eq!(opened(&mut own), (spawned, 6));
+    let placement: Placement = toml::from_str(&format!("id = 'tamer'\n{tamer}")).unwrap();
+    placement.validate().unwrap();
+    let placed = local.spawn(&placement, [5.0, 0.0, 5.0], 0.0).unwrap();
+    let tamer = placed.id;
+    npcs.insert("tamer".into(), placed);
+    own.fire_with(&local, &mut npcs, select_window(9)).unwrap();
+    assert_eq!(opened(&mut own), (tamer, 6));
+    own.fire_with(
+        &local,
+        &mut npcs,
+        Event::Die {
+            killer: None,
+            entity: Some("tamer".into()),
+        },
+    )
+    .unwrap();
+    own.fire_with(&local, &mut npcs, select_window(9)).unwrap();
+    assert_eq!(opened(&mut own), (spawned, 6));
+    local.shutdown().unwrap();
+}
+
 /// REF-020A: a setup whose `select_window` has no mapping is refused before the replay starts, with the event's
-/// reason; one with the preview and a showcase starts.
+/// reason; one with the preview, the familiar service, the fortune, a form chooser and a showcase starts (Q-2187).
 #[test]
 fn ref_020a_unmapped_select_window_refuses_the_setup() {
     let temp = tempfile::tempdir().unwrap();
     let event = |body: &str| format!("[[session.start.server_events]]\nt = 1\n{body}\n");
     let error = replay(
-        &temp.path().join("fortune"),
-        &placement_start("", &event("event = 'select_window'\nkind = 16")),
+        &temp.path().join("unmapped"),
+        &placement_start("", &event("event = 'select_window'\nkind = 3")),
     )
     .err()
     .unwrap()
     .to_string();
-    assert!(
-        error.starts_with(
-            "prerequisite missing: select_window kind 16 (the fortune) needs a server replay hook"
-        ),
-        "{error}"
+    assert_eq!(
+        error,
+        "prerequisite missing: select_window kind 3 has no engine window mapping"
     );
-    let mapped = format!(
-        "{}{}",
-        event("event = 'select_window'\nkind = 11"),
-        event("event = 'show_icon'\nitem = 1001")
-    );
+    let mapped: String = [
+        "event = 'select_window'\nkind = 11",
+        "event = 'select_window'\nkind = 9",
+        "event = 'select_window'\nkind = 16",
+        "event = 'select_window'\nkind = 'disguise'\nmagic = 601",
+        "event = 'show_icon'\nitem = 1001",
+    ]
+    .into_iter()
+    .map(event)
+    .collect();
     replay(&temp.path().join("mapped"), &placement_start("", &mapped))
         .unwrap()
         .shutdown()

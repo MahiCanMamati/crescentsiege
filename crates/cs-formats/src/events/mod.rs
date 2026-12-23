@@ -401,4 +401,52 @@ mod tests {
             }
         }
     }
+
+    /// specs/48 NQS-022 (Q-2193): `national_points` takes an i32 `amount`; `take_item` takes
+    /// `whole_place` and `for` (`self`, `party`, `party_all`); `teleport` takes `for` (`self`,
+    /// `party`, `clan`) and, with `clan` only, a non-empty `for_zones` of zone IDs.
+    #[test]
+    fn nqs_022_q2193_national_points_and_member_targets() {
+        let event = |action: &str| format!("format = 1\n[[event]]\nid = 1\ndo = [{action}]");
+        for good in [
+            "{op = 'national_points', amount = 0}",
+            "{op = 'national_points', amount = -2147483648}",
+            "{op = 'national_points', amount = 2147483647, on_fail = 'continue'}",
+            "{op = 'take_item', item = 5, whole_place = true}",
+            "{op = 'take_item', item = 5, count = 2, whole_place = false, for = 'self'}",
+            "{op = 'take_item', item = 5, for = 'party'}",
+            "{op = 'take_item', item = 5, areas = 'carried', whole_place = true, for = 'party_all'}",
+            "{op = 'teleport', position = [1.0, 0.0, 1.0], for = 'self'}",
+            "{op = 'teleport', warp = 3, for = 'party'}",
+            "{op = 'teleport', zone = 2, position = [1.0, 0.0, 1.0], for = 'clan'}",
+            "{op = 'teleport', position = [1.0, 0.0, 1.0], for = 'clan', for_zones = [1, 65535]}",
+        ] {
+            let set =
+                EventSet::from_slice(event(good).as_bytes()).unwrap_or_else(|e| panic!("{good}: {e:?}"));
+            assert_eq!(
+                EventSet::from_slice(set.to_toml().unwrap().as_bytes()).unwrap(),
+                set,
+                "{good}"
+            );
+        }
+        for bad in [
+            "{op = 'national_points'}",
+            "{op = 'national_points', amount = 2147483648}",
+            "{op = 'national_points', amount = -2147483649}",
+            "{op = 'national_points', amount = 1.5}",
+            "{op = 'national_points', amount = 1, count = 1}",
+            "{op = 'take_item', item = 5, whole_place = 1}",
+            "{op = 'take_item', item = 5, for = 'clan'}",
+            "{op = 'take_item', item = 5, for = 'party', for_zones = [1]}",
+            "{op = 'teleport', position = [1.0, 0.0, 1.0], for = 'party_all'}",
+            "{op = 'teleport', position = [1.0, 0.0, 1.0], for = 'world'}",
+            "{op = 'teleport', position = [1.0, 0.0, 1.0], for_zones = [1]}",
+            "{op = 'teleport', position = [1.0, 0.0, 1.0], for = 'party', for_zones = [1]}",
+            "{op = 'teleport', position = [1.0, 0.0, 1.0], for = 'clan', for_zones = []}",
+            "{op = 'teleport', position = [1.0, 0.0, 1.0], for = 'clan', for_zones = [65536]}",
+            "{op = 'teleport', position = [1.0, 0.0, 1.0], for = 'clan', for_zones = 1}",
+        ] {
+            assert!(validate(event(bad).as_bytes()).is_err(), "{bad}");
+        }
+    }
 }

@@ -73,6 +73,19 @@ pub(super) fn check(table: &Table, action: bool, depth: usize) -> Checked {
     {
         return Err("warp cannot be combined with direct teleport parameters".into());
     }
+    // Q-2193: `for_zones` filters a clan teleport's members by their zone; an empty list would
+    // move nobody, so it is refused like any other list the action cannot use.
+    if action
+        && op == "teleport"
+        && let Some(zones) = table.get("for_zones")
+    {
+        if table.get("for").and_then(Value::as_str) != Some("clan") {
+            return Err("for_zones goes with for = clan".into());
+        }
+        if zones.as_array().is_some_and(Vec::is_empty) {
+            return Err("for_zones lists at least one zone".into());
+        }
+    }
     if action && op == "prompt" {
         let number = table.get("kind").and_then(Value::as_str) == Some("number");
         if number != table.contains_key("min")
@@ -140,6 +153,7 @@ fn check_value(value: &Value, ty: &str, depth: usize) -> Checked {
         "u32" => integer(0, i64::from(u32::MAX)),
         "u64" => integer(0, i64::MAX),
         "i64" => value.is_integer(),
+        "i32" => integer(i64::from(i32::MIN), i64::from(i32::MAX)),
         "count" => integer(1, i64::from(u32::MAX)),
         "index" => integer(0, 3),
         "hour" => integer(0, 23),
@@ -317,11 +331,17 @@ fn action_fields(op: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("showcase", "?bool"),
             ("announce", "?announcement"),
         ],
+        // specs/48 (Q-2193): `whole_place` empties the first place holding the item; `for` takes
+        // from the runner's party too.
         "take_item" => &[
             ("item", "u32"),
             ("count", "?count"),
             ("areas", "?:carried|worn|bag"),
+            ("whole_place", "?bool"),
+            ("for", "?:self|party|party_all"),
         ],
+        // specs/48 (Q-2193): adds to the character's national points, floored at 0.
+        "national_points" => &[("amount", "i32")],
         "give_money" | "take_money" | "give_experience" => &[("amount", "u64")],
         "give_points" => &[("stat_points", "u16"), ("skill_points", "u16")],
         "quest_start" => &[("quest", "u32"), ("force", "?bool")],
@@ -349,6 +369,8 @@ fn action_fields(op: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("heading", "?f32"),
             ("spread", "?distance"),
             ("warp", "?u32"),
+            ("for", "?:self|party|clan"),
+            ("for_zones", "?u16/64"),
         ],
         "open" => &[
             (

@@ -128,21 +128,10 @@ fn check_windows(
         // The binding list says which windows depend on the playing class; the others are expanded once per
         // nation.
         let class_dependent = bindings.depends_on_class(&name);
-        let widths = match &window.place {
-            Placement::ByWidth(variants) => variants.as_slice(),
-            _ => &[],
-        };
         let mut missing = Missing::default();
         for &nation in &nations {
-            let base = window
-                .layout
-                .as_ref()
-                .and_then(|layout| layout.for_nation(nation));
-            let variants: BTreeSet<_> = base
-                .into_iter()
-                .chain(widths.iter().map(|v| v.layout.as_str()))
-                .collect();
-            if variants.is_empty() || (base.is_none() && widths.iter().all(|v| v.min_width != 0)) {
+            let (variants, uncovered) = nation_layouts(window, nation);
+            if uncovered {
                 diagnostics.problems.push(window_problem(
                     &name,
                     &format!("missing layout for nation {nation}"),
@@ -175,6 +164,25 @@ fn check_windows(
         }
         missing.report(&name, diagnostics);
     }
+}
+
+/// The layout assets `window` can show for `nation`: its layout for that nation and its by-width variants
+/// (LAY-041), and whether some window width has none of them (the case the client draws as an empty window).
+pub(super) fn nation_layouts(window: &registry::Window, nation: u32) -> (BTreeSet<&str>, bool) {
+    let widths = match &window.place {
+        Placement::ByWidth(variants) => variants.as_slice(),
+        _ => &[],
+    };
+    let base = window
+        .layout
+        .as_ref()
+        .and_then(|layout| layout.for_nation(nation));
+    let variants: BTreeSet<_> = base
+        .into_iter()
+        .chain(widths.iter().map(|v| v.layout.as_str()))
+        .collect();
+    let uncovered = variants.is_empty() || (base.is_none() && widths.iter().all(|v| v.min_width != 0));
+    (variants, uncovered)
 }
 
 /// One binding of a window in one layout: the layout asset, the canonical path, the kind and the mark.

@@ -1,10 +1,11 @@
-//! The zone side of the capture replay's state hooks (REF-020A): a party member's status layer
-//! and a quest list, each through the zone's own rule.
+//! The zone side of the capture replay's state hooks (REF-020A): a party member's status layer,
+//! a quest list, the fortune and the form chooser, each through the zone's own rule.
 
 use cs_proto::EntityId;
 use cs_storage::CharId;
 
 use super::{Command, Zone, ZoneError, ZoneHandle};
+use crate::data::skills::EffectKind;
 
 pub(crate) enum StateAction {
     /// Turns the character's status layer on or off (SKS-070), which its party, if any, hears
@@ -19,6 +20,12 @@ pub(crate) enum StateAction {
         npc: Option<EntityId>,
         text: Option<String>,
     },
+    /// Opens IXS-011's fortune for the character with no NPC, as an event's `open` action does:
+    /// `check_fortune_open`, then `open_fortune` (Q-2187).
+    Fortune { character: CharId },
+    /// Opens IXS-002's form chooser of `skill` for the character, as the skill's landing does:
+    /// `open_form_choice` with each `choice` effect's `choice_list`, in effect order (Q-2187).
+    FormChoice { character: CharId, skill: u32 },
 }
 
 impl ZoneHandle {
@@ -62,6 +69,33 @@ impl Zone {
                 self.event_quest_list(entity, npc, false)
                     .then_some(true)
                     .ok_or(ZoneError::GmArgument("no quest is relevant for that greeting"))
+            }
+            StateAction::Fortune { character } => {
+                let entity = self.replay_resident(character)?;
+                self.check_fortune_open(entity)
+                    .map_err(|(code, _)| ZoneError::GmItem(code))?;
+                self.open_fortune(entity, None);
+                Ok(true)
+            }
+            StateAction::FormChoice { character, skill } => {
+                let entity = self.replay_resident(character)?;
+                let lists: Vec<u16> = self
+                    .simulation
+                    .data
+                    .skills
+                    .effects
+                    .iter()
+                    .flat_map(|table| table.for_skill(skill))
+                    .filter(|effect| effect.kind == EffectKind::Choice)
+                    .filter_map(|effect| effect.choice_list)
+                    .collect();
+                if lists.is_empty() {
+                    return Err(ZoneError::GmArgument("the skill has no choice list"));
+                }
+                for list in lists {
+                    self.open_form_choice(entity, skill, list);
+                }
+                Ok(true)
             }
         }
     }

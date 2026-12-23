@@ -843,6 +843,39 @@ async fn sks_084_npc_statuses_faint_scale_speed_hold_inert_and_end_at_death() {
     a.server.shutdown().await.unwrap();
 }
 
+/// SKS-084 with WLD-075: a `stunned` NPC faints, and a fainting NPC "does not act, search, react
+/// or change target"; it stands only when the stun ends. Under an untimed stun it is still
+/// `fainting` two seconds later, past the think passes that would stand up an NPC whose faint
+/// had ended, and after another status lands on it.
+#[tokio::test]
+async fn sks_084_wld_075_a_stunned_npc_stays_fainting_while_the_stun_lasts() {
+    let _timed = Timed::start("sks_084_stun_lasts");
+    let mut a = Arena::configured(1, false, false, false, None, ArenaExtras::default()).await;
+    let Reply::Spawned(npc) = a
+        .command(Command::SpawnCopy {
+            template: 7,
+            at: [6.0, 0.0, 8.0],
+        })
+        .await
+    else {
+        unreachable!()
+    };
+    land(&mut a.caster, 107, Some(npc), None).await;
+    let state = async |a: &Arena| {
+        let Reply::Brain { state, .. } = a.command(Command::InspectBrain(npc)).await else {
+            unreachable!()
+        };
+        state
+    };
+    assert_eq!(state(&a).await, "fainting");
+    a.tick(40).await;
+    assert_eq!(state(&a).await, "fainting");
+    // Another status landing during the stun does not stand it up either.
+    land(&mut a.caster, 101, Some(npc), None).await;
+    assert_eq!(state(&a).await, "fainting");
+    a.server.shutdown().await.unwrap();
+}
+
 /// SKS-084: an NPC's statuses end at its respawn. Death ends the statuses whose `ends_on` has
 /// `death` (SKS-092); one without it (status 19, `ends_on = []`) is still held by the corpse, and
 /// the respawned NPC holds none (its rule view lists no status).
