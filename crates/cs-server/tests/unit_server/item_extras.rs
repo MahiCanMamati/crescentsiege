@@ -21,6 +21,10 @@ use tracing_subscriber::{Layer, filter::filter_fn, layer::SubscriberExt};
 use super::npc_events::talk_content;
 use super::*;
 
+#[path = "item_extras/seal_checks.rs"]
+mod seal_checks;
+#[path = "item_extras/seal_locks.rs"]
+mod seal_locks;
 #[path = "item_extras/seals.rs"]
 mod seals;
 

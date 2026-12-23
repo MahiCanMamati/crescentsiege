@@ -1004,6 +1004,37 @@ impl Server {
         npc: cs_proto::EntityId,
         service: u16,
     ) -> cs_proto::ItemCode {
+        self.open_service_hook(world, zone, character, npc, service, true)
+            .await
+    }
+
+    /// As `open_service_for_test`, but without the NPC range check: the window opens the way an
+    /// operator would open it for a character standing anywhere in the zone. The other checks
+    /// (alive, not trading, no pending transfer, a live NPC, a known service) still apply.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub async fn open_service_anywhere_for_test(
+        &self,
+        world: WorldId,
+        zone: ZoneId,
+        character: CharId,
+        npc: cs_proto::EntityId,
+        service: u16,
+    ) -> cs_proto::ItemCode {
+        self.open_service_hook(world, zone, character, npc, service, false)
+            .await
+    }
+
+    #[cfg(feature = "test-hooks")]
+    async fn open_service_hook(
+        &self,
+        world: WorldId,
+        zone: ZoneId,
+        character: CharId,
+        npc: cs_proto::EntityId,
+        service: u16,
+        check_range: bool,
+    ) -> cs_proto::ItemCode {
         let Some(handle) = self
             .simulation
             .as_ref()
@@ -1012,7 +1043,7 @@ impl Server {
             return cs_proto::ItemCode::Stale;
         };
         handle
-            .open_service(character, npc, service)
+            .open_service(character, npc, service, check_range)
             .await
             .map_or_else(Into::into, |()| cs_proto::ItemCode::Ok)
     }

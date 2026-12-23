@@ -698,6 +698,7 @@ enum Command {
         CharId,
         EntityId,
         u16,
+        bool,
         oneshot::Sender<crate::inventory::ItemOutcome<()>>,
     ),
     TransferRequest(CharId, inventory::TransferRequest, oneshot::Sender<()>),
@@ -1346,8 +1347,9 @@ impl ZoneHandle {
         character: CharId,
         npc: EntityId,
         service: u16,
+        check_range: bool,
     ) -> crate::inventory::ItemOutcome<()> {
-        self.request(|reply| Command::OpenService(character, npc, service, reply))
+        self.request(|reply| Command::OpenService(character, npc, service, check_range, reply))
             .await
             .unwrap_or(Err(crate::inventory::ItemError::Other))
     }
@@ -2073,8 +2075,8 @@ impl Zone {
                     self.item_request(character, request, done).await
                 }
                 #[cfg(feature = "test-hooks")]
-                Command::OpenService(character, npc, service, reply) => {
-                    let _ = reply.send(self.open_service(character, npc, service));
+                Command::OpenService(character, npc, service, check_range, reply) => {
+                    let _ = reply.send(self.open_service(character, npc, service, check_range));
                 }
                 Command::ServiceRequest(character, input, done) => {
                     self.service_request(character, input, done)

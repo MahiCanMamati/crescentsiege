@@ -124,11 +124,14 @@ struct Selected<'a> {
 }
 
 impl Zone {
+    /// Opens a service window at `npc`. `check_range` is false only for the test hook that opens
+    /// a service the way an operator would, without standing by the NPC.
     pub(in crate::zone) fn open_service(
         &mut self,
         character: CharId,
         npc: EntityId,
         service: u16,
+        check_range: bool,
     ) -> ItemOutcome<()> {
         let entity = self.entity(character).map_err(|_| ItemError::Stale)?;
         let player = self
@@ -145,7 +148,15 @@ impl Zone {
         if player.inventory.transfer_pending {
             return Err(ItemError::Busy);
         }
-        self.service_npc(player, npc)?;
+        if check_range {
+            self.service_npc(player, npc)?;
+        } else {
+            self.npcs
+                .entities
+                .get(&npc)
+                .filter(|npc| npc.alive())
+                .ok_or(ItemError::WrongState)?;
+        }
         if !self.simulation.inventory.services.entries.contains_key(&service) {
             return Err(ItemError::Refused(ItemCode::Unavailable));
         }

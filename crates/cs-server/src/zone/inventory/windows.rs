@@ -955,9 +955,10 @@ impl Zone {
         npc: EntityId,
         service: Option<u16>,
     ) {
-        let result = service
-            .ok_or(ItemCode::Unavailable)
-            .and_then(|service| self.open_service(character, npc, service).map_err(Into::into));
+        let result = service.ok_or(ItemCode::Unavailable).and_then(|service| {
+            self.open_service(character, npc, service, true)
+                .map_err(Into::into)
+        });
         if let Err(code) = result
             && let Some(player) = self.residents.get(&entity)
         {

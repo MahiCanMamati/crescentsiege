@@ -1098,3 +1098,39 @@ async fn isv_083_performed_outcome_npc_effect_reaches_the_npc_interest_area() {
     zone_barrier(&mut watcher.bot, npc, effect).await;
     world.end().await;
 }
+
+/// ISV-082, test hooks: `open_service_anywhere_for_test` opens a service window at an NPC out of
+/// the window range, as an operator opening would, where `open_service_for_test` keeps the
+/// player's `too_far`. A dead or missing NPC is still refused.
+#[tokio::test]
+async fn isv_082_the_anywhere_hook_opens_a_service_out_of_range_and_the_plain_one_refuses() {
+    let _timed = Timed::start("service_anywhere_hook");
+    let world = service_world(Some(RULES), false).await;
+    let smith = world.player(Seed::new("Smith", vec![])).await;
+    let mut smith = Customer::new(&world, "Smith", smith).await;
+    world
+        .applied(CombatTestCommand::MoveNpc(smith.npc, [30.0, 0.0, 5.0]))
+        .await;
+    let server = world.server();
+    assert_eq!(
+        server
+            .open_service_for_test(WORLD, 1, smith.id, smith.npc, 1)
+            .await,
+        ItemCode::TooFar
+    );
+    assert_eq!(
+        server
+            .open_service_anywhere_for_test(WORLD, 1, smith.id, smith.entity, 1)
+            .await,
+        ItemCode::WrongState,
+        "a player is not an NPC"
+    );
+    assert_eq!(
+        server
+            .open_service_anywhere_for_test(WORLD, 1, smith.id, smith.npc, 1)
+            .await,
+        ItemCode::Ok
+    );
+    smith.expect_service(1).await;
+    world.end().await;
+}

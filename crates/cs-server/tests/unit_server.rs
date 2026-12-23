@@ -46,6 +46,8 @@ mod audit_files;
 mod board_life;
 #[path = "unit_server/boards.rs"]
 mod boards;
+#[path = "unit_server/chat_limits.rs"]
+mod chat_limits;
 #[path = "unit_server/clan_features.rs"]
 mod clan_features;
 #[path = "unit_server/clan_refunds.rs"]

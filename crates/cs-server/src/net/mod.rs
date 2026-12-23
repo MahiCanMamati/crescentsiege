@@ -1275,4 +1275,156 @@ mod tests {
             );
         }
     }
+
+    /// A release of the synthetic realm whose minimum client build is `minimum`.
+    fn release_with_minimum(minimum: &str) -> ReleaseManifest {
+        ReleaseManifest::new(
+            cs_pack_core::ReleaseIdentity {
+                realm: "synthetic-realm".parse().unwrap(),
+                channel: "live".parse().unwrap(),
+                release: std::num::NonZeroU64::MIN,
+            },
+            time::OffsetDateTime::UNIX_EPOCH,
+            Vec::new(),
+            cs_pack_core::ClientVersions {
+                minimum: minimum.parse().unwrap(),
+                recommended: minimum.parse().unwrap(),
+            },
+        )
+        .unwrap()
+    }
+
+    /// A realm file of exactly `len` bytes named `name`: the name line comes last, with no
+    /// newline after its closing quote, and a comment before it pads the file to `len`.
+    fn realm_file_bytes(name: &str, len: usize) -> Vec<u8> {
+        use base64::Engine as _;
+        let key = cs_pack_core::SecretKey::generate().unwrap().public_key();
+        let head = format!(
+            concat!(
+                "id = \"synthetic-realm\"\n",
+                "content_url = \"https://content.example.invalid\"\n",
+                "content_keys = [{{ id = \"{}\", key = \"{}\" }}]\n",
+                "channel = \"live\"\n",
+                "login = {{ host = \"127.0.0.1\", port = 15100 }}\n",
+            ),
+            key.id(),
+            base64::engine::general_purpose::STANDARD.encode(key.as_bytes()),
+        );
+        let tail = format!("name = \"{name}\"");
+        let padding = len - head.len() - tail.len() - 3;
+        let mut bytes = head.into_bytes();
+        bytes.extend_from_slice(b"# ");
+        bytes.extend(std::iter::repeat_n(b'x', padding));
+        bytes.push(b'\n');
+        bytes.extend_from_slice(tail.as_bytes());
+        assert_eq!(bytes.len(), len);
+        bytes
+    }
+
+    fn content_config(realm_file: Option<std::path::PathBuf>) -> ContentConfig {
+        let mut config = ServerConfig::load_with_env(None, &std::collections::BTreeMap::new(), &[])
+            .unwrap()
+            .content;
+        config.realm_file = realm_file;
+        config
+    }
+
+    /// ENG-082, SES-002, MSG-001 (`HelloOk.realm_name string<64>`, `HelloReject.min_client_build
+    /// string<32>`): the hello names the realm file's realm and the release's minimum client
+    /// build, and a value longer than its wire field refuses the start instead of being cut.
+    /// The realm file is read up to its bound (PKG-001's 64 KiB) and one byte more: a file of
+    /// exactly the bound is read whole, one byte over it is refused.
+    #[test]
+    fn eng_082_the_hello_keeps_the_realm_name_and_minimum_build_within_their_wire_fields() {
+        let hash = BlobHash::from_bytes([7; 32]);
+        let short = release_with_minimum("0.1.0");
+        // The release realm names the hello when no realm file is set.
+        let (hello, realm, minimum) = release_hello(&content_config(None), &short, hash).unwrap();
+        assert_eq!(
+            (hello.realm_name.as_str(), realm.as_str()),
+            ("synthetic-realm", "synthetic-realm")
+        );
+        assert_eq!(minimum, "0.1.0");
+        assert_eq!(hello.release_hash, [7; 32]);
+
+        // A minimum build of exactly 32 bytes fits; 33 do not, even with a short realm name.
+        let fits = format!("0.1.0-{}", "a".repeat(26));
+        assert_eq!(fits.len(), 32);
+        let (_, _, minimum) =
+            release_hello(&content_config(None), &release_with_minimum(&fits), hash).unwrap();
+        assert_eq!(minimum, fits);
+        let over = format!("{fits}b");
+        assert!(matches!(
+            release_hello(&content_config(None), &release_with_minimum(&over), hash),
+            Err(NetworkError::Config(_))
+        ));
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("synthetic.csrealm");
+        let config = content_config(Some(path.clone()));
+        // A realm name of exactly 64 bytes fits; 65 do not, with a short minimum build.
+        let name = "N".repeat(64);
+        fs::write(&path, realm_file_bytes(&name, 1024)).unwrap();
+        let (hello, realm, _) = release_hello(&config, &short, hash).unwrap();
+        assert_eq!(
+            (hello.realm_name, realm.as_str()),
+            (name.clone(), "synthetic-realm")
+        );
+        fs::write(&path, realm_file_bytes(&format!("{name}N"), 1024)).unwrap();
+        assert!(matches!(
+            release_hello(&config, &short, hash),
+            Err(NetworkError::Config(_))
+        ));
+
+        // A file of exactly the bound is read to its last byte (the name's closing quote).
+        fs::write(&path, realm_file_bytes("Synthetic Test", MAX_REALM_FILE_BYTES)).unwrap();
+        let (hello, _, _) = release_hello(&config, &short, hash).unwrap();
+        assert_eq!(hello.realm_name, "Synthetic Test");
+        // One byte over the bound is refused, though its first 64 KiB parse.
+        let mut over = realm_file_bytes("Synthetic Test", MAX_REALM_FILE_BYTES);
+        assert!(Realm::parse(&over, false).is_ok());
+        over.push(b'\n');
+        fs::write(&path, &over).unwrap();
+        assert!(matches!(
+            release_hello(&config, &short, hash),
+            Err(NetworkError::RealmName)
+        ));
+    }
+
+    /// SRV-002, SRV-003 (Q-1651): the countdown left of a shutdown, in whole seconds rounded up,
+    /// as `cs-server shutdown` and the GM command report it to a second request.
+    #[tokio::test(start_paused = true)]
+    async fn srv_002_a_shutdown_reports_its_countdown_left_in_whole_seconds_rounded_up() {
+        assert_eq!(ShutdownState::Idle.remaining(), None);
+        assert_eq!(
+            ShutdownState::Requested(Duration::from_secs(90)).remaining(),
+            Some(90)
+        );
+        assert_eq!(
+            ShutdownState::Requested(Duration::from_millis(1500)).remaining(),
+            Some(2)
+        );
+        assert_eq!(ShutdownState::Requested(Duration::ZERO).remaining(), Some(0));
+        // The clock is paused: no time passes between the deadline and the reading.
+        let now = Instant::now();
+        assert_eq!(
+            ShutdownState::InProgress(now + Duration::from_secs(30)).remaining(),
+            Some(30)
+        );
+        assert_eq!(
+            ShutdownState::InProgress(now + Duration::from_millis(29_001)).remaining(),
+            Some(30)
+        );
+        assert_eq!(ShutdownState::InProgress(now).remaining(), Some(0));
+
+        // The operator's second request reports what is left and skips the rest.
+        let (state, _) = watch::channel(ShutdownState::Idle);
+        let control = ShutdownControl {
+            state: state.clone(),
+            skip: Arc::new(Notify::new()),
+        };
+        let countdown = Duration::from_millis(2500);
+        assert_eq!(control.request(countdown), OperatorShutdown::Scheduled(countdown));
+        assert_eq!(control.request(countdown), OperatorShutdown::Skipped(3));
+    }
 }

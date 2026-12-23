@@ -31,6 +31,11 @@ use tokio::time::timeout;
 mod synthetic_release;
 use synthetic_release::{REALM, SyntheticRelease};
 
+#[path = "unit_harness/server_list.rs"]
+mod server_list;
+#[path = "unit_harness/world_config.rs"]
+mod world_config;
+
 const WORLD: u16 = 1;
 const PASSWORD: &str = "test account password";
 /// A watchdog for a reply that never comes. No passing test waits for it.

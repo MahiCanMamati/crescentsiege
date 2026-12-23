@@ -521,11 +521,13 @@ async fn ops_srv_002_srv_003_a_second_cs_server_shutdown_skips_the_rest_of_the_c
     let heard = tokio::spawn(notices_until_closed(bot));
     // A second one skips the rest of the countdown, as a second signal or stop file does.
     let second = admin.run(&line).await.unwrap();
-    assert!(
-        second.starts_with("shutdown already in progress (")
-            && second.ends_with("s left); skipping the rest of the countdown\n"),
-        "{second}"
-    );
+    // The running countdown's whole seconds left, rounded up: all but the moments since it began.
+    let left: u64 = second
+        .strip_prefix("shutdown already in progress (")
+        .and_then(|rest| rest.strip_suffix("s left); skipping the rest of the countdown\n"))
+        .and_then(|left| left.parse().ok())
+        .unwrap_or_else(|| panic!("{second}"));
+    assert!((590..=600).contains(&left), "{second}");
     // The handle shares the server's storage queue, which the shutdown drains to its end.
     drop(admin);
     timeout(WATCHDOG, run_ends(run)).await.unwrap();
