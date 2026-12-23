@@ -273,6 +273,13 @@ impl Scene {
         self.zones.entered()?.session_entity_point(entity)
     }
 
+    /// Q-2210 (REF-020A): where the entered zone draws the zone object `event` nearest `near`; see
+    /// [`PlaceholderWorld::session_object_point`].
+    #[cfg(feature = "dev")]
+    pub(super) fn session_object_point(&self, event: u32, near: [f32; 3]) -> Option<[f32; 2]> {
+        self.zones.entered()?.session_object_point(event, near)
+    }
+
     /// REF-035 (Q-1993): draws the character `id` of the entered zone at `heading` from the next draw on; see
     /// [`PlaceholderWorld::session_draw_heading`].
     #[cfg(feature = "dev")]

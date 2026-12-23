@@ -42,10 +42,14 @@ fn release_roles(
                     .filter(|(path, _)| !path.starts_with("profile/tables/"))
                     .filter_map(|(path, _)| path.strip_prefix("profile/")?.strip_suffix(".toml")),
             ) {
-                // A `profile/world/<part>.toml` is the `<part>_world` part's file.
-                let part = part
-                    .strip_prefix("world/")
-                    .map_or_else(|| part.to_owned(), |part| format!("{part}_world"));
+                // A `profile/world/<part>.toml` is the `<part>_world` part's file; `quests_party`'s world file is
+                // its own group's.
+                let part = match part {
+                    "world/quests_party" => "quests_party".to_owned(),
+                    part => part
+                        .strip_prefix("world/")
+                        .map_or_else(|| part.to_owned(), |part| format!("{part}_world")),
+                };
                 parts.push_str(&format!(", \"{part}\""));
             }
             let parts = parts.as_str();
@@ -1340,6 +1344,69 @@ fn q1731_notice_top_carries_its_sender() {
     assert_eq!(unnamed.kind, notice.kind);
     assert_eq!(unnamed.from, None);
     local.shutdown().unwrap();
+}
+
+/// REF-020A, HUD-138 (Q-2209): a `logos_shout` is sent as the profile's ticker kind, the first by name, whatever a
+/// kind is called or whether it is `named`; without one, as the literal `logos_shout`. The line is composed whole,
+/// `<name> : <text>` (the text alone without a sender), and no `from` travels for the HUD to add again.
+#[test]
+fn ref_020a_hud_138_q2209_logos_shout_is_a_whole_ticker_line() {
+    fn shout(notices: &str, from: Option<&str>, text: &str) -> Result<cs_proto::Notice> {
+        let source = cs_profile::MemorySource::new()
+            .with(
+                cs_profile::MANIFEST_ID,
+                "name='shout'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['hud']",
+            )
+            .with("profile/hud.toml", notices);
+        let profile = cs_profile::Profile::load(
+            &source,
+            &cs_profile::engine::profile_schema().unwrap(),
+            &cs_profile::engine::engine_tables().unwrap(),
+        )
+        .unwrap();
+        let event = Event::LogosShout {
+            from: from.map(Into::into),
+            text: text.into(),
+        };
+        match presentation(&event, &profile, 1, (None, None, None))? {
+            ServerMessage::Notice(notice) => Ok(notice),
+            _ => panic!("not a notice"),
+        }
+    }
+    let sent = |notices, from| {
+        let notice = shout(notices, from, "A shout").unwrap();
+        assert_eq!((notice.text, notice.args.len(), notice.from), (None, 0, None));
+        (notice.kind, notice.literal.unwrap())
+    };
+    const TICKER: &str = "[notices.ticker]\nshow = 'ticker'\n";
+    assert_eq!(
+        sent(TICKER, Some("Shouter")),
+        ("ticker".into(), "Shouter : A shout".into())
+    );
+    assert_eq!(sent(TICKER, None), ("ticker".into(), "A shout".into()));
+    // No ticker kind: the literal kind, shown as an unknown kind.
+    let top = "[notices.top]\nshow = 'top'\n";
+    assert_eq!(
+        sent(top, Some("Shouter")),
+        ("logos_shout".into(), "Shouter : A shout".into())
+    );
+    // A kind called `logos_shout` is no ticker; a `named` ticker gets no preference and the line as it is.
+    let several = "[notices.logos_shout]\nshow = 'banner'\n[notices.b_named]\nshow = 'ticker'\nnamed = true\n\
+                   [notices.c_plain]\nshow = 'ticker'\n";
+    assert_eq!(
+        sent(several, Some("Shouter")),
+        ("b_named".into(), "Shouter : A shout".into())
+    );
+    assert_eq!(sent(several, None), ("b_named".into(), "A shout".into()));
+    // The whole line must fit the notice's 512-byte literal.
+    let longest = "x".repeat(512);
+    assert_eq!(
+        shout(TICKER, None, &longest).unwrap().literal,
+        Some(longest.clone())
+    );
+    let name = "n".repeat(32);
+    assert!(shout(TICKER, Some(&name), &longest[..512 - 35]).is_ok());
+    assert!(shout(TICKER, Some(&name), &longest[..512 - 34]).is_err());
 }
 
 /// Profile wars: 5, an event war over zone 2, and 3, the only nation war, over zone 1.
@@ -5812,6 +5879,61 @@ fn q1966_castle_tax_the_release_cannot_take_is_refused() {
     local.shutdown().unwrap();
 }
 
+/// REF-030 (Q-2212, Q-2224): the embedded server sends a start that is no first session (`first_session` false or
+/// absent) no entry `StoryScene`: the setup sets cs-server's login hook for the replay's own character, so its login
+/// runs the release's `on_login` event without the event's scene, and the event's other work still commits. Read at
+/// the server's own output, before any replay link. A `first_session = true` start's login sends the scene.
+#[test]
+fn ref_030_q2212_q2224_embedded_server_sends_no_entry_story_scene_without_a_first_session() {
+    const SCENE: u32 = 31;
+    let temp = tempfile::tempdir().unwrap();
+    let files = [
+        ("profile/world/quests_party.toml", "[events]\non_login = 950\n"),
+        (
+            "events/global.csevt",
+            "format = 1\n[[event]]\nid = 950\n\
+             do = [{op = 'set_var', name = 'logins', add = 1}, {op = 'story_scene', scene = 31}]\n",
+        ),
+    ];
+    for (first_session, sent) in [
+        ("", false),
+        ("first_session = false\n", false),
+        ("first_session = true\n", true),
+    ] {
+        let root = temp.path().join(format!("case-{}", first_session.len()));
+        let local = replay_files(
+            &root,
+            &session_start(first_session, "grade = 3\n"),
+            (None, "per_level"),
+            &files,
+        )
+        .unwrap();
+        let (character, _) = local.replay.unwrap();
+        let (_, after) = enter_own(&local);
+        let scenes: Vec<u32> = after
+            .iter()
+            .filter_map(|message| match message {
+                ServerMessage::StoryScene(scene) => Some(scene.scene),
+                _ => None,
+            })
+            .collect();
+        let expected: &[u32] = if sent { &[SCENE] } else { &[] };
+        assert_eq!(scenes, expected, "{first_session:?}");
+        // The login event ran either way: only its scene was skipped.
+        let saved = local
+            .runtime
+            .block_on(local.server.storage().load_character(character).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.state.events.vars.get("logins"),
+            Some(&1),
+            "{first_session:?}"
+        );
+        local.shutdown().unwrap();
+    }
+}
+
 /// Q-2002 (REF-035): `start` with `quests_held` and its note inside `[session.start]`.
 fn holding(start: &str, held: &str) -> String {
     start.replacen(
@@ -6092,4 +6214,173 @@ fn q2066_a_shared_setup_replays_server_lists_last_winner_2() {
         ],
     );
     local.shutdown().unwrap();
+}
+
+/// Q-2210: a zone 1 server file holding `objects` (its `[[object]]` entries after the start point).
+fn object_zone(objects: &str) -> String {
+    format!("format = 1\nstart = {{ position = [7.0, 0.25, 7.0], heading = 0.0 }}\n{objects}")
+}
+
+/// Q-2210: a zone `[[object]]` entry of `service` and `nation` with `event_id` at `[x, 0, z]`.
+fn zone_object(event_id: u32, service: &str, nation: u8, [x, z]: [f32; 2]) -> String {
+    format!(
+        "[[object]]\nevent_id = {event_id}\nposition = [{x:?}, 0.0, {z:?}]\nservice = '{service}'\nnation = {nation}\n"
+    )
+}
+
+/// Q-2210: two warp objects of nation 1, the farther first and with the lower event id, and a nearer one of nation
+/// 2, around the character's start at [5, 0, 5].
+fn two_gates_and_another_nation() -> String {
+    [
+        zone_object(20, "warp", 1, [5.0, 30.0]),
+        zone_object(31, "warp", 1, [12.0, 5.0]),
+        zone_object(40, "warp", 2, [6.0, 5.0]),
+    ]
+    .concat()
+}
+
+/// Q-2210: an `object` placement `gate` of `service` with the `nation` line `nation` (empty for none).
+fn gate_placement(service: &str, nation: &str) -> String {
+    format!("[[session.start.placements]]\nid = 'gate'\nkind = 'object'\nservice = '{service}'\n{nation}\n")
+}
+
+/// REF-020A (Q-2210): of a zone's placed objects, the one with the placement's service and nation nearest the
+/// character's start on the ground, ties to the lower event id; none when no object has both.
+#[test]
+fn ref_020a_q2210_nearest_object_matches_service_and_nation() {
+    use cs_formats::zone_server::{ObjectService, ZoneServer};
+    let zone = ZoneServer::from_slice(object_zone(&two_gates_and_another_nation()).as_bytes()).unwrap();
+    let start = [5.0, 0.0, 5.0];
+    let chosen = |service, nation, start| nearest_object(&zone.objects, service, nation, start);
+    assert_eq!(
+        chosen(ObjectService::Warp, 1, start),
+        Some(ZoneObject {
+            event_id: 31,
+            position: [12.0, 0.0, 5.0]
+        })
+    );
+    assert_eq!(
+        chosen(ObjectService::Warp, 2, start).map(|o| o.event_id),
+        Some(40)
+    );
+    // From the far side the other gate of nation 1 is nearer; the height does not count.
+    assert_eq!(
+        chosen(ObjectService::Warp, 1, [5.0, 90.0, 28.0]).map(|o| o.event_id),
+        Some(20)
+    );
+    assert_eq!(chosen(ObjectService::Warp, 0, start), None);
+    assert_eq!(chosen(ObjectService::Bind, 1, start), None);
+    // Two at one distance: the lower event id.
+    let tied = ZoneServer::from_slice(
+        object_zone(
+            &[
+                zone_object(9, "warp", 1, [5.0, 9.0]),
+                zone_object(8, "warp", 1, [5.0, 1.0]),
+            ]
+            .concat(),
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        nearest_object(&tied.objects, ObjectService::Warp, 1, start).map(|o| o.event_id),
+        Some(8)
+    );
+}
+
+/// REF-020A (Q-2210): the replay names each `object` placement's zone object before the character logs in, the
+/// start zone's object with its service and nation nearest the character's start, spawns nothing for it and notes
+/// the object chosen; a nation left out is 0 (none).
+#[test]
+fn ref_020a_q2210_object_placement_names_the_nearest_zone_object() {
+    let temp = tempfile::tempdir().unwrap();
+    let zone = object_zone(&two_gates_and_another_nation());
+    let local = replay_files(
+        &temp.path().join("gate"),
+        &placement_start(&gate_placement("warp", "nation = 1"), ""),
+        (None, "per_level"),
+        &[("zones/synthetic.cszsrv", &zone)],
+    )
+    .unwrap();
+    assert_eq!(
+        local.objects.get("gate"),
+        Some(&ZoneObject {
+            event_id: 31,
+            position: [12.0, 0.0, 5.0]
+        })
+    );
+    assert!(local.players.is_empty() && local.npcs.is_empty());
+    assert!(
+        local.notes.iter().any(|note| note
+            == "object placement \"gate\": zone 1's warp object of nation 1 nearest the character's start is event \
+                id 31 at [12, 0, 5]; its steps act where CS draws that object's shape, with no selecting click \
+                (Q-2210)"),
+        "{:?}",
+        local.notes
+    );
+    local.shutdown().unwrap();
+
+    let zone = object_zone(&format!(
+        "{}{}",
+        two_gates_and_another_nation(),
+        zone_object(50, "warp", 0, [9.0, 9.0])
+    ));
+    let local = replay_files(
+        &temp.path().join("none"),
+        &placement_start(&gate_placement("warp", ""), ""),
+        (None, "per_level"),
+        &[("zones/synthetic.cszsrv", &zone)],
+    )
+    .unwrap();
+    assert_eq!(local.objects.get("gate").map(|object| object.event_id), Some(50));
+    local.shutdown().unwrap();
+}
+
+/// REF-020A (Q-2210): a placement whose service and nation no object of the start zone has is a missing prerequisite
+/// naming them; a nation name the release has no nation of is a setup error.
+#[test]
+fn ref_020a_q2210_object_placement_without_a_match_is_a_missing_prerequisite() {
+    let temp = tempfile::tempdir().unwrap();
+    let zone = object_zone(&two_gates_and_another_nation());
+    for (case, placement) in [
+        ("nation", gate_placement("warp", "nation = 3")),
+        ("none", gate_placement("warp", "")),
+        ("service", gate_placement("bind", "nation = 1")),
+    ] {
+        let error = replay_files(
+            &temp.path().join(case),
+            &placement_start(&placement, ""),
+            (None, "per_level"),
+            &[("zones/synthetic.cszsrv", &zone)],
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{case}: the placement must be refused"));
+        assert!(error.is::<PrerequisiteMissing>(), "{case}: {error}");
+        let (service, nation) = match case {
+            "nation" => ("warp", 3),
+            "none" => ("warp", 0),
+            _ => ("bind", 1),
+        };
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "prerequisite missing: object placement \"gate\": zone 1 has no placed object with service \
+                 \"{service}\" and nation {nation} (Q-2210)"
+            ),
+            "{case}"
+        );
+    }
+    let error = replay_files(
+        &temp.path().join("named"),
+        &placement_start(&gate_placement("warp", "nation = 'Nowhere'"), ""),
+        (None, "per_level"),
+        &[("zones/synthetic.cszsrv", &zone)],
+    )
+    .err()
+    .unwrap();
+    assert!(!error.is::<PrerequisiteMissing>(), "{error}");
+    assert_eq!(
+        error.to_string(),
+        "object placement \"gate\": the release has no nation \"Nowhere\" (Q-2210)"
+    );
 }

@@ -2562,8 +2562,34 @@ pub(in crate::front) fn linked_object_point(
     objects: &ZoneObjects<'_>,
     event: u32,
 ) -> Option<[f32; 2]> {
+    event_shape_point(view, objects, event, None)
+}
+
+/// Q-2210 (REF-020A): the window point where a replay step acts on the zone object `event` that an `object`
+/// placement names, at `near` (its zone object's position): as [`linked_object_point`], with the drawn shapes of
+/// `event` taken nearest `near` first (by their drawn box's centre, on the ground), so of several shapes carrying one
+/// event id the step acts on the one nearest the object the placement chose.
+#[cfg(feature = "dev")]
+pub(in crate::front) fn object_shape_point(
+    view: cs_render::hud::world_text::View,
+    objects: &ZoneObjects<'_>,
+    event: u32,
+    near: Vec3,
+) -> Option<[f32; 2]> {
+    event_shape_point(view, objects, event, Some(near))
+}
+
+/// The point [`linked_object_point`] finds on the drawn shapes of `event`, in drawing order or, with `near`, nearest
+/// `near` first.
+#[cfg(feature = "dev")]
+fn event_shape_point(
+    view: cs_render::hud::world_text::View,
+    objects: &ZoneObjects<'_>,
+    event: u32,
+    near: Option<Vec3>,
+) -> Option<[f32; 2]> {
     const SAMPLES: u16 = 32;
-    let mut first = None;
+    let mut boxes = Vec::new();
     for &index in objects.drawable_indices() {
         let Some(object) = objects.placements().objects().get(index) else {
             continue;
@@ -2578,9 +2604,16 @@ pub(in crate::front) fn linked_object_point(
                 high = high.max(vertex);
             }
         });
-        if low.x > high.x {
-            continue;
+        if low.x <= high.x {
+            boxes.push((low, high));
         }
+    }
+    if let Some(near) = near {
+        let ground = |(low, high): &(Vec3, Vec3)| ((*low + *high) * 0.5 - near).with_y(0.0).length();
+        boxes.sort_by(|a, b| ground(a).total_cmp(&ground(b)));
+    }
+    let mut first = None;
+    for (low, high) in boxes {
         let centre = (low + high) * 0.5;
         let middle = SAMPLES / 2;
         let steps = (0..=middle).flat_map(|offset| [middle + offset, middle - offset]);

@@ -1149,6 +1149,40 @@ impl Zone {
 }
 
 #[cfg(test)]
+impl Companion {
+    /// A live familiar with the given strike stats, for rule view tests outside this module.
+    pub(in crate::zone) fn for_view_tests(name: &str, attack: u32, defence: u32, resists: Vec<u16>) -> Self {
+        Self {
+            kind: 1,
+            role: CompanionRole::Familiar,
+            name: name.to_owned(),
+            stance: Stance::Assist,
+            stats: data::Stats {
+                hp: 100,
+                mp: 10,
+                attack,
+                defence,
+                resists,
+                attack_range: None,
+                attack_interval: 2.0,
+                search_range: 10.0,
+                speed: 5.0,
+            },
+            serial: None,
+            expires: None,
+            hold: [0.0; 3],
+            satiety_due: 0,
+            flush_due: 0,
+            last_target: None,
+            vitals_shown: None,
+            vitals_sent: None,
+            regen_credit: [0.0; 2],
+            loot: loot::Trip::default(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

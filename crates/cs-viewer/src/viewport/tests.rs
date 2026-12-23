@@ -770,6 +770,310 @@ fn eng_160_q2220_the_hud_subject_draws_the_world_entry_set_by_default() {
     assert_ne!(all, entry, "all_windows drew the same picture");
 }
 
+/// Window `name`'s tree as the layout subject shown last drew it.
+fn drawn_tree(viewport: &Viewport, name: &str) -> cs_ui::tree::UiTree {
+    match &viewport.scene {
+        Scene::Layout(layout) => layout.drawn_tree(name).unwrap(),
+        _ => panic!("no layout subject is shown"),
+    }
+}
+
+/// Gives the smoke release in `folder` a hot-key bar of two layout groups side by side, `group_a` and then
+/// `group_b` to its right (each a copy of the bar's controls), its layout rows naming them, and
+/// `hotkeys.window.start_layout = start`.
+fn two_group_hotkeys(folder: &Path, start: u8) {
+    use cs_formats::layout::{self, LayoutNode, NodeKind};
+    fn shift(node: &mut LayoutNode, dx: i32) {
+        let [l, t, r, b] = node.rect;
+        node.rect = [l + dx, t, r + dx, b];
+        node.children.iter_mut().for_each(|child| shift(child, dx));
+    }
+    let path = folder.join("ui/smoke/hotkeys.cslayout");
+    let mut bar = layout::read(&std::fs::read(&path).unwrap()).unwrap();
+    let controls = std::mem::take(&mut bar.root.children);
+    let [l, _, r, _] = bar.root.rect;
+    let width = r - l;
+    bar.root.children = [("group_a", 0), ("group_b", width)]
+        .map(|(id, dx)| {
+            let mut group = LayoutNode {
+                kind: NodeKind::Window { styles: vec![] },
+                id: id.to_owned(),
+                children: controls.clone(),
+                ..bar.root.clone()
+            };
+            shift(&mut group, dx);
+            group
+        })
+        .into();
+    bar.root.rect[2] += width;
+    std::fs::write(&path, layout::write(&bar).unwrap()).unwrap();
+    let path = folder.join("profile/skills.toml");
+    let skills = std::fs::read_to_string(&path).unwrap();
+    let row = "{slots=['slot_0'],icons=[],names=[],counts=[],page='page'}";
+    assert!(skills.contains(row), "{skills}");
+    let rows = ["group_a", "group_b"]
+        .map(|group| format!("{{group='{group}',slots=['slot_0'],icons=[],names=[],counts=[],page='page'}}"))
+        .join(",");
+    let skills = skills.replace(&format!("[{row}]"), &format!("[{rows}]")).replace(
+        "[hotkeys.window]\n",
+        &format!("[hotkeys.window]\nstart_layout={start}\n"),
+    );
+    std::fs::write(&path, skills).unwrap();
+}
+
+// ENG-160, SKC-036 (Q-2226): each HUD window shows what world entry gives it without game data, so the hot-key bar
+// shows only the group of `hotkeys.window.start_layout`, as the client's world entry does (the shared
+// `hotkey_bar::layout_groups`), in the default and the `all_windows` picture; changing the setting changes the
+// group. A single layout window keeps its layout defaults.
+// Q-2226
+#[test]
+fn eng_160_q2226_the_hud_subject_shows_only_the_hot_key_start_group() {
+    let hidden =
+        |tree: &cs_ui::tree::UiTree, group: &str| tree.node(tree.find([group]).unwrap()).unwrap().hidden;
+    for start in [0_u8, 1] {
+        let folder = folder(cs_testdata::smoke::generate);
+        two_group_hotkeys(folder.path(), start);
+        let mut viewport = self::viewport(folder.path());
+        viewport.set_resolution(HUD_RESOLUTION);
+        for all_windows in [false, true] {
+            show(
+                &mut viewport,
+                Subject::HudSet {
+                    set: None,
+                    ui_scale: Some(1.0),
+                    all_windows,
+                },
+            );
+            assert!(
+                viewport
+                    .layout_windows()
+                    .unwrap()
+                    .iter()
+                    .any(|name| name == "hotkeys")
+            );
+            let tree = drawn_tree(&viewport, "hotkeys");
+            let state = [hidden(&tree, "group_a"), hidden(&tree, "group_b")];
+            let expected = [start != 0, start != 1];
+            assert_eq!(state, expected, "start_layout={start} all_windows={all_windows}");
+        }
+        show(
+            &mut viewport,
+            Subject::LayoutWindow {
+                window: "hotkeys".to_owned(),
+                set: None,
+                ui_scale: Some(1.0),
+            },
+        );
+        let tree = drawn_tree(&viewport, "hotkeys");
+        assert_eq!(
+            [hidden(&tree, "group_a"), hidden(&tree, "group_b")],
+            [false, false],
+            "the layout window lost its layout defaults"
+        );
+    }
+}
+
+// ENG-160, SKC-036 (Q-2227): the HUD subject places an anchored hot-key bar where world entry places it, on the
+// shown group's rectangle (cs-ui's `anchor_preview_group`, the rule of the client's `anchor_displayed_group`): the
+// smoke bar is anchored top-right, so the shown group, left or right in the layout, sits at the screen's top-right
+// corner and the window's region is that group's. A single layout window keeps its layout's placement.
+// Q-2227
+#[test]
+fn eng_160_q2227_the_hud_subject_places_an_anchored_hot_key_bar_on_its_shown_group() {
+    let rect = |tree: &cs_ui::tree::UiTree, id: Option<&str>| {
+        let node = id.map_or_else(|| tree.root(), |id| tree.find([id])).unwrap();
+        tree.node(node).unwrap().rect
+    };
+    for (start, shown) in [(0_u8, "group_a"), (1, "group_b")] {
+        let folder = folder(cs_testdata::smoke::generate);
+        two_group_hotkeys(folder.path(), start);
+        let mut viewport = self::viewport(folder.path());
+        viewport.set_resolution(HUD_RESOLUTION);
+        show(
+            &mut viewport,
+            Subject::HudSet {
+                set: None,
+                ui_scale: Some(1.0),
+                all_windows: false,
+            },
+        );
+        let tree = drawn_tree(&viewport, "hotkeys");
+        let group = rect(&tree, Some(shown));
+        assert_eq!(
+            [group[1], group[2]],
+            [0, HUD_RESOLUTION.width as i32],
+            "start_layout={start}: {group:?}"
+        );
+        assert_eq!(rect(&tree, None), group, "start_layout={start}");
+        show(
+            &mut viewport,
+            Subject::LayoutWindow {
+                window: "hotkeys".to_owned(),
+                set: None,
+                ui_scale: Some(1.0),
+            },
+        );
+        let whole = drawn_tree(&viewport, "hotkeys");
+        assert_ne!(
+            rect(&whole, None),
+            group,
+            "the layout window took the group's region"
+        );
+    }
+}
+
+// ENG-160 (Q-2227): the `hides_others` style is read as `cs-client` reads it, so a window whose layout file's root
+// sets it (here the smoke skill window, whose registry entry does not) is drawn first too, after the world map as
+// the role order has them.
+// Q-2227
+#[test]
+fn eng_160_q2227_a_layout_file_s_own_hides_others_style_draws_it_first() {
+    use cs_formats::layout::{self, NodeKind, WindowStyle};
+    let folder = folder(cs_testdata::smoke::generate);
+    let path = folder.path().join("ui/smoke/skills.cslayout");
+    let mut skills = layout::read(&std::fs::read(&path).unwrap()).unwrap();
+    skills.root.kind = NodeKind::Window {
+        styles: vec![WindowStyle::HidesOthers],
+    };
+    std::fs::write(&path, layout::write(&skills).unwrap()).unwrap();
+    let mut viewport = self::viewport(folder.path());
+    viewport.set_resolution(HUD_RESOLUTION);
+    show(
+        &mut viewport,
+        Subject::HudSet {
+            set: None,
+            ui_scale: Some(1.0),
+            all_windows: true,
+        },
+    );
+    let drawn = viewport.layout_windows().unwrap().to_vec();
+    let registry = match &viewport.scene {
+        Scene::Layout(scene) => scene.registry().clone(),
+        _ => panic!("no layout subject is shown"),
+    };
+    assert!(
+        !registry
+            .get("skills")
+            .unwrap()
+            .styles
+            .contains(&WindowStyle::HidesOthers)
+    );
+    assert_eq!(drawn[..2], ["world_map", "skills"], "{drawn:?}");
+    assert!(
+        drawn[2..]
+            .iter()
+            .all(|name| name != "skills" && name != "world_map")
+    );
+}
+
+/// Writes a 1-by-1 opaque texture of `rgba` at `id` in the folder package at `folder`.
+fn write_swatch(folder: &Path, id: &str, rgba: [u8; 4]) {
+    use cs_formats::texture;
+    let bytes = texture::write(&texture::WriteTexture {
+        info: texture::TextureInfo {
+            width: 1,
+            height: 1,
+            shape: texture::TextureShape::D2,
+            payload: texture::Payload::Native(texture::PixelFormat::Rgba8),
+            color_space: texture::ColorSpace::Srgb,
+            color_primaries: 1,
+            premultiplied_alpha: false,
+            metadata: Default::default(),
+        },
+        supercompression: texture::Supercompression::None,
+        levels: &[&rgba],
+        global_data: &[],
+    })
+    .unwrap();
+    let path = folder.join(id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+// ENG-160 (Q-2226): in the `all_windows` picture the windows whose registry entry has the `hides_others` style (the
+// smoke release's world map) are drawn first, behind the rest, the order otherwise kept; `layout_windows` names
+// them in that draw order. The world map here is one opaque picture over the whole screen, and the minimap, drawn
+// after it, still shows over it.
+// Q-2226
+#[test]
+fn eng_160_q2226_hiding_windows_are_drawn_first_in_the_whole_hud_set() {
+    use cs_formats::layout::{self, LayoutNode, NodeKind, WindowStyle};
+    use cs_profile::engine::hud::WindowRole;
+    let folder = folder(cs_testdata::smoke::generate);
+    write_swatch(folder.path(), "ui/test/cover.ktx2", [200, 30, 40, 255]);
+    let path = folder.path().join("ui/smoke/world_map.cslayout");
+    let mut map = layout::read(&std::fs::read(&path).unwrap()).unwrap();
+    let cover = LayoutNode {
+        kind: NodeKind::Image {
+            texture: Some("ui/test/cover.ktx2".to_owned()),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            animated: false,
+            fps: 0.0,
+        },
+        id: "img_cover".to_owned(),
+        children: Vec::new(),
+        hidden: false,
+        ..map.root.clone()
+    };
+    map.root.children.insert(0, cover);
+    std::fs::write(&path, layout::write(&map).unwrap()).unwrap();
+
+    let mut viewport = self::viewport(folder.path());
+    viewport.set_resolution(HUD_RESOLUTION);
+    let all = show(
+        &mut viewport,
+        Subject::HudSet {
+            set: None,
+            ui_scale: Some(1.0),
+            all_windows: true,
+        },
+    );
+    let drawn = viewport.layout_windows().unwrap().to_vec();
+    let registry = match &viewport.scene {
+        Scene::Layout(scene) => scene.registry().clone(),
+        _ => panic!("no layout subject is shown"),
+    };
+    let hides = |name: &String| {
+        registry
+            .get(name)
+            .unwrap()
+            .styles
+            .contains(&WindowStyle::HidesOthers)
+    };
+    let (first, rest): (Vec<String>, Vec<String>) = drawn.iter().cloned().partition(hides);
+    assert_eq!(first, ["world_map"], "{drawn:?}");
+    assert_eq!(drawn[..first.len()], first[..], "{drawn:?}");
+    // The rest keep the role order.
+    let order: Vec<String> = WindowRole::ALL
+        .iter()
+        .map(|role| role.name().to_owned())
+        .filter(|name| rest.contains(name))
+        .collect();
+    assert_eq!(rest, order);
+    assert!(rest.iter().any(|name| name == "minimap"), "{drawn:?}");
+
+    let map = show(
+        &mut viewport,
+        Subject::LayoutWindow {
+            window: "world_map".to_owned(),
+            set: None,
+            ui_scale: Some(1.0),
+        },
+    );
+    // The world map alone fills the rectangle with its one opaque colour.
+    let cover: Vec<_> = map
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| inside(*index))
+        .map(|(_, pixel)| *pixel)
+        .collect();
+    assert!(
+        cover.iter().all(|pixel| *pixel == cover[0] && *pixel != HOST),
+        "the world map does not cover the rectangle"
+    );
+    assert_ne!(all, map, "the world map hid the windows drawn after it");
+}
+
 // ENG-160: a front-end screen draws the windows of the front-end set it shows, as the layout subject draws them,
 // without a server; an unknown screen, or one whose windows the registry lacks, fails as Missing.
 #[test]

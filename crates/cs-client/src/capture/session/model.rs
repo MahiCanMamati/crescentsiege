@@ -861,6 +861,7 @@ impl Manifest {
             }
         }
         session.start.validate(session.rate)?;
+        super::setup::validate_shout_lines(&self.id, &session.start.server_events)?;
         if let Some(tolerance) = &self.tolerance {
             // Q-2044: the report scores window regions too, so `regions` may name a window; which windows the
             // registry has is known only to the run, which refuses an unknown one before it starts
@@ -3294,6 +3295,49 @@ national_points = 1234
                 .to_string();
             assert!(error.contains(expected), "{root}{start}: {error}");
         }
+    }
+
+    /// REF-020A (Q-2209, Q-2222): a `logos_shout` whose whole line, `<name> : <text>`, is longer than
+    /// `Notice.literal`'s 512 bytes is refused when the setup loads, naming the capture and the line's length; one of
+    /// exactly 512 bytes loads, and so does a 512-byte text without a sender.
+    #[test]
+    fn q2222_ref_020a_an_over_long_logos_shout_line_is_refused_at_load() {
+        let read = |from: Option<&str>, text: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let from = from.map_or_else(String::new, |from| format!("from = '{from}'\n"));
+            let start = format!(
+                "[session.start]\n[session.start.character]\n{Q1726_CHARACTER}\
+                 [[session.start.server_events]]\nt = 1\nevent = 'logos_shout'\n{from}text = '{text}'\n"
+            );
+            std::fs::write(folder.path().join("start.toml"), start).unwrap();
+            std::fs::write(folder.path().join("steps.toml"), Q1994_MARK).unwrap();
+            let capture: Capture =
+                toml::from_str("kind = 'screenshot'\nviewport = { width = 1024, height = 768 }").unwrap();
+            Recording::read_sidecars(
+                folder.path(),
+                capture,
+                "shout_setup".into(),
+                Some("after.png".into()),
+                vec![],
+            )
+            .map(|_| ())
+        };
+        let name = "n".repeat(32);
+        let text = |length: usize| "x".repeat(length);
+        // 32 + 3 + 477 = 512 bytes.
+        read(Some(&name), &text(477)).unwrap();
+        read(None, &text(512)).unwrap();
+        assert_eq!(
+            read(Some(&name), &text(478)).unwrap_err().to_string(),
+            "capture \"shout_setup\": server_events entry 1: logos_shout line is 513 bytes, over the notice's 512 \
+             (Q-2222)"
+        );
+        assert!(
+            read(Some(&name), &text(512))
+                .unwrap_err()
+                .to_string()
+                .contains("logos_shout line is 547 bytes")
+        );
     }
 
     /// REF-014 (Q-2063, Q-2069): a setup capture's top-level `chase_stop` reaches the recording when its target is a

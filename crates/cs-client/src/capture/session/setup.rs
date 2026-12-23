@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use cs_engine::assets::Result;
+use cs_formats::zone_server::ObjectService;
 use serde::Deserialize;
 
 use super::{
@@ -175,11 +176,13 @@ pub(super) struct Placement {
     /// REF-020A (Q-1819): with `type`, the NPC's routing feature: one of WAR-007's actions, or `"none"`.
     pub feature: Option<String>,
     /// REF-020A (Q-1940): with `type`, the key of the release's `item_services` row the NPC's talk opens, as the
-    /// `service` of a template of that type would.
+    /// `service` of a template of that type would. Q-2210: an `object` placement's zone object service (ZON-101
+    /// `[[object]]` `service`, such as `"warp"`).
     pub service: Option<String>,
     #[serde(default)]
     pub dead: bool,
     pub name: Option<String>,
+    /// A player's nation; Q-2210: an `object` placement's zone object nation, 0 (none, the default) or a nation.
     pub nation: Option<Nation>,
     pub race: Option<u16>,
     pub class: Option<u16>,
@@ -245,7 +248,19 @@ pub(super) enum PlacementKind {
     Player,
     Npc,
     Monster,
+    /// Q-2210 (REF-020A): spawns nothing; names the start zone's placed object with its `service` and `nation`
+    /// nearest the character's start, which a step's `entity` acts on where CS draws its shape.
+    Object,
 }
+
+/// Q-2210 (REF-020A): the zone object services (ZON-101 `[[object]]` `service`) an `object` placement may name.
+const OBJECT_SERVICES: [(&str, ObjectService); 5] = [
+    ("bind", ObjectService::Bind),
+    ("warp", ObjectService::Warp),
+    ("event", ObjectService::Event),
+    ("service", ObjectService::Service),
+    ("none", ObjectService::None),
+];
 
 /// Q-1731: the reserved ID that names the capture's own character wherever an event takes a placement ID. `self`
 /// is kept as its older spelling.
@@ -267,6 +282,7 @@ impl PlacementKind {
             Self::Player => "player",
             Self::Npc => "npc",
             Self::Monster => "monster",
+            Self::Object => "object",
         }
     }
 }
@@ -320,8 +336,93 @@ impl Placement {
         self.hp_fraction.filter(|_| self.kind != PlacementKind::Player)
     }
 
+    /// Q-2210 (REF-020A): an `object` placement's zone object service, by its ZON-101 name; `None` for another
+    /// kind, or a service that is no such name.
+    pub fn object_service(&self) -> Option<ObjectService> {
+        let name = self
+            .service
+            .as_deref()
+            .filter(|_| self.kind == PlacementKind::Object)?;
+        OBJECT_SERVICES
+            .iter()
+            .find(|(service, _)| *service == name)
+            .map(|&(_, service)| service)
+    }
+
+    /// Q-2210: an `object` placement takes only `service` and `nation` beside its `id` and `kind`; the first other
+    /// key it gives, by its setup name.
+    fn object_extra(&self) -> Option<&'static str> {
+        [
+            ("template", self.template.is_some()),
+            ("type", self.npc_type.is_some()),
+            ("feature", self.feature.is_some()),
+            ("dead", self.dead),
+            ("name", self.name.is_some()),
+            ("race", self.race.is_some()),
+            ("class", self.class.is_some()),
+            ("level", self.level.is_some()),
+            ("gm", self.gm.is_some()),
+            ("equipment", !self.equipment.is_empty()),
+            ("party", self.party),
+            ("friend", self.friend),
+            ("clan_member", self.clan_member),
+            ("online", self.online.is_some()),
+            ("king", self.king),
+            ("command_rank", self.command_rank.is_some()),
+            ("ground", self.ground.is_some()),
+            ("ahead", self.ahead.is_some()),
+            ("within", self.within.is_some()),
+            ("heading", self.heading.is_some()),
+            ("hold", self.hold),
+            ("hp_fraction", self.hp_fraction.is_some()),
+            ("mp_fraction", self.mp_fraction.is_some()),
+            ("loot", self.loot.is_some()),
+        ]
+        .into_iter()
+        .find_map(|(key, given)| given.then_some(key))
+    }
+
+    /// Q-2210 (REF-020A): an `object` placement spawns nothing, so it takes a `service` (a zone object service) and
+    /// an optional `nation` (0, none, or a nation's ID or name) and none of the npc, monster and player keys.
+    fn validate_object(&self) -> Result<()> {
+        if let Some(key) = self.object_extra() {
+            return Err(format!(
+                "object placement {:?}: {key} is not an object placement key; it takes only service and nation \
+                 (Q-2210)",
+                self.id
+            )
+            .into());
+        }
+        let Some(service) = &self.service else {
+            return Err(format!("object placement {:?} needs a service (Q-2210)", self.id).into());
+        };
+        if self.object_service().is_none() {
+            return Err(format!(
+                "object placement {:?}: service {service:?} is not one of {} (Q-2210)",
+                self.id,
+                OBJECT_SERVICES.map(|(name, _)| name).join(", ")
+            )
+            .into());
+        }
+        if let Some(nation) = self
+            .nation
+            .as_ref()
+            .filter(|nation| nation.id() != Some(0) && !nation.is_valid())
+        {
+            return Err(format!(
+                "object placement {:?}: nation {nation} is not 0, a nation ID or a name (Q-2210)",
+                self.id
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         model::identifier(&self.id, "placement id")?;
+        if self.kind == PlacementKind::Object {
+            return self.validate_object();
+        }
         // Q-1906, Q-2054: `hp_fraction` and `mp_fraction` are numbers from 0 to 1 wherever they are taken.
         for (key, fraction) in [
             ("hp_fraction", self.hp_fraction),
@@ -1021,6 +1122,37 @@ impl Event {
     }
 }
 
+/// `Notice.literal`'s bound in bytes, which a `logos_shout`'s whole line must fit (Q-2222).
+pub(super) const NOTICE_LITERAL_MAX: usize = 512;
+
+/// The line a `logos_shout` sends (Q-2209): `<name> : <text>`, or the text alone without a sender. Its `from` is the
+/// sender's name as the line shows it, not a placement, so the line is known when the setup loads.
+pub(super) fn shout_line(from: Option<&str>, text: &str) -> String {
+    match from {
+        Some(name) => format!("{name} : {text}"),
+        None => text.to_owned(),
+    }
+}
+
+/// Q-2222: a `logos_shout` whose line is longer than `Notice.literal`'s bound is a setup error of the capture named
+/// `capture`, refused when the setup loads and never cut.
+pub(super) fn validate_shout_lines(capture: &str, events: &[TimedEvent]) -> Result<()> {
+    for (index, event) in events.iter().enumerate() {
+        if let Event::LogosShout { from, text } = &event.event {
+            let length = shout_line(from.as_deref(), text).len();
+            if length > NOTICE_LITERAL_MAX {
+                return Err(format!(
+                    "capture {capture:?}: server_events entry {}: logos_shout line is {length} bytes, over the \
+                     notice's {NOTICE_LITERAL_MAX} (Q-2222)",
+                    index + 1
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate(placements: &[Placement], events: &[TimedEvent], rate: f64) -> Result<()> {
     let mut ids = BTreeSet::new();
     for placement in placements {
@@ -1036,6 +1168,12 @@ pub(super) fn validate(placements: &[Placement], events: &[TimedEvent], rate: f6
             return Err(format!("duplicate placement id {:?}", placement.id).into());
         }
     }
+    // The placements an event may name: the characters and NPCs the replay places.
+    let characters: BTreeSet<&str> = placements
+        .iter()
+        .filter(|placement| placement.kind != PlacementKind::Object)
+        .map(|placement| placement.id.as_str())
+        .collect();
     for (index, event) in events.iter().enumerate() {
         if model::tick(event.t, rate).is_none()
             || index
@@ -1049,10 +1187,18 @@ pub(super) fn validate(placements: &[Placement], events: &[TimedEvent], rate: f6
             )
             .into());
         }
-        event
-            .event
-            .validate(&ids)
-            .map_err(|error| format!("server_events entry {}: {error}", index + 1))?;
+        // Q-2210: an `object` placement spawns nothing, so no server event may name it.
+        if let Err(error) = event.event.validate(&characters) {
+            let message = if event.event.validate(&ids).is_ok() {
+                format!(
+                    "{} names an object placement, which spawns nothing (Q-2210)",
+                    event.event.name()
+                )
+            } else {
+                error.to_string()
+            };
+            return Err(format!("server_events entry {}: {message}", index + 1).into());
+        }
         // A party member's status is the character's, or a placed player's in the world.
         let member = match &event.event {
             Event::PartyStatus { member, .. } => Some(member.as_str()),
@@ -2047,5 +2193,103 @@ entity = "guard"
             assert_eq!(start.closes_mail_alarm(), closes, "{value}");
         }
         assert!(parse(&SCENARIO.replace(read, &format!("{unread}\nmail_alarm = \"shut\""))).is_err());
+    }
+
+    /// Q-2210 (REF-020A): an `object` placement takes a zone object `service` and an optional `nation` (0, none,
+    /// when left out; an ID or a name otherwise) and nothing else: an npc, monster or player key on it, a missing or
+    /// unknown service and a nation that is neither 0 nor a nation are refused, each naming the placement. It spawns
+    /// nothing, so no server event may name it.
+    #[test]
+    fn ref_020a_q2210_object_placements_take_only_service_and_nation() {
+        let gate = |keys: &str| format!("[[placements]]\nid = \"gate\"\nkind = \"object\"\n{keys}");
+        for (keys, service, nation) in [
+            ("service = \"warp\"\nnation = 1\n", ObjectService::Warp, Some(1)),
+            ("service = \"bind\"\n", ObjectService::Bind, None),
+            ("service = \"warp\"\nnation = 0\n", ObjectService::Warp, Some(0)),
+            (
+                "service = \"warp\"\nnation = \"Synthetic Nation\"\n",
+                ObjectService::Warp,
+                None,
+            ),
+        ] {
+            let start = parse(&gate(keys)).unwrap_or_else(|error| panic!("{keys}: {error}"));
+            let [placement] = start.placements.as_slice() else {
+                panic!("{keys}: one placement");
+            };
+            assert!(placement.kind == PlacementKind::Object, "{keys}");
+            assert_eq!(placement.kind.name(), "object");
+            assert_eq!(placement.object_service(), Some(service), "{keys}");
+            assert_eq!(placement.nation.as_ref().and_then(Nation::id), nation, "{keys}");
+            assert!(!placement.has_position(), "{keys}");
+        }
+        let warp = "service = \"warp\"\n";
+        for (keys, refused) in [
+            (
+                String::new(),
+                "object placement \"gate\" needs a service (Q-2210)".to_owned(),
+            ),
+            (
+                "service = \"portal\"\n".to_owned(),
+                "object placement \"gate\": service \"portal\" is not one of bind, warp, event, service, none \
+                 (Q-2210)"
+                    .to_owned(),
+            ),
+            (
+                format!("{warp}nation = \" \"\n"),
+                "object placement \"gate\": nation \" \" is not 0, a nation ID or a name (Q-2210)".to_owned(),
+            ),
+            (
+                format!("{warp}nation = \"999\"\n"),
+                "object placement \"gate\": nation \"999\" is not 0, a nation ID or a name (Q-2210)".to_owned(),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            [
+                ("template", "template = 1"),
+                ("type", "type = 2"),
+                ("feature", "feature = \"none\""),
+                ("dead", "dead = true"),
+                ("name", "name = \"Gate\""),
+                ("race", "race = 1"),
+                ("level", "level = 1"),
+                ("gm", "gm = true"),
+                ("party", "party = true"),
+                ("online", "online = true"),
+                ("ground", "ground = [5, 6]"),
+                ("ahead", "ahead = 1"),
+                ("within", "within = 2"),
+                ("heading", "heading = 90"),
+                ("hold", "hold = true"),
+                ("hp_fraction", "hp_fraction = 0.5"),
+                ("mp_fraction", "mp_fraction = 0.5"),
+                ("loot", "loot = \"none\""),
+            ]
+            .map(|(key, line)| {
+                (
+                    format!("{warp}{line}\n"),
+                    format!(
+                        "object placement \"gate\": {key} is not an object placement key; it takes only service \
+                         and nation (Q-2210)"
+                    ),
+                )
+            }),
+        ) {
+            let message = refusal(&gate(&keys));
+            assert_eq!(message, refused, "{keys}");
+        }
+        // No server event names it, while the same event naming an npc placement is taken.
+        let mob = "[[placements]]\nid = \"mob\"\nkind = \"monster\"\ntemplate = 1\nahead = 1\n";
+        let turn = |entity: &str| {
+            format!(
+                "{}{mob}[[server_events]]\nt = 0\nevent = \"remote_turn\"\nentity = \"{entity}\"\nheading = 0\n",
+                gate(warp)
+            )
+        };
+        assert!(parse(&turn("mob")).is_ok());
+        assert_eq!(
+            refusal(&turn("gate")),
+            "server_events entry 1: remote_turn names an object placement, which spawns nothing (Q-2210)"
+        );
     }
 }

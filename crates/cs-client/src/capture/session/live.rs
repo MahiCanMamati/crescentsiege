@@ -65,7 +65,7 @@ use super::{
     input,
     model::{self, Action, ArrivalKind, Direction, Recording},
     report::{Report, Run, Window},
-    server::{Embedded, EventContext, InvitePacing, Placed},
+    server::{Embedded, EventContext, InvitePacing, Placed, ZoneObject},
     setup::{self, Event, PlacementKind, SelectedWindow, TimedEvent},
     start::{Camera, Equipment, Hotkey, Slot, Start, WeatherChange, Zone, clockwise_radians},
     traffic::{self, Connection, Deadline, EntryScene, Link, Port},
@@ -104,6 +104,8 @@ pub(super) struct Live<'a> {
     /// object effects' clocks just after, for the developer object effect time fit.
     start_effects: super::object_effect::StartEffects,
     placed: BTreeMap<String, Placed>,
+    /// Q-2210 (REF-020A): the zone object each `object` placement names, by placement ID, which its steps act on.
+    objects: BTreeMap<String, ZoneObject>,
     /// REF-020A (Q-1764): the `dead` placements still alive, by the recorded time the replay kills each, in setup
     /// order.
     corpses: Vec<(f64, String)>,
@@ -210,8 +212,12 @@ impl<'a> Live<'a> {
             let start = &recording.manifest.session.start;
             let mut link = link.borrow_mut();
             link.held.hold(&start.quests_held);
-            // Q-2212 (REF-030): only a first session's client gets the server's entry story scene.
-            link.entry_scene = EntryScene::of(start.character.first_session);
+            // Q-2212, Q-2224 (REF-030): only a first session's client gets the server's entry story scene; the
+            // embedded server sends none, and an external server's is held back on the link.
+            link.entry_scene = EntryScene::of(
+                matches!(target, Target::External(_)),
+                start.character.first_session,
+            );
         }
         let mut options = FrontOptions {
             viewport,
@@ -304,6 +310,7 @@ impl<'a> Live<'a> {
             start_clouds,
             start_effects: super::object_effect::StartEffects::of(start),
             placed: BTreeMap::new(),
+            objects: BTreeMap::new(),
             corpses: Vec::new(),
             notices_due: None,
             first_session: start.is_some_and(|start| start.character.first_session == Some(true)),
@@ -968,10 +975,12 @@ impl<'a> Live<'a> {
                     .world_entities()
                     .map(|store| store.settings().corpse_remain)
                     .unwrap_or(0.0);
+                // Q-2210: an `object` placement spawns nothing; its steps act on the zone object the server named.
+                self.objects.clone_from(&server.objects);
                 for placement in start
                     .placements
                     .iter()
-                    .filter(|placement| placement.kind != PlacementKind::Player)
+                    .filter(|placement| matches!(placement.kind, PlacementKind::Npc | PlacementKind::Monster))
                 {
                     let npc = server
                         .spawn(placement, position, heading)
@@ -2072,16 +2081,33 @@ impl<'a> Live<'a> {
                         continue;
                     }
                     let entity_point = |name: &str| -> Result<_> {
-                        let entity = self
-                            .placed
-                            .get(name)
-                            .and_then(|placed| front.world_entities()?.get(placed.id))
-                            .ok_or_else(|| format!("placement {name:?} is outside the visible world"))?;
-                        let [x, y] = self
-                            .renderer
-                            .scene
-                            .session_entity_point(entity)
-                            .ok_or_else(|| format!("placement {name:?} is outside the viewport"))?;
+                        let pointed = pointed(&self.objects, name, || {
+                            self.placed.get(name).map(|placed| placed.id)
+                        });
+                        let [x, y] = match pointed {
+                            // Q-2210: where CS draws the object's shape.
+                            Some(Pointed::Object(object)) => self
+                                .renderer
+                                .scene
+                                .session_object_point(object.event_id, object.position)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "object placement {name:?} (event id {}) is not drawn in the viewport",
+                                        object.event_id
+                                    )
+                                })?,
+                            Some(Pointed::Entity(id)) => {
+                                let entity = front
+                                    .world_entities()
+                                    .and_then(|world| world.get(id))
+                                    .ok_or_else(|| format!("placement {name:?} is outside the visible world"))?;
+                                self.renderer
+                                    .scene
+                                    .session_entity_point(entity)
+                                    .ok_or_else(|| format!("placement {name:?} is outside the viewport"))?
+                            }
+                            None => return Err(format!("placement {name:?} is outside the visible world").into()),
+                        };
                         Ok(cs_platform::input::CursorPosition {
                             x: f64::from(x),
                             y: f64::from(y),
@@ -2746,6 +2772,26 @@ fn talk_answer(message: &ServerMessage) -> Option<(EntityId, String)> {
     Some((npc, what.to_owned()))
 }
 
+/// What a pointer step's `entity` names: a placed character's entity, or (Q-2210) an object placement's zone object.
+#[derive(Debug, PartialEq)]
+enum Pointed {
+    Entity(EntityId),
+    Object(ZoneObject),
+}
+
+/// The target of a pointer step's `entity` `name`: the zone object of `objects` it names (Q-2210), else the entity
+/// `placed` gives it; `None` when it names neither.
+fn pointed(
+    objects: &BTreeMap<String, ZoneObject>,
+    name: &str,
+    placed: impl FnOnce() -> Option<EntityId>,
+) -> Option<Pointed> {
+    match objects.get(name) {
+        Some(object) => Some(Pointed::Object(*object)),
+        None => placed().map(Pointed::Entity),
+    }
+}
+
 fn selecting_plays(target: Option<Selection>, placed: Option<EntityId>) -> bool {
     placed.is_none_or(|id| target != Some(Selection::Entity(id)))
 }
@@ -3059,12 +3105,15 @@ mod tests {
         assert!(closes_on_entry(EntryItem::WarningBox, false));
     }
 
-    /// REF-030 (Q-2212): a start whose `first_session` is false or absent gets no entry `StoryScene`: the link holds
-    /// the server's back from the client and notes it, while the rest of the entry's traffic reaches the client. The
-    /// first step in the world that acts ends the entry (a `wait` or `mark` does not), so a step's scene does reach
-    /// the client. A `first_session = true` start's entry scene reaches the client, and the replay closes it (Q-2136).
+    /// REF-030 (Q-2212, Q-2224): on an external server, a start whose `first_session` is false or absent gets no
+    /// entry `StoryScene`: the link holds the server's back from the client and notes it as standing in for the
+    /// server-side skip, while the rest of the entry's traffic reaches the client. The first step in the world that
+    /// acts ends the entry (a `wait` or `mark` does not), so a step's scene does reach the client. The embedded
+    /// server sends no entry scene for such a start, so its link holds nothing back and notes nothing. A
+    /// `first_session = true` start's entry scene reaches the client on either target, and the replay closes it
+    /// (Q-2136).
     #[test]
-    fn ref_030_q2212_no_entry_story_scene_without_a_first_session() {
+    fn ref_030_q2212_q2224_only_an_external_servers_entry_story_scene_is_held_back() {
         use crate::front::session::SessionEvent;
 
         let scene = |scene| SessionEvent::WorldMessage(ServerMessage::StoryScene { scene });
@@ -3081,41 +3130,47 @@ mod tests {
         let click = step("t = 1.0\naction = \"click\"\nx = 10\ny = 20");
         assert!(!ends_entry(&[Due::Step(0, &wait), Due::Step(1, &mark)]));
         assert!(ends_entry(&[Due::Step(0, &wait), Due::Step(2, &click)]));
-        for first_session in [None, Some(false), Some(true)] {
-            let link = Link::new(
-                NetSessionPort::new(realm_tls(&[[7; 32]], false, "127.0.0.1").unwrap()).unwrap(),
-                false,
-            );
-            let mut link = link.borrow_mut();
-            link.entry_scene = EntryScene::of(first_session);
-            let sent = first_session == Some(true);
-            // Before the session's zero, as on a character's entry from the start.
-            assert_eq!(link.admit(scene(4)).is_some(), sent, "{first_session:?}");
-            link.start();
-            assert_eq!(link.admit(scene(5)).is_some(), sent, "{first_session:?}");
-            assert!(link.admit(notice()).is_some(), "{first_session:?}");
-            let notes = link.entry_scene.take_notes();
-            if sent {
-                assert!(notes.is_empty(), "{notes:?}");
-                assert!(closes_on_entry(EntryItem::StoryScene, true));
-            } else {
-                let held = |scene, at| {
-                    format!(
-                        "held back the entry StoryScene (scene {scene}) the replay's server sent {at}: the start is \
-                         no first session, so the recorded character has seen it (Q-2212)"
-                    )
-                };
-                assert_eq!(
-                    notes,
-                    [held(4, "before the session started"), held(5, "at 0.0 s")],
-                    "{first_session:?}"
+        for external in [true, false] {
+            for first_session in [None, Some(false), Some(true)] {
+                let case = format!("external {external}, first_session {first_session:?}");
+                let link = Link::new(
+                    NetSessionPort::new(realm_tls(&[[7; 32]], false, "127.0.0.1").unwrap()).unwrap(),
+                    false,
                 );
+                let mut link = link.borrow_mut();
+                link.entry_scene = EntryScene::of(external, first_session);
+                let held = external && first_session != Some(true);
+                // Before the session's zero, as on a character's entry from the start.
+                assert_eq!(link.admit(scene(4)).is_none(), held, "{case}");
+                link.start();
+                assert_eq!(link.admit(scene(5)).is_none(), held, "{case}");
+                assert!(link.admit(notice()).is_some(), "{case}");
+                let notes = link.entry_scene.take_notes();
+                if held {
+                    let note = |scene, at| {
+                        format!(
+                            "held back the entry StoryScene (scene {scene}) the external server sent {at}: the start \
+                             is no first session, so the recorded character has seen it; the hold stands in for the \
+                             login's own scenes an external server cannot be set to skip (Q-2212, Q-2224)"
+                        )
+                    };
+                    assert_eq!(
+                        notes,
+                        [note(4, "before the session started"), note(5, "at 0.0 s")],
+                        "{case}"
+                    );
+                } else {
+                    assert!(notes.is_empty(), "{case}: {notes:?}");
+                }
+                if first_session == Some(true) {
+                    assert!(closes_on_entry(EntryItem::StoryScene, true));
+                }
+                // The first step in the world that acts: its scene reaches the client.
+                link.entry_scene.end();
+                link.time(1.0);
+                assert!(link.admit(scene(6)).is_some(), "{case}");
+                assert!(link.entry_scene.take_notes().is_empty());
             }
-            // The first step in the world that acts: its scene reaches the client.
-            link.entry_scene.end();
-            link.time(1.0);
-            assert!(link.admit(scene(6)).is_some(), "{first_session:?}");
-            assert!(link.entry_scene.take_notes().is_empty());
         }
     }
 
@@ -3715,6 +3770,35 @@ mod tests {
             }
         )));
         Ok(())
+    }
+
+    /// REF-020A (Q-2210): a pointer step's `entity` naming an `object` placement acts on the zone object the replay
+    /// named for it, not on a placed entity, and an `rclick` on it gets no selecting click; a step naming an npc
+    /// keeps its entity.
+    #[test]
+    fn ref_020a_q2210_step_entity_names_the_object_with_no_selecting_click() {
+        let gate = ZoneObject {
+            event_id: 31,
+            position: [12.0, 0.0, 5.0],
+        };
+        let objects = BTreeMap::from([("gate".to_owned(), gate)]);
+        assert_eq!(pointed(&objects, "gate", || Some(5)), Some(Pointed::Object(gate)));
+        assert_eq!(pointed(&objects, "guard", || Some(7)), Some(Pointed::Entity(7)));
+        assert_eq!(pointed(&objects, "absent", || None), None);
+        let mut placements = placements();
+        placements.push(setup::Placement {
+            id: "gate".into(),
+            kind: PlacementKind::Object,
+            service: Some("warp".into()),
+            ..setup::Placement::default()
+        });
+        let steps = script(
+            "[[step]]\nt = 1.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'gate'\n\
+             [[step]]\nt = 2.0\naction = 'rclick'\nx = 1\ny = 1\nentity = 'guard'\n",
+        );
+        let clicks = selecting_clicks(&steps, &placements);
+        assert_eq!(clicks.len(), 1, "{clicks:?}");
+        assert_eq!((clicks[0].step, clicks[0].entity.as_str()), (1, "guard"));
     }
 
     /// REF-030 (Q-1766): the selecting click is skipped while the NPC is already the character's target, and plays

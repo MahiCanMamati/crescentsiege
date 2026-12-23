@@ -2480,3 +2480,6 @@ return {
         assert!(!rules.is_scripted("skill_reset_price"));
     }
 }
+
+#[cfg(test)]
+mod view_checks;

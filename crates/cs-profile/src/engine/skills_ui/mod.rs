@@ -1,5 +1,6 @@
 //! Skill-window, casting, and hotkey profile data (SKC-100).
 
+pub mod hotkey_bar;
 pub mod layouts;
 mod rows;
 mod strings;

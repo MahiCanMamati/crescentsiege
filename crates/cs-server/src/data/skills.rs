@@ -732,3 +732,6 @@ mod limits {
         );
     }
 }
+
+#[cfg(test)]
+mod table_checks;

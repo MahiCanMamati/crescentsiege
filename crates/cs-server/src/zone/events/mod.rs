@@ -47,7 +47,8 @@ pub(super) struct Invocation {
     answer: Answer,
     gm_reply: Option<QuestGmReply>,
     result: Option<EventReply>,
-    /// REF-030 (Q-2224): one of an armed login's own triggers, whose `story_scene` actions are dropped.
+    /// REF-030 (Q-2224): a run of an armed login's own triggers, or one those set off, whose `story_scene` actions
+    /// are dropped.
     #[cfg(feature = "test-hooks")]
     drop_story_scenes: bool,
 }
@@ -283,7 +284,7 @@ impl Zone {
             live.event_runs.push_back(now);
             #[cfg(feature = "test-hooks")]
             {
-                drop_story_scenes = std::mem::take(&mut live.drop_next_scenes);
+                drop_story_scenes = live.login_scene_cascade;
             }
             live.event_answer.clone()
         };
@@ -337,7 +338,7 @@ impl Zone {
         };
         let answer = player.session.live().event_answer.clone();
         #[cfg(feature = "test-hooks")]
-        let drop_story_scenes = std::mem::take(&mut player.session.live().drop_next_scenes);
+        let drop_story_scenes = player.session.live().login_scene_cascade;
         let invocation = Invocation {
             npc,
             program: Program::Quest(work),
@@ -815,6 +816,13 @@ impl Zone {
             self.publish_event_effects(entity, effects);
         }
         let mut invocation = invocation;
+        // REF-030 (Q-2224): the level events and automatic offers a marked run sets off are part of its login's
+        // cascade, and are marked in turn; the awards held behind its write came from elsewhere and are not.
+        #[cfg(feature = "test-hooks")]
+        let cascade = invocation
+            .drop_story_scenes
+            .then(|| self.set_login_scene_cascade(entity, true))
+            .flatten();
         finish_quest_gm(invocation.gm_reply.take(), Ok(vec!["Quest updated".to_owned()]));
         invocation.finish(Ok(outcome));
         self.party_level_awards(entity, level_gains);
@@ -824,6 +832,10 @@ impl Zone {
         }
         for _ in 0..quest_offers {
             self.automatic_quest(entity);
+        }
+        #[cfg(feature = "test-hooks")]
+        if let Some(previous) = cascade {
+            self.set_login_scene_cascade(entity, previous);
         }
         for award in experience {
             self.apply_experience(entity, award);
@@ -904,29 +916,35 @@ impl Zone {
         };
         let first = !std::mem::replace(&mut player.session.live().event_login, true);
         if first {
-            // REF-030 (Q-2224): a login armed by `skip_login_story_scenes_for_test` marks the run each of its own
-            // triggers builds, and only that run, so nothing it later causes is marked.
+            // REF-030 (Q-2224): a login armed by `skip_login_story_scenes_for_test` marks the runs its own
+            // triggers build; `install_event` carries the mark to the runs those set off, and nothing else is
+            // marked.
             #[cfg(feature = "test-hooks")]
             let armed = std::mem::take(&mut player.session.live().skip_login_scenes);
             #[cfg(feature = "test-hooks")]
-            let mark = |zone: &Self, on: bool| {
-                if let Some(player) = zone.residents.get(&entity) {
-                    player.session.live().drop_next_scenes = on;
-                }
-            };
+            let cascade = armed
+                .then(|| self.set_login_scene_cascade(entity, true))
+                .flatten();
             if event != 0 {
-                #[cfg(feature = "test-hooks")]
-                mark(self, armed);
                 self.start_event(entity, None, event, Trigger::Login);
-                #[cfg(feature = "test-hooks")]
-                mark(self, false);
             }
-            #[cfg(feature = "test-hooks")]
-            mark(self, armed);
             self.automatic_quest(entity);
             #[cfg(feature = "test-hooks")]
-            mark(self, false);
+            if let Some(previous) = cascade {
+                self.set_login_scene_cascade(entity, previous);
+            }
         }
+    }
+
+    /// REF-030 (Q-2224): sets whether the runs built for `entity` from now on are marked, and returns the
+    /// previous setting; `None` for a character not resident here.
+    #[cfg(feature = "test-hooks")]
+    fn set_login_scene_cascade(&self, entity: EntityId, on: bool) -> Option<bool> {
+        let player = self.residents.get(&entity)?;
+        Some(std::mem::replace(
+            &mut player.session.live().login_scene_cascade,
+            on,
+        ))
     }
 
     pub(super) fn event_levels(&mut self, entity: EntityId, old: u16, new: u16) {

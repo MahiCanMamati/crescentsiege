@@ -701,7 +701,7 @@ impl Simulation {
                 #[cfg(feature = "test-hooks")]
                 skip_login_scenes: sessions.skip_login_scenes.remove(&selection.key),
                 #[cfg(feature = "test-hooks")]
-                drop_next_scenes: false,
+                login_scene_cascade: false,
                 phase: Phase::Loading,
                 gm: GmState {
                     level,
@@ -1077,10 +1077,11 @@ pub(super) struct LiveSession {
     /// `on_login` event and the automatic quest offer); the login takes it. Test builds only.
     #[cfg(feature = "test-hooks")]
     pub(super) skip_login_scenes: bool,
-    /// Set by the login only while it queues one of its own triggers: the next run built for the session takes
-    /// it and drops its `story_scene` actions (Q-2224). Test builds only.
+    /// Raised only while an armed login builds its own triggers' runs, and while a run so marked sets off its
+    /// follow-up runs (level events, automatic offers): every run built for the session meanwhile is marked and
+    /// drops its `story_scene` actions, and a queued run keeps its mark (Q-2224). Test builds only.
     #[cfg(feature = "test-hooks")]
-    pub(super) drop_next_scenes: bool,
+    pub(super) login_scene_cascade: bool,
     phase: Phase,
     pub(super) gm: GmState,
     whispers: VecDeque<ChatReceive>,

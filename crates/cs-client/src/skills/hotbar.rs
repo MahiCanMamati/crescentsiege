@@ -11,7 +11,7 @@ use cs_formats::{
 };
 use cs_profile::engine::{
     items_ui::WindowBindings,
-    skills_ui::{HotkeyPolicy, Options, Settings, SkillString, Window},
+    skills_ui::{HotkeyPolicy, Options, Settings, SkillString, Window, hotkey_bar},
 };
 use cs_ui::{
     NodeId, UiEvent, UiFrame,
@@ -23,6 +23,7 @@ use cs_ui::{
 };
 
 use crate::{
+    hud::windows::BindingTree,
     items::{
         core::{self, Copy, Data},
         hotkey::{self, column_name, integer, skill_row},
@@ -401,27 +402,11 @@ pub(crate) fn draw_mouse(data: &Data<'_>, list: &mut UiDrawList, rect: [f32; 4],
 }
 
 pub(crate) fn bindings(profile: &cs_profile::Profile) -> WindowBindings {
-    let mut bindings = Window::Hotkeys.bindings(profile);
-    if let Some(previous) =
-        cs_profile::engine::items_ui::window_bindings(profile).remove(Window::Hotkeys.name())
-    {
-        for (id, control) in previous.ids {
-            bindings.ids.entry(id).or_insert(control);
-        }
-        if !matches!(
-            profile.origin("hotkeys.window.search"),
-            Some(cs_profile::Origin::File(_))
-        ) {
-            bindings.search = previous.search.or(bindings.search);
-        }
-    }
-    bindings
+    hotkey_bar::bindings(profile)
 }
 
 pub(crate) fn group(tree: &UiTree, bindings: &WindowBindings, name: &str) -> Option<NodeId> {
-    lookup(tree, bindings, None, name, |kind| {
-        matches!(kind, NodeKind::Window { .. })
-    })
+    hotkey_bar::group(&BindingTree(tree), bindings, name)
 }
 
 pub(crate) fn lookup(
@@ -431,51 +416,7 @@ pub(crate) fn lookup(
     name: &str,
     kind: impl Fn(&NodeKind) -> bool,
 ) -> Option<NodeId> {
-    use crate::hud::windows::child_path;
-
-    let root = tree.root()?;
-    let qualified = group
-        .and_then(|id| tree.node(id))
-        .map(|node| format!("{}/{name}", node.control_id));
-    let canonical = qualified
-        .as_deref()
-        .filter(|id| bindings.has_id(id))
-        .unwrap_or(name);
-    let id = bindings.id(canonical);
-    if id.is_empty() || bindings.search.as_ref().is_some_and(Vec::is_empty) {
-        return None;
-    }
-    if id.contains('/') || canonical.contains('/') {
-        return child_path(tree, root, id, kind);
-    }
-    if let Some(group) = group {
-        return child_path(tree, group, id, kind);
-    }
-    let Some(selectors) = &bindings.search else {
-        return child_path(tree, root, id, kind);
-    };
-    let mut discovered = vec![root];
-    for selector in selectors {
-        let parent = if selector.is_empty() || selector.eq_ignore_ascii_case("root") {
-            Some(root)
-        } else {
-            let path = bindings.id(selector);
-            let group_kind = |kind: &NodeKind| matches!(kind, NodeKind::Window { .. });
-            let node = if path.contains('/') {
-                child_path(tree, root, path, group_kind)
-            } else {
-                discovered
-                    .iter()
-                    .find_map(|&parent| child_path(tree, parent, path, group_kind))
-            };
-            discovered.extend(node);
-            node
-        };
-        if let Some(control) = parent.and_then(|parent| child_path(tree, parent, id, &kind)) {
-            return Some(control);
-        }
-    }
-    None
+    hotkey_bar::lookup(&BindingTree(tree), bindings, group, name, kind)
 }
 
 #[derive(Debug, Clone, Copy)]

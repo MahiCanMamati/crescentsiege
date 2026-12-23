@@ -140,6 +140,20 @@ struct Sliding {
     current: f64,
 }
 
+/// Whether a window has `style` (LAY-010): its registry entry's styles or its layout's own root styles.
+// Q-2227
+fn styled(definition: &Window, layout_styles: &[WindowStyle], style: WindowStyle) -> bool {
+    definition.styles.contains(&style) || layout_styles.contains(&style)
+}
+
+/// The styles a layout's root window sets itself.
+fn root_styles(layout: &Layout) -> Vec<WindowStyle> {
+    match &layout.root.kind {
+        cs_formats::layout::NodeKind::Window { styles } => styles.clone(),
+        _ => Vec::new(),
+    }
+}
+
 impl UiWindow {
     #[must_use]
     pub fn name(&self) -> &str {
@@ -163,7 +177,7 @@ impl UiWindow {
 
     #[must_use]
     pub fn has_style(&self, style: WindowStyle) -> bool {
-        self.definition.styles.contains(&style) || self.layout_styles.contains(&style)
+        styled(&self.definition, &self.layout_styles, style)
     }
 
     #[must_use]
@@ -550,8 +564,6 @@ impl WindowManager {
         is_copy: bool,
         nation: u32,
     ) -> (UiTree, Vec<WindowStyle>) {
-        use cs_formats::layout::NodeKind::Window;
-
         let mut tree = UiTree::empty(self.scale);
         tree.nation = Some(nation);
         tree.copy_reverses_children = self.copy_reverses_children;
@@ -559,10 +571,7 @@ impl WindowManager {
             return (tree, Vec::new());
         };
         tree.design_size = Some(layout.design_size);
-        let styles = match &layout.root.kind {
-            Window { styles } => styles.clone(),
-            _ => Vec::new(),
-        };
+        let styles = root_styles(layout);
         let reversed = is_copy && self.copy_reverses_children;
         let root = tree.add(&layout.root, None, [0, 0], reversed);
         // The manager owns root visibility. Descendants keep their authored visibility.
@@ -882,35 +891,18 @@ impl WindowManager {
     /// Place an anchored window using the displayed group's bounds and hit region.
     pub fn anchor_displayed_group(&mut self, id: WindowId, group: NodeId) {
         let Some(window) = self.window(id) else { return };
-        let Placement::Anchor(anchor) = &window.definition.place else {
-            return;
-        };
         let Some(group) = window.tree.node(group).map(|node| node.rect) else {
             return;
         };
-        let [width, height] = size(group);
-        if width == 0 || height == 0 || (window.anchor_uses_group && window.rect == group) {
+        if window.anchor_uses_group && window.rect == group {
             return;
         }
-        let viewport = viewport_rect(self.viewport);
-        let reference = anchor.after.as_deref().map(|name| {
-            self.named_window(name)
-                .and_then(|id| self.window(id))
-                .map_or_else(
-                    || self.placement_for(name, window.tree.nation().unwrap_or_default(), true),
-                    UiWindow::rect,
-                )
-        });
-        let target = place_root(
-            &window.definition.place,
-            group,
-            self.viewport,
-            self.scale,
-            reference,
-            window.definition.centre_halves,
-        );
-        let origin = window.saved_origin(window.rect, target);
-        let rect = clamp_origin(with_origin(group, origin), viewport);
+        let nation = window.tree.nation().unwrap_or_default();
+        let Some(rect) = self.displayed_group_rect(&window.definition, nation, group, |target| {
+            window.saved_origin(window.rect, target)
+        }) else {
+            return;
+        };
         if group != rect || window.rect != rect {
             let [left, top, _, _] = group;
             let [x, y, _, _] = rect;
@@ -920,6 +912,82 @@ impl WindowManager {
         if let Some(window) = self.window_mut(id) {
             window.anchor_uses_group = true;
         }
+    }
+
+    /// Places window `name`'s [`Self::preview_tree`], whose displayed group is `group`, as
+    /// [`Self::anchor_displayed_group`] places a newly created window of it (no saved position): an anchored window
+    /// sits on the group's rectangle by its anchor rule, and other windows are left as they are (ENG-160, Q-2227).
+    // Q-2227
+    pub fn anchor_preview_group(&self, name: &str, tree: &mut UiTree, group: NodeId) {
+        let Some(definition) = self.registry.get(name) else {
+            return;
+        };
+        let Some(group) = tree.node(group).map(|node| node.rect) else {
+            return;
+        };
+        let nation = tree.nation().unwrap_or_default();
+        let Some(rect) = self.displayed_group_rect(definition, nation, group, |[x, y, _, _]| [x, y]) else {
+            return;
+        };
+        let [left, top, _, _] = group;
+        let [x, y, _, _] = rect;
+        tree.translate([x.saturating_sub(left), y.saturating_sub(top)]);
+        if let Some(root) = tree.root().and_then(|root| tree.node_mut(root)) {
+            root.rect = rect;
+        }
+    }
+
+    /// Where an anchored window of `definition` whose displayed group has the rectangle `group` goes: the group
+    /// placed by the window's anchor rule against its reference (the live window when there is one), at the origin
+    /// `origin` picks from that target, clamped to the viewport. `None` when the window is not anchored or the group
+    /// is empty. [`Self::anchor_displayed_group`] and [`Self::anchor_preview_group`] both place by it.
+    // Q-2227
+    fn displayed_group_rect(
+        &self,
+        definition: &Window,
+        nation: u32,
+        group: Rect,
+        origin: impl FnOnce(Rect) -> [i32; 2],
+    ) -> Option<Rect> {
+        let Placement::Anchor(anchor) = &definition.place else {
+            return None;
+        };
+        let [width, height] = size(group);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let reference = anchor.after.as_deref().map(|name| {
+            self.named_window(name)
+                .and_then(|id| self.window(id))
+                .map_or_else(|| self.placement_for(name, nation, true), UiWindow::rect)
+        });
+        let target = place_root(
+            &definition.place,
+            group,
+            self.viewport,
+            self.scale,
+            reference,
+            definition.centre_halves,
+        );
+        Some(clamp_origin(
+            with_origin(group, origin(target)),
+            viewport_rect(self.viewport),
+        ))
+    }
+
+    /// Whether window `name`'s [`Self::preview_tree`] for `nation` has `style`, read as [`UiWindow::has_style`]
+    /// reads a window: its registry entry's styles or its layout's own root styles (ENG-160, Q-2227).
+    // Q-2227
+    #[must_use]
+    pub fn preview_has_style(&self, name: &str, nation: u32, style: WindowStyle) -> bool {
+        let Some(definition) = self.registry.get(name) else {
+            return false;
+        };
+        let layout_styles = self
+            .registered_layout(name, nation)
+            .map(root_styles)
+            .unwrap_or_default();
+        styled(definition, &layout_styles, style)
     }
 
     /// Places a window by its show-time rule as if it were newly shown, even when it is already open
@@ -2340,6 +2408,76 @@ save_position = true
         windows.anchor_displayed_group(id, group);
         assert_eq!(windows.window(id).unwrap().rect(), [90, 110, 110, 120]);
         assert!(windows.named_window("reference").is_none());
+    }
+
+    // ENG-160 (Q-2227): a preview tree reads its styles and is placed on its displayed group as a newly created
+    // window is: `preview_has_style` counts the layout file's own root styles as `has_style` does, and
+    // `anchor_preview_group` puts an anchored window's tree where `anchor_displayed_group` puts the window's.
+    // Q-2227
+    #[test]
+    fn eng_160_q2227_a_preview_tree_is_styled_and_anchored_as_a_window_is() {
+        let registry = registry::read(
+            br#"
+[reference]
+layout = 'ui/first.cslayout'
+[panel]
+layout = 'ui/panel.cslayout'
+place = { anchor = { edge = 'top-right', after = 'reference', offset = [-3, 4] } }
+[plain]
+layout = 'ui/plain.cslayout'
+place = 'file'
+styles = ['never_focus']
+"#,
+        )
+        .unwrap();
+        let mut windows = WindowManager::new(registry, [400, 200], UiScale::default()).unwrap();
+        insert_panel(&mut windows, "ui/first.cslayout", [200, 100, 300, 160]);
+        insert_panel(&mut windows, "ui/panel.cslayout", [0, 0, 100, 40]);
+        let plain = layout::read(
+            b"format = 1\ndesign_size = [400, 200]\n[root]\nkind = 'window'\nstyles = ['hides_others']\n\
+              rect = [0, 0, 50, 50]",
+        )
+        .unwrap();
+        windows.insert_layout("ui/plain.cslayout".into(), plain);
+        for (name, style, expected) in [
+            ("plain", WindowStyle::HidesOthers, true),
+            ("plain", WindowStyle::NeverFocus, true),
+            ("plain", WindowStyle::AlwaysOnTop, false),
+            ("panel", WindowStyle::HidesOthers, false),
+        ] {
+            assert_eq!(
+                windows.preview_has_style(name, 0, style),
+                expected,
+                "{name} {style:?}"
+            );
+            let id = windows.create(name, 0).unwrap();
+            assert_eq!(
+                windows.window(id).unwrap().has_style(style),
+                expected,
+                "{name} {style:?}"
+            );
+        }
+        assert!(!windows.preview_has_style("missing", 0, WindowStyle::HidesOthers));
+
+        let (_, mut preview) = windows.preview_tree("panel", 0).unwrap();
+        let handle = preview.find(["handle"]).unwrap();
+        let unanchored = preview.node(handle).unwrap().rect;
+        windows.anchor_preview_group("panel", &mut preview, handle);
+        let id = windows.named_window("panel").unwrap();
+        let group = windows.window(id).unwrap().tree.find(["handle"]).unwrap();
+        windows.anchor_displayed_group(id, group);
+        let window = windows.window(id).unwrap();
+        let placed = window.tree.node(group).unwrap().rect;
+        assert_ne!(placed, unanchored, "the fixture does not move the group");
+        assert_eq!(preview.node(handle).unwrap().rect, placed);
+        assert_eq!(preview.node(preview.root().unwrap()).unwrap().rect, window.rect());
+        assert_eq!(window.rect(), placed);
+        // A window that is not anchored is left as it is.
+        let (_, mut plain) = windows.preview_tree("plain", 0).unwrap();
+        let before = plain.node(plain.root().unwrap()).unwrap().rect;
+        let root = plain.root().unwrap();
+        windows.anchor_preview_group("plain", &mut plain, root);
+        assert_eq!(plain.node(root).unwrap().rect, before);
     }
 
     #[test]

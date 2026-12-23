@@ -10,7 +10,7 @@ use cs_profile::{
     ProfileValue,
     engine::{
         items_ui::{CellRole, CountMode, HotkeyLayout, ItemMode, Recheck},
-        skills_ui::{HotkeyPolicy, SlotTooltip},
+        skills_ui::{HotkeyPolicy, SlotTooltip, hotkey_bar},
     },
 };
 use cs_ui::{
@@ -998,18 +998,11 @@ fn layouts(data: &Data<'_>) -> u8 {
 }
 
 fn layout_count(profile: &cs_profile::Profile, rows: &cs_profile::engine::items_ui::Rows) -> u8 {
-    let count = profile.int("hotkeys.layouts").unwrap_or(2).clamp(1, 4) as u8;
-    let authored = rows.hotkey_layouts.len() as u8;
-    if authored == 0 { count } else { authored.min(count) }
+    hotkey_bar::layout_count(profile, &rows.hotkey_layouts)
 }
 
 fn start_layout(profile: &cs_profile::Profile, rows: &cs_profile::engine::items_ui::Rows) -> u8 {
-    let start = cs_profile::engine::skills_ui::Settings::from_profile(profile).start_layout;
-    if start < layout_count(profile, rows) {
-        start
-    } else {
-        0
-    }
+    hotkey_bar::start_layout(profile, &rows.hotkey_layouts)
 }
 
 fn pages(data: &Data<'_>) -> u8 {
@@ -1093,27 +1086,32 @@ impl Hotkey {
         let roles = hotbar::bindings(profile);
         let mut active_group = None;
         if let Some(window) = ui.window_mut(id) {
-            for (index, row) in rows.hotkey_layouts.iter().enumerate() {
-                let group = row
-                    .group
-                    .as_deref()
-                    .and_then(|name| hotbar::group(&window.tree, &roles, name));
-                if let Some(group) = group {
-                    window.tree.set_hidden(group, index != usize::from(self.layout));
-                    if let Some(node) = window.tree.node_mut(group) {
-                        node.pointer_children = true;
-                    }
+            // SKC-036 (Q-2226): the groups hidden and shown are the ones `cs-viewer` shows at world entry.
+            let groups = hotkey_bar::layout_groups(
+                &crate::hud::windows::BindingTree(&window.tree),
+                &roles,
+                &rows.hotkey_layouts,
+                self.layout,
+            );
+            for group in &groups {
+                window.tree.set_hidden(group.node, group.hidden);
+                if let Some(node) = window.tree.node_mut(group.node) {
+                    node.pointer_children = true;
                 }
-                if index == usize::from(self.layout) {
-                    active_group = group;
-                    if (row.group.is_none() || group.is_some())
-                        && let Some(page) = hotbar::lookup(&window.tree, &roles, group, &row.page, |kind| {
-                            matches!(kind, NodeKind::Text(_))
-                        })
-                        && let Some(node) = window.tree.node_mut(page)
-                    {
-                        node.text = Some((self.page + 1).to_string());
-                    }
+            }
+            if let Some(row) = rows.hotkey_layouts.get(usize::from(self.layout)) {
+                let group = groups
+                    .iter()
+                    .find(|group| group.layout == usize::from(self.layout))
+                    .map(|group| group.node);
+                active_group = group;
+                if (row.group.is_none() || group.is_some())
+                    && let Some(page) = hotbar::lookup(&window.tree, &roles, group, &row.page, |kind| {
+                        matches!(kind, NodeKind::Text(_))
+                    })
+                    && let Some(node) = window.tree.node_mut(page)
+                {
+                    node.text = Some((self.page + 1).to_string());
                 }
             }
         }
@@ -1421,6 +1419,104 @@ mod tests {
 
     use super::*;
     use crate::session::messages::{CooldownEntry, CooldownKey};
+
+    // SKC-036, ENG-160 (Q-2226): at world entry the bar shows only the group of `hotkeys.window.start_layout` (the
+    // first layout when the setting names none of the bar's), and hides the others, as the shared
+    // `hotkey_bar::layout_groups` gives them, the code `cs-viewer` draws the bar's entry state with.
+    // Q-2226
+    #[test]
+    fn skc_036_q2226_world_entry_shows_only_the_start_group() -> Result<(), Box<dyn std::error::Error>> {
+        const LAYOUT: &str = r#"
+format=1
+design_size=[100,100]
+[root]
+kind='window'
+rect=[0,0,100,100]
+[[root.children]]
+id='group_a'
+kind='window'
+rect=[0,0,50,50]
+[[root.children.children]]
+id='slot'
+kind='area'
+area_kind='fixture'
+rect=[0,0,20,20]
+[[root.children]]
+id='group_b'
+kind='window'
+rect=[50,0,100,50]
+[[root.children.children]]
+id='slot'
+kind='area'
+area_kind='fixture'
+rect=[50,0,70,20]
+"#;
+        let layout = layout::read(LAYOUT.as_bytes())?;
+        let registry = registry::read(b"[hotkeys]\nlayout='ui/test.cslayout'")?;
+        let definitions = engine_tables()?;
+        let schema = profile_schema()?;
+        for (start, shown) in [(None, 0), (Some(0), 0), (Some(1), 1), (Some(3), 0)] {
+            let start_line = start.map_or_else(String::new, |start| format!("start_layout={start}\n"));
+            let source = MemorySource::new()
+                .with(
+                    MANIFEST_ID,
+                    "name='hotkey-start'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['skills']",
+                )
+                .with(
+                    "profile/skills.toml",
+                    format!(
+                        "[hotkeys.window]\n{start_line}layouts=[\
+                         {{group='group_a',slots=['slot'],icons=[],counts=[],names=[],page='page'}},\
+                         {{group='group_b',slots=['slot'],icons=[],counts=[],names=[],page='page'}}]"
+                    ),
+                )
+                .with("strings/en/skills.toml", "skills.class.offer='Change class?'");
+            let profile = Profile::load(&source, &schema, &definitions)?;
+            let rows = items_ui::Rows::from_profile(&profile);
+            let mut ui = WindowManager::new(registry.clone(), [100, 100], Default::default())?;
+            ui.insert_layout("ui/test.cslayout".into(), layout.clone());
+            let mut windows = Windows::default();
+            windows.register(
+                &mut ui,
+                items_ui::layouts::Layouts::new(&profile, |_| None),
+                1,
+                &registry,
+            );
+            let window = windows.id(NAME).ok_or("missing hotkey window")?;
+            ui.show(window, true);
+            let hotkey = Hotkey::new(0, &profile, &rows);
+            assert_eq!(hotkey.layout, shown, "start_layout={start:?}");
+            hotkey.sync_layout(&mut ui, &windows, &profile, &rows);
+            let tree = &ui.window(window).ok_or("missing hotkey tree")?.tree;
+            let hidden = |group: &str| {
+                tree.find([group])
+                    .and_then(|node| tree.node(node))
+                    .map(|node| node.hidden)
+            };
+            let state = [hidden("group_a"), hidden("group_b")];
+            assert_eq!(
+                state,
+                [Some(shown != 0), Some(shown != 1)],
+                "start_layout={start:?}"
+            );
+            let shared = hotkey_bar::layout_groups(
+                &crate::hud::windows::BindingTree(tree),
+                &hotkey_bar::bindings(&profile),
+                &rows.hotkey_layouts,
+                hotkey_bar::start_layout(&profile, &rows.hotkey_layouts),
+            );
+            assert_eq!(shared.len(), 2);
+            for group in shared {
+                assert_eq!(
+                    tree.node(group.node).map(|node| node.hidden),
+                    Some(group.hidden),
+                    "start_layout={start:?} layout {}",
+                    group.layout
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn hotkey_draw_orders_cooldown_frame_mouse_and_text() -> Result<(), Box<dyn std::error::Error>> {

@@ -806,6 +806,19 @@ impl PlaceholderWorld {
         visible_entity_point(view, entity.motion.displayed.position, entity.traits.height)
     }
 
+    /// Q-2210 (REF-020A): the window point where a replay step acts on the zone object `event` at `near`, the zone
+    /// object an `object` placement names, as last drawn ([`crate::world::pick::object_shape_point`]); None when no
+    /// shape of `event` was drawn in view.
+    #[cfg(feature = "dev")]
+    pub(crate) fn session_object_point(&self, event: u32, near: [f32; 3]) -> Option<[f32; 2]> {
+        crate::world::pick::object_shape_point(
+            self.drawn_view?,
+            self.scene.zone_objects(),
+            event,
+            cs_world::movement::Vec3::from_array(near),
+        )
+    }
+
     /// TST-042: a window point where a left press selects the character `id` in the world's pick, as last drawn
     /// and with the camera and window `size` the next input step casts its press with; `window_at` names the UI
     /// window that would take a press at a point, which is then skipped. None when the character was not drawn at

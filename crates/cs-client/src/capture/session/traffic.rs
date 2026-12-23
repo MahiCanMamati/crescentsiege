@@ -122,7 +122,8 @@ pub(super) struct Link {
     pub server_list: Option<Vec<crate::front::messages::WorldSummary>>,
     /// Q-2002 (REF-035): the start's held quests, whose records must not reach the client.
     pub held: HeldWatch,
-    /// Q-2212 (REF-030): a start's entry `StoryScene`, held back from the client unless it is a first session.
+    /// Q-2212, Q-2224 (REF-030): an external server's entry `StoryScene`, held back from the client unless the start
+    /// is a first session.
     pub entry_scene: EntryScene,
     /// Q-2023: the embedded server's virtual clock; `None` for a server on real time.
     pub pump: Option<Rc<dyn Pump>>,
@@ -533,9 +534,11 @@ impl Link {
 /// Q-2212 (REF-030): a start that is no first session (`first_session` false or absent) replays a character that
 /// has seen the story scene the release's entry events open, and a scene that starts the session cannot be closed
 /// before a checkpoint on the arrival (BLC-041, BLC-043): the replay's server sends the client no entry
-/// `StoryScene`. The entry is what the server sends before the replay's first step in the world that acts, or its
-/// first timed server event; a scene that a step or event makes comes after it and still reaches the client. A
-/// `first_session = true` start's entry scene reaches the client, which the replay closes (Q-2136).
+/// `StoryScene`. The embedded server takes that as test state set before the login, and sends none (Q-2224); an
+/// external server cannot, so the link holds its entry scene back instead. The entry is what the server sends before
+/// the replay's first step in the world that acts, or its first timed server event; a scene that a step or event
+/// makes comes after it and still reaches the client. A `first_session = true` start's entry scene reaches the client
+/// on either target, and the replay closes it (Q-2136).
 #[derive(Debug, Default)]
 pub(super) struct EntryScene {
     /// Whether the entry's `StoryScene` is still held back.
@@ -545,10 +548,11 @@ pub(super) struct EntryScene {
 }
 
 impl EntryScene {
-    /// The hold for a start whose `character.first_session` is `first_session`.
-    pub fn of(first_session: Option<bool>) -> Self {
+    /// The hold for a start whose `character.first_session` is `first_session`, on an `external` server or the
+    /// embedded one, which needs none (Q-2224).
+    pub fn of(external: bool, first_session: Option<bool>) -> Self {
         Self {
-            holding: first_session != Some(true),
+            holding: external && first_session != Some(true),
             notes: Vec::new(),
         }
     }
@@ -573,8 +577,9 @@ impl EntryScene {
             |t| format!("at {t:.1} s"),
         );
         self.notes.push(format!(
-            "held back the entry StoryScene (scene {scene}) the replay's server sent {at}: the start is no first \
-             session, so the recorded character has seen it (Q-2212)"
+            "held back the entry StoryScene (scene {scene}) the external server sent {at}: the start is no first \
+             session, so the recorded character has seen it; the hold stands in for the login's own scenes an \
+             external server cannot be set to skip (Q-2212, Q-2224)"
         ));
         true
     }

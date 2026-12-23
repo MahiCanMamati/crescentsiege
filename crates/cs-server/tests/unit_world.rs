@@ -49,6 +49,8 @@ mod messages;
 mod npc;
 #[path = "unit_world/npc_core.rs"]
 mod npc_core;
+#[path = "unit_world/npc_type_view.rs"]
+mod npc_type_view;
 #[path = "unit_world/skills.rs"]
 mod skills;
 #[path = "unit_world/zone_live.rs"]

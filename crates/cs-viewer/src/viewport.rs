@@ -111,7 +111,11 @@ pub enum Subject {
     /// The HUD (HUD-001), drawn together as [`Subject::LayoutWindow`] draws one window. By default only the windows
     /// `cs-client` shows on entering the world with no input ([`cs_profile::engine::hud::WindowRole::entry_set`]:
     /// the bars, task bar, hot keys, chat and info box, and the minimap under HUD-150's rule, as on entry into a zone
-    /// with a map); `all_windows` draws every HUD window the registry names instead, for layout work (ENG-160, Q-2220).
+    /// with a map); `all_windows` draws every HUD window the registry names instead, for layout work (ENG-160, Q-2220),
+    /// with the windows of the `hides_others` style (the world map, help; the registry entry's styles and the layout
+    /// file's own, as `cs-client` reads them, Q-2227) drawn first, behind the rest. Each window shows its world-entry
+    /// state that needs no game data: the hot-key bar only the group of `hotkeys.window.start_layout` (SKC-036,
+    /// Q-2226), and an anchored bar on that group's rectangle, as world entry places it (Q-2227).
     HudSet {
         set: Option<u32>,
         ui_scale: Option<f64>,
@@ -1193,7 +1197,8 @@ impl Viewport {
     }
 
     /// The registry windows a layout subject (a layout window, the HUD or a front-end screen) draws, by name in draw
-    /// order; `None` for other subjects or before the subject has loaded (ENG-160, Q-2220).
+    /// order (for the whole HUD set, the `hides_others` windows first, Q-2226); `None` for other subjects or before the
+    /// subject has loaded (ENG-160, Q-2220).
     pub fn layout_windows(&self) -> Option<&[String]> {
         match &self.scene {
             Scene::Layout(layout) => Some(layout.window_names()),

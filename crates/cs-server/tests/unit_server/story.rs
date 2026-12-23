@@ -225,3 +225,211 @@ async fn ref_030_q2224_skip_login_story_scenes_drops_only_that_logins_own_scenes
     drop((plain, again));
     world.end().await;
 }
+
+/// The scenes sent before the replies of `rounds` GM runs of event 75 in turn. Each reply waits behind the runs
+/// queued before its run; a run that a commit sets off queues behind that GM run, so a later round waits for it.
+async fn scenes_through_barriers(bot: &mut Bot, rounds: usize) -> Vec<u32> {
+    let mut scenes = Vec::new();
+    for _ in 0..rounds {
+        scenes.extend(scenes_before_barrier(bot).await);
+    }
+    scenes
+}
+
+/// A login of [`cascade_login`]: its session, entity, entry and character, and the scenes of its cascade.
+struct CascadeLogin {
+    bot: Bot,
+    entity: EntityId,
+    entry: ZoneEntry,
+    id: CharId,
+    scenes: Vec<u32>,
+}
+
+/// Seeds `name`, arms its login with `skip_login_story_scenes_for_test` when `armed`, logs it in and collects
+/// the scenes of the login's cascade (three barrier rounds).
+async fn cascade_login(world: &World, name: &str, armed: bool) -> CascadeLogin {
+    let id = super::quests::seed_player(world, name, 1, std::collections::BTreeMap::new()).await;
+    if armed {
+        world
+            .server()
+            .skip_login_story_scenes_for_test(WORLD, id)
+            .unwrap();
+    }
+    let (mut bot, entity, entry) = world.join(name, id).await;
+    let scenes = scenes_through_barriers(&mut bot, 3).await;
+    CascadeLogin {
+        bot,
+        entity,
+        entry,
+        id,
+        scenes,
+    }
+}
+
+impl CascadeLogin {
+    /// Talks to the NPC of `template`, waits for `shown`, and checks that no other scene follows.
+    async fn talk_shows(&mut self, template: u32, shown: u32) {
+        let npc = self.entry.npcs().find(|npc| npc.template == template).unwrap().id;
+        self.bot.interact(npc).unwrap();
+        scene(&mut self.bot, shown).await;
+        let seen = zone_barrier(&mut self.bot, self.entity).await;
+        assert!(!seen.iter().any(is_scene), "{seen:?}");
+    }
+}
+
+const CASCADE_LEVELS: &str = "[[row]]\nlevel=1\nexperience=50\n[[row]]\nlevel=2\nexperience=100\n\
+                              [[row]]\nlevel=3\nexperience=100000";
+
+/// REF-030 (Q-2224), NQS-051: `on_login` (72) gives experience and `offer_on_experience` is on, so the login's
+/// cascade makes two automatic offers: the login's own (quest 50, scene 12) and the experience's (quest 51,
+/// scene 13). Armed, neither scene arrives; the same chain set off later by NPC 1's talk (event 1, experience,
+/// so quest 52's offer and scene 14) still sends its scene. Unarmed, both login scenes arrive.
+#[tokio::test]
+async fn ref_030_q2224_login_cascade_drops_the_experience_offer_scene() {
+    let _timed = Timed::start("ref_030_q2224_experience");
+    let content = super::quests::small_content(
+        "[[event]]\nid=1\ndo=[{op='give_experience',amount=10}]\n\
+         [[event]]\nid=72\ndo=[{op='give_experience',amount=10}]\n\
+         [[event]]\nid=75\ndo=[{op='set_var',name='barrier',add=1}]\n\
+         [[event]]\nid=80\ndo=[{op='story_scene',scene=12}]\n\
+         [[event]]\nid=81\ndo=[{op='story_scene',scene=13}]\n\
+         [[event]]\nid=82\ndo=[{op='story_scene',scene=14}]\n",
+        "[events]\non_login=72\n[quests]\noffer_on_experience=true",
+        "[[row]]\nid=50\ntitle='test.quest'\nauto_offer='popup'\noffer_priority=8\n\
+         [[row]]\nid=51\ntitle='test.quest'\nauto_offer='popup'\noffer_priority=7\n\
+         [[row]]\nid=52\ntitle='test.quest'\nauto_offer='popup'\noffer_priority=6\n",
+        "[[row]]\nquest=50\nstep=1\nvariant=0\n[[row]]\nquest=51\nstep=1\nvariant=0\n\
+         [[row]]\nquest=52\nstep=1\nvariant=0\n",
+    )
+    .file(
+        "tables/quest_scripts.toml",
+        "[[row]]\nquest=50\noffer_event=80\n[[row]]\nquest=51\noffer_event=81\n[[row]]\nquest=52\noffer_event=82\n",
+    )
+    .file("tables/levels.toml", CASCADE_LEVELS);
+    let world = World::start(content).await;
+
+    let plain = cascade_login(&world, "PlainCascade", false).await;
+    assert_eq!(plain.scenes, [12, 13]);
+
+    let mut armed = cascade_login(&world, "ArmedCascade", true).await;
+    assert_eq!(armed.scenes, [] as [u32; 0]);
+    armed.talk_shows(1, 14).await;
+    drop((plain, armed));
+    world.end().await;
+}
+
+/// REF-030 (Q-2224), NQS-051: the login's automatic offer starts quest 60 (`auto_offer = "start"`), whose
+/// `start_event` (83) completes it; the completion sets off a second automatic offer (quest 61, whose
+/// `offer_event` 81 runs scene 13). Armed, the scene does not arrive; NPC 1's talk later in the session starts
+/// quest 62 the same way, and the offer that sets off (quest 63, scene 14) still sends its scene.
+#[tokio::test]
+async fn ref_030_q2224_login_cascade_drops_the_offer_after_a_started_quest_completes() {
+    let _timed = Timed::start("ref_030_q2224_start");
+    let world = World::start(start_cascade_content()).await;
+
+    let plain = cascade_login(&world, "PlainStart", false).await;
+    assert_eq!(plain.scenes, [13]);
+
+    let mut armed = cascade_login(&world, "ArmedStart", true).await;
+    assert_eq!(armed.scenes, [] as [u32; 0]);
+    let quests = world.saved(armed.id).await.events.quests;
+    assert_eq!(quests[&60].status, cs_storage::QuestStatus::Done);
+    armed.talk_shows(1, 14).await;
+    drop((plain, armed));
+    world.end().await;
+}
+
+/// Quest 60 starts automatically and its `start_event` (83) completes it (its step is not `auto_ready`); quest 61's popup `offer_event` (81)
+/// runs scene 13. NPC 1's talk (event 1) starts quest 62, whose `start_event` (84) completes it; quest 63's
+/// popup `offer_event` (82) runs scene 14. `on_login` (72) only commits a variable.
+fn start_cascade_content() -> Content {
+    super::quests::small_content(
+        "[[event]]\nid=1\ndo=[{op='quest_start',quest=62}]\n\
+         [[event]]\nid=3\ndo=[{op='story_scene',scene=21}]\n\
+         [[event]]\nid=72\ndo=[{op='set_var',name='logins',add=1}]\n\
+         [[event]]\nid=75\ndo=[{op='set_var',name='barrier',add=1}]\n\
+         [[event]]\nid=81\ndo=[{op='story_scene',scene=13}]\n\
+         [[event]]\nid=82\ndo=[{op='story_scene',scene=14}]\n\
+         [[event]]\nid=83\ndo=[{op='quest_complete',quest=60}]\n\
+         [[event]]\nid=84\ndo=[{op='quest_complete',quest=62}]\n",
+        "[events]\non_login=72",
+        "[[row]]\nid=60\ntitle='test.quest'\nauto_offer='start'\noffer_priority=8\n\
+         [[row]]\nid=61\ntitle='test.quest'\nauto_offer='popup'\noffer_priority=7\n\
+         [[row]]\nid=62\ntitle='test.quest'\n\
+         [[row]]\nid=63\ntitle='test.quest'\nauto_offer='popup'\noffer_priority=6\n",
+        "[[row]]\nquest=60\nstep=1\nvariant=0\nauto_ready=false\n[[row]]\nquest=61\nstep=1\nvariant=0\n\
+         [[row]]\nquest=62\nstep=1\nvariant=0\nauto_ready=false\n[[row]]\nquest=63\nstep=1\nvariant=0\n",
+    )
+    .file(
+        "tables/quest_scripts.toml",
+        "[[row]]\nquest=60\nstart_event=83\n[[row]]\nquest=61\noffer_event=81\n\
+         [[row]]\nquest=62\nstart_event=84\n[[row]]\nquest=63\noffer_event=82\n",
+    )
+}
+
+/// REF-030 (Q-2224), NQS-071: `on_login` (72) gains a level, and the level event (`on_level`, 4) runs scene 16.
+/// Armed, it does not arrive; NPC 1's talk later (event 1) gains another level, whose level event still sends
+/// it. Unarmed, the login's level scene arrives.
+#[tokio::test]
+async fn ref_030_q2224_login_cascade_drops_the_level_event_scene() {
+    let _timed = Timed::start("ref_030_q2224_level");
+    let content = super::quests::small_content(
+        "[[event]]\nid=1\ndo=[{op='give_experience',amount=200}]\n\
+         [[event]]\nid=4\ndo=[{op='story_scene',scene=16}]\n\
+         [[event]]\nid=72\ndo=[{op='give_experience',amount=60}]\n\
+         [[event]]\nid=75\ndo=[{op='set_var',name='barrier',add=1}]\n",
+        "[events]\non_login=72\non_level=4",
+        "[[row]]\nid=50\ntitle='test.quest'\n",
+        "[[row]]\nquest=50\nstep=1\nvariant=0\n",
+    )
+    .file("tables/levels.toml", CASCADE_LEVELS);
+    let world = World::start(content).await;
+
+    let plain = cascade_login(&world, "PlainLevel", false).await;
+    assert_eq!(plain.scenes, [16]);
+
+    let mut armed = cascade_login(&world, "ArmedLevel", true).await;
+    assert_eq!(armed.scenes, [] as [u32; 0]);
+    assert_eq!(world.saved(armed.id).await.level, 2);
+    armed.talk_shows(1, 16).await;
+    assert_eq!(world.saved(armed.id).await.level, 3);
+    drop((plain, armed));
+    world.end().await;
+}
+
+/// REF-030 (Q-2224), NQS-024: the start cascade across a deferred write and a queue drain. With event writes
+/// held, the login's `on_login` (72) write stays pending, so its automatic offer queues behind it (marked in the
+/// queue), and NPC 10's talk (event 3, scene 21) queues behind that. Released, the queued offer starts and
+/// completes quest 60, and the offer that sets off once that commit lands (quest 61, scene 13) queues behind
+/// the talk. Armed, only the talk's scene arrives; unarmed, both do, the talk's first.
+#[tokio::test]
+async fn ref_030_q2224_login_cascade_stays_marked_across_held_writes_and_queued_runs() {
+    let _timed = Timed::start("ref_030_q2224_held");
+    let world = World::start(start_cascade_content()).await;
+    let mut sessions = Vec::new();
+    for (name, armed, expected) in [
+        ("PlainHeld", false, &[21, 13][..]),
+        ("ArmedHeld", true, &[21][..]),
+    ] {
+        let id = super::quests::seed_player(&world, name, 1, std::collections::BTreeMap::new()).await;
+        if armed {
+            world
+                .server()
+                .skip_login_story_scenes_for_test(WORLD, id)
+                .unwrap();
+        }
+        world.zone(CombatTestCommand::HoldEventWrites(true)).await;
+        let (mut bot, entity, entry) = world.join(name, id).await;
+        let npc = entry.npcs().find(|npc| npc.template == 10).unwrap().id;
+        bot.interact(npc).unwrap();
+        let seen = zone_barrier(&mut bot, entity).await;
+        assert!(!seen.iter().any(is_scene), "{name}: {seen:?}");
+        world.zone(CombatTestCommand::HoldEventWrites(false)).await;
+        assert_eq!(scenes_through_barriers(&mut bot, 3).await, expected, "{name}");
+        let quests = world.saved(id).await.events.quests;
+        assert_eq!(quests[&60].status, cs_storage::QuestStatus::Done, "{name}");
+        sessions.push(bot);
+    }
+    drop(sessions);
+    world.end().await;
+}

@@ -92,6 +92,9 @@ pub(super) struct Embedded {
     /// Q-2032 (Q-1993): the heading, in CS radians, each placement an `[[npc_facing]]` entry faces is spawned at, by
     /// placement ID.
     pub faced_placements: BTreeMap<String, f32>,
+    /// Q-2210 (REF-020A): the zone object each `object` placement names, by placement ID: the start zone's placed
+    /// object with its `service` and `nation` nearest the character's start ([`object_placements`]).
+    pub objects: BTreeMap<String, ZoneObject>,
     /// Q-2157 (REF-030): the client's settings and cache folders of the realm, under the server's own files, holding
     /// the start's `[[symbol_files]]` in `symbols/`; `None` when the start lists none.
     pub client_folders: Option<cs_platform::paths::RealmPaths>,
@@ -309,6 +312,12 @@ impl Embedded {
                 placement_service(&content, placement)?;
             }
         }
+        // Q-2210: each `object` placement names its zone object before the replay logs in; none is a missing
+        // prerequisite.
+        let (objects, object_notes) = start
+            .map(|start| object_placements(&content, source, start))
+            .transpose()?
+            .unwrap_or_default();
         // Q-1965, Q-1966: and a `nation_tax` or `castle_tax` entry the release has no nation, castle or rate for.
         let taxes = start
             .map(|start| super::tax::check(&content, source, start))
@@ -342,6 +351,7 @@ impl Embedded {
             .chain(profile_notes)
             .chain(facing_notes)
             .chain(pose_notes)
+            .chain(object_notes)
             .chain(start.and_then(premium_note))
             .collect();
         for account in accounts {
@@ -499,6 +509,16 @@ impl Embedded {
                 return Err(format!("embedded server refused the start's none quests: {error}").into());
             }
         }
+        // Q-2212, Q-2224 (REF-030): a start that is no first session replays a character that has seen the entry's
+        // story scene, so the replay's login runs its own triggers (`on_login`, the automatic quest offer or start)
+        // without their `story_scene`; later scenes and logins are the server's as usual.
+        if let (Some(start), Some((character, _))) = (start, replay)
+            && skips_login_story_scenes(start)
+            && let Err(error) = server.skip_login_story_scenes_for_test(world, character)
+        {
+            let _ = stop(&runtime, server);
+            return Err(format!("embedded server refused to skip the login's story scenes: {error}").into());
+        }
         let addr = server
             .login_addr()
             .ok_or("embedded server has no login listener")?;
@@ -582,6 +602,7 @@ impl Embedded {
             client_release,
             npc_pose_points,
             faced_placements,
+            objects,
             client_folders,
             endpoint: Endpoint {
                 host: addr.ip().to_string(),
@@ -1992,6 +2013,31 @@ fn event_war(profile: &cs_profile::Profile, zone: u16, id: Option<u16>, started:
         .ok_or_else(|| format!("no profile war for replay zone {zone}").into())
 }
 
+/// The notice a `logos_shout` server event sends (Q-2209, HUD-138): the profile's `show = "ticker"` kind, the first by
+/// name when there are several (`hud.notices` reads its kinds in name order), else the literal `logos_shout`, as
+/// `notice_top` falls back to `top`, so a profile without a ticker shows the shout as an unknown kind would be shown.
+/// The replay's server composes the whole line, `<name> : <text>`, or the text alone without a sender, and sends no
+/// `from`: the ticker draws the line as sent, and a `from` would have a `named` kind add the name a second time.
+/// A line over `Notice.literal`'s bound was refused when the setup loaded (Q-2222); it is refused here too, for an
+/// event that reaches the replay another way, and never cut.
+fn shout_notice(profile: &cs_profile::Profile, from: Option<&str>, text: &str) -> Result<(String, String)> {
+    use cs_profile::engine::hud::{self, NoticeShow};
+    use setup::NOTICE_LITERAL_MAX;
+    let kind = hud::notices(profile)
+        .into_iter()
+        .find(|(_, kind)| kind.show == NoticeShow::Ticker)
+        .map_or_else(|| "logos_shout".into(), |(name, _)| name);
+    let line = setup::shout_line(from, text);
+    if line.len() > NOTICE_LITERAL_MAX {
+        return Err(format!(
+            "logos_shout line is {} bytes, over the notice's {NOTICE_LITERAL_MAX}",
+            line.len()
+        )
+        .into());
+    }
+    Ok((kind, line))
+}
+
 /// The message a presentation event sends. `sender` is a `notice_top` sender's name; `opened` the war a `war_open`
 /// without `war` opens (Q-1731); `started` the start's `war` (Q-1733).
 fn presentation(
@@ -2021,7 +2067,10 @@ fn presentation(
                 .map_or_else(|| "top".into(), |(kind, _)| kind);
             notice(kind, text, sender)
         }
-        Event::LogosShout { from, text } => notice("logos_shout".into(), text, from.clone()),
+        Event::LogosShout { from, text } => {
+            let (kind, line) = shout_notice(profile, from.as_deref(), text)?;
+            notice(kind, &line, None)
+        }
         Event::Whisper { from, text } => ServerMessage::ChatReceive(ChatReceive {
             channel: ChatChannel::Whisper,
             from: from.clone(),
@@ -2120,9 +2169,95 @@ fn corpse_unseen(id: &str) -> String {
 
 /// The npc or monster placement `id` names, if any.
 fn npc_placement<'a>(placements: &'a [Placement], id: &str) -> Option<&'a Placement> {
-    placements
+    placements.iter().find(|placement| {
+        placement.id == id && matches!(placement.kind, PlacementKind::Npc | PlacementKind::Monster)
+    })
+}
+
+/// Q-2210 (REF-020A): the zone object an `object` placement names: its ZON-101 `[[object]]` `event_id` and
+/// `position`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ZoneObject {
+    pub event_id: u32,
+    pub position: [f32; 3],
+}
+
+/// Q-2210 (REF-020A): the object of `objects` (a zone server file's `[[object]]` entries) with `service` and `nation`
+/// nearest `start` (the character's start position), by distance on the ground (x and z), ties to the lower
+/// `event_id`; `None` when no object has both.
+pub(super) fn nearest_object(
+    objects: &[cs_formats::zone_server::Object],
+    service: cs_formats::zone_server::ObjectService,
+    nation: u8,
+    [x, _, z]: [f32; 3],
+) -> Option<ZoneObject> {
+    let distance = |object: &cs_formats::zone_server::Object| {
+        let [ox, _, oz] = object.position;
+        (ox - x).hypot(oz - z)
+    };
+    objects
         .iter()
-        .find(|placement| placement.id == id && placement.kind != PlacementKind::Player)
+        .filter(|object| object.service == service && object.nation == nation)
+        .min_by(|a, b| {
+            distance(a)
+                .total_cmp(&distance(b))
+                .then(a.event_id.cmp(&b.event_id))
+        })
+        .map(|object| ZoneObject {
+            event_id: object.event_id,
+            position: object.position,
+        })
+}
+
+/// Q-2210 (REF-020A): the zone object each of `start`'s `object` placements names ([`nearest_object`] in the start
+/// zone's server file, from `character.position`), by placement ID, with a note naming each. A placement whose
+/// service and nation no object of the zone has is a missing prerequisite naming them; a nation name the release has
+/// no nation of is a setup error.
+fn object_placements(
+    content: &ContentBundle,
+    source: &Content,
+    start: &Start,
+) -> Result<(BTreeMap<String, ZoneObject>, Vec<String>)> {
+    let mut objects = BTreeMap::new();
+    let mut notes = Vec::new();
+    let placements = start
+        .placements
+        .iter()
+        .filter(|placement| placement.kind == PlacementKind::Object);
+    for placement in placements {
+        let id = &placement.id;
+        let service = placement
+            .object_service()
+            .ok_or_else(|| format!("object placement {id:?} needs a zone object service (Q-2210)"))?;
+        let service_name = placement.service.as_deref().unwrap_or_default();
+        let nation = match &placement.nation {
+            None => 0,
+            Some(nation) => nation_id(content, source, nation).ok_or_else(|| {
+                format!("object placement {id:?}: the release has no nation {nation} (Q-2210)")
+            })?,
+        };
+        let zone = zone_id(content, &start.character.zone)?;
+        let hosted = content.hosted_zones.get(&zone).ok_or_else(|| {
+            format!("object placement {id:?}: the replay zone {zone} is not hosted (Q-2210)")
+        })?;
+        let Some(object) = nearest_object(&hosted.data.objects, service, nation, start.character.position)
+        else {
+            return Err(PrerequisiteMissing(format!(
+                "object placement {id:?}: zone {zone} has no placed object with service {service_name:?} and \
+                 nation {nation} (Q-2210)"
+            ))
+            .into());
+        };
+        let [x, y, z] = object.position;
+        notes.push(format!(
+            "object placement {id:?}: zone {zone}'s {service_name} object of nation {nation} nearest the \
+             character's start is event id {} at [{x}, {y}, {z}]; its steps act where CS draws that object's shape, \
+             with no selecting click (Q-2210)",
+            object.event_id
+        ));
+        objects.insert(id.clone(), object);
+    }
+    Ok((objects, notes))
 }
 
 /// Q-1731: an npc placement with a template and no position stands for the zone's own spawn of that template.
@@ -3649,6 +3784,12 @@ fn profile_gm_level(content: &ContentBundle) -> Result<GmLevel> {
 }
 
 /// The quests a first login starts by itself (`auto_offer = start`), but for the start's `held` ones (Q-2002).
+/// Q-2212, Q-2224 (REF-030): whether the replay's login skips its own story scenes: a start whose `first_session` is
+/// false or absent.
+fn skips_login_story_scenes(start: &Start) -> bool {
+    start.character.first_session != Some(true)
+}
+
 fn first_login_quests(content: &ContentBundle, held: &[u32]) -> Vec<u32> {
     content
         .tables
@@ -3910,7 +4051,12 @@ fn quest_menu_ids(content: &ContentBundle, source: &Content, events: &[TimedEven
 /// REF-020A (Q-1940): the `item_services` id of the release's row whose `key` is the placement's `service`; None
 /// without a `service`. One the release lacks is refused, naming the placement.
 fn placement_service(content: &ContentBundle, placement: &Placement) -> Result<Option<u16>> {
-    let Some(key) = &placement.service else {
+    // Q-2210: an `object` placement's `service` is its zone object's, not an `item_services` key.
+    let Some(key) = placement
+        .service
+        .as_ref()
+        .filter(|_| placement.kind != PlacementKind::Object)
+    else {
         return Ok(None);
     };
     service_id(content, key).map(Some).ok_or_else(|| {
