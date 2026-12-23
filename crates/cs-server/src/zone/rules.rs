@@ -38,6 +38,10 @@ pub(crate) struct PlayerRuleStats {
     pub(crate) base_values: BTreeMap<String, Value>,
     pub(crate) statuses: Vec<Value>,
     pub(crate) states: Value,
+    /// CSS-078 (Q-2215): the stored CSS-092 ranking place of the player's clan (0 unranked or
+    /// outside a clan), set beside the social tag (whose `place` is a u8) and kept across
+    /// re-derivation.
+    pub(crate) clan_ranking: u16,
 }
 
 #[derive(Debug)]
@@ -344,7 +348,7 @@ impl EntityView {
         Self(View::new(fields))
     }
 
-    fn with_social(self, tag: Option<&cs_proto::SocialTag>) -> Self {
+    fn with_social(self, tag: Option<&cs_proto::SocialTag>, ranking: u16) -> Self {
         let mut fields: BTreeMap<_, _> = self
             .0
             .fields()
@@ -360,6 +364,8 @@ impl EntityView {
                 ("duty", Value::Int(i64::from(clan.duty))),
                 ("tier", Value::Int(i64::from(clan.tier))),
                 ("grade", Value::Int(i64::from(clan.grade))),
+                // CSS-078 (Q-2213, Q-2215): the stored CSS-092 place as a u16, 0 unranked.
+                ("ranking", Value::Int(i64::from(ranking))),
                 ("alliance", Value::Int(i64::from(clan.alliance))),
             ])
         });
@@ -1158,7 +1164,7 @@ pub(crate) fn player_view(
         ),
         stats,
     )
-    .with_social(spawn.social.as_ref());
+    .with_social(spawn.social.as_ref(), stats.clan_ranking);
     EntityView(crate::war::standing_view(view.0, state.standing))
 }
 
@@ -1878,6 +1884,7 @@ return {
             base_values: derived.clone(),
             statuses: Vec::new(),
             states: Value::flags(&[]),
+            clan_ranking: 0,
         }
     }
 

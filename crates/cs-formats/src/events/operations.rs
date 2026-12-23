@@ -342,6 +342,13 @@ fn action_fields(op: &str) -> Option<&'static [(&'static str, &'static str)]> {
         ],
         // specs/48 (Q-2193): adds to the character's national points, floored at 0.
         "national_points" => &[("amount", "i32")],
+        // specs/48 (Q-2213): sets the character's clan's tier (a `clan_tiers` id), optionally
+        // leaving its alliance and clearing its cloak.
+        "clan_tier" => &[
+            ("tier", "u8"),
+            ("leave_alliance", "?bool"),
+            ("clear_cloak", "?bool"),
+        ],
         "give_money" | "take_money" | "give_experience" => &[("amount", "u64")],
         "give_points" => &[("stat_points", "u16"), ("skill_points", "u16")],
         "quest_start" => &[("quest", "u32"), ("force", "?bool")],

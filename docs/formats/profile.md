@@ -401,8 +401,10 @@ server and provides maximum HP and MP, attack interval and reach, and up to 64 n
 effect ID. Its default uses the corresponding fields of the combined item view (FXR-086, ITM-080).
 
 The M6 registry adds the server rules of WLD-111, `hit_chance` through `warp_allowed`, with `respawn_redirect`. Entity arguments use WLD-110's
-read-only view. Fields with no host type in the signature pass through the view. The script result for a
-single output field is the value itself, so `experience` returns a list and `death_penalty` returns an integer.
+read-only view. Fields with no host type in the signature pass through the view. A player's `clan` is
+`{ id, duty, tier, grade, ranking, alliance }`, or nil outside a clan (CSS-078); `ranking` is the clan's stored
+CSS-092 ranking place as a u16 (not the social tag's u8 `place`), 0 when unranked (Q-2213, Q-2215). The script
+result for a single output field is the value itself, so `experience` returns a list and `death_penalty` returns an integer.
 Individual experience awards and death penalties accept exact integers from 0 through 2^53 − 1 (WLD-111, Q-372);
 a larger result is out of range and the call falls back.
 `experience` takes entity views in the damage list and returns player entity IDs in its awards.

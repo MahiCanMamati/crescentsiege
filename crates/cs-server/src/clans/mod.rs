@@ -85,6 +85,17 @@ pub(super) struct State {
     challenge_deadlines: BTreeSet<(Instant, u32)>,
     revision: u64,
     next_purge: i64,
+    /// NQS-022 `clan_tier` changes waiting for their clan's write in flight (Q-2215).
+    waiting_tiers: std::collections::VecDeque<TierChange>,
+}
+
+/// A `clan_tier` event change for a clan (NQS-022, Q-2213).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TierChange {
+    clan: u32,
+    tier: u8,
+    leave_alliance: bool,
+    clear_cloak: bool,
 }
 
 #[derive(Debug, Default)]
@@ -288,12 +299,20 @@ impl api::ClanService {
         self.0.lock().revision
     }
 
-    pub(crate) fn tags(&self, ids: impl Iterator<Item = CharId>) -> (u64, Vec<SocialTag>) {
+    /// Each character's tag with its clan's stored ranking place (CSS-078, Q-2215).
+    pub(crate) fn tags(&self, ids: impl Iterator<Item = CharId>) -> (u64, Vec<(SocialTag, u16)>) {
         let state = self.0.lock();
         (
             state.revision,
-            ids.map(|id| state.tag(&self.0.settings, id)).collect(),
+            ids.map(|id| (state.tag(&self.0.settings, id), state.ranking(id)))
+                .collect(),
         )
+    }
+
+    /// CSS-078 (Q-2215): the stored CSS-092 place of the character's clan, 0 unranked or outside
+    /// a clan.
+    pub(crate) fn ranking(&self, id: CharId) -> u16 {
+        self.0.lock().ranking(id)
     }
 
     pub(crate) fn tag(&self, id: CharId) -> SocialTag {
@@ -322,6 +341,13 @@ impl api::ClanService {
             }
             self.last_online(&mut state, session);
         }
+    }
+
+    /// The `clan_tier` changes waiting for a clan write in flight (Q-2215).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn waiting_tiers_for_test(&self) -> usize {
+        self.0.lock().waiting_tiers.len()
     }
 
     /// CSS-176: the clan and social collections that still hold an entry for `id`. Empty once a character that
@@ -605,6 +631,10 @@ impl State {
             }
             group.members.insert(member.character, member);
         }
+    }
+
+    fn ranking(&self, id: CharId) -> u16 {
+        self.group(id).map_or(0, |group| group.record.ranking)
     }
 
     fn tag(&self, settings: &Settings, id: CharId) -> SocialTag {

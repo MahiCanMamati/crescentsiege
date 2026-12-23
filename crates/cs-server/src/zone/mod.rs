@@ -1668,6 +1668,8 @@ impl ZoneSupervisor {
             #[cfg(feature = "test-hooks")]
             hold_event_writes: false,
             #[cfg(feature = "test-hooks")]
+            hold_clan_writes: false,
+            #[cfg(feature = "test-hooks")]
             shop_log: Vec::new(),
             #[cfg(feature = "test-hooks")]
             ground_log: std::sync::Mutex::default(),
@@ -1783,6 +1785,9 @@ struct Zone {
     /// Event writes stay pending while set (`CombatTestCommand::HoldEventWrites`).
     #[cfg(feature = "test-hooks")]
     hold_event_writes: bool,
+    /// Clan writes stay pending while set (`CombatTestCommand::HoldClanWrites`).
+    #[cfg(feature = "test-hooks")]
+    hold_clan_writes: bool,
     /// The item-log rows of this zone's completed shop purchases, as handed to storage; the
     /// in-memory database has no reader for them (`CombatTestCommand::TakeShopLog`).
     #[cfg(feature = "test-hooks")]
@@ -2663,6 +2668,10 @@ impl Zone {
             stats = view.stats;
             rule_stats = view.rule_stats;
         }
+        rule_stats.clan_ranking = self
+            .simulation
+            .clans(self.world)
+            .map_or(0, |clans| clans.ranking(character.id));
         // specs/32 "Stats" (Q-1539): after EnterWorld this SelfStats carries the attack interval; after a
         // zone change only when it changed since the last one sent. Q-1753: it carries the attack reach after
         // every entry, the world's or a zone's, and Q-1780 the centre limit with it.

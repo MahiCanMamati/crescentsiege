@@ -30,6 +30,9 @@ pub enum CombatTestCommand {
     /// While true the zone leaves its pending event writes pending (their storage replies are
     /// not read), so the characters' event or item writes stay busy; false lets them complete.
     HoldEventWrites(bool),
+    /// While true the zone leaves its pending clan writes pending (their storage replies are
+    /// not read), so their clans stay busy; false lets them complete (Q-2215).
+    HoldClanWrites(bool),
     /// Counts placeholder owners as open stalls until the zone holds this many (at most its cap,
     /// MCS-111); answers `Count` with the zone's open stalls.
     FillStalls(usize),
@@ -257,6 +260,9 @@ pub(in crate::zone) async fn run(ctx: &mut Zone, command: CombatTestCommand) -> 
         }
         CombatTestCommand::HoldEventWrites(hold) => {
             ctx.hold_event_writes = hold;
+        }
+        CombatTestCommand::HoldClanWrites(hold) => {
+            ctx.hold_clan_writes = hold;
         }
         CombatTestCommand::FillStalls(total) => {
             return Some(CombatTestReply::Count(ctx.fill_stalls_for_test(total)));

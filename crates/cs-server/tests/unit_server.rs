@@ -104,6 +104,8 @@ mod quests;
 mod replay_state;
 #[path = "unit_server/runtime.rs"]
 mod runtime;
+#[path = "unit_server/script_clan_tier.rs"]
+mod script_clan_tier;
 #[path = "unit_server/script_targets.rs"]
 mod script_targets;
 #[path = "unit_server/script_verbs.rs"]

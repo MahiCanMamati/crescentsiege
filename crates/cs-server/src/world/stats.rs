@@ -804,6 +804,7 @@ impl Stats {
                 base_values,
                 statuses: effects.statuses.clone(),
                 states: effects.state_value(),
+                clan_ranking: 0,
             },
         }
     }

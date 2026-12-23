@@ -1109,7 +1109,9 @@ impl Resident {
         self.spawn.hp_pct = view.spawn.hp_pct;
         self.spawn.level = self.character.state.level;
         self.stats = view.stats;
+        let clan_ranking = self.rule_stats.clan_ranking;
         self.rule_stats = view.rule_stats;
+        self.rule_stats.clan_ranking = clan_ranking;
     }
 
     pub(super) fn spend_mp(&mut self, percent: u8) -> bool {

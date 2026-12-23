@@ -1002,6 +1002,7 @@ impl WorldSession {
         let clans = ctx.data.simulation.clans(ctx.world.config.id);
         if let Some(clans) = clans {
             view.state.social = Some(clans.tag(id));
+            view.rule_stats.clan_ranking = clans.ranking(id);
         }
         let current_tick = ctx
             .world

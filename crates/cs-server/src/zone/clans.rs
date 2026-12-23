@@ -65,6 +65,10 @@ impl Zone {
     }
 
     pub(super) fn complete_clan_writes(&mut self) {
+        #[cfg(feature = "test-hooks")]
+        if self.hold_clan_writes {
+            return;
+        }
         let Some(service) = self.simulation.clans(self.world).cloned() else {
             return;
         };
@@ -182,6 +186,10 @@ impl Zone {
 
     pub(super) fn tick_clans(&mut self) {
         self.complete_clan_writes();
+        // NQS-022 `clan_tier` changes that waited for a clan write in flight (Q-2215).
+        if let Some(service) = self.simulation.clans(self.world).cloned() {
+            self.clan_writes.extend(service.begin_waiting_tiers());
+        }
         let Some(service) = self.simulation.clans(self.world) else {
             return;
         };
@@ -195,7 +203,8 @@ impl Zone {
             let clans_changed = self.clan_revision != revision;
             self.clan_revision = revision;
             let mut changed = Vec::new();
-            for (player, mut tag) in self.residents.values_mut().zip(tags) {
+            for (player, (mut tag, ranking)) in self.residents.values_mut().zip(tags) {
+                player.rule_stats.clan_ranking = ranking;
                 tag.room = self.rooms.tag(player.spawn.id);
                 if player.spawn.social.as_ref() != Some(&tag) {
                     player.spawn.social = Some(tag.clone());

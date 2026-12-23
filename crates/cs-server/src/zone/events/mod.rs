@@ -116,6 +116,15 @@ pub(super) enum Effect {
     Offer(EntityId, u32),
     /// `take_item` and `teleport` work for the runner's other party or clan members (Q-2193).
     Members(Vec<(cs_storage::CharId, members::MemberAction)>),
+    /// The runner's clan's tier, set after the commit by the clan service (Q-2213).
+    ClanTier(ClanTier),
+}
+
+/// NQS-022 `clan_tier` (Q-2213).
+pub(super) struct ClanTier {
+    tier: u8,
+    leave_alliance: bool,
+    clear_cloak: bool,
 }
 
 /// NQS-024 (Q-2081): `effects` less the dialogues and windows a run shows, for a character that is
@@ -1114,7 +1123,9 @@ impl Run<'_> {
         self.character.state.hp = view.stats.hp;
         self.character.state.mp = view.stats.mp;
         self.stats = view.stats;
+        let clan_ranking = self.rule_stats.clan_ranking;
         self.rule_stats = view.rule_stats;
+        self.rule_stats.clan_ranking = clan_ranking;
         true
     }
 }

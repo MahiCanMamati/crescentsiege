@@ -4,7 +4,7 @@
 //! committed state. Mutation methods can be awaited outside zone ticks. They
 //! publish changes only after storage acknowledges the write.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub use cs_proto::{ClanWarKind, NameChangeKind};
@@ -300,6 +300,90 @@ impl ClanService {
             Ok((Planned::update(None, change, ChangeReply::Cloak), ()))
         })
         .await
+    }
+
+    /// NQS-022 `clan_tier` (Q-2213, Q-2215): plans and queues the write that sets the character's
+    /// clan's tier as CSS-065 changes one (stored; `ClanInfo`, `ClanEvent { tier }` and
+    /// `EntitySocial` on completion; features the tier lacks stop). With `leave_alliance` the
+    /// clan leaves its alliance as CSS-071's leave does, and with `clear_cloak` its cloak and
+    /// cloak colour become 0, sent as a cloak change. No clan or a tier with no `clan_tiers` row
+    /// (logged): nothing. While another write of the clan is in flight the change waits, and
+    /// [`Self::begin_waiting_tiers`] plans it once that write has ended; only a full clan write
+    /// queue drops it (logged).
+    pub(crate) fn begin_tier(
+        &self,
+        character: CharId,
+        tier: u8,
+        leave_alliance: bool,
+        clear_cloak: bool,
+    ) -> Option<Write> {
+        let mut state = self.0.lock();
+        let clan = state.group(character)?.record.id;
+        if !self.0.settings.tier_exists(tier) {
+            tracing::warn!(clan, tier, "unknown clan tier");
+            return None;
+        }
+        let change = super::TierChange {
+            clan,
+            tier,
+            leave_alliance,
+            clear_cloak,
+        };
+        if state.waiting_tiers.iter().any(|waiting| waiting.clan == clan) {
+            // Keeps the event's changes to one clan in their order.
+            state.waiting_tiers.push_back(change);
+            return None;
+        }
+        self.plan_tier(&mut state, change)
+    }
+
+    /// Plans the waiting `clan_tier` changes (Q-2215) whose clan has no write in flight any more,
+    /// in the order they were made; the zone completes the writes with its own clan writes.
+    pub(crate) fn begin_waiting_tiers(&self) -> Vec<Write> {
+        let mut state = self.0.lock();
+        if state.waiting_tiers.is_empty() {
+            return Vec::new();
+        }
+        let mut writes = Vec::new();
+        let mut held = BTreeSet::new();
+        for change in std::mem::take(&mut state.waiting_tiers) {
+            if held.contains(&change.clan) || state.rank_clan_write || state.busy_clans.contains(&change.clan)
+            {
+                held.insert(change.clan);
+                state.waiting_tiers.push_back(change);
+            } else {
+                held.insert(change.clan);
+                writes.extend(self.plan_tier(&mut state, change));
+            }
+        }
+        writes
+    }
+
+    fn plan_tier(&self, state: &mut State, change: super::TierChange) -> Option<Write> {
+        let Some(group) = state.clans.get(&change.clan) else {
+            tracing::debug!(clan = change.clan, "event clan tier skipped: the clan is gone");
+            return None;
+        };
+        let mut write = group.change();
+        self.retier(&mut write.clan, change.tier);
+        if change.leave_alliance {
+            write.alliances = state.detach_alliance(change.clan);
+        }
+        if change.clear_cloak {
+            write.clan.cloak = 0;
+            write.clan.cloak_colour = 0;
+        }
+        match self.begin(state, Planned::update(None, write, ChangeReply::Tier)) {
+            Ok(write) => Some(write),
+            Err(SocialCode::Busy) => {
+                state.waiting_tiers.push_back(change);
+                None
+            }
+            Err(code) => {
+                tracing::warn!(clan = change.clan, ?code, "event clan tier dropped");
+                None
+            }
+        }
     }
 
     /// Starts a war or battle and returns its persistent conflict ID.

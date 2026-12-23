@@ -4,6 +4,9 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Event sets: new action `clan_tier { tier: u8, leave_alliance: bool = false, clear_cloak: bool = false }`
+  (NQS-022, Q-2213).
+
 - Window registry entries take `centre_halves` (LAY-041, Q-2205), a bool on the new `Window::centre_halves`
   (default false): a `centre` or `centre_on_show` window is then centred as W ÷ 2 − w ÷ 2 instead of
   (W − w) ÷ 2. `read` and `validate` refuse it set on any other placement ("centre_halves requires centre or

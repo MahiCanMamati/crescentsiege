@@ -449,4 +449,38 @@ mod tests {
             assert!(validate(event(bad).as_bytes()).is_err(), "{bad}");
         }
     }
+
+    /// specs/48 NQS-022 (Q-2213): `clan_tier` takes a u8 `tier` and the optional bools
+    /// `leave_alliance` and `clear_cloak`; a bad `tier` type or an unknown field is refused.
+    #[test]
+    fn nqs_022_q2213_clan_tier_parses_its_fields() {
+        let event = |action: &str| format!("format = 1\n[[event]]\nid = 1\ndo = [{action}]");
+        for good in [
+            "{op = 'clan_tier', tier = 2}",
+            "{op = 'clan_tier', tier = 0, leave_alliance = false, clear_cloak = false}",
+            "{op = 'clan_tier', tier = 255, leave_alliance = true, clear_cloak = true}",
+            "{op = 'clan_tier', tier = 2, clear_cloak = true, on_fail = 'continue'}",
+        ] {
+            let set =
+                EventSet::from_slice(event(good).as_bytes()).unwrap_or_else(|e| panic!("{good}: {e:?}"));
+            assert_eq!(
+                EventSet::from_slice(set.to_toml().unwrap().as_bytes()).unwrap(),
+                set,
+                "{good}"
+            );
+        }
+        for bad in [
+            "{op = 'clan_tier'}",
+            "{op = 'clan_tier', tier = 256}",
+            "{op = 'clan_tier', tier = -1}",
+            "{op = 'clan_tier', tier = '2'}",
+            "{op = 'clan_tier', tier = 2.0}",
+            "{op = 'clan_tier', tier = 2, leave_alliance = 1}",
+            "{op = 'clan_tier', tier = 2, clear_cloak = 'yes'}",
+            "{op = 'clan_tier', tier = 2, cloak = 0}",
+            "{op = 'clan_tier', tier = 2, for = 'clan'}",
+        ] {
+            assert!(validate(event(bad).as_bytes()).is_err(), "{bad}");
+        }
+    }
 }

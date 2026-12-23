@@ -48,6 +48,17 @@ impl Run<'_> {
                 }
             }
             "national_points" => self.add_national_points(integer(op, "amount").unwrap_or_default()),
+            // NQS-022 `clan_tier` (Q-2213): the clan service applies it after the run commits; it
+            // never fails the run (no clan or an unknown tier does nothing).
+            "clan_tier" => {
+                if let Some(tier) = integer(op, "tier") {
+                    self.effects.push(Effect::ClanTier(super::ClanTier {
+                        tier,
+                        leave_alliance: boolean(op, "leave_alliance"),
+                        clear_cloak: boolean(op, "clear_cloak"),
+                    }));
+                }
+            }
             "open" => return self.open(op),
             "notice" => self.notice(op),
             "story_scene" => self.effects.push(Effect::Message(
@@ -725,6 +736,22 @@ fn audience(op: &Table) -> Audience {
 }
 
 impl Zone {
+    /// NQS-022 `clan_tier` (Q-2213): routed through the clan service as the zone's other clan
+    /// writes are; the zone completes the write on its tick and the service sends the messages.
+    fn script_clan_tier(&mut self, entity: EntityId, change: super::ClanTier) {
+        let Some(character) = self.residents.get(&entity).map(|player| player.character.id) else {
+            return;
+        };
+        let Some(service) = self.simulation.clans(self.world) else {
+            return;
+        };
+        if let Some(write) =
+            service.begin_tier(character, change.tier, change.leave_alliance, change.clear_cloak)
+        {
+            self.clan_writes.push(write);
+        }
+    }
+
     /// `message` about entity `id` to `id`'s view, `id` included when it is a player (as `EntityAction` goes).
     fn publish_to_view(&self, id: EntityId, message: ServerMessage) {
         self.send_entity_update(id, &self.neighbours(id), &message);
@@ -814,6 +841,7 @@ impl Zone {
                     self.event_placements.push((entity, destination, place));
                 }
                 Effect::Members(actions) => self.send_member_actions(actions),
+                Effect::ClanTier(change) => self.script_clan_tier(entity, change),
                 Effect::Offer(npc, quest) => self.show_quest_offer(entity, npc, quest, false),
             }
         }

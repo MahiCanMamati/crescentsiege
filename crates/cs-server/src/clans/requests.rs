@@ -160,6 +160,9 @@ pub(crate) enum ChangeReply {
     Notice,
     Cloak,
     CloakPurchase(i64),
+    /// NQS-022 `clan_tier` (Q-2213): a tier set by an event, maybe with its alliance left and
+    /// its cloak cleared.
+    Tier,
     Points {
         wire_amount: i64,
         reason: String,
@@ -1050,13 +1053,29 @@ impl ClanService {
                 .and_then(|tier| tier.as_int())
                 .and_then(|tier| u8::try_from(tier).ok())
         {
-            if s.tier_exists(new) {
-                clan.tier = new
-            } else {
-                tracing::warn!(clan = clan.id, tier = new, "unknown clan tier");
-            }
+            self.retier(clan, new);
+        } else {
+            self.stop_tier_features(clan);
         }
-        if !s.feature(clan.tier, "points_method") {
+    }
+
+    /// CSS-065: sets a tier that has a `clan_tiers` row (an unknown one is logged and the tier
+    /// kept) and stops the features the clan's tier lacks. Returns whether the tier was known.
+    pub(super) fn retier(&self, clan: &mut Clan, new: u8) -> bool {
+        let known = self.0.settings.tier_exists(new);
+        if known {
+            clan.tier = new;
+        } else {
+            tracing::warn!(clan = clan.id, tier = new, "unknown clan tier");
+        }
+        self.stop_tier_features(clan);
+        known
+    }
+
+    /// CSS-065: a points method the tier lacks falls back to `free`. An alliance the tier lacks
+    /// is left when the write is reserved (`validate_reservation`).
+    fn stop_tier_features(&self, clan: &mut Clan) {
+        if !self.0.settings.feature(clan.tier, "points_method") {
             clan.automatic = false
         }
     }
@@ -1514,7 +1533,7 @@ impl ClanService {
                 tracing::info!(clan, amount = wire_amount, reason, "clan points spent");
                 self.update_info(state, plan, None);
             }
-            ChangeReply::Cloak | ChangeReply::CloakPurchase(_) => {
+            ChangeReply::Cloak | ChangeReply::CloakPurchase(_) | ChangeReply::Tier => {
                 if let ChangeReply::CloakPurchase(amount) = plan.effect
                     && amount != 0
                 {
