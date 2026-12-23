@@ -1154,3 +1154,296 @@ impl super::super::Resident {
             (self.spawn.state & !(STUNNED | ROOTED | SILENCED | HIDDEN)) | self.status_effects.bits();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::indexing_slicing)]
+
+    use super::*;
+
+    fn modifier(value: &str, percent: u16) -> Modifier {
+        Modifier {
+            value: value.to_owned(),
+            add: 1,
+            percent,
+            overrides: false,
+        }
+    }
+
+    fn saved(ticks: Option<u64>, mods: Vec<u8>) -> StatusInstance<Option<StatusDuration>> {
+        StatusInstance {
+            status: 1,
+            skill: Some(9),
+            item: None,
+            beneficial: true,
+            time: ticks.map(StatusDuration::from_ticks),
+            mods,
+            form: None,
+            source_name: None,
+            extended: false,
+        }
+    }
+
+    /// SKS-057: a restored instance keeps at most 16 mods, then drops each whose value is past
+    /// 255 bytes or whose percent is past 10,000 (both edges kept).
+    #[test]
+    fn sks_057_restored_mods_keep_at_most_16_within_their_bounds() {
+        let mut modifiers = vec![
+            modifier(&"v".repeat(256), 100),
+            modifier("attack", 10_001),
+            modifier(&"w".repeat(255), 10_000),
+        ];
+        modifiers.extend((3..18).map(|i| modifier(&format!("m{i}"), 100)));
+        let payload = StatusPayload {
+            modifiers,
+            ..Default::default()
+        };
+        let status = LiveStatus::restore(saved(Some(40), Vec::new()), 20, false, Some(payload));
+        assert_eq!(status.modifiers.len(), 14);
+        assert_eq!(status.modifiers[0].value.len(), 255);
+        assert_eq!(status.modifiers[0].percent, 10_000);
+        assert_eq!(status.modifiers[13].value, "m15");
+    }
+
+    fn schedule(interval: f64, count: u16, next: u16) -> Schedule {
+        Schedule {
+            next,
+            ..Schedule::new(interval, count, -5, EffectStat::Hp, 3)
+        }
+    }
+
+    fn restored(ticks: Option<u64>, realtime: bool, payload: StatusPayload) -> LiveStatus {
+        LiveStatus::restore(saved(ticks, Vec::new()), 20, realtime, Some(payload))
+    }
+
+    fn with_schedule(schedule: Schedule) -> StatusPayload {
+        StatusPayload {
+            schedule: Some(schedule),
+            ..Default::default()
+        }
+    }
+
+    /// SKS-054: a restored over-time schedule is kept only within the rule's bounds (interval
+    /// 0.05 - 600 s, 1 - 10,000 ticks, the next tick at most one past the last) and only on a
+    /// timed instance; each bound is checked on its own.
+    #[test]
+    fn sks_054_restored_schedules_keep_the_over_time_bounds() {
+        for (interval, count, next, kept) in [
+            (0.05, 1, 1, true),
+            (600.0, 10_000, 10_001, true),
+            (1.0, 4, 5, true),
+            (0.04, 4, 1, false),
+            (600.5, 4, 1, false),
+            (1.0, 0, 1, false),
+            (1.0, 10_001, 1, false),
+            (1.0, 4, 0, false),
+            (1.0, 4, 6, false),
+        ] {
+            let status = restored(Some(80), false, with_schedule(schedule(interval, count, next)));
+            assert_eq!(status.schedule.is_some(), kept, "{interval} {count} {next}");
+        }
+        let untimed = restored(None, false, with_schedule(schedule(1.0, 4, 1)));
+        assert!(untimed.schedule.is_none());
+    }
+
+    /// SKS-054: tick k of a schedule falls ceil(hz x k x interval) ticks after the apply tick; a
+    /// product that is a whole number but for float noise is that whole number. The schedule's
+    /// duration is interval x n.
+    #[test]
+    fn sks_054_over_time_ticks_fall_at_the_ceiling_of_their_offset() {
+        assert_eq!(schedule(0.11, 4, 1).offset(1, 20), 3);
+        assert_eq!(schedule(0.07, 5, 1).offset(5, 20), 7);
+        assert_eq!(schedule(0.5, 4, 1).offset(3, 20), 30);
+        assert!((schedule(0.5, 4, 1).duration() - 2.0).abs() < 1e-9);
+        assert!((schedule(3.0, 5, 1).duration() - 15.0).abs() < 1e-9);
+    }
+
+    /// SKS-054, SKS-091: with real time, the ticks that fell due while logged out are skipped,
+    /// not replayed; a schedule with nothing elapsed keeps its next tick, and online time keeps
+    /// every tick.
+    #[test]
+    fn sks_054_091_real_time_restore_skips_the_elapsed_ticks() {
+        // 4 ticks a second apart at 20 Hz: offsets 20, 40, 60, 80; 50 ticks left = 30 elapsed.
+        let partly = restored(Some(50), true, with_schedule(schedule(1.0, 4, 1)));
+        assert_eq!(partly.schedule.unwrap().next, 2);
+        let fresh = restored(Some(80), true, with_schedule(schedule(1.0, 4, 1)));
+        assert_eq!(fresh.schedule.unwrap().next, 1);
+        let online = restored(Some(50), false, with_schedule(schedule(1.0, 4, 1)));
+        assert_eq!(online.schedule.unwrap().next, 1);
+    }
+
+    /// SKS-091: a restored total that is negative or not finite falls back to the remaining
+    /// time (ticks / hz); the payload's source character is kept; a stored payload is re-encoded
+    /// and only a status saved with unreadable mods keeps its bytes as they are.
+    #[test]
+    fn sks_091_restored_totals_sources_and_payload_bytes() {
+        for total in [None, Some(-1.0), Some(f64::INFINITY), Some(f64::NAN)] {
+            let payload = StatusPayload {
+                total,
+                ..Default::default()
+            };
+            let status = restored(Some(50), false, payload);
+            assert_eq!(status.total, Some(2.5), "{total:?}");
+        }
+        let kept = restored(
+            Some(50),
+            false,
+            StatusPayload {
+                total: Some(0.0),
+                source_character: Some(77),
+                ..Default::default()
+            },
+        );
+        assert_eq!(kept.total, Some(0.0));
+        assert_eq!(kept.source.character, Some(CharId(77)));
+        let raw = b"not a payload".to_vec();
+        let opaque = LiveStatus::restore(saved(Some(50), raw.clone()), 20, false, None);
+        assert_eq!(opaque.encode_payload(None), raw);
+        let read = LiveStatus::restore(
+            saved(Some(50), raw.clone()),
+            20,
+            false,
+            Some(StatusPayload::default()),
+        );
+        let encoded = read.encode_payload(Some(9));
+        assert_ne!(encoded, raw);
+        assert_eq!(
+            StatusPayload::read(&encoded).unwrap().online_remaining_ms,
+            Some(9)
+        );
+        let empty = LiveStatus::restore(saved(Some(50), Vec::new()), 20, false, None);
+        assert!(StatusPayload::read(&empty.encode_payload(None)).is_some());
+    }
+
+    fn effects(modifiers: Vec<Modifier>) -> StatusEffects {
+        StatusEffects {
+            modifiers,
+            ..Default::default()
+        }
+    }
+
+    fn overriding(value: &str, percent: u16) -> Modifier {
+        Modifier {
+            overrides: true,
+            ..modifier(value, percent)
+        }
+    }
+
+    /// SKS-056: `keep_stronger` compares strength, the sum over the mods of |add| plus the
+    /// percent's distance from 100.
+    #[test]
+    fn sks_056_strength_sums_add_and_the_percent_distance_from_100() {
+        let one = |add, percent| Modifier {
+            add,
+            ..modifier("attack", percent)
+        };
+        assert_eq!(strength(&[one(-3, 120)]), 23);
+        assert_eq!(strength(&[one(30, 90), one(0, 100)]), 40);
+        assert_eq!(strength(&[]), 0);
+    }
+
+    /// SKS-057 (Q-1133): while an instance holds an `override` mod for a speed, the factor is
+    /// the newest such mod's percent alone; overrides of another value or plain mods of the speed
+    /// don't count; without an override the factor is the product.
+    #[test]
+    fn sks_057_the_newest_speed_override_replaces_the_product() {
+        let held = effects(vec![
+            overriding("move_speed", 50),
+            overriding("move_speed", 80),
+            modifier("move_speed", 200),
+            overriding("attack_speed", 300),
+            modifier("cast_speed", 150),
+            modifier("cast_speed", 200),
+        ]);
+        assert_eq!(held.override_factor("move_speed"), Some(0.8));
+        assert!((held.factor("move_speed") - 0.8).abs() < 1e-9);
+        assert_eq!(held.override_factor("cast_speed"), None);
+        assert!((held.factor("cast_speed") - 3.0).abs() < 1e-9);
+        assert_eq!(held.override_factor("attack_speed"), Some(3.0));
+    }
+
+    /// SKS-057: a `base.` mod changes the rule input before derivation: input x percent / 100
+    /// (truncated) + add; a missing input counts as 0.
+    #[test]
+    fn sks_057_base_mods_scale_and_add_to_the_rule_inputs() {
+        let held = effects(vec![
+            Modifier {
+                add: 2,
+                ..modifier("base.strength", 150)
+            },
+            Modifier {
+                add: 7,
+                ..modifier("base.missing", 300)
+            },
+        ]);
+        let base = BTreeMap::from([("strength".to_owned(), Value::Int(50))]);
+        let inputs = held.base_inputs(&base);
+        assert_eq!(inputs["strength"].as_int(), Some(77));
+        assert_eq!(inputs["missing"].as_int(), Some(7));
+    }
+
+    fn tables(rows: &str) -> SkillTables {
+        let statuses = crate::data::skills::test_table("statuses", rows);
+        let mut problems = Vec::new();
+        let tables = SkillTables::load(&BTreeMap::from([("statuses".into(), statuses)]), &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+        tables
+    }
+
+    fn held(statuses: &[u16]) -> LiveTimers {
+        let mut timers = LiveTimers::new(0);
+        timers.statuses = statuses
+            .iter()
+            .map(|&status| {
+                LiveStatus::restore(
+                    StatusInstance {
+                        status,
+                        ..saved(None, Vec::new())
+                    },
+                    20,
+                    false,
+                    None,
+                )
+            })
+            .collect();
+        timers
+    }
+
+    /// SKS-058, SKS-084: the detection range is the largest `detect_range` of the held `detect`
+    /// statuses; a status without `detect` gives none, and an NPC that needs `npc_effect` counts
+    /// only the statuses that have it.
+    #[test]
+    fn sks_058_084_detection_counts_detect_statuses_with_npc_effect() {
+        let tables = tables(
+            "
+[[row]]
+id=1
+key='sight'
+states=['detect']
+detect_range=12.0
+npc_effect=false
+ends_on=[]
+
+[[row]]
+id=2
+key='stun'
+states=['stunned']
+detect_range=30.0
+npc_effect=true
+ends_on=[]
+
+[[row]]
+id=3
+key='npc_sight'
+states=['detect']
+detect_range=5.0
+npc_effect=true
+ends_on=[]
+",
+        );
+        let timers = held(&[1, 2, 3]);
+        assert_eq!(timers.detection(&tables, false), Some(12.0));
+        assert_eq!(timers.detection(&tables, true), Some(5.0));
+        assert_eq!(held(&[2]).detection(&tables, false), None);
+    }
+}

@@ -161,9 +161,10 @@ fn is_party_status(message: &ServerMessage) -> bool {
 }
 
 /// REF-020A, SKS-070, NQS-065: `set_party_status_for_test` turns a party member's layer on with
-/// a harmful instance of the lowest-id status of that layer and off by ending it, through the
-/// zone's status code. The other member gets `PartyStatus` each time, the member its own
-/// `StatusUpdate` and never a `PartyStatus` about itself, and a player outside the party nothing.
+/// an untimed harmful instance of the lowest-id status of that layer and off by ending it,
+/// through the zone's status code. The other member gets `PartyStatus` each time, the member its
+/// own `StatusUpdate` and never a `PartyStatus` about itself, and a player outside the party
+/// nothing.
 /// A layer already in the asked state sends nothing, and the hook says so (Q-1749 (4)): true
 /// when the layer changed, false for the no-op.
 #[tokio::test]
@@ -180,9 +181,9 @@ async fn ref_020a_party_status_hook_turns_a_member_layer_on_and_off_for_its_part
         update
             .set
             .iter()
-            .map(|entry| (entry.status, entry.beneficial))
+            .map(|entry| (entry.status, entry.beneficial, entry.remaining, entry.total))
             .collect::<Vec<_>>(),
-        [(5, false)]
+        [(5, false, None, None)]
     );
     let instance = update.set[0].instance;
     assert_eq!(party.layers().await, [2]);

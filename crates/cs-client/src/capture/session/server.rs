@@ -1263,8 +1263,9 @@ impl Embedded {
     }
 
     /// Q-2187 (REF-020A, MAP-755): a `select_window` of kind 9 opens the release's `familiar` service through the
-    /// server's own opening of a service at an NPC (`open_service_for_test`: alive, not trading, the NPC in range,
-    /// then `ServiceOpen` and the service window), at the first live npc placement whose routing gives it that
+    /// server's own opening of a service at an NPC (`open_service_anywhere_for_test`: alive, not trading, a live NPC,
+    /// then `ServiceOpen` and the service window; no range check, as the recorded select message opens the window
+    /// wherever the character stands), at the first live npc placement whose routing gives it that
     /// service ([`offered_service`]), else the zone's own spawn of the lowest template whose `service` it is, as a `quest_menu` finds its NPC
     /// ([`Self::quest_npc`]). A release without the service, or a zone with no such NPC, is a missing prerequisite.
     async fn familiar_service(
@@ -1309,7 +1310,7 @@ impl Embedded {
         })?;
         match self
             .server
-            .open_service_for_test(self.world, current, player, npc, service)
+            .open_service_anywhere_for_test(self.world, current, player, npc, service)
             .await
         {
             cs_proto::ItemCode::Ok => Ok(()),

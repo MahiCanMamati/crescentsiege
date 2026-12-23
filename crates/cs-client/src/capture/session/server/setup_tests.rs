@@ -4705,7 +4705,8 @@ fn ref_020a_select_window_opens_the_fortune_and_form_choice_sessions() {
 /// Q-2187 (REF-020A, MAP-755): `select_window` kind 9 opens the release's `familiar` service through the server's
 /// own opening at an NPC: `ServiceOpen` naming the first live placement whose routing gives it that service (here a
 /// `type` no template has, with `service = 'familiar'`, Q-1940), else the zone's own spawn of a template whose
-/// `service` it is, also once that placement died, as a `quest_menu` finds its NPC.
+/// `service` it is, also once that placement died, as a `quest_menu` finds its NPC; and at a placement out of the
+/// service's range, since the recorded message opens the window wherever the character stands (ISV-082).
 #[test]
 fn ref_020a_select_window_familiar_service_opens_at_the_offering_npc() {
     let mut files = NPC_HOOKS.to_vec();
@@ -4720,8 +4721,9 @@ fn ref_020a_select_window_familiar_service_opens_at_the_offering_npc() {
         "tables/item_services.toml",
         "[[row]]\nid = 3\nkey = 'test_other'\n[[row]]\nid = 6\nkey = 'familiar'\n",
     ));
-    let tamer =
+    let tamer_row =
         "kind = 'npc'\ntemplate = 4\ntype = 162\nservice = 'familiar'\nground = [6, 4]\nhold = true\n";
+    let tamer = tamer_row;
     let temp = tempfile::tempdir().unwrap();
     let local = replay_files(
         temp.path(),
@@ -4767,6 +4769,18 @@ fn ref_020a_select_window_familiar_service_opens_at_the_offering_npc() {
     .unwrap();
     own.fire_with(&local, &mut npcs, select_window(9)).unwrap();
     assert_eq!(opened(&mut own), (spawned, 6));
+    // The recorded select message opens the window wherever the character stands: a placement far out of the
+    // service's range still opens (ISV-082's range-free hook).
+    let far: Placement = toml::from_str(&format!(
+        "id = 'far'\n{}",
+        tamer_row.replace("[6, 4]", "[40, 40]")
+    ))
+    .unwrap();
+    let far = local.spawn(&far, [40.0, 0.0, 40.0], 0.0).unwrap();
+    let far_id = far.id;
+    npcs.insert("tamer".into(), far);
+    own.fire_with(&local, &mut npcs, select_window(9)).unwrap();
+    assert_eq!(opened(&mut own), (far_id, 6));
     local.shutdown().unwrap();
 }
 

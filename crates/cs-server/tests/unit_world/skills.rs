@@ -31,12 +31,18 @@ mod casting;
 mod checks;
 #[path = "skills/effects.rs"]
 mod effects;
+#[path = "skills/extend_totals.rs"]
+mod extend_totals;
 #[path = "skills/learned.rs"]
 mod learned;
 #[path = "skills/npc.rs"]
 mod npc;
 #[path = "skills/requests.rs"]
 mod requests;
+#[path = "skills/status_repeat.rs"]
+mod status_repeat;
+#[path = "skills/status_ticks.rs"]
+mod status_ticks;
 #[path = "skills/statuses.rs"]
 mod statuses;
 

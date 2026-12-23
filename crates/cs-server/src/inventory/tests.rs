@@ -479,3 +479,6 @@ fn sks_110_carried_counts_skip_places_that_do_not_exist() {
         Some(ItemError::Refused(ItemCode::Unavailable))
     );
 }
+
+// Profile load checks and placement planning, kept apart from the tests above.
+mod profile_checks;

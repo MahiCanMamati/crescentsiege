@@ -41,6 +41,8 @@ mod death;
 mod fight;
 #[path = "unit_world/gm_aids.rs"]
 mod gm_aids;
+#[path = "unit_world/gm_status.rs"]
+mod gm_status;
 #[path = "unit_world/messages.rs"]
 mod messages;
 #[path = "unit_world/npc.rs"]

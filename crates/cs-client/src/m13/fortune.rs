@@ -4,12 +4,16 @@ use std::collections::BTreeMap;
 
 use cs_formats::{
     layout::{NodeKind, Rect},
-    strings::format::Value,
+    strings::{
+        Resolved,
+        format::{Formatter, Value},
+    },
     table,
 };
+use cs_profile::engine::{items_ui::builtin_english, ui_bindings::Kind as BindingKind};
 use cs_ui::{
     UiFrame,
-    controls::Controls,
+    controls::{ControlState, Controls},
     draw::{UiDrawList, UiFilter, UiQuad, UiTexture},
     input::NamedKey,
     tree::{ButtonVisual, UiTree},
@@ -67,6 +71,49 @@ pub(super) struct Fortune {
 
 fn card_button(index: u8) -> String {
     format!("base_pick/btn_card_{index}")
+}
+
+const GREETING: &str = "base_card/str_greeting";
+
+/// IXC-060 (Q-2208): `str_greeting` draws `ixc.fortune.greeting` with UIS-063 markup, `{name}` kept literal and
+/// unknown tags per `ui.markup.unknown`. Every opening replaces the text and the spans, so no earlier greeting's
+/// spans stay behind; a template without tags is one plain span, drawn as the plain text was.
+fn set_greeting(ui: &mut Ui<'_, '_>) {
+    let (profile, catalog, name) = (ui.data.profile, ui.data.catalog, ui.name);
+    let id = profile
+        .str("ixc.fortune.greeting")
+        .unwrap_or("ixc.fortune.greeting_text");
+    // The lookup of `Data::text`: the client language, then the profile's default language, then built-in English.
+    let language = ui.data.language.to_ascii_lowercase();
+    let default = cs_profile::engine::fonts::default_language(profile).to_ascii_lowercase();
+    let Some(template) = catalog
+        .get(&language, id)
+        .or_else(|| catalog.get(&default, id))
+        .or_else(|| {
+            builtin_english(id).map(|text| Resolved {
+                language: "en",
+                text: text.into(),
+            })
+        })
+    else {
+        return;
+    };
+    let spans = Formatter::new(template.language)
+        .with_unknown_tags(cs_profile::engine::ui::unknown_markup(profile))
+        .format_markup(&template.text, |key| (key == "name").then_some(Value::Text(name)));
+    let text = spans.iter().map(|span| span.text.as_str()).collect();
+    if let Some(node) = ui
+        .control_as(NAME, GREETING, BindingKind::Text)
+        .or_else(|| ui.control(NAME, GREETING))
+        && let Some(window) = ui.id(NAME).and_then(|id| ui.windows.window_mut(id))
+        && let Some(node) = window.tree.node_mut(node)
+    {
+        node.text = Some(text);
+        if let ControlState::Text(state) = &mut node.control {
+            state.markup = true;
+            state.spans = Some(spans);
+        }
+    }
 }
 
 impl Fortune {
@@ -140,14 +187,7 @@ impl Fortune {
         for index in 0..32 {
             ui.set_shown(NAME, &card_button(index), index < cards);
         }
-        let greeting = ui
-            .data
-            .profile
-            .str("ixc.fortune.greeting")
-            .unwrap_or("ixc.fortune.greeting_text");
-        if let Some(value) = ui.data.text(greeting, &[("name", Value::Text(ui.name))]) {
-            ui.set_text(NAME, "base_card/str_greeting", value);
-        }
+        set_greeting(ui);
         self.session = Some(Session {
             token,
             cards,
@@ -629,6 +669,12 @@ mod tests {
 
     fn fixture_with(ui_profile: &str) -> Fixture {
         let ui_profile = ui_profile.to_owned();
+        fixture_source(move |source| {
+            source.insert("profile/ui/item_extras.toml", ui_profile.as_str());
+        })
+    }
+
+    fn fixture_source(edit: impl FnOnce(&mut cs_profile::MemorySource)) -> Fixture {
         let mut fixture = Fixture::new(
             &[(
                 NAME,
@@ -660,9 +706,7 @@ mod tests {
                     "base_result/img_final",
                 ],
             )],
-            move |source| {
-                source.insert("profile/ui/item_extras.toml", ui_profile.as_str());
-            },
+            edit,
         );
         fixture.strings("ixc", "\"ixc.fortune.greeting_text\"='Welcome {name}'");
         fixture.strings("test", "\"test.draw\"='One result'\n\"test.lines\"=\"First\\nSecond\"\n\"test.refusal\"='Detail {count}'");
@@ -728,6 +772,84 @@ mod tests {
                 }
             });
         }
+    }
+
+    // IXC-060 (Q-2208): `str_greeting` takes UIS-063 markup. A font tag colours the name and `</font>` returns to the
+    // control's own colour, with no tag left as text; the name stays literal; unknown tags follow
+    // `ui.markup.unknown`; and a later opening with a plain greeting replaces the spans, reading as before.
+    #[test]
+    fn ixc_060_q_2208_greeting_draws_markup_and_reopens_plain() {
+        use cs_formats::strings::markup::{Span, Style};
+
+        fn open(fortune: &mut Fortune, ui: &mut Ui<'_, '_>, token: u32) -> Option<Vec<Span>> {
+            fortune.observe(
+                ui,
+                &ServerMessage::FortuneOpen {
+                    npc: None,
+                    token,
+                    cards: 3,
+                },
+            );
+            match &ui.node_mut(NAME, GREETING).unwrap().control {
+                ControlState::Text(state) => state.spans.clone(),
+                _ => panic!("str_greeting is a text control"),
+            }
+        }
+        let span = |text: &str, colour| Span {
+            text: text.into(),
+            style: Style { bold: false, colour },
+        };
+
+        let mut fixture = fixture();
+        fixture.strings(
+            "ixc",
+            "\"ixc.fortune.greeting_text\"='<font color=#ffff00>{name}</font>!'",
+        );
+        let mut fortune = Fortune::default();
+        fixture.ui(0.0, |ui| {
+            let spans = open(&mut fortune, ui, 8).unwrap();
+            assert_eq!(spans, [span("Viewer", Some([0xff, 0xff, 0x00])), span("!", None)]);
+            assert_eq!(label(ui, NAME, GREETING), "Viewer!");
+            // The player's name is kept literal, never read as markup.
+            ui.name = "<b>Viewer";
+            let spans = open(&mut fortune, ui, 9).unwrap();
+            assert_eq!(
+                spans,
+                [span("<b>Viewer", Some([0xff, 0xff, 0x00])), span("!", None)]
+            );
+        });
+
+        fixture.strings("ixc", "\"ixc.fortune.greeting_text\"='<x>Welcome {name}'");
+        fixture.ui(0.0, |ui| {
+            assert_eq!(
+                open(&mut fortune, ui, 10).unwrap(),
+                [span("<x>Welcome Viewer", None)]
+            );
+        });
+        let mut hidden = fixture_source(|source| {
+            source.insert(
+                cs_profile::MANIFEST_ID,
+                "name='m13-ui-test'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\n\
+                 values=['boards','boards_ui','item_extras','item_extras_ui','ui']",
+            );
+            source.insert(cs_profile::value_file("ui"), "markup.unknown = 'hide'\n");
+        });
+        hidden.strings("ixc", "\"ixc.fortune.greeting_text\"='<x>Welcome {name}'");
+        hidden.ui(0.0, |ui| {
+            assert_eq!(
+                open(&mut Fortune::default(), ui, 11).unwrap(),
+                [span("Welcome Viewer", None)]
+            );
+        });
+
+        fixture.strings("ixc", "\"ixc.fortune.greeting_text\"='Welcome {name}'");
+        fixture.ui(0.0, |ui| {
+            assert_eq!(
+                open(&mut fortune, ui, 12).unwrap(),
+                [span("Welcome Viewer", None)]
+            );
+            assert_eq!(label(ui, NAME, GREETING), "Welcome Viewer");
+        });
     }
 
     #[test]

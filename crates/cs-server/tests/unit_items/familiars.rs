@@ -8,6 +8,8 @@ use cs_storage::{FamiliarRecord, FamiliarWrite, StorageOwner};
 
 use super::*;
 
+#[path = "familiars/cancel_kind.rs"]
+mod cancel_kind;
 #[path = "familiars/casts.rs"]
 mod casts;
 #[path = "familiars/combat.rs"]
