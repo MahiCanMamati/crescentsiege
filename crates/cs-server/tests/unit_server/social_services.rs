@@ -246,6 +246,73 @@ async fn t_css_13_friend_status_list_and_removal() {
     f.world.harness.shutdown().await.unwrap();
 }
 
+/// MSG `WhisperBlock` (specs/32: refused "unless the sender's GM level is 2 or more"), CSS-101:
+/// while a player refuses whispers, a helper's (level 1) whisper gets `ChatFail { blocked }`
+/// and a game master's (level 2) reaches it.
+#[tokio::test]
+async fn css_101_a_whisper_block_lets_a_level_two_gm_through_and_refuses_a_helper() {
+    let _timed = Timed::start("css_101_whisper_block_gm");
+    let f = Social::launch(
+        social("[friends]\ninterval=0\n"),
+        &[("Alice", 1, 1), ("Helen", 1, 1), ("Gary", 1, 1)],
+        |db, _| {
+            seed_gm(db, "Helen", GmLevel::Helper);
+            seed_gm(db, "Gary", GmLevel::GameMaster);
+        },
+    )
+    .await;
+    let (mut a, _) = f.enter(0).await;
+    let (mut h, _) = f.enter(1).await;
+    let (g, _) = f.enter(2).await;
+    ready(&f, &mut a).await;
+    ready(&f, &mut h).await;
+
+    a.whisper_block(true).unwrap();
+    // A refused BlockAdd travels behind the preference on Alice's social stream.
+    a.block_add(BlockAdd {
+        name: "Nobody".into(),
+    })
+    .unwrap();
+    f.result(&mut a, Action::BlockAdd, Code::NotFound).await;
+    whisper(&h, "Alice", "from a helper");
+    assert_eq!(whisper_failure(&f, &mut h).await, ChatFailReason::Blocked);
+    whisper(&g, "Alice", "from a game master");
+    hears(&f, &mut a, "from a game master").await;
+    f.world.harness.shutdown().await.unwrap();
+}
+
+/// CSS-160 `clan rename` (level 2, as CSS-142): the members' zones send the new tag as soon as
+/// the command is done, without waiting for a tick: the member sees its own `EntitySocial` with
+/// the new name before any zone ticks again.
+#[tokio::test]
+async fn css_160_a_gm_clan_rename_sends_the_new_tag_without_a_tick() {
+    let _timed = Timed::start("css_160_clan_rename_flush");
+    let f = Social::launch(social(""), &[("Alice", 1, 1), ("Bobby", 1, 1)], |db, ids| {
+        seed_clan(db, &ids[..1], "Azure");
+        seed_gm(db, "Bobby", GmLevel::GameMaster);
+    })
+    .await;
+    let (mut a, alice) = f.enter(0).await;
+    let (mut b, _) = f.enter(1).await;
+    ready(&f, &mut a).await;
+    ready(&f, &mut b).await;
+
+    b.gm_command("clan rename Azure Cobalt").unwrap();
+    let reply = message(&mut b, |message| match message {
+        ServerMessage::GmResult(reply) => Some(reply),
+        _ => None,
+    })
+    .await;
+    assert!(reply.ok, "{reply:?}");
+    let tag = message(&mut a, |message| match message {
+        ServerMessage::EntitySocial(update) if update.id == alice.entity => update.social.clan,
+        _ => None,
+    })
+    .await;
+    assert_eq!(tag.name, "Cobalt");
+    f.world.harness.shutdown().await.unwrap();
+}
+
 /// CSS-105 (T-CSS-13 "`block_persist` on and off"): a block added in the middle of a
 /// conversation refuses the very next whisper `blocked`, and removing it lets the following line
 /// through; with `whisper.block_persist` false the `WhisperBlock` state is never stored and

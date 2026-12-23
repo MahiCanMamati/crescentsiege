@@ -30,7 +30,9 @@
 //!   shades a plug.
 //! - **materials:** metallic-roughness, roughness 1 and metallic 0, the diffuse colour as the base colour factor and
 //!   the first texture stage as the base colour texture, embedded as an sRGB PNG (see [`texture`]); alpha mode `BLEND`
-//!   for a blending material, `MASK` for an alpha test `greater` than r (the profile's default included, MESH-023)
+//!   for an additive material; an `alpha`-blended part without an alpha test by its base texture's alpha (Q-2203):
+//!   `OPAQUE` when every texel is 255, `BLEND` when more than a tenth are 16 to 239, else `MASK` at 0.5, and `BLEND`
+//!   without a readable texture; `MASK` for an alpha test `greater` than r (the profile's default included, MESH-023)
 //!   with the cut-off (r + 0.5) ÷ 255, or `greater_equal` r with the cut-off (r − 0.5) ÷ 255, r in 8-bit steps, so
 //!   that an 8-bit alpha passes in the file exactly when it passes in the engine (Q-1860, Q-1861), else `OPAQUE`
 //!   (`greater_equal` 0 too, which every alpha passes); `doubleSided` from the material. What glTF cannot say is in the

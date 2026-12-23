@@ -416,7 +416,7 @@ fn t_lay_03_anchors_align_each_edge() {
                 let x = horizontal * (width - w) / 2 + 2 * s;
                 let y = vertical * (height - h) / 2 - 4 * s;
                 assert_eq!(
-                    place_root(&rule, root, [width as u32, height as u32], scale, None),
+                    place_root(&rule, root, [width as u32, height as u32], scale, None, false),
                     [x, y, x + w, y + h],
                     "{edge:?} at {width}×{height}, scale {s}",
                 );
@@ -478,4 +478,139 @@ fn packaged_registry_rectangles() {
             }
         }
     }
+}
+
+fn bill(root: Rect) -> Layout {
+    let [l, t, r, b] = root;
+    layout::read(
+        format!(
+            r#"
+format = 1
+design_size = [1024, 768]
+[root]
+kind = "window"
+rect = [{l}, {t}, {r}, {b}]
+[[root.children]]
+kind = "window"
+id = "area"
+rect = [20, 30, 31, 37]
+"#
+        )
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+#[test] // LAY-041 (Q-2205): centring by halves on load, on resize, on show and when placed as shown.
+fn lay_041_q2205_centre_halves_moves_odd_sizes_on_an_even_viewport() {
+    let registry = registry::read(
+        br#"
+[bill]
+layout = 'ui/bill.cslayout'
+place = 'centre_on_show'
+centre_halves = true
+[bill_plain]
+layout = 'ui/bill.cslayout'
+place = 'centre_on_show'
+[even]
+layout = 'ui/even.cslayout'
+place = 'centre'
+centre_halves = true
+[even_plain]
+layout = 'ui/even.cslayout'
+place = 'centre'
+[offset]
+layout = 'ui/bill.cslayout'
+place = { centre_on_show = { offset = [5, -3] } }
+centre_halves = true
+[offset_plain]
+layout = 'ui/bill.cslayout'
+place = { centre_on_show = { offset = [5, -3] } }
+[area]
+layout = 'ui/bill.cslayout'
+place = 'centre'
+centre_on = 'area'
+centre_halves = true
+[area_plain]
+layout = 'ui/bill.cslayout'
+place = 'centre'
+centre_on = 'area'
+"#,
+    )
+    .unwrap();
+    let mut windows = WindowManager::new(registry, [1023, 767], UiScale::default()).unwrap();
+    // 313 × 130, as the reset bill; 370 × 131: an even width and an odd height.
+    windows.insert_layout("ui/bill.cslayout".into(), bill([-2, -1, 311, 129]));
+    windows.insert_layout("ui/even.cslayout".into(), bill([0, 0, 370, 131]));
+    let origin = |windows: &WindowManager, id| {
+        let [x, y, _, _] = windows.window(id).unwrap().rect();
+        [x, y]
+    };
+    // 1024 ÷ 2 − 313 ÷ 2 = 356 against (1024 − 313) ÷ 2 = 355; 130 is even, so y is 319 either way.
+    // The area is 11 × 7: 512 − 5 = 507 against 1013 ÷ 2 = 506, and 384 − 3 = 381 against 761 ÷ 2 = 380.
+    let expected = [
+        ("bill", [356, 319]),
+        ("bill_plain", [355, 319]),
+        ("even", [327, 319]),
+        ("even_plain", [327, 318]),
+        ("offset", [361, 316]),
+        ("offset_plain", [360, 316]),
+        ("area", [507, 381]),
+        ("area_plain", [506, 380]),
+    ];
+    let ids = expected.map(|(name, _)| windows.create(name, 0).unwrap());
+    // Placed again on a viewport change, from an odd viewport where both rules agree.
+    windows.resize([1024, 768], UiScale::default());
+    for (&id, (name, at)) in ids.iter().zip(expected) {
+        assert_eq!(origin(&windows, id), at, "{name} after resize");
+        let tree = &windows.window(id).unwrap().tree;
+        let area = tree.node(tree.find(["area"]).unwrap()).unwrap();
+        let [x, y] = at;
+        assert_eq!(
+            area.rect[..2],
+            [x + 20, y + 30],
+            "{name}: the window moves as a whole"
+        );
+    }
+    for (&id, (name, at)) in ids.iter().zip(expected) {
+        let on_show = name.starts_with("bill") || name.starts_with("offset");
+        assert!(windows.show(id, true));
+        windows.move_to(id, [3, 4]);
+        assert!(windows.hide(id));
+        assert!(windows.show(id, true));
+        assert_eq!(
+            origin(&windows, id),
+            if on_show { at } else { [3, 4] },
+            "{name} on show"
+        );
+        windows.move_to(id, [3, 4]);
+        windows.place_as_shown(id);
+        assert_eq!(
+            origin(&windows, id),
+            if on_show { at } else { [3, 4] },
+            "{name} as shown"
+        );
+        windows.hide(id);
+    }
+
+    // The two rules part only for an odd size on an even viewport.
+    let place = |viewport, root, halves| {
+        let [x, y, _, _] = place_root(
+            &Placement::Centre { offset: [0, 0] },
+            root,
+            viewport,
+            UiScale::default(),
+            None,
+            halves,
+        );
+        [x, y]
+    };
+    let root = [-2, -1, 311, 128];
+    assert_eq!(place([1024, 768], root, true), [356, 320]);
+    assert_eq!(place([1024, 768], root, false), [355, 319]);
+    assert_eq!(place([1023, 767], root, true), [355, 319]);
+    assert_eq!(place([1023, 767], root, false), [355, 319]);
+    // Wider than the viewport, each quotient still rounds toward zero.
+    assert_eq!(place([100, 50], root, true), [-106, -39]);
+    assert_eq!(place([100, 50], root, false), [-106, -39]);
 }

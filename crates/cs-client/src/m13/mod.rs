@@ -42,6 +42,7 @@ pub(crate) fn apply_window_layouts(profile: &Profile, registry: &mut WindowRegis
                 layout: Some(WindowLayout::Shared(asset.into())),
                 place: Placement::default(),
                 centre_on: None,
+                centre_halves: false,
                 styles: Vec::new(),
                 save_position: false,
                 slide: None,

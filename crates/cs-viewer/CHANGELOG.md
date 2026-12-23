@@ -5,6 +5,14 @@ Public-interface changes of the `cs-viewer` library (ENG-163). The API is versio
 
 ## Unreleased
 
+- An exported part or plug drawn with `alpha` blending gets its glTF alpha mode from its base texture's alpha (ENG-166,
+  Q-2203), since Blender's importer draws BLEND unsorted: `OPAQUE` when every texel's alpha is 255, `BLEND` when more
+  than 10% of its texels have an alpha from 16 to 239, otherwise `MASK` with `alphaCutoff` 0.5. Before, every such
+  material was `BLEND`. An alpha test, when the material has one, decides as on an unblended material; glow and
+  effect materials and additive parts stay `BLEND`; a part whose texture does not read, or whose diffuse alpha is
+  below 1, stays `BLEND`. `cs_blend` and `cs_blend_factors` stay in `extras`, and `doubleSided` still follows the
+  material. No signature changes.
+
 - An effect subject's framing counts only what is drawn (ENG-160). A draw adds to the loop bounds only when it
   rasters something: some vertex alpha above 0 (as before; a fade below 1/255 is already alpha 0, FXR-005) and a
   triangle of non-zero area. Left out now: a particle shrunk to size 0 (the runtime holds a shrinking particle's size

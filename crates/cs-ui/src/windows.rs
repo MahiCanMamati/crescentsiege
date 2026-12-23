@@ -529,6 +529,7 @@ impl WindowManager {
             layout: None,
             place: Placement::File,
             centre_on: None,
+            centre_halves: false,
             styles: Vec::new(),
             save_position: false,
             slide: None,
@@ -619,6 +620,7 @@ impl WindowManager {
                 self.viewport,
                 self.scale,
                 centre_on.or(reference),
+                definition.centre_halves,
             ));
         }
         reference.unwrap_or([0; 4])
@@ -867,6 +869,7 @@ impl WindowManager {
             self.viewport,
             self.scale,
             Some(reference.rect),
+            window.definition.centre_halves,
         );
         let [left, top, _, _] = resting;
         let [x, y] = window.saved_origin(resting, target);
@@ -904,6 +907,7 @@ impl WindowManager {
             self.viewport,
             self.scale,
             reference,
+            window.definition.centre_halves,
         );
         let origin = window.saved_origin(window.rect, target);
         let rect = clamp_origin(with_origin(group, origin), viewport);
@@ -937,7 +941,14 @@ impl WindowManager {
             .zip(window.definition.centre_on.as_deref())
             .and_then(|(layout, path)| registry::control_rect(&layout.root, path))
             .map(|rect| self.scale.rect(rect));
-        let [x, y, _, _] = place_root(rule, full, self.viewport, self.scale, centre_on);
+        let [x, y, _, _] = place_root(
+            rule,
+            full,
+            self.viewport,
+            self.scale,
+            centre_on,
+            window.definition.centre_halves,
+        );
         let [left, top, _, _] = resting;
         self.offset_window(id, [x.saturating_sub(left), y.saturating_sub(top)]);
     }
@@ -1335,7 +1346,15 @@ impl WindowManager {
         let resting = was_sliding_out.map_or(window.rect, |slide| slide.resting);
         let mut target = resting;
         if matches!(window.definition.place, Placement::CentreOnShow { .. }) {
-            target = place_root(&window.definition.place, resting, dimensions, scale, centre_on);
+            let definition = &window.definition;
+            target = place_root(
+                &definition.place,
+                resting,
+                dimensions,
+                scale,
+                centre_on,
+                definition.centre_halves,
+            );
         }
         if let Some(config) = window.definition.slide {
             let current =
@@ -2064,6 +2083,7 @@ impl WindowManager {
             self.viewport,
             self.scale,
             None,
+            false,
         );
         tree.place(rect, scale);
     }

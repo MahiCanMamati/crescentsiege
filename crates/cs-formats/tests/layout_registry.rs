@@ -179,3 +179,55 @@ form = "current"
         assert!(registry::read(text.as_bytes()).is_err(), "{bad}");
     }
 }
+
+#[test] // LAY-041 (Q-2205): `centre_halves` defaults to false and needs centre or centre_on_show placement.
+fn lay_041_q2205_centre_halves_needs_centring_and_defaults_to_false() {
+    let windows = registry::read(
+        br#"
+[bill]
+layout = "ui/bill.cslayout"
+place = "centre_on_show"
+centre_halves = true
+
+[centred]
+layout = "ui/bill.cslayout"
+place = { centre = { offset = [4, -2] } }
+centre_on = "group/area"
+centre_halves = true
+
+[unset]
+place = "centre"
+
+[off]
+place = "centre_on_show"
+centre_halves = false
+"#,
+    )
+    .unwrap();
+    assert!(windows["bill"].centre_halves);
+    assert_eq!(windows["bill"].place, Placement::CentreOnShow { offset: [0, 0] });
+    assert!(windows["centred"].centre_halves);
+    assert_eq!(windows["centred"].place, Placement::Centre { offset: [4, -2] });
+    assert!(!windows["unset"].centre_halves);
+    assert!(!windows["off"].centre_halves);
+
+    for place in [
+        "",
+        "place = 'file'",
+        "place = {anchor = {edge = 'top'}}",
+        "place = 'full_viewport'",
+        "place = {scaled = {}}",
+        "place = {by_width = [{min_width = 1, layout = 'ui/wide.cslayout'}]}",
+    ] {
+        let text = format!("[bill]\n{place}\ncentre_halves = true\n");
+        let error = registry::read(text.as_bytes()).unwrap_err().to_string();
+        assert_eq!(
+            error, "window \"bill\": centre_halves requires centre or centre_on_show placement",
+            "{place:?}",
+        );
+        // Off, the flag is accepted with any rule.
+        let text = format!("[bill]\n{place}\ncentre_halves = false\n");
+        assert!(registry::read(text.as_bytes()).is_ok(), "{place:?}");
+    }
+    assert!(registry::read(b"[bill]\nplace = 'centre'\ncentre_halves = 1\n").is_err());
+}

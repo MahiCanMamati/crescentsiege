@@ -26,9 +26,21 @@ const CONFIRM: &str = "skills.reset.confirm";
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Reset {
-    Waiting { npc: EntityId, query: bool },
-    Bill { id: WindowId, npc: EntityId, price: u64 },
-    Confirm { npc: EntityId, price: u64 },
+    Waiting {
+        npc: EntityId,
+        query: bool,
+    },
+    /// `menu` when the bill opened over the NPC's open menu (NQP-031, Q-2199).
+    Bill {
+        id: WindowId,
+        npc: EntityId,
+        price: u64,
+        menu: bool,
+    },
+    Confirm {
+        npc: EntityId,
+        price: u64,
+    },
 }
 
 fn perform(npc: EntityId, price: u64) -> ClientMessage {
@@ -149,7 +161,8 @@ impl FrontRuntime {
         }
         let Some(hud) = &mut self.hud else { return };
         let ui = &mut self.ui.windows;
-        if let Some(Reset::Bill { id, npc, price }) = hud.skill_window.reset {
+        // Q-2199: the bill's buttons close the bill only; a menu under it stays.
+        if let Some(Reset::Bill { id, npc, price, .. }) = hud.skill_window.reset {
             if let Some(window) = ui.window(id).filter(|window| window.accepts_input()) {
                 let click = |name| {
                     bill_control(&window.tree, name)
@@ -244,7 +257,7 @@ impl FrontRuntime {
             return false;
         }
         let escape = key.logical == LogicalKey::Named(NamedKey::Escape);
-        if let Some(Reset::Bill { id, npc, price }) = state.reset
+        if let Some(Reset::Bill { id, npc, price, .. }) = state.reset
             && ui.focused_target() == Some(id)
             && (escape || key.logical == LogicalKey::Named(NamedKey::Enter))
         {
@@ -297,6 +310,16 @@ impl FrontRuntime {
         self.close_skill_reset();
         if let Some(hud) = &mut self.hud {
             hud.skill_window.reset = Some(Reset::Waiting { npc, query });
+        }
+    }
+
+    /// Q-2199: a bill shown over the NPC's open menu closes when that menu closes.
+    pub(super) fn close_skill_bill_without_menu(&mut self) {
+        if let Some(Reset::Bill { npc, menu: true, .. }) =
+            self.hud.as_ref().and_then(|hud| hud.skill_window.reset)
+            && !self.nqp_menu_open(npc)
+        {
+            self.close_skill_reset();
         }
     }
 
@@ -354,7 +377,8 @@ impl FrontRuntime {
             &hud.items.rows,
             &options,
         );
-        let money = data.money(price);
+        let money = self.nqp_reset_money(price);
+        let menu = self.nqp_menu_open(npc);
         let confirm = data.text(CONFIRM, &price_arg(price));
         let nation = u32::from(hud.items.player.nation);
         let bill = self
@@ -379,8 +403,11 @@ impl FrontRuntime {
             if !self.windows.contains(&id) {
                 self.windows.push(id);
             }
+            // Q-2199: over the NPC's open menu the bill takes the mouse while it has focus, so the menu's controls do
+            // not react; its keys are the focused bill's.
+            self.ui.windows.set_exclusive_mouse(id, menu);
             self.ui.windows.show(id, true);
-            Some(Reset::Bill { id, npc, price })
+            Some(Reset::Bill { id, npc, price, menu })
         } else if let Some(text) = confirm {
             self.post_resolved_box(PostedBox {
                 role: CONFIRM.into(),

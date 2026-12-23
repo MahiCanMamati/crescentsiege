@@ -115,6 +115,7 @@ impl FrontRuntime {
                     self.ui.windows.viewport(),
                     tree.scale(),
                     None,
+                    false,
                 );
                 let [x, y] = [left.max(0), top.max(0)];
                 self.ui.windows.move_to(id, [x, y]);

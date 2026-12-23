@@ -314,6 +314,7 @@ mod tests {
             layout: layout.map(|id| WindowLayout::Shared(id.into())),
             place,
             centre_on: None,
+            centre_halves: false,
             styles: Vec::new(),
             save_position: false,
             slide: None,

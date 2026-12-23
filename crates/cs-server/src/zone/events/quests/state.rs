@@ -139,21 +139,61 @@ pub(super) fn terminal_step(
 }
 
 pub(super) fn giver_matches(data: &ServerData, character: &Character, quest: &Quest, template: u32) -> bool {
-    giver_fits(data, character, quest, |giver| giver == template)
+    fitting_giver(data, character, quest, template).is_some()
 }
 
-/// True when a `giver` entry of `quest` whose template `template` accepts counts for `character`
-/// (its classes and nations fit, Q-1142).
-pub(super) fn giver_fits(
+/// The first `giver` entry of `quest` for the NPC template `template` that counts for `character`
+/// (Q-1142); its `list_order` places the quest in that NPC's list (NQS-005, Q-2200).
+pub(super) fn fitting_giver<'a>(
     data: &ServerData,
     character: &Character,
-    quest: &Quest,
-    template: impl Fn(u32) -> bool,
-) -> bool {
+    quest: &'a Quest,
+    template: u32,
+) -> Option<&'a Giver> {
     quest
         .givers
         .iter()
-        .any(|giver| template(giver.template) && giver_entry_fits(data, character, giver))
+        .find(|giver| giver.template == template && giver_entry_fits(data, character, giver))
+}
+
+/// NQS-005's `text` of the NPC template `template`'s quest list `listed` for `character` (Q-2201):
+/// the first listed quest's first fitting `giver` entry's `text`, else the first non-null `text`
+/// of a fitting entry of the other listed quests in list order; `None` leaves the template's
+/// `quest_text`.
+pub(super) fn giver_list_text<'a>(
+    data: &'a ServerData,
+    character: &Character,
+    listed: &[u32],
+    template: u32,
+) -> Option<&'a str> {
+    let (first, rest) = listed.split_first()?;
+    let quest = |id: &u32| data.quests.entries.get(id);
+    quest(first)
+        .and_then(|quest| fitting_giver(data, character, quest, template))
+        .and_then(|giver| giver.text.as_deref())
+        .or_else(|| {
+            rest.iter().filter_map(quest).find_map(|quest| {
+                quest
+                    .givers
+                    .iter()
+                    .filter(|giver| giver.template == template && giver_entry_fits(data, character, giver))
+                    .find_map(|giver| giver.text.as_deref())
+            })
+        })
+}
+
+/// NQS-005's `list_order` of `quest` in the list of the NPC template `template` for `character`:
+/// that of its first fitting `giver` entry for the template when the entry has one, else the
+/// quest's own (Q-2200).
+pub(super) fn giver_list_order(
+    data: &ServerData,
+    character: &Character,
+    quest: &Quest,
+    template: u32,
+) -> u32 {
+    fitting_giver(data, character, quest, template)
+        .and_then(|giver| giver.list_order)
+        .unwrap_or(quest.list_order)
 }
 
 /// True when the `giver` entry `giver` counts for `character`: its classes and nations fit (Q-1142).

@@ -1201,6 +1201,45 @@ async fn hears(bot: &mut Bot, text: &str) -> Option<EntityId> {
     line.from_id
 }
 
+/// NQS-066 (party chat reaches every online member): a member loading its next zone is online
+/// to its party, so the lines the others send meanwhile wait for it and reach it after its
+/// `ZoneEntered`, in order, with no `from_id` (the loading member sees no entity), ahead of the
+/// lines sent after it arrived.
+#[tokio::test]
+async fn nqs_066_party_chat_sent_while_a_member_loads_reaches_it_on_arrival() {
+    let _timed = Timed::start("nqs_066_loading");
+    let world = party_world(party_content(
+        "",
+        "[party]\ninvite_interval=0.0\nchat_scope='world'",
+    ))
+    .await;
+    let players = [
+        Player::at("Chief", 1),
+        Player {
+            gm: true,
+            ..Player::at("Traveller", 1)
+        },
+    ];
+    let ids = seed(&world, &players).await;
+    let (mut chief, chief_entity, _) = world.join("Chief", ids[0]).await;
+    let (mut traveller, _, _) = world.join("Traveller", ids[1]).await;
+    form(&mut chief, &mut traveller, [ids[0], ids[1]], "Traveller").await;
+
+    zone_change(&mut traveller, 2).await;
+    member_online(&mut chief, ids[1], true).await;
+    for line in ["first while loading", "second while loading"] {
+        chat(&chief, line);
+        assert_eq!(hears(&mut chief, line).await, Some(chief_entity));
+    }
+    traveller.zone_ready(2).await.unwrap();
+    chat(&chief, "after arrival");
+    for line in ["first while loading", "second while loading"] {
+        assert_eq!(hears(&mut traveller, line).await, None);
+    }
+    hears(&mut traveller, "after arrival").await;
+    world.end().await;
+}
+
 /// NQS-065, NQS-066, NQS-068, NQS-069: party chat without a party fails `no_channel`; in a party
 /// it reaches every member, across zones with `chat_scope = world` and not with `zone`; the state
 /// bits `party_leader` and `in_party` reach the view; the loot mode is the leader's to set among

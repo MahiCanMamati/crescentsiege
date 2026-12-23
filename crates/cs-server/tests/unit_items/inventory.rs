@@ -278,6 +278,78 @@ async fn isv_013_duplicate_serial_at_entry_gets_the_duplicate_state() {
     }
 }
 
+/// ISV-013 ("a serial already loaded in the world (another online character ...)"): a character
+/// whose stored item carries the serial of an item another character of the world holds online
+/// (moved here in storage behind that session's back) enters with it, and with
+/// `inventory.duplicate_state` its copy gets that state; its other items keep theirs.
+#[tokio::test]
+async fn isv_013_a_serial_another_online_character_holds_marks_the_later_copy() {
+    let _timed = Timed::start("duplicate_serial_online");
+    let manifest = manifest(&["looks", "items"]);
+    let world = World::start(&files("[inventory]\nduplicate_state = 7\n", None, &manifest)).await;
+    let holder_account = world.account("Holder", GmLevel::Player).await;
+    let holder = world
+        .character(
+            holder_account,
+            Seed::new("Holder", vec![with_state(instance(1, 0, 77, 2001, 1), 3)]),
+        )
+        .await;
+    let later_account = world.account("Later", GmLevel::Player).await;
+    let later = world
+        .character(
+            later_account,
+            Seed::new("Later", vec![instance(1, 1, 78, 2001, 2)]),
+        )
+        .await;
+    let (_holder_bot, _, _) = world.join("Holder", holder).await;
+
+    // In storage only, serial 77 moves to the later character; the holder's session keeps it.
+    let held = world.saved(holder).await;
+    let saved = world.saved(later).await;
+    let mut slots = saved.inventory.to_vec();
+    slots.extend(held.inventory.iter().cloned());
+    world
+        .storage()
+        .commit_item_transfer(ItemTransfer {
+            characters: vec![
+                (
+                    holder,
+                    ItemHoldings {
+                        slots: vec![],
+                        money: held.money,
+                        revision: held.item_revision,
+                    },
+                ),
+                (
+                    later,
+                    ItemHoldings {
+                        slots,
+                        money: saved.money,
+                        revision: saved.item_revision,
+                    },
+                ),
+            ],
+            storage: None,
+            log: vec![],
+            quests: Default::default(),
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    let (_bot, _, entry) = world.join("Later", later).await;
+    let mut states: Vec<(u64, u8)> = entry
+        .inventory
+        .as_ref()
+        .unwrap()
+        .slots
+        .iter()
+        .map(|slot| (slot.inst.serial, slot.inst.state))
+        .collect();
+    states.sort_unstable();
+    assert_eq!(states, [(77, 7), (78, 0)]);
+    world.end().await;
+}
+
 /// ISV-031 steps 1 to 5 and 7, ISV-090: equipping displaces the blocked and blocking items by
 /// the free-place rule, unequip and worn-to-worn moves check `can_equip`, a split gets a new
 /// serial, a merge keeps the target's, and each refusal answers its code and changes nothing.

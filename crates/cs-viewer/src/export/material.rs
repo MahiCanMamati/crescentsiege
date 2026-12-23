@@ -11,7 +11,7 @@ use super::ExportError;
 use super::effects::{Flipbook, FlipbookEnd, MAX_FLIPBOOK_FRAMES, Pulse};
 use super::glb::numbers;
 use super::scene::Exporter;
-use super::texture;
+use super::texture::{self, Coverage};
 
 const NEAREST: u32 = 9728;
 const LINEAR: u32 = 9729;
@@ -71,6 +71,26 @@ fn loop_mode(mode: LoopMode) -> &'static str {
     }
 }
 
+/// The glTF alpha mode and cut-off of alpha test `test` (Q-1860, Q-1861): `greater` and `greater_equal` as MASK with
+/// their cut-off, another comparison as OPAQUE with the test in `extras`; `None` when there is no test or every alpha
+/// passes it (`always`, `greater_equal 0`).
+fn alpha_tested(test: AlphaTest, extras: &mut Map<String, Value>) -> Option<(&'static str, Option<f64>)> {
+    match test {
+        AlphaTest::Compare(Comparison::Greater, reference) => Some(("MASK", Some(mask_cutoff(reference)))),
+        AlphaTest::Compare(Comparison::GreaterEqual, reference) => {
+            mask_cutoff_greater_equal(reference).map(|cutoff| ("MASK", Some(cutoff)))
+        }
+        AlphaTest::Compare(Comparison::Always, _) | AlphaTest::Disabled => None,
+        AlphaTest::Compare(other, reference) => {
+            extras.insert(
+                "cs_alpha_test".into(),
+                json!(format!("{} {reference}", comparison(other))),
+            );
+            Some(("OPAQUE", None))
+        }
+    }
+}
+
 fn comparison(comparison: Comparison) -> &'static str {
     comparison.as_str()
 }
@@ -80,10 +100,10 @@ fn factor(factor: BlendFactor) -> &'static str {
 }
 
 impl Exporter<'_> {
-    /// The glTF texture of texture asset `id` with `material`'s sampling, embedding its image once; `Err` with why
-    /// when the texture does not read (the material is then written without it).
-    fn texture(&mut self, id: &str, material: &Material) -> Result<usize, String> {
-        let image = match self.images.get(id) {
+    /// The glTF texture of texture asset `id` with `material`'s sampling, embedding its image once, and its texels'
+    /// alpha coverage; `Err` with why when the texture does not read (the material is then written without it).
+    fn texture(&mut self, id: &str, material: &Material) -> Result<(usize, Coverage), String> {
+        let (image, coverage) = match self.images.get(id) {
             Some(image) => image.clone(),
             None => {
                 let image = match texture::png(self.resolver, id) {
@@ -92,7 +112,7 @@ impl Exporter<'_> {
                         if let Some(Value::Object(object)) = self.glb.images.get_mut(image) {
                             object.insert("extras".into(), png.extras);
                         }
-                        Ok(image)
+                        Ok((image, png.coverage))
                     }
                     Err(error) => Err(error.to_string()),
                 };
@@ -133,7 +153,7 @@ impl Exporter<'_> {
                 sampler
             }
         };
-        Ok(match self.textures.get(&(image, sampler)) {
+        let texture = match self.textures.get(&(image, sampler)) {
             Some(&texture) => texture,
             None => {
                 self.glb
@@ -143,7 +163,8 @@ impl Exporter<'_> {
                 self.textures.insert((image, sampler), texture);
                 texture
             }
-        })
+        };
+        Ok((texture, coverage))
     }
 
     /// The texture sequence that texture asset `id` is (TEX-030), read once.
@@ -218,18 +239,18 @@ impl Exporter<'_> {
         glowing: Option<Glowing>,
     ) -> Result<usize, ExportError> {
         let mut extras = Map::new();
-        let texture = match first_texture(material) {
+        let (texture, coverage) = match first_texture(material) {
             Some(id) => match self.texture(id, material) {
-                Ok(texture) => Some(texture),
+                Ok((texture, coverage)) => (Some(texture), Some(coverage)),
                 Err(reason) => {
                     extras.insert(
                         "cs_texture_error".into(),
                         json!({ "texture": id, "reason": reason }),
                     );
-                    None
+                    (None, None)
                 }
             },
-            None => None,
+            None => (None, None),
         };
         let mut pbr = Map::new();
         pbr.insert("baseColorFactor".into(), numbers(&material.diffuse));
@@ -243,28 +264,23 @@ impl Exporter<'_> {
         out.insert("pbrMetallicRoughness".into(), Value::Object(pbr));
 
         let effect = glowing == Some(Glowing::Effect);
-        let (mode, cutoff) = match (material.blend, material.alpha_test_or(&self.profile.material)) {
-            (Blend::Factors { .. }, _) => ("BLEND", None),
+        let test = material.alpha_test_or(&self.profile.material);
+        let (mode, cutoff) = match material.blend {
             _ if effect => ("BLEND", None),
-            (Blend::Opaque, AlphaTest::Compare(Comparison::Greater, reference)) => {
-                ("MASK", Some(mask_cutoff(reference)))
-            }
-            (Blend::Opaque, AlphaTest::Compare(Comparison::GreaterEqual, reference)) => {
-                match mask_cutoff_greater_equal(reference) {
-                    Some(cutoff) => ("MASK", Some(cutoff)),
-                    None => ("OPAQUE", None),
-                }
-            }
-            (Blend::Opaque, AlphaTest::Compare(Comparison::Always, _) | AlphaTest::Disabled) => {
-                ("OPAQUE", None)
-            }
-            (Blend::Opaque, AlphaTest::Compare(other, reference)) => {
-                extras.insert(
-                    "cs_alpha_test".into(),
-                    json!(format!("{} {reference}", comparison(other))),
-                );
-                ("OPAQUE", None)
-            }
+            Blend::Factors {
+                dst: BlendFactor::One,
+                ..
+            } => ("BLEND", None),
+            // Q-2203: an `alpha`-blended part, which Blender's importer would draw unsorted as BLEND, by its alpha
+            // test when it has one, else by its base texture's alpha; BLEND when it has no texture that reads or
+            // its diffuse alpha is below 1.
+            Blend::Factors { .. } => alpha_tested(test, &mut extras).unwrap_or(match coverage {
+                _ if material.diffuse[3] < 1.0 => ("BLEND", None),
+                Some(Coverage::Opaque) => ("OPAQUE", None),
+                Some(Coverage::Cutout) => ("MASK", Some(0.5)),
+                Some(Coverage::Translucent) | None => ("BLEND", None),
+            }),
+            Blend::Opaque => alpha_tested(test, &mut extras).unwrap_or(("OPAQUE", None)),
         };
         out.insert("alphaMode".into(), json!(mode));
         if let Some(cutoff) = cutoff {

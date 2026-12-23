@@ -1451,6 +1451,239 @@ fn eng_166_an_alpha_test_greater_is_a_mask_cut_off_half_a_step_above_its_referen
     }
 }
 
+/// The texels of a 10 × 10 texture whose alphas are `translucent` texels alternating 16 and 239 (the ends of Q-2203's
+/// truly translucent range), then alternating 0 and 255 for the rest.
+fn tenths(translucent: usize) -> Vec<u8> {
+    (0..100)
+        .map(|at| match (at < translucent, at % 2 == 0) {
+            (true, true) => 16,
+            (true, false) => 239,
+            (false, true) => 0,
+            (false, false) => 255,
+        })
+        .flat_map(|alpha| [200, 120, 40, alpha])
+        .collect()
+}
+
+/// The 10 × 10 RGBA8 textures of [`alpha_textured`]: their name and texels.
+fn alpha_textures() -> [(&'static str, Vec<u8>); 6] {
+    let all = |alpha: u8| [200, 120, 40, alpha].repeat(100);
+    // 90 texels at 15 or 240, just outside the translucent range, and 10 at 255.
+    let ends: Vec<u8> = (0..100)
+        .map(|at| match at % 10 {
+            0 => 255,
+            odd if odd % 2 == 1 => 15,
+            _ => 240,
+        })
+        .flat_map(|alpha| [200, 120, 40, alpha])
+        .collect();
+    [
+        ("solid", all(255)),
+        ("soft", all(128)),
+        ("hard", tenths(0)),
+        ("tenth", tenths(10)),
+        ("over_tenth", tenths(11)),
+        ("ends", ends),
+    ]
+}
+
+/// The texture asset of [`alpha_textured`]'s texture `name`.
+fn alpha_texture(name: &str) -> String {
+    format!("textures/export_alpha_{name}.ktx2")
+}
+
+/// The synthetic package with [`alpha_textures`] beside it.
+fn alpha_textured(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    fixtures::dressed(path)?;
+    for (name, texels) in alpha_textures() {
+        std::fs::write(
+            path.join(alpha_texture(name)),
+            ktx2(10, 10, Payload::Native(PixelFormat::Rgba8), &texels, false),
+        )?;
+    }
+    Ok(())
+}
+
+/// The glTF material that `exporter` writes for a material drawing texture `texture` (none for `None`) with `blend`,
+/// alpha test `test` and `two_sided`, glowing as `glowing`.
+fn blended_material(
+    exporter: &mut super::scene::Exporter<'_>,
+    texture: Option<&str>,
+    blend: cs_formats::mesh::Blend,
+    test: Option<cs_formats::mesh::AlphaTest>,
+    two_sided: bool,
+    glowing: Option<super::material::Glowing>,
+) -> Value {
+    use cs_formats::mesh::{Material, TextureSource};
+    let mut material = Material::default();
+    material.texture = texture.map_or(TextureSource::None, |name| {
+        TextureSource::Single(alpha_texture(name))
+    });
+    material.blend = blend;
+    material.alpha_test = test;
+    material.two_sided = two_sided;
+    let index = exporter.material("blended", &material, glowing).unwrap();
+    exporter.glb.materials[index].clone()
+}
+
+/// Source-alpha, inverse-source-alpha blending: `cs_blend` `"alpha"`.
+const ALPHA_BLEND: cs_formats::mesh::Blend = cs_formats::mesh::Blend::Factors {
+    src: cs_formats::mesh::BlendFactor::SrcAlpha,
+    dst: cs_formats::mesh::BlendFactor::InvSrcAlpha,
+};
+
+/// The glTF material of an `alpha`-blended part drawing [`alpha_textured`]'s texture `name`, one-sided or two-sided,
+/// checked to say `cs_blend` `"alpha"` with its factors and to be two-sided exactly when the part is.
+fn alpha_blended_part(package: &Package, name: &str, two_sided: bool) -> Value {
+    let never = || false;
+    let mut exporter = super::scene::Exporter::new(&package.resolver, &package.profile, &never);
+    let material = blended_material(&mut exporter, Some(name), ALPHA_BLEND, None, two_sided, None);
+    assert_eq!(material["extras"]["cs_blend"], "alpha", "{name}: {material:#}");
+    assert_eq!(
+        material["extras"]["cs_blend_factors"],
+        serde_json::json!(["src_alpha", "inv_src_alpha"]),
+        "{name}: {material:#}"
+    );
+    assert!(
+        material
+            .pointer("/pbrMetallicRoughness/baseColorTexture")
+            .is_some(),
+        "{name}'s texture does not read: {material:#}"
+    );
+    assert_eq!(
+        material.get("doubleSided").is_some_and(|sided| sided == true),
+        two_sided,
+        "{name}: {material:#}"
+    );
+    material
+}
+
+// ENG-166 (Q-2203): an `alpha`-blended part whose base texture's alpha is 255 at every texel exports as OPAQUE, with no
+// cut-off, `cs_blend` `"alpha"` still in its `extras` and two-sided only when the part is; texels all 254, or all just
+// outside the translucent range, are not opaque.
+#[test]
+fn eng_166_an_alpha_blended_part_with_an_opaque_texture_is_opaque() {
+    let package = package_from(alpha_textured);
+    for two_sided in [false, true] {
+        let material = alpha_blended_part(&package, "solid", two_sided);
+        assert_eq!(material["alphaMode"], "OPAQUE", "{material:#}");
+        assert!(material.get("alphaCutoff").is_none(), "{material:#}");
+    }
+    let ends = alpha_blended_part(&package, "ends", false);
+    assert_ne!(ends["alphaMode"], "OPAQUE", "{ends:#}");
+}
+
+// ENG-166 (Q-2203): an `alpha`-blended part with more than 10% of its texels at an alpha from 16 to 239 (all of them,
+// or 11 of 100 at the range's ends) exports as BLEND with `cs_blend` `"alpha"` and no cut-off.
+#[test]
+fn eng_166_an_alpha_blended_part_with_over_a_tenth_translucent_texels_is_blend() {
+    let package = package_from(alpha_textured);
+    for name in ["soft", "over_tenth"] {
+        for two_sided in [false, true] {
+            let material = alpha_blended_part(&package, name, two_sided);
+            assert_eq!(material["alphaMode"], "BLEND", "{name}: {material:#}");
+            assert!(material.get("alphaCutoff").is_none(), "{material:#}");
+        }
+    }
+}
+
+// ENG-166 (Q-2203): an `alpha`-blended part with texels mostly at alpha 0 or 255 and at most 10% from 16 to 239 (none,
+// exactly 10 of 100, or 90 of 100 at 15 and 240, just outside the range) exports as MASK with cut-off 0.5 and
+// `cs_blend` `"alpha"`.
+#[test]
+fn eng_166_an_alpha_blended_part_with_at_most_a_tenth_translucent_texels_is_a_mask_at_half() {
+    let package = package_from(alpha_textured);
+    for name in ["hard", "tenth", "ends"] {
+        for two_sided in [false, true] {
+            let material = alpha_blended_part(&package, name, two_sided);
+            assert_eq!(material["alphaMode"], "MASK", "{name}: {material:#}");
+            assert_eq!(material["alphaCutoff"], 0.5, "{name}: {material:#}");
+        }
+    }
+}
+
+// ENG-166 (Q-2203): an `alpha`-blended part whose diffuse alpha is below 1 exports as BLEND whatever its texture's
+// alpha (opaque, cut-out or translucent), keeping its diffuse alpha in `baseColorFactor`; at exactly 1 the texture
+// decides; an alpha test still decides first.
+#[test]
+fn eng_166_an_alpha_blended_part_with_a_diffuse_alpha_below_one_is_blend() {
+    use cs_formats::mesh::{AlphaTest, Comparison, Material, TextureSource};
+    let package = package_from(alpha_textured);
+    let never = || false;
+    let part = |name: &str, alpha: f32, test: Option<AlphaTest>| {
+        let mut exporter = super::scene::Exporter::new(&package.resolver, &package.profile, &never);
+        let mut material = Material::default();
+        material.texture = TextureSource::Single(alpha_texture(name));
+        material.blend = ALPHA_BLEND;
+        material.alpha_test = test;
+        material.diffuse[3] = alpha;
+        let index = exporter.material("blended", &material, None).unwrap();
+        exporter.glb.materials[index].clone()
+    };
+    for name in ["solid", "hard", "soft"] {
+        let material = part(name, 0.5, None);
+        assert_eq!(material["alphaMode"], "BLEND", "{name}: {material:#}");
+        assert!(material.get("alphaCutoff").is_none(), "{name}: {material:#}");
+        assert_eq!(material["extras"]["cs_blend"], "alpha", "{name}: {material:#}");
+        assert_eq!(
+            material["pbrMetallicRoughness"]["baseColorFactor"][3], 0.5,
+            "{name}: {material:#}"
+        );
+    }
+    let almost = part("solid", 0.99, None);
+    assert_eq!(almost["alphaMode"], "BLEND", "{almost:#}");
+    let whole = part("solid", 1.0, None);
+    assert_eq!(whole["alphaMode"], "OPAQUE", "{whole:#}");
+    let tested = part("soft", 0.5, Some(AlphaTest::Compare(Comparison::Greater, 0.5)));
+    assert_eq!(tested["alphaMode"], "MASK", "{tested:#}");
+}
+
+// ENG-166 (Q-1860, Q-2203): the texture's alpha decides only for an `alpha`-blended part with a texture that reads and
+// no alpha test: a glow or effect material is BLEND and two-sided even with an opaque texture; an additive part is
+// BLEND; an alpha test `greater` decides as it does on an unblended part, whatever the texture; an `alpha`-blended
+// part with no texture is BLEND. Each keeps `cs_blend`.
+#[test]
+fn eng_166_a_glow_an_additive_part_and_an_alpha_tested_part_keep_their_alpha_mode() {
+    use super::material::Glowing;
+    use cs_formats::mesh::{AlphaTest, Blend, BlendFactor, Comparison};
+    let package = package_from(alpha_textured);
+    let never = || false;
+    let mut exporter = super::scene::Exporter::new(&package.resolver, &package.profile, &never);
+    let mut material =
+        |texture, blend, test, glowing| blended_material(&mut exporter, texture, blend, test, false, glowing);
+    for name in ["solid", "hard"] {
+        let glow = material(Some(name), ALPHA_BLEND, None, Some(Glowing::Effect));
+        assert_eq!(glow["alphaMode"], "BLEND", "{name}: {glow:#}");
+        assert_eq!(glow["doubleSided"], true, "{name}: {glow:#}");
+        assert_eq!(glow["extras"]["cs_blend"], "alpha", "{name}: {glow:#}");
+        let additive = Blend::Factors {
+            src: BlendFactor::SrcAlpha,
+            dst: BlendFactor::One,
+        };
+        let added = material(Some(name), additive, None, None);
+        assert_eq!(added["alphaMode"], "BLEND", "{name}: {added:#}");
+        assert_eq!(added["extras"]["cs_blend"], "add", "{name}: {added:#}");
+    }
+    for name in ["solid", "soft", "hard"] {
+        let tested = material(
+            Some(name),
+            ALPHA_BLEND,
+            Some(AlphaTest::Compare(Comparison::Greater, 0.5)),
+            None,
+        );
+        assert_eq!(tested["alphaMode"], "MASK", "{name}: {tested:#}");
+        let cutoff = tested["alphaCutoff"].as_f64().unwrap();
+        assert!(
+            (cutoff - 127.5 / 255.0).abs() < 1e-12,
+            "{name}: the cut-off is {cutoff}, not (127 + 0.5) ÷ 255"
+        );
+        assert_eq!(tested["extras"]["cs_blend"], "alpha", "{name}: {tested:#}");
+    }
+    let untextured = material(None, ALPHA_BLEND, None, None);
+    assert_eq!(untextured["alphaMode"], "BLEND", "{untextured:#}");
+    assert_eq!(untextured["extras"]["cs_blend"], "alpha", "{untextured:#}");
+}
+
 // ENG-166 (Q-1860): a channel whose first key is after the clip's start has the rest value at 0 and again 1 ms before
 // that key, then the key; one whose first key is before the clip's start has no such hold.
 #[test]
@@ -1894,7 +2127,8 @@ fn alpha_blended(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error
 // ENG-166 (Q-1860): every glow and effect material is BLEND with `cs_blend`: `"none"` and no factors when the effect
 // part's blend bit is clear (the synthetic package's effect, which the engine draws unblended), `"alpha"` and its
 // factors when it is set with a destination factor other than one. A material that is neither a glow nor an effect
-// says `cs_blend` only when it blends, never `"none"`.
+// says `cs_blend` only when it blends, never `"none"`; it is BLEND when it blends additively, and when it is not
+// BLEND it blends `"alpha"` (Q-2203: by its texture's alpha) or not at all.
 #[test]
 fn eng_166_every_glow_and_effect_material_carries_cs_blend() {
     for (build, kind, factors) in [
@@ -1922,8 +2156,7 @@ fn eng_166_every_glow_and_effect_material_carries_cs_blend() {
             match extras.get("cs_blend") {
                 None => assert_ne!(material["alphaMode"], "BLEND", "{material:#}"),
                 Some(blend) => assert!(
-                    (blend == "add" || blend == "alpha")
-                        && material["alphaMode"] == "BLEND"
+                    (blend == "add" && material["alphaMode"] == "BLEND" || blend == "alpha")
                         && extras.get("cs_blend_factors").is_some(),
                     "{material:#}"
                 ),

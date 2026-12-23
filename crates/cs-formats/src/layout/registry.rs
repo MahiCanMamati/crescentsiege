@@ -22,6 +22,10 @@ pub struct Window {
     #[serde(default)]
     pub place: Placement,
     pub centre_on: Option<String>,
+    /// Centre by halves, W ÷ 2 − w ÷ 2, instead of (W − w) ÷ 2 (LAY-041, Q-2205). Only with `centre` or
+    /// `centre_on_show` placement.
+    #[serde(default)]
+    pub centre_halves: bool,
     #[serde(default)]
     pub styles: Vec<WindowStyle>,
     #[serde(default)]
@@ -307,11 +311,18 @@ pub fn validate(windows: &WindowRegistry) -> Result<(), Error> {
                 asset_id(name, "place.by_width.layout", &variant.layout)?;
             }
         }
+        let centred = matches!(
+            window.place,
+            Placement::Centre { .. } | Placement::CentreOnShow { .. }
+        );
+        if window.centre_halves && !centred {
+            return Err(invalid(
+                name,
+                "centre_halves requires centre or centre_on_show placement",
+            ));
+        }
         if let Some(path) = &window.centre_on {
-            if !matches!(
-                window.place,
-                Placement::Centre { .. } | Placement::CentreOnShow { .. }
-            ) {
+            if !centred {
                 return Err(invalid(
                     name,
                     "centre_on requires centre or centre_on_show placement",

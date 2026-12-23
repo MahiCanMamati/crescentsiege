@@ -181,6 +181,13 @@ pub(super) fn register(schema: &mut ProfileSchema) -> Result<(), RegisterError> 
         false.into(),
         "Reset unequipped first.",
     ))?;
+    // NQP-031 (Q-2199): the reset bill's price, ungrouped by default.
+    schema.register(binding(
+        "nqp.reset.money_text",
+        ValueType::string(2048),
+        "{money:int}".into(),
+        "Reset bill price format.",
+    ))?;
     schema.register(binding(
         "nqp.notice.style",
         uint(7),

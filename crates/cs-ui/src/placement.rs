@@ -153,6 +153,8 @@ pub fn select_layout(window: &Window, width: u32, nation: u32) -> Option<&str> {
 
 /// Places an already-scaled root. Offsets are given in authored pixels.
 /// The reference rectangle supplies an anchor or the size of the centring control.
+/// `centre_halves` (the window's registry flag) centres as W ÷ 2 − w ÷ 2 instead of (W − w) ÷ 2
+/// (LAY-041, Q-2205); other rules ignore it.
 #[must_use]
 pub fn place_root(
     rule: &Placement,
@@ -160,6 +162,7 @@ pub fn place_root(
     viewport: [u32; 2],
     scale: UiScale,
     relative_to: Option<Rect>,
+    centre_halves: bool,
 ) -> Rect {
     let screen = viewport_rect(viewport);
     let [width, height] = size(root);
@@ -174,7 +177,11 @@ pub fn place_root(
         Placement::File | Placement::Scaled(_) => root,
         Placement::Centre { offset } | Placement::CentreOnShow { offset } => {
             let [width, height] = size(relative_to.unwrap_or(root));
-            let [x, y] = [(screen_width - width) / 2, (screen_height - height) / 2];
+            let [x, y] = if centre_halves {
+                [screen_width / 2 - width / 2, screen_height / 2 - height / 2]
+            } else {
+                [(screen_width - width) / 2, (screen_height - height) / 2]
+            };
             let [dx, dy] = offset.map(|value| scale.pixels(value));
             with_origin(root, [x.saturating_add(dx), y.saturating_add(dy)])
         }

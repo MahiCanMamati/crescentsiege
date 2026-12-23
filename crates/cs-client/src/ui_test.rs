@@ -72,6 +72,7 @@ pub fn run(
             layout: Some(WindowLayout::Shared(LAYOUT.into())),
             place: Default::default(),
             centre_on: None,
+            centre_halves: false,
             styles: Vec::new(),
             save_position: false,
             slide: None,

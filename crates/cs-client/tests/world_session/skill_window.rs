@@ -1150,3 +1150,252 @@ fn t_skc_03_reset_without_a_confirmation_string_uses_the_quote() {
     clock.run(&mut front);
     notice(&front, "Reset done 20", u32::MAX);
 }
+
+/// Q-2199: the menu fixture with a small `reset_bill` placed clear of the menu's choice, and, when given, a
+/// `nqp.reset.money_text`.
+fn menu_bill_source(money_text: Option<&str>) -> MemorySource {
+    let mut source = source("", &[], false, true, true);
+    let registry = String::from_utf8(source.read(layout::registry::ASSET_ID, 32768).unwrap()).unwrap();
+    let registry = registry.replace(
+        "[reset_bill]\nlayout='ui/reset-bill.cslayout'\nplace='centre'\n",
+        "[reset_bill]\nlayout='ui/reset-bill.cslayout'\nplace='file'\n",
+    );
+    source.insert(layout::registry::ASSET_ID, registry);
+    let mut bill =
+        "format=1\ndesign_size=[1024,768]\n[root]\nkind='window'\nrect=[600,500,780,590]\n".to_owned();
+    for (id, rect, kind) in [
+        ("string_gold", [605, 505, 775, 525], TEXT),
+        ("btn_ok", [605, 535, 685, 558], BUTTON),
+        ("btn_cancel", [695, 535, 775, 558], BUTTON),
+    ] {
+        bill += &format!("[[root.children]]\nid='{id}'\nrect={rect:?}\n{kind}\n");
+    }
+    source.insert(
+        "ui/reset-bill.cslayout",
+        layout::write(&layout::read(bill.as_bytes()).unwrap()).unwrap(),
+    );
+    source.insert(
+        cs_profile::MANIFEST_ID,
+        "name='skill-tests'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['skills','quests_party_ui']\n",
+    );
+    source.insert(
+        "profile/ui/quests_party.toml",
+        money_text.map_or_else(String::new, |text| format!("[nqp.reset]\nmoney_text='{text}'\n")),
+    );
+    source
+}
+
+/// The query a `skill_reset` or `stat_reset` menu choice sends (SKC-018, NQP-031).
+fn reset_query(action: &str) -> ClientMessage {
+    if action == "stat_reset" {
+        ClientMessage::StatReset {
+            npc: NPC,
+            query: true,
+            price: 0,
+        }
+    } else {
+        reset(true, 0)
+    }
+}
+
+/// The perform the bill's OK sends for `price`.
+fn reset_perform(action: &str, price: u64) -> ClientMessage {
+    if action == "stat_reset" {
+        ClientMessage::StatReset {
+            npc: NPC,
+            query: false,
+            price,
+        }
+    } else {
+        reset(false, price)
+    }
+}
+
+/// The answer to a query: `ok` with `price`, or a refusal.
+fn reset_answer(action: &str, ok: bool, price: u64) -> ServerMessage {
+    use cs_client::session::npc::StatResetCode;
+    if action == "stat_reset" {
+        ServerMessage::StatResetResult {
+            query: true,
+            code: if ok {
+                StatResetCode::Ok
+            } else {
+                StatResetCode::NothingToReset
+            },
+            price,
+            free_points: 0,
+            detail: None,
+        }
+    } else {
+        result(
+            true,
+            if ok {
+                SkillResetCode::Ok
+            } else {
+                SkillResetCode::Nothing
+            },
+            price,
+        )
+    }
+}
+
+/// Every reset request and NPC menu request sent.
+fn reset_requests(recording: &Recording) -> Vec<ClientMessage> {
+    recording
+        .messages()
+        .into_iter()
+        .map(|event| event.message)
+        .filter(|message| {
+            matches!(
+                message,
+                ClientMessage::SkillReset { .. }
+                    | ClientMessage::StatReset { .. }
+                    | ClientMessage::NpcMenuChoice { .. }
+                    | ClientMessage::NpcWindowClose { .. }
+            )
+        })
+        .collect()
+}
+
+/// A session whose NPC menu offers `action`, the menu open, the reset query answered `ok` with 1234 or refused, and
+/// `inject(101)` answered by the menu's close from the server.
+fn menu_bill_session(
+    action: &str,
+    money_text: Option<&str>,
+    ok: bool,
+) -> (FrontRuntime, FrameLoop, Recording) {
+    let source = menu_bill_source(money_text);
+    let script = WorldScript::new(OWN)
+        .on_send(inject(100), [(0, menu())])
+        .on_send(reset_query(action), [(0, reset_answer(action, ok, 1234))])
+        .on_send(
+            inject(101),
+            [(
+                0,
+                ServerMessage::NpcWindowClose {
+                    npc: NPC,
+                    window: cs_client::session::messages::NpcWindow::Menu,
+                    code: None,
+                    detail: None,
+                },
+            )],
+        );
+    let action = action.to_owned();
+    let (mut front, mut clock, recording) =
+        movement_session_from(script, &source, |content| skill_tables(content, &action));
+    deliver(&mut front, &mut clock, 100);
+    assert!(shown(&front, "npc_menu"));
+    (front, clock, recording)
+}
+
+/// Clicks the menu's reset choice, which sends the query and leaves the menu open (Q-2199), and reads the answer.
+fn ask(front: &mut FrontRuntime, clock: &mut FrameLoop) {
+    click(front, clock, "npc_menu", "choice");
+    clock.run(front);
+    clock.run(front);
+}
+
+// NQP-031, SKC-018 (Q-2199): an `ok` quote opens the bill over the open menu; while it is shown a click on the
+// menu's choice does nothing; the bill's OK, Cancel, Enter and Escape each close the bill only, OK and Enter sending
+// the perform with the price shown.
+#[test]
+fn nqp_031_q2199_the_reset_bill_opens_over_the_menu_holds_its_input_and_closes_alone() {
+    for action in ["skill_reset", "stat_reset"] {
+        for close in ["btn_ok", "btn_cancel", "enter", "escape"] {
+            let case = format!("{action} {close}");
+            let (mut front, mut clock, recording) = menu_bill_session(action, None, true);
+            ask(&mut front, &mut clock);
+            assert!(shown(&front, "reset_bill"), "{case}");
+            assert!(shown(&front, "npc_menu"), "{case}: the menu stays under the bill");
+            let asked = vec![reset_query(action)];
+            assert_eq!(reset_requests(&recording), asked, "{case}");
+
+            click(&mut front, &mut clock, "npc_menu", "choice");
+            clock.run(&mut front);
+            assert_eq!(
+                reset_requests(&recording),
+                asked,
+                "{case}: the menu's choice does not react under the bill"
+            );
+            assert!(shown(&front, "reset_bill"), "{case}");
+            assert!(shown(&front, "npc_menu"), "{case}");
+
+            match close {
+                "enter" => tap(&mut front, &mut clock, KeyCode::Enter, Some(NamedKey::Enter)),
+                "escape" => tap(&mut front, &mut clock, KeyCode::Escape, Some(NamedKey::Escape)),
+                button => click(&mut front, &mut clock, "reset_bill", button),
+            }
+            clock.run(&mut front);
+            assert!(!shown(&front, "reset_bill"), "{case}: the bill closes");
+            assert!(shown(&front, "npc_menu"), "{case}: the menu stays");
+            let mut expected = asked.clone();
+            if matches!(close, "btn_ok" | "enter") {
+                expected.push(reset_perform(action, 1234));
+            }
+            assert_eq!(reset_requests(&recording), expected, "{case}");
+        }
+    }
+}
+
+// Q-2199: closing the menu closes a bill shown over it.
+#[test]
+fn nqp_031_q2199_closing_the_menu_closes_the_bill_over_it() {
+    for action in ["skill_reset", "stat_reset"] {
+        let (mut front, mut clock, _recording) = menu_bill_session(action, None, true);
+        ask(&mut front, &mut clock);
+        assert!(shown(&front, "reset_bill"), "{action}");
+        deliver(&mut front, &mut clock, 101);
+        clock.run(&mut front);
+        assert!(!shown(&front, "npc_menu"), "{action}");
+        assert!(
+            !shown(&front, "reset_bill"),
+            "{action}: the bill closes with the menu"
+        );
+    }
+}
+
+// SKC-018, NQP-031 (Q-2199): a skill or stat reset choice sends its query and keeps the menu: an `ok` quote opens
+// the bill over it, and a refused query prints its line with the menu still open.
+#[test]
+fn nqp_031_q2199_a_reset_choice_keeps_the_menu_and_a_refusal_prints_its_line() {
+    for action in ["skill_reset", "stat_reset"] {
+        for ok in [true, false] {
+            let case = format!("{action} {ok}");
+            let (mut front, mut clock, recording) = menu_bill_session(action, None, ok);
+            click(&mut front, &mut clock, "npc_menu", "choice");
+            assert!(shown(&front, "npc_menu"), "{case}: the choice keeps the menu");
+            clock.run(&mut front);
+            clock.run(&mut front);
+            assert_eq!(reset_requests(&recording), [reset_query(action)], "{case}");
+            assert!(shown(&front, "npc_menu"), "{case}: the menu stays");
+            assert_eq!(shown(&front, "reset_bill"), ok, "{case}");
+            if !ok {
+                let line = front.hud().unwrap().lines().back().unwrap();
+                let expected = if action == "stat_reset" {
+                    "There are no assigned stat points to reset."
+                } else {
+                    "Nothing to reset"
+                };
+                assert_eq!(line.text, expected, "{case}");
+            }
+        }
+    }
+}
+
+// NQP-031, SKC-018 (Q-2199): both bills draw the price as `nqp.reset.money_text`: ungrouped by default, and in the
+// profile's format when it is set.
+#[test]
+fn nqp_031_q2199_the_bill_price_follows_nqp_reset_money_text() {
+    for action in ["skill_reset", "stat_reset"] {
+        for (money_text, expected) in [(None, "1234"), (Some("{money:int:grouped} gold"), "1,234 gold")] {
+            let (mut front, mut clock, _recording) = menu_bill_session(action, money_text, true);
+            ask(&mut front, &mut clock);
+            assert!(shown(&front, "reset_bill"), "{action}");
+            assert_eq!(
+                text(&front, "reset_bill", "string_gold"),
+                expected,
+                "{action} {money_text:?}"
+            );
+        }
+    }
+}

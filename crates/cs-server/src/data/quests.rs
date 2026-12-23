@@ -193,6 +193,12 @@ pub(crate) struct Filters {
 pub(crate) struct Giver {
     pub template: u32,
     pub filters: Filters,
+    /// The entry's own `list_order` (Q-2200): the quest's place in this NPC's list when this is the
+    /// first entry for the NPC that fits the character; `None` uses the quest's.
+    pub list_order: Option<u32>,
+    /// The entry's own `text` (Q-2201): the line above this NPC's quest list when the entry is the
+    /// one NQS-005 picks; `None` leaves it to the next listed quest or the template's `quest_text`.
+    pub text: Option<String>,
 }
 
 #[derive(Debug)]
@@ -444,6 +450,8 @@ impl Giver {
             return Some(Self {
                 template,
                 filters: Filters::default(),
+                list_order: None,
+                text: None,
             });
         }
         Some(Self {
@@ -452,6 +460,11 @@ impl Giver {
                 classes: field_list(field(&value, "classes")),
                 nations: field_list(field(&value, "nations")),
                 ..Filters::default()
+            },
+            list_order: unsigned(field(&value, "list_order")),
+            text: match field(&value, "text") {
+                Some(Value::Text(text) | Value::Str(text)) => Some((*text).to_owned()),
+                _ => None,
             },
         })
     }

@@ -719,6 +719,94 @@ async fn nqs_045_a_damager_that_logged_out_keeps_its_kill_credit() {
     world.end().await;
 }
 
+/// NQS-045, ARCH-081, on a database file: the kill credit of a damager that logged out, which
+/// storage turns away because its retry backlog is full (`queue_full`), is kept and offered
+/// again until storage takes it, and the character's next selection waits for it: with storage
+/// busy, the owner selects the character again before the credit is written, and it still
+/// enters with the credit (the step `ready`), never with the record as it was before the kill.
+#[tokio::test]
+async fn nqs_045_arch_081_a_credit_turned_away_by_full_storage_is_written_before_the_next_entry() {
+    let _timed = Timed::start("nqs_045_queue_full");
+    let work = tempfile::tempdir().unwrap();
+    let db = work.path().join("cs.db");
+    let world = World::start_on_file(
+        quest_content(false, ""),
+        |config| {
+            config.worlds[0].simulation_seed = Some(10_407);
+            config.storage.busy_timeout = Duration::from_millis(30);
+            config.storage.task.max_pending_retries = 1;
+            config.storage.task.max_write_retries = u32::MAX;
+            config.storage.task.initial_retry_backoff = Duration::from_millis(10);
+            config.storage.task.max_retry_backoff = Duration::from_millis(20);
+        },
+        &db,
+    )
+    .await;
+    let record = QuestRecord {
+        variant: 1,
+        counters: [1, 0, 0, 0],
+        ..stored(StoredStatus::Active, 1, 0, None)
+    };
+    let departed = seed_player(&world, "QuestDeparted", 11, BTreeMap::from([(41, record)])).await;
+    let finisher = seed_player(&world, "QuestFinisher", 11, BTreeMap::new()).await;
+    let spare = seed_player(&world, "QuestSpare", 11, BTreeMap::new()).await;
+    let (mut gone, gone_entity, entry) = world.join("QuestDeparted", departed).await;
+    let monster = entry.npcs().find(|npc| npc.template == 18).unwrap().id;
+    let (mut closer, _, _) = world.join("QuestFinisher", finisher).await;
+    gm(&mut gone, "give 501 2").await;
+    world
+        .zone(CombatTestCommand::Strike {
+            attacker: gone_entity,
+            target: monster,
+        })
+        .await;
+    gone.send(ClientMessage::Logout(cs_bot::proto::Logout {}))
+        .unwrap();
+    assert_eq!(closed(&mut gone).await, cs_bot::proto::DisconnectReason::Other);
+    drop(gone);
+    // Back at character selection before storage is made busy.
+    let back = world.relogged("QuestDeparted").await;
+
+    // Storage busy, and its retry backlog full with one write waiting.
+    let busy = rusqlite::Connection::open(&db).unwrap();
+    busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let spare_state = world.saved(spare).await;
+    let parked = world.storage().save_character_state(spare, spare_state).unwrap();
+    timeout(WATCHDOG, async {
+        while world.storage().pending_retries_len() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the parked write never waited for a retry");
+
+    closer
+        .send(ClientMessage::Target(cs_bot::proto::Target {
+            target: Some(monster),
+        }))
+        .unwrap();
+    gm(&mut closer, "kill").await;
+    let mut back = back;
+    back.send(ClientMessage::SelectCharacter(cs_bot::proto::SelectCharacter {
+        id: departed.0,
+    }))
+    .unwrap();
+    busy.execute_batch("ROLLBACK").unwrap();
+    drop(busy);
+    parked.await.unwrap();
+
+    let entered = message(&mut back, |message| match message {
+        ServerMessage::EnterWorld(entered) => Some(entered),
+        _ => None,
+    })
+    .await;
+    let entry = back.zone_ready(entered.zone).await.unwrap();
+    let listed = &entry.quest_lists[0].records[0];
+    assert_eq!((listed.quest, listed.status), (41, QuestStatus::Ready));
+    assert_eq!(listed.counters, [2, 1, 0, 0]);
+    world.end().await;
+}
+
 /// NQS-046, NQS-047, NQS-048, NQS-052: an inventory change that meets the needs makes the step
 /// `ready`, one that unmeets them `unready`; the ready step's dialogue is a `viewer_pick` with the
 /// ready text; a completion checks the pick (`choose`), the free places (`no_space`), the weight
@@ -1376,6 +1464,147 @@ async fn nqs_005_a_promoted_class_sees_its_line_filtered_quests() {
             (603, None),
             (604, None),
             (605, None)
+        ]
+    );
+    world.end().await;
+}
+
+/// NQS-005, Q-2200: a quest offered at an NPC sorts by the `list_order` of its first `giver` entry
+/// for that NPC that fits the character, not by its first entry's: 120's entries for class groups
+/// 2, 5, 7 and 11 carry 1, 2, 3 and 40, so the class-11 character sees it after 121 (20, its one
+/// entry fitting by class line). 122's fitting entry has no `list_order` and uses the quest's (30);
+/// 123 is listed from its own `active` record and uses the quest's (35), not its giver entry's (1).
+#[tokio::test]
+async fn nqs_005_q_2200_list_sorts_by_the_fitting_giver_entrys_list_order() {
+    let _timed = Timed::start("nqs_005_q_2200");
+    let quests = "
+[[row]]
+id=120
+title='test.quest'
+list_order=50
+giver=[{template=4,classes=[2],list_order=1},{template=4,classes=[5],list_order=2},{template=4,classes=[7],list_order=3},{template=4,classes=[11],list_order=40}]
+[[row]]
+id=121
+title='test.quest'
+list_order=50
+giver=[{template=4,classes=[1],list_order=20}]
+[[row]]
+id=122
+title='test.quest'
+list_order=30
+giver=[{template=4,classes=[2],list_order=5},{template=4,classes=[11]}]
+[[row]]
+id=123
+title='test.quest'
+list_order=35
+giver=[{template=4,classes=[11],list_order=1}]
+";
+    let mut steps = String::new();
+    for id in 120..=123 {
+        writeln!(
+            steps,
+            "[[row]]\nquest={id}\nstep=1\nvariant=0\nnpc=4\ntext_offer='test.offer'"
+        )
+        .unwrap();
+    }
+    let world = quest_world(small_content(
+        "",
+        "[quests]\nnpc_more=false\nnpc_list_done=false",
+        quests,
+        &steps,
+    ))
+    .await;
+    let id = seed_player(
+        &world,
+        "Ranked",
+        11,
+        BTreeMap::from([(123, stored(StoredStatus::Active, 1, 0, None))]),
+    )
+    .await;
+    let (mut bot, _, entry) = world.join("Ranked", id).await;
+    let giver = entry.npcs().find(|npc| npc.template == 4).unwrap().id;
+    let list = npc_quest_list(&mut bot, giver).await;
+    assert_eq!(
+        list.quests.iter().map(|row| row.quest).collect::<Vec<_>>(),
+        [121, 122, 123, 120]
+    );
+    world.end().await;
+}
+
+/// NQS-005, Q-2201: the NPC quest list's `text` is the first listed quest's first fitting `giver`
+/// entry's `text`; when that has none, the first non-null `text` of a fitting entry of the other
+/// listed quests in list order; else the template's `quest_text`. The class-2 character's first
+/// quest (130) fits by its first entry ('test.first'); the class-11 character's 130 fits by an
+/// entry without one, so 131's ('test.second') is used over 132's and the unlisted 133's; the
+/// class-1 character's quests (134, 135) carry none for it (134's text is on an entry that does
+/// not fit), so the template's `quest_text` stays.
+#[tokio::test]
+async fn nqs_005_q_2201_list_text_comes_from_the_fitting_giver_entries() {
+    let _timed = Timed::start("nqs_005_q_2201");
+    let quests = "
+[[row]]
+id=130
+title='test.quest'
+list_order=1
+giver=[{template=4,classes=[2],text='test.first'},{template=4,classes=[11]}]
+[[row]]
+id=131
+title='test.quest'
+list_order=2
+giver=[{template=4,classes=[11],text='test.second'}]
+[[row]]
+id=132
+title='test.quest'
+list_order=3
+giver=[{template=4,classes=[11],text='test.third'}]
+[[row]]
+id=133
+title='test.quest'
+level_min=50
+giver=[{template=4,classes=[11],text='test.unlisted'}]
+[[row]]
+id=134
+title='test.quest'
+list_order=4
+giver=[{template=4,classes=[1]},{template=4,classes=[2],text='test.unfit'}]
+[[row]]
+id=135
+title='test.quest'
+list_order=5
+giver=[{template=4}]
+";
+    let mut steps = String::new();
+    for id in 130..=135 {
+        writeln!(
+            steps,
+            "[[row]]\nquest={id}\nstep=1\nvariant=0\ntext_offer='test.offer'"
+        )
+        .unwrap();
+    }
+    let world = quest_world(small_content(
+        "",
+        "[quests]\nnpc_more=false\nnpc_list_done=false",
+        quests,
+        &steps,
+    ))
+    .await;
+    let mut seen = Vec::new();
+    for (name, class) in [("Second", 2), ("Eleventh", 11), ("First", 1)] {
+        let id = seed_player(&world, name, class, BTreeMap::new()).await;
+        let (mut bot, _, entry) = world.join(name, id).await;
+        let giver = entry.npcs().find(|npc| npc.template == 4).unwrap().id;
+        let list = npc_quest_list(&mut bot, giver).await;
+        seen.push((
+            list.quests.iter().map(|row| row.quest).collect::<Vec<_>>(),
+            list.text,
+        ));
+    }
+    assert_eq!(
+        seen,
+        [
+            (vec![130, 134, 135], "test.first".to_owned()),
+            (vec![130, 131, 132, 134, 135], "test.second".to_owned()),
+            (vec![134, 135], "test.quest_text".to_owned()),
         ]
     );
     world.end().await;

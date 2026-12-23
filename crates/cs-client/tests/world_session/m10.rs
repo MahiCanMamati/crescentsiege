@@ -1464,7 +1464,8 @@ rect=[110,55,200,80]
     front.send_world(quote).unwrap();
     clock.run(&mut front);
     assert!(visible(&front, "reset_bill"));
-    assert_eq!(text_control(&front, "reset_bill", "string_gold"), "1,234");
+    // `nqp.reset.money_text` (default `{money:int}`) draws the price ungrouped (Q-2199).
+    assert_eq!(text_control(&front, "reset_bill", "string_gold"), "1234");
     ui_click(&mut front, &mut clock, "reset_bill", "btn_ok");
     assert!(!visible(&front, "reset_bill"));
     assert!(recording.messages().iter().any(|entry| entry.message == pay));

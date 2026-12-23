@@ -9,6 +9,9 @@ Format and public-interface changes (ARCH-012).
   character, else by the quest's own (Q-2200); the list's greeting is the first listed quest's first fitting entry's
   `text`, else another listed quest's, else the template's `quest_text` (Q-2201) (NQS-005). A profile that restates
   the `quests` schema may add the fields (TBL-011).
+- Profile API 3.0: `nqp.reset.money_text` (string, MSG format, default `{money:int}`; `profile/ui/quests_party.toml`
+  `[nqp.reset]`), the format of the price both reset bills show in `string_gold`, with the price as `{money}`; the
+  default draws it ungrouped (NQP-031, SKC-018, Q-2199). `iwn.money_text` no longer formats it.
 - Profile API 3.0: `clans.symbol.cost_line` (optional string ID, `profile/social.toml` `[clans]`), the line a
   symbol registration's `ok` result prints with the fee it reports as `{amount}` when that is above 0 (CSC-084,
   Q-2176).

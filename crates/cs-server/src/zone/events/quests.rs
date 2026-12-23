@@ -263,7 +263,9 @@ impl Zone {
             _ => true,
         };
         let more = config.quest_more && another_talk;
-        let text = quest_text(data, template);
+        // Q-2201: a fitting giver entry's `text` of the listed quests, else the template's.
+        let text = state::giver_list_text(data, &player.character, &ids, template)
+            .map_or_else(|| quest_text(data, template), str::to_owned);
         let title = npc_data.combat.dialogue_title.map(str::to_owned);
         // Q-1938: the template's `quest_portrait` in the trailing block; 0 (none) is left out.
         let portrait = npc_data.combat.quest_portrait;
@@ -411,14 +413,16 @@ impl Zone {
         }
     }
 
-    /// NQS-005's relevant quests of the NPC template `template` for `player`, in `list_order` then
-    /// id order, at most 32 distinct ones.
+    /// NQS-005's relevant quests of the NPC template `template` for `player`, in `list_order` (the
+    /// fitting giver entry's, else the quest's, Q-2200) then id order, at most 32 distinct ones.
     fn relevant_quests(&self, player: &Resident, template: u32) -> Vec<u32> {
         let character = &player.character;
         let data = &self.simulation.data;
         let now = state::now(&self.simulation);
         let records = &character.state.events.quests;
-        let mut ids = BTreeSet::new();
+        // Q-2200: a quest offered here sorts by its fitting giver entry's `list_order`; one listed only
+        // from its own record by the quest's. The giver's key is kept when both apply.
+        let mut orders = BTreeMap::new();
         for &id in data.quests.givers.get(&template).into_iter().flatten() {
             if let Some(quest) = data.quests.entries.get(&id)
                 && state::giver_matches(data, character, quest, template)
@@ -428,7 +432,7 @@ impl Zone {
                     || (!quest.hidden
                         && state::start_variant(data, character, quest, id, false, now).is_ok()))
             {
-                ids.insert((quest.list_order, id));
+                orders.insert(id, state::giver_list_order(data, character, quest, template));
             }
         }
         for (&id, record) in records {
@@ -453,9 +457,13 @@ impl Zone {
                 QuestStatus::Available | QuestStatus::Done => false,
             };
             if relevant {
-                ids.insert((quest.list_order, id));
+                orders.entry(id).or_insert(quest.list_order);
             }
         }
+        let ids = orders
+            .into_iter()
+            .map(|(id, order)| (order, id))
+            .collect::<BTreeSet<_>>();
         ids.into_iter().take(32).map(|(_, id)| id).collect()
     }
 
@@ -598,7 +606,8 @@ impl Zone {
                         quest = id,
                         template,
                         reason = "over_32",
-                        list_order = quest.list_order,
+                        // Q-2200: the key it sorted by, its fitting giver entry's or its own.
+                        list_order = state::giver_list_order(data, character, quest, template),
                         "quest list leaves out a quest"
                     );
                 }

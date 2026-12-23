@@ -78,8 +78,8 @@ pub(super) struct Exporter<'a> {
     pub profile: &'a RuntimeProfile,
     cancelled: &'a dyn Fn() -> bool,
     pub glb: Glb,
-    /// Each texture asset's image, and each (image, sampler) pair's texture.
-    pub images: BTreeMap<String, Result<usize, String>>,
+    /// Each texture asset's image with its texels' alpha coverage, and each (image, sampler) pair's texture.
+    pub images: BTreeMap<String, Result<(usize, super::texture::Coverage), String>>,
     pub textures: BTreeMap<(usize, usize), usize>,
     pub samplers: BTreeMap<[u32; 4], usize>,
     /// Each texture asset that is a texture sequence (TEX-030), and `None` for one that is not.

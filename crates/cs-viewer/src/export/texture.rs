@@ -11,6 +11,9 @@
 //! (its KTX2 transfer function) has its red, green and blue converted from linear to sRGB with the standard transfer
 //! function (IEC 61966-2-1), alpha untouched, and `cs_colour_space` in the image's `extras` records the package's
 //! value.
+//!
+//! The texels' [`Coverage`] (how many are opaque or truly translucent) goes with the PNG, so an alpha-blended part's
+//! alpha mode follows what the file holds (Q-2203).
 
 use cs_engine::assets::read_kind;
 use cs_formats::texture::{self, DeviceCaps, PixelFormat, Texture, sequence};
@@ -30,6 +33,39 @@ pub(super) struct Png {
     pub bytes: Vec<u8>,
     /// What the image is: the asset, the frame of a sequence it came from, and whether it was decoded.
     pub extras: Value,
+    /// How the PNG's texels' alpha reads.
+    pub coverage: Coverage,
+}
+
+/// How a texture's alpha reads (Q-2203), which decides an alpha-blended part's glTF alpha mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Coverage {
+    /// Every texel's alpha is 255.
+    Opaque,
+    /// More than 10% of the texels have an alpha from [`TRANSLUCENT`]'s start to its end.
+    Translucent,
+    /// Neither: mostly fully transparent or fully opaque texels.
+    Cutout,
+}
+
+/// The alphas of a truly translucent texel (Q-2203).
+pub(super) const TRANSLUCENT: std::ops::RangeInclusive<u8> = 16..=239;
+
+/// The [`Coverage`] of straight-alpha RGBA8 `pixels`: translucent when more than a tenth of the texels have an alpha in
+/// [`TRANSLUCENT`] (exactly a tenth is a cut-out), opaque when every alpha is 255 (as is no texel at all).
+pub(super) fn coverage(pixels: &[u8]) -> Coverage {
+    let texels = pixels.as_chunks::<4>().0;
+    let translucent = texels
+        .iter()
+        .filter(|[.., alpha]| TRANSLUCENT.contains(alpha))
+        .count();
+    if translucent * 10 > texels.len() {
+        Coverage::Translucent
+    } else if texels.iter().all(|&[.., alpha]| alpha == 255) {
+        Coverage::Opaque
+    } else {
+        Coverage::Cutout
+    }
 }
 
 /// Straight-alpha RGBA8 rows.
@@ -111,6 +147,7 @@ pub(super) fn png(resolver: &Resolver, id: &str) -> Result<Png, ExportError> {
     Ok(Png {
         bytes: encode(&image).map_err(asset_error)?,
         extras: Value::Object(extras),
+        coverage: coverage(&image.pixels),
     })
 }
 

@@ -1235,6 +1235,7 @@ impl FrontRuntime {
             windows.viewport(),
             scale,
             relative,
+            definition.centre_halves,
         );
         self.ui.windows.move_to(id, [x, y]);
     }

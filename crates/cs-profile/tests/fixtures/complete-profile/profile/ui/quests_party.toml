@@ -36,6 +36,7 @@ box_codes = []
 [nqp.reset]
 colour = 4294967295
 unequipped_first = false
+money_text = "{money:int}"
 
 [nqp.notice]
 style = 0

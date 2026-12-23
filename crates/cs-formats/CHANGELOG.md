@@ -4,6 +4,12 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Window registry entries take `centre_halves` (LAY-041, Q-2205), a bool on the new `Window::centre_halves`
+  (default false): a `centre` or `centre_on_show` window is then centred as W ÷ 2 − w ÷ 2 instead of
+  (W − w) ÷ 2. `read` and `validate` refuse it set on any other placement ("centre_halves requires centre or
+  centre_on_show placement"). Breaking: `Window` has the new field `centre_halves`, so code that builds it with a
+  struct literal must set it.
+
 - Window registry entries take `form` (LAY-040, Q-2196): `"current"` (the default) or `"older"`, read into the new
   `layout::registry::WindowForm` on `Window::form`. It only picks the way-in route `check-content` checks a window
   by. Breaking: `Window` has the new field `form`, so code that builds it with a struct literal must set it.

@@ -423,6 +423,7 @@ impl FrontRuntime {
         self.advance_nqp_notices();
         self.advance_party();
         self.advance_board();
+        self.close_reset_bills_without_menu();
         let accepts_input = self.ui_enabled && !trade_active;
         self.advance_war_map(accepts_input.then_some(&*frame));
         if !accepts_input {

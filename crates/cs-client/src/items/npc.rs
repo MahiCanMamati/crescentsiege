@@ -252,7 +252,7 @@ impl Npc {
         };
         if choice.action == "menu" {
             menu.waiting = true;
-        } else if choice.action != "stat_reset" {
+        } else if !matches!(choice.action.as_str(), "stat_reset" | "skill_reset") {
             self.close_menu(core, ui, windows, false);
         }
         Some(Effect::Send(message))

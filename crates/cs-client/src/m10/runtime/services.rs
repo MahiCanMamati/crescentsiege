@@ -18,6 +18,8 @@ use crate::{
 const WARP: &str = "warp_list";
 const BILL: &str = "reset_bill";
 const OBJECT_CONFIRM: &str = "nqp.object.confirm";
+/// NQP-031 (Q-2199): the default of `nqp.reset.money_text`.
+const RESET_MONEY: &str = "{money:int}";
 
 #[derive(Debug)]
 struct Warp {
@@ -28,20 +30,29 @@ struct Warp {
     entries: Vec<WarpEntry>,
 }
 
+/// A shown stat reset bill (NQP-031); `menu` when it opened over the NPC's open menu (Q-2199).
+#[derive(Debug, Clone, Copy)]
+struct Bill {
+    window: WindowId,
+    npc: EntityId,
+    price: u64,
+    menu: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct State {
     warp: Option<Warp>,
     selected_warp: Option<(u32, String)>,
     movement_until: Option<f64>,
     stat_request: Option<(EntityId, bool)>,
-    bill: Option<(WindowId, EntityId, u64)>,
+    bill: Option<Bill>,
     confirmed_object: Option<u32>,
 }
 
 impl State {
     pub(super) fn owns(&self, window: WindowId) -> bool {
         self.warp.as_ref().is_some_and(|warp| warp.window == window)
-            || self.bill.is_some_and(|(id, _, _)| id == window)
+            || self.bill.is_some_and(|bill| bill.window == window)
     }
 
     pub(super) fn warp_pending(&self) -> bool {
@@ -54,7 +65,7 @@ impl State {
 }
 
 impl FrontRuntime {
-    pub(super) fn nqp_menu_open(&self, npc: EntityId) -> bool {
+    pub(in crate::front) fn nqp_menu_open(&self, npc: EntityId) -> bool {
         self.hud.as_ref().is_some_and(|hud| {
             hud.items
                 .npc_windows
@@ -63,6 +74,31 @@ impl FrontRuntime {
                 .and_then(|id| self.ui.windows.window(id))
                 .is_some_and(|window| window.visible())
         })
+    }
+
+    /// NQP-031, SKC-018 (Q-2199): a reset bill's price as `nqp.reset.money_text` (default `{money:int}`, ungrouped),
+    /// with the price as `{money}`.
+    pub(in crate::front) fn nqp_reset_money(&self, price: u64) -> String {
+        let format = self
+            .content
+            .profile
+            .str("nqp.reset.money_text")
+            .unwrap_or(RESET_MONEY);
+        cs_formats::strings::format::Formatter::new(&self.options.language)
+            .format(format, |field| (field == "money").then_some(Value::UInt(price)))
+    }
+
+    /// Q-2199: a reset bill shown over the NPC's open menu closes when that menu closes, whatever closed it.
+    pub(super) fn close_reset_bills_without_menu(&mut self) {
+        if self
+            .nqp
+            .services
+            .bill
+            .is_some_and(|bill| bill.menu && !self.nqp_menu_open(bill.npc))
+        {
+            self.close_nqp_bill();
+        }
+        self.close_skill_bill_without_menu();
     }
 
     pub(super) fn nqp_close_npc_window(&mut self, npc: EntityId, window: NpcWindow) {
@@ -155,17 +191,18 @@ impl FrontRuntime {
                     && *code == StatResetCode::Ok
                     && let Some(window) = self.nqp_window(BILL)
                 {
-                    let format = cs_profile::engine::items_ui::money_template(
-                        &self.content.profile,
-                        &self.content.strings,
-                        &self.options.language,
-                    );
-                    let money = cs_formats::strings::format::Formatter::new(&self.options.language)
-                        .format(&format.text, |field| {
-                            (field == "money").then_some(Value::UInt(*price))
-                        });
+                    let money = self.nqp_reset_money(*price);
                     self.nqp_set_text(BILL, "string_gold", money);
-                    self.nqp.services.bill = Some((window, npc, *price));
+                    // Q-2199: over the NPC's open menu the bill takes the mouse while it has focus, so the menu's
+                    // controls do not react; its keys are the focused bill's.
+                    let menu = self.nqp_menu_open(npc);
+                    self.ui.windows.set_exclusive_mouse(window, menu);
+                    self.nqp.services.bill = Some(Bill {
+                        window,
+                        npc,
+                        price: *price,
+                        menu,
+                    });
                     self.ui.windows.show(window, false);
                     self.ui.windows.focus(window);
                 } else {
@@ -286,7 +323,7 @@ impl FrontRuntime {
             } if matches!(window, NpcWindow::Quests | NpcWindow::StatReset | NpcWindow::Warp) => {
                 match window {
                     NpcWindow::StatReset => {
-                        if self.nqp.services.bill.is_some_and(|(_, id, _)| id == *npc) {
+                        if self.nqp.services.bill.is_some_and(|bill| bill.npc == *npc) {
                             self.close_nqp_bill();
                         }
                         if self.nqp.services.stat_request.is_some_and(|(id, _)| id == *npc) {
@@ -415,8 +452,8 @@ impl FrontRuntime {
     }
 
     fn close_nqp_bill(&mut self) {
-        if let Some((window, _, _)) = self.nqp.services.bill.take() {
-            self.ui.windows.hide_immediately(window);
+        if let Some(bill) = self.nqp.services.bill.take() {
+            self.ui.windows.hide_immediately(bill.window);
         }
     }
 
@@ -429,7 +466,11 @@ impl FrontRuntime {
 
     pub(super) fn nqp_service_input(&mut self, frame: &UiFrame, escape: Option<WindowId>) {
         let focused = self.ui.windows.focused();
-        if let Some((window, npc, price)) = self.nqp.services.bill {
+        // Q-2199: the bill's buttons and keys close the bill only; a menu under it stays.
+        if let Some(Bill {
+            window, npc, price, ..
+        }) = self.nqp.services.bill
+        {
             if escape == Some(window) || self.nqp_clicked(frame, BILL, "btn_cancel") {
                 self.close_nqp_bill();
             } else if self.nqp_clicked(frame, BILL, "btn_ok")

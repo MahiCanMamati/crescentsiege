@@ -110,6 +110,8 @@ mod script_verbs;
 mod services;
 #[path = "unit_server/sessions.rs"]
 mod sessions;
+#[path = "unit_server/simulation.rs"]
+mod simulation;
 #[path = "unit_server/social.rs"]
 mod social;
 #[path = "unit_server/social_services.rs"]
