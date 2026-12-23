@@ -480,6 +480,19 @@ impl Server {
         Ok(())
     }
 
+    /// REF-030 (Q-2224): the character's next login sends no `story_scene` from its own triggers (the `on_login`
+    /// event and the automatic quest offer or start); the rest of those runs, other scenes in that session and
+    /// later logins are unchanged. Held in memory only, no record changes. Call before the character enters.
+    pub fn skip_login_story_scenes_for_test(
+        &self,
+        world: WorldId,
+        character: CharId,
+    ) -> Result<(), ReplayHookError> {
+        let simulation = self.simulation.as_ref().ok_or(ZoneError::Closed)?;
+        simulation.skip_login_story_scenes(world, character);
+        Ok(())
+    }
+
     /// Sets the resident as its nation's ruler with the configured title and the given report flag.
     pub async fn set_king_for_test(
         &self,

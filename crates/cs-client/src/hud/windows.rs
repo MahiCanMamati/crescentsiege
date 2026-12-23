@@ -56,15 +56,8 @@ impl Windows {
                     windows.prioritise_entry(id);
                 }
                 created.push(id);
-                if matches!(
-                    role,
-                    WindowRole::HpBar
-                        | WindowRole::TaskBar
-                        | WindowRole::Hotkeys
-                        | WindowRole::Chat
-                        | WindowRole::InfoBox
-                ) && self.has_layout(windows, role)
-                {
+                // The entry set shared with the viewer's HUD preview (ENG-160, Q-2220).
+                if role.shown_on_entry() && self.has_layout(windows, role) {
                     // In role order, so a later window draws over an earlier one (UIS-024, Q-1778).
                     windows.show_silently(id);
                 }

@@ -90,6 +90,7 @@ fn viewer_pane(path: &Path) -> Result<ViewerPane, String> {
         Subject::HudSet {
             set: None,
             ui_scale: None,
+            all_windows: false,
         },
         Subject::Model,
     ));

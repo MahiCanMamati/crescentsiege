@@ -93,6 +93,8 @@ impl Zone {
                 answer: Answer::default(),
                 gm_reply: None,
                 result: None,
+                #[cfg(feature = "test-hooks")]
+                drop_story_scenes: false,
             },
         );
     }

@@ -711,6 +711,7 @@ fn eng_160_a_layout_window_and_the_hud_set_reach_ready() {
         Subject::HudSet {
             set: None,
             ui_scale: Some(1.0),
+            all_windows: true,
         },
     );
     assert_drawn(&hud, "HUD set");
@@ -719,6 +720,54 @@ fn eng_160_a_layout_window_and_the_hud_set_reach_ready() {
     assert_drawn(&resized, "HUD set at another resolution");
     assert_ne!(resized, hud, "the HUD set was not laid out again");
     assert_eq!(viewport.state(), &ViewportState::Ready);
+}
+
+// ENG-160 (Q-2220): the HUD subject draws, by default, only the windows the client shows on entering the world with
+// no input (`WindowRole::entry_set`, the code the client's world entry uses), by window ID: the bars, task bar, hot
+// keys, chat and info box, and no exit menu, world map or help; `all_windows` draws every HUD window the registry
+// names.
+#[test]
+fn eng_160_q2220_the_hud_subject_draws_the_world_entry_set_by_default() {
+    use cs_profile::engine::hud::WindowRole;
+    let folder = folder(cs_testdata::smoke::generate);
+    let mut viewport = self::viewport(folder.path());
+    viewport.set_resolution(HUD_RESOLUTION);
+    let subject = |all_windows| Subject::HudSet {
+        set: None,
+        ui_scale: Some(1.0),
+        all_windows,
+    };
+    // The smoke release's window art draws nothing visible of its own (its full set draws only through the
+    // minimap, which HUD-150 leaves out at entry here), so the entry set is checked by window ID, and against the
+    // whole set's picture.
+    let entry = show(&mut viewport, subject(false));
+    let drawn = viewport.layout_windows().unwrap().to_vec();
+    for name in ["hp_bar", "task_bar", "chat"] {
+        assert!(
+            drawn.iter().any(|window| window == name),
+            "{name} missing from {drawn:?}"
+        );
+    }
+    for name in ["exit_menu", "world_map", "help", "command_list"] {
+        assert!(
+            !drawn.iter().any(|window| window == name),
+            "{name} drawn in {drawn:?}"
+        );
+    }
+
+    let all = show(&mut viewport, subject(true));
+    assert_drawn(&all, "the whole HUD set");
+    let every = viewport.layout_windows().unwrap().to_vec();
+    // The entry set, by window ID, of the windows the registry names (every one `all_windows` draws).
+    let expected: Vec<String> = WindowRole::entry_set(&viewport.assets().unwrap().profile.profile, true)
+        .into_iter()
+        .map(|role| role.name().to_owned())
+        .filter(|name| every.contains(name))
+        .collect();
+    assert_eq!(drawn, expected);
+    assert!(every.len() > drawn.len(), "{every:?} vs {drawn:?}");
+    assert!(drawn.iter().all(|window| every.contains(window)));
+    assert_ne!(all, entry, "all_windows drew the same picture");
 }
 
 // ENG-160: a front-end screen draws the windows of the front-end set it shows, as the layout subject draws them,

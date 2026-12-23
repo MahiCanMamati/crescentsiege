@@ -47,6 +47,9 @@ pub(super) struct Invocation {
     answer: Answer,
     gm_reply: Option<QuestGmReply>,
     result: Option<EventReply>,
+    /// REF-030 (Q-2224): one of an armed login's own triggers, whose `story_scene` actions are dropped.
+    #[cfg(feature = "test-hooks")]
+    drop_story_scenes: bool,
 }
 
 enum Program {
@@ -256,6 +259,8 @@ impl Zone {
             refuse(result, "character is unavailable");
             return;
         };
+        #[cfg(feature = "test-hooks")]
+        let drop_story_scenes;
         let answer = {
             let mut live = player.session.live();
             while live
@@ -276,6 +281,10 @@ impl Zone {
                 return;
             }
             live.event_runs.push_back(now);
+            #[cfg(feature = "test-hooks")]
+            {
+                drop_story_scenes = std::mem::take(&mut live.drop_next_scenes);
+            }
             live.event_answer.clone()
         };
         let invocation = Invocation {
@@ -284,6 +293,8 @@ impl Zone {
             answer,
             gm_reply: None,
             result,
+            #[cfg(feature = "test-hooks")]
+            drop_story_scenes,
         };
         self.queue_event(entity, invocation);
     }
@@ -325,12 +336,16 @@ impl Zone {
             return;
         };
         let answer = player.session.live().event_answer.clone();
+        #[cfg(feature = "test-hooks")]
+        let drop_story_scenes = std::mem::take(&mut player.session.live().drop_next_scenes);
         let invocation = Invocation {
             npc,
             program: Program::Quest(work),
             answer,
             gm_reply,
             result: None,
+            #[cfg(feature = "test-hooks")]
+            drop_story_scenes,
         };
         self.queue_event(entity, invocation);
     }
@@ -416,6 +431,12 @@ impl Zone {
                 Flow::Next
             }
         };
+        // REF-030 (Q-2224): an armed login's own triggers send no story scene; the rest of the run is unchanged.
+        #[cfg(feature = "test-hooks")]
+        if invocation.drop_story_scenes {
+            run.effects
+                .retain(|effect| !matches!(effect, Effect::Message(_, ServerMessage::StoryScene(_))));
+        }
         let outcome = match (flow, run.exceeded) {
             (_, Some(Limit::Depth)) => "event reached its depth limit",
             (_, Some(Limit::Steps)) => "event reached its step limit",
@@ -883,10 +904,28 @@ impl Zone {
         };
         let first = !std::mem::replace(&mut player.session.live().event_login, true);
         if first {
+            // REF-030 (Q-2224): a login armed by `skip_login_story_scenes_for_test` marks the run each of its own
+            // triggers builds, and only that run, so nothing it later causes is marked.
+            #[cfg(feature = "test-hooks")]
+            let armed = std::mem::take(&mut player.session.live().skip_login_scenes);
+            #[cfg(feature = "test-hooks")]
+            let mark = |zone: &Self, on: bool| {
+                if let Some(player) = zone.residents.get(&entity) {
+                    player.session.live().drop_next_scenes = on;
+                }
+            };
             if event != 0 {
+                #[cfg(feature = "test-hooks")]
+                mark(self, armed);
                 self.start_event(entity, None, event, Trigger::Login);
+                #[cfg(feature = "test-hooks")]
+                mark(self, false);
             }
+            #[cfg(feature = "test-hooks")]
+            mark(self, armed);
             self.automatic_quest(entity);
+            #[cfg(feature = "test-hooks")]
+            mark(self, false);
         }
     }
 

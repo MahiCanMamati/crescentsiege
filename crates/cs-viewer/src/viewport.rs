@@ -108,8 +108,15 @@ pub enum Subject {
         /// The UI scale; `None` is the profile's `ui.scale` default.
         ui_scale: Option<f64>,
     },
-    /// Every HUD window the registry names (HUD-001), drawn together as [`Subject::LayoutWindow`] draws one.
-    HudSet { set: Option<u32>, ui_scale: Option<f64> },
+    /// The HUD (HUD-001), drawn together as [`Subject::LayoutWindow`] draws one window. By default only the windows
+    /// `cs-client` shows on entering the world with no input ([`cs_profile::engine::hud::WindowRole::entry_set`]:
+    /// the bars, task bar, hot keys, chat and info box, and the minimap under HUD-150's rule, as on entry into a zone
+    /// with a map); `all_windows` draws every HUD window the registry names instead, for layout work (ENG-160, Q-2220).
+    HudSet {
+        set: Option<u32>,
+        ui_scale: Option<f64>,
+        all_windows: bool,
+    },
     /// A mesh, shape or character asset as authored.
     Model(AssetId),
     /// A character assembled from a look, posed by a clip; [`Viewport::set_heading`] turns it.
@@ -1185,6 +1192,15 @@ impl Viewport {
         }
     }
 
+    /// The registry windows a layout subject (a layout window, the HUD or a front-end screen) draws, by name in draw
+    /// order; `None` for other subjects or before the subject has loaded (ENG-160, Q-2220).
+    pub fn layout_windows(&self) -> Option<&[String]> {
+        match &self.scene {
+            Scene::Layout(layout) => Some(layout.window_names()),
+            _ => None,
+        }
+    }
+
     /// Whether the effect subject shown draws anything over one loop (ENG-160), for a host to show:
     /// [`EffectVisibility::NothingDrawn`] gives the reason when nothing draws (no parts, no part starting before the
     /// effect's life ends, only empty frames the profile skips, or every part hidden or transparent throughout), which
@@ -1811,9 +1827,13 @@ impl Loader<'_> {
                 *set,
                 *ui_scale,
             )?)),
-            Subject::HudSet { set, ui_scale } => Scene::Layout(Box::new(layout::LayoutScene::load(
+            Subject::HudSet {
+                set,
+                ui_scale,
+                all_windows,
+            } => Scene::Layout(Box::new(layout::LayoutScene::load(
                 self.layout_context(),
-                layout::Windows::Hud,
+                layout::Windows::Hud { all: *all_windows },
                 *set,
                 *ui_scale,
             )?)),

@@ -122,6 +122,8 @@ pub(super) struct Link {
     pub server_list: Option<Vec<crate::front::messages::WorldSummary>>,
     /// Q-2002 (REF-035): the start's held quests, whose records must not reach the client.
     pub held: HeldWatch,
+    /// Q-2212 (REF-030): a start's entry `StoryScene`, held back from the client unless it is a first session.
+    pub entry_scene: EntryScene,
     /// Q-2023: the embedded server's virtual clock; `None` for a server on real time.
     pub pump: Option<Rc<dyn Pump>>,
     /// The roles whose connection the client asked for and has not yet seen open or fail (login, world).
@@ -149,6 +151,7 @@ impl Link {
             suppress_item_spawns: false,
             server_list: None,
             held: HeldWatch::default(),
+            entry_scene: EntryScene::default(),
             pump: None,
             connecting: (false, false),
             marked: None,
@@ -416,22 +419,33 @@ impl Link {
         self.synced.pop_front().or_else(|| self.pull())
     }
 
-    /// Takes the port's next event and observes it, the server clock's markers aside (Q-2023).
+    /// Takes the port's next event and observes it, the server clock's markers and a held-back entry scene aside.
     fn pull(&mut self) -> Option<SessionEvent> {
         loop {
             let event = self.port.poll()?;
-            // Q-2023: the server clock's marker is the replay's, not the session's traffic.
-            if let SessionEvent::WorldMessage(crate::session::messages::ServerMessage::NoticeLines { lines }) =
-                &event
-                && let [line] = lines.as_slice()
-                && line.starts_with(SYNC_MARK)
-            {
-                self.marked = Some(line.clone());
-                continue;
+            if let Some(event) = self.admit(event) {
+                return Some(event);
             }
-            self.take(&event);
-            return Some(event);
         }
+    }
+
+    /// What the client gets of `event`, which the port delivered: nothing for the server clock's marker (Q-2023) or
+    /// an entry `StoryScene` held back (Q-2212), which are not the session's traffic; else the event, observed.
+    pub(super) fn admit(&mut self, event: SessionEvent) -> Option<SessionEvent> {
+        // Q-2023: the server clock's marker is the replay's, not the session's traffic.
+        if let SessionEvent::WorldMessage(crate::session::messages::ServerMessage::NoticeLines { lines }) =
+            &event
+            && let [line] = lines.as_slice()
+            && line.starts_with(SYNC_MARK)
+        {
+            self.marked = Some(line.clone());
+            return None;
+        }
+        if self.entry_scene.holds(&event, self.t) {
+            return None;
+        }
+        self.take(&event);
+        Some(event)
     }
 
     /// Observes an event the port delivered.
@@ -513,6 +527,61 @@ impl Link {
                 bundled: false,
             });
         }
+    }
+}
+
+/// Q-2212 (REF-030): a start that is no first session (`first_session` false or absent) replays a character that
+/// has seen the story scene the release's entry events open, and a scene that starts the session cannot be closed
+/// before a checkpoint on the arrival (BLC-041, BLC-043): the replay's server sends the client no entry
+/// `StoryScene`. The entry is what the server sends before the replay's first step in the world that acts, or its
+/// first timed server event; a scene that a step or event makes comes after it and still reaches the client. A
+/// `first_session = true` start's entry scene reaches the client, which the replay closes (Q-2136).
+#[derive(Debug, Default)]
+pub(super) struct EntryScene {
+    /// Whether the entry's `StoryScene` is still held back.
+    holding: bool,
+    /// A note per scene held back, not yet taken into the run's notes.
+    notes: Vec<String>,
+}
+
+impl EntryScene {
+    /// The hold for a start whose `character.first_session` is `first_session`.
+    pub fn of(first_session: Option<bool>) -> Self {
+        Self {
+            holding: first_session != Some(true),
+            notes: Vec::new(),
+        }
+    }
+
+    /// The replay acts in the world: what the server sends from now on is not the entry's.
+    pub fn end(&mut self) {
+        self.holding = false;
+    }
+
+    /// Whether `event`, which reached the link at session time `t`, is an entry `StoryScene` held back; each one is
+    /// noted.
+    fn holds(&mut self, event: &SessionEvent, t: Option<f64>) -> bool {
+        let SessionEvent::WorldMessage(crate::session::messages::ServerMessage::StoryScene { scene }) = event
+        else {
+            return false;
+        };
+        if !self.holding {
+            return false;
+        }
+        let at = t.map_or_else(
+            || "before the session started".to_owned(),
+            |t| format!("at {t:.1} s"),
+        );
+        self.notes.push(format!(
+            "held back the entry StoryScene (scene {scene}) the replay's server sent {at}: the start is no first \
+             session, so the recorded character has seen it (Q-2212)"
+        ));
+        true
+    }
+
+    /// The notes of the scenes held back since the last call.
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
     }
 }
 

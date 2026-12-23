@@ -80,6 +80,28 @@ windows! {
 }
 
 impl WindowRole {
+    /// The HUD windows world entry shows with no input (HUD-001), whatever the zone: the bars, the task bar, the
+    /// hot keys, chat and the info box. The client's world entry and the viewer's HUD preview both take the set
+    /// from here (ENG-160, Q-2220), so the two can't drift.
+    pub const fn shown_on_entry(self) -> bool {
+        matches!(
+            self,
+            Self::HpBar | Self::TaskBar | Self::Hotkeys | Self::Chat | Self::InfoBox
+        )
+    }
+
+    /// The windows world entry shows with no input, in role order (a later one draws over an earlier one, UIS-024):
+    /// [Self::shown_on_entry], and the minimap when `hud.minimap.start_visible` is set and the zone has a map
+    /// (HUD-150). ENG-160 (Q-2220): the viewer's HUD preview draws this set by default.
+    pub fn entry_set(profile: &Profile, zone_has_map: bool) -> Vec<Self> {
+        let minimap = zone_has_map && super::HudSettings::from_profile(profile).minimap_start_visible;
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(|role| role.shown_on_entry() || (minimap && *role == Self::Minimap))
+            .collect()
+    }
+
     pub fn skill_window(self) -> Option<crate::engine::skills_ui::Window> {
         use crate::engine::skills_ui::Window;
         match self {

@@ -1386,3 +1386,6 @@ async fn isv_018_121_transfers_commit_after_an_expiry_at_selection() {
     assert_eq!(stored(&world, StorageOwner::Character(id)).await.money, 5);
     world.end().await;
 }
+
+#[path = "transfers/request_checks.rs"]
+mod request_checks;

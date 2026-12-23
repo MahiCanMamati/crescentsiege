@@ -151,3 +151,77 @@ do = [
     scene(&mut bot, 11).await;
     world.end().await;
 }
+
+/// REF-030's login scenes (Q-2224): `on_login` (72) and quest 50's popup `offer_event` (80) each run a
+/// `story_scene`; NPC 1's talk (event 1) runs another; event 75 is a scene-less barrier run.
+fn login_scene_content() -> Content {
+    super::quests::small_content(
+        "[[event]]\nid=1\ndo=[{op='story_scene',scene=21}]\n\
+         [[event]]\nid=72\ndo=[{op='set_var',name='logins',add=1},{op='story_scene',scene=11}]\n\
+         [[event]]\nid=75\ndo=[{op='set_var',name='barrier',add=1}]\n\
+         [[event]]\nid=80\ndo=[{op='story_scene',scene=12}]\n",
+        "[events]\non_login=72",
+        "[[row]]\nid=50\ntitle='test.quest'\nauto_offer='popup'\noffer_priority=8\n",
+        "[[row]]\nquest=50\nstep=1\nvariant=0\n",
+    )
+    .file("tables/quest_scripts.toml", "[[row]]\nquest=50\noffer_event=80\n")
+}
+
+/// The scenes sent before the reply of a GM run of event 75: runs of one character are serialised, so the reply
+/// follows the login's own runs (the login event, then the automatic offer).
+async fn scenes_before_barrier(bot: &mut Bot) -> Vec<u32> {
+    bot.gm_command("event 75").unwrap();
+    let seen = until(bot, |message| matches!(message, ServerMessage::GmResult(_))).await;
+    match seen.last() {
+        Some(ServerMessage::GmResult(result)) => assert!(result.ok, "{result:?}"),
+        other => panic!("{other:?}"),
+    }
+    seen.iter()
+        .filter_map(|message| match message {
+            ServerMessage::StoryScene(StoryScene { scene }) => Some(*scene),
+            _ => None,
+        })
+        .collect()
+}
+
+/// REF-030, BLC-041, MSG-166 (Q-2224): `skip_login_story_scenes_for_test`, set before a character's login (no
+/// session yet), drops the `StoryScene` of that login's own triggers (the `on_login` event and the automatic popup
+/// offer's `offer_event`) and nothing else of those runs; a scene from another trigger in that session (an NPC's
+/// talk) still arrives; the next login, not armed again, sends both again; a character never armed gets both.
+#[tokio::test]
+async fn ref_030_q2224_skip_login_story_scenes_drops_only_that_logins_own_scenes() {
+    let _timed = Timed::start("ref_030_q2224");
+    let world = World::start(login_scene_content()).await;
+    let plain_id =
+        super::quests::seed_player(&world, "PlainLogin", 1, std::collections::BTreeMap::new()).await;
+    let armed_id =
+        super::quests::seed_player(&world, "ArmedLogin", 1, std::collections::BTreeMap::new()).await;
+
+    // Never armed: the login event's scene, then the automatic offer's.
+    let (mut plain, _, _) = world.join("PlainLogin", plain_id).await;
+    assert_eq!(scenes_before_barrier(&mut plain).await, [11, 12]);
+
+    // Armed before its session exists: that login sends neither, though its login event still commits.
+    world
+        .server()
+        .skip_login_story_scenes_for_test(WORLD, armed_id)
+        .unwrap();
+    let (mut armed, entity, entry) = world.join("ArmedLogin", armed_id).await;
+    assert_eq!(scenes_before_barrier(&mut armed).await, [] as [u32; 0]);
+    assert_eq!(world.saved(armed_id).await.events.vars.get("logins"), Some(&1));
+    // Another trigger's scene in the same session is not dropped.
+    let npc = entry.npcs().find(|npc| npc.template == 1).unwrap().id;
+    armed.interact(npc).unwrap();
+    scene(&mut armed, 21).await;
+    let seen = zone_barrier(&mut armed, entity).await;
+    assert!(!seen.iter().any(is_scene), "{seen:?}");
+
+    // The mark is consumed by that login: the next one, not armed again, sends both scenes.
+    armed.logout().await.unwrap();
+    world.released("ArmedLogin").await;
+    let (mut again, _, _) = world.join("ArmedLogin", armed_id).await;
+    assert_eq!(scenes_before_barrier(&mut again).await, [11, 12]);
+    assert_eq!(world.saved(armed_id).await.events.vars.get("logins"), Some(&2));
+    drop((plain, again));
+    world.end().await;
+}

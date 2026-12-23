@@ -2036,6 +2036,9 @@ fn get_optional_resolved_path(cfg: &Config, key: &str) -> Result<Option<PathBuf>
 }
 
 #[cfg(test)]
+mod key_checks;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

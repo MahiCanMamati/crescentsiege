@@ -68,7 +68,7 @@ use super::{
     server::{Embedded, EventContext, InvitePacing, Placed},
     setup::{self, Event, PlacementKind, SelectedWindow, TimedEvent},
     start::{Camera, Equipment, Hotkey, Slot, Start, WeatherChange, Zone, clockwise_radians},
-    traffic::{self, Connection, Deadline, Link, Port},
+    traffic::{self, Connection, Deadline, EntryScene, Link, Port},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -207,9 +207,11 @@ impl<'a> Live<'a> {
         link.borrow_mut().pump = pump;
         // Q-2002 (REF-035): a held quest's record reaching the client fails the run.
         if let Some(recording) = recording {
-            link.borrow_mut()
-                .held
-                .hold(&recording.manifest.session.start.quests_held);
+            let start = &recording.manifest.session.start;
+            let mut link = link.borrow_mut();
+            link.held.hold(&start.quests_held);
+            // Q-2212 (REF-030): only a first session's client gets the server's entry story scene.
+            link.entry_scene = EntryScene::of(start.character.first_session);
         }
         let mut options = FrontOptions {
             viewport,
@@ -333,7 +335,15 @@ impl<'a> Live<'a> {
         let steps = self.frames.saturating_sub(self.held_frames);
         let front = Duration::from_secs_f64(steps as f64 * self.frame_step);
         crate::capture::load_log::set_step(self.frames);
-        self.link.borrow_mut().sync(self.frames, front)
+        let synced = self.link.borrow_mut().sync(self.frames, front);
+        self.note_held_scenes();
+        synced
+    }
+
+    /// Q-2212 (REF-030): the report names each entry story scene held back from the client.
+    fn note_held_scenes(&mut self) {
+        let notes = self.link.borrow_mut().entry_scene.take_notes();
+        self.notes.extend(notes);
     }
 
     /// Q-2023: before the harness acts on the embedded server for the character, the server takes what the client
@@ -1767,6 +1777,8 @@ impl<'a> Live<'a> {
                         self.apply_environment(tick, &clock)?;
                     }
                 }
+                // Q-2212 (REF-030): what the server sends from a timed event on is not the entry's.
+                self.link.borrow_mut().entry_scene.end();
                 self.fire(index, event).map_err(|error| {
                     format!("server_events entry {} at t={}: {error}", index + 1, event.t)
                 })?;
@@ -1810,7 +1822,7 @@ impl<'a> Live<'a> {
                         *required.entry(row.message.clone()).or_default() += 1;
                     }
                 }
-                if !matches!(step.action, Action::Wait {} | Action::Mark { .. }) {
+                if acts(&step.action) {
                     self.link.borrow_mut().wait_for(&required)?;
                 }
                 if let Some(report) = report.as_mut() {
@@ -1818,6 +1830,10 @@ impl<'a> Live<'a> {
                 }
                 Ok(())
             })?;
+            // Q-2212 (REF-030): the first step in the world that acts ends the entry, before it plays.
+            if !setup_on_arrival && ends_entry(&due) {
+                self.link.borrow_mut().entry_scene.end();
+            }
             // REF-030 (Q-1903, Q-1931): the menus of the due `rclick` and `click` steps with `menu = "server"`, sent
             // once their clicks play.
             let menus: Vec<_> = due
@@ -2015,6 +2031,7 @@ impl<'a> Live<'a> {
                     .as_ref()
                     .is_some_and(|report| report.has_scheduled_frames())
             {
+                self.note_held_scenes();
                 self.note_first_session();
                 return Ok(());
             }
@@ -2989,6 +3006,17 @@ impl<F: FnOnce(&mut FrontRuntime) -> Result<()>> FrameHost for InputFrame<'_, F>
     }
 }
 
+/// Whether a step's `action` acts: anything but a `wait` or a `mark`.
+fn acts(action: &Action) -> bool {
+    !matches!(action, Action::Wait {} | Action::Mark { .. })
+}
+
+/// Q-2212 (REF-030): whether a tick's `due` input, played in the world, ends the entry: a step or selecting click that
+/// acts.
+fn ends_entry(due: &[Due<'_>]) -> bool {
+    due.iter().any(|due| acts(due.action()))
+}
+
 /// What a new character's entry may open that the replay closes before the first in-world checkpoint (Q-1005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EntryItem {
@@ -3029,6 +3057,66 @@ mod tests {
         }
         assert!(!closes_on_entry(EntryItem::WarningBox, true));
         assert!(closes_on_entry(EntryItem::WarningBox, false));
+    }
+
+    /// REF-030 (Q-2212): a start whose `first_session` is false or absent gets no entry `StoryScene`: the link holds
+    /// the server's back from the client and notes it, while the rest of the entry's traffic reaches the client. The
+    /// first step in the world that acts ends the entry (a `wait` or `mark` does not), so a step's scene does reach
+    /// the client. A `first_session = true` start's entry scene reaches the client, and the replay closes it (Q-2136).
+    #[test]
+    fn ref_030_q2212_no_entry_story_scene_without_a_first_session() {
+        use crate::front::session::SessionEvent;
+
+        let scene = |scene| SessionEvent::WorldMessage(ServerMessage::StoryScene { scene });
+        let notice = || {
+            SessionEvent::WorldMessage(ServerMessage::NoticeLines {
+                lines: vec!["entry notice".into()],
+            })
+        };
+        let step = |toml: &str| toml::from_str::<model::Step>(toml).unwrap();
+        let (wait, mark) = (
+            step("t = 0.5\naction = \"wait\""),
+            step("t = 0.5\naction = \"mark\"\nname = \"still\""),
+        );
+        let click = step("t = 1.0\naction = \"click\"\nx = 10\ny = 20");
+        assert!(!ends_entry(&[Due::Step(0, &wait), Due::Step(1, &mark)]));
+        assert!(ends_entry(&[Due::Step(0, &wait), Due::Step(2, &click)]));
+        for first_session in [None, Some(false), Some(true)] {
+            let link = Link::new(
+                NetSessionPort::new(realm_tls(&[[7; 32]], false, "127.0.0.1").unwrap()).unwrap(),
+                false,
+            );
+            let mut link = link.borrow_mut();
+            link.entry_scene = EntryScene::of(first_session);
+            let sent = first_session == Some(true);
+            // Before the session's zero, as on a character's entry from the start.
+            assert_eq!(link.admit(scene(4)).is_some(), sent, "{first_session:?}");
+            link.start();
+            assert_eq!(link.admit(scene(5)).is_some(), sent, "{first_session:?}");
+            assert!(link.admit(notice()).is_some(), "{first_session:?}");
+            let notes = link.entry_scene.take_notes();
+            if sent {
+                assert!(notes.is_empty(), "{notes:?}");
+                assert!(closes_on_entry(EntryItem::StoryScene, true));
+            } else {
+                let held = |scene, at| {
+                    format!(
+                        "held back the entry StoryScene (scene {scene}) the replay's server sent {at}: the start is \
+                         no first session, so the recorded character has seen it (Q-2212)"
+                    )
+                };
+                assert_eq!(
+                    notes,
+                    [held(4, "before the session started"), held(5, "at 0.0 s")],
+                    "{first_session:?}"
+                );
+            }
+            // The first step in the world that acts: its scene reaches the client.
+            link.entry_scene.end();
+            link.time(1.0);
+            assert!(link.admit(scene(6)).is_some(), "{first_session:?}");
+            assert!(link.entry_scene.take_notes().is_empty());
+        }
     }
 
     /// REF-020A: a setup capture's replay window is its own `viewport`, the `video.resolution` the replay's store

@@ -598,7 +598,7 @@ fn run_captures(
                     selection.fit,
                 );
             }
-            if setup_capture(root, path) {
+            if setup_capture(root, path, folder) {
                 let (capture, warnings) = read_manifest(file)?;
                 entry.id = capture.id.clone().unwrap_or_else(|| entry.file.clone());
                 entry.warnings.clone_from(&warnings);
@@ -607,10 +607,7 @@ fn run_captures(
                 if milestone > CURRENT_MILESTONE {
                     return Err(LaterMilestone(milestone).into());
                 }
-                if !["start.toml", "steps.toml"]
-                    .iter()
-                    .all(|name| folder.join(name).is_file())
-                {
+                if !has_setup(folder) {
                     return Err(NoSetup.into());
                 }
                 let fallback =
@@ -962,12 +959,26 @@ fn capture_seed(settings: &BTreeMap<String, Value>) -> u64 {
         .unwrap_or(0)
 }
 
-fn setup_capture(root: &Path, relative: &Path) -> bool {
+/// REF-020A: the session setup's files, beside a capture's `capture.toml`.
+const SETUP_FILES: [&str; 2] = ["start.toml", "steps.toml"];
+
+/// REF-020A (Q-2211): whether a capture outside `session/` replays a session setup as a live session. A capture in
+/// the `hud/`, `windows/`, `war/` or `entities/` folders always does, and one missing either setup file is skipped
+/// as `no setup`. A capture in any other folder (such as a `ui/options-*` capture recorded from a setup) does when
+/// its folder (`folder`) holds `start.toml` and `steps.toml`; without them it keeps its own route: the developer
+/// options page or its `[front]` recording.
+fn setup_capture(root: &Path, relative: &Path, folder: &Path) -> bool {
     let categories = ["hud", "windows", "war", "entities"];
     root.file_name()
         .into_iter()
         .chain(relative.components().next().map(|part| part.as_os_str()))
         .any(|name| name.to_str().is_some_and(|name| categories.contains(&name)))
+        || has_setup(folder)
+}
+
+/// REF-020A: whether a capture's folder holds both setup files.
+fn has_setup(folder: &Path) -> bool {
+    SETUP_FILES.iter().all(|name| folder.join(name).is_file())
 }
 
 fn folder_milestone(root: &Path, file: &Path) -> Milestone {
@@ -2202,6 +2213,43 @@ mod tests {
         assert_eq!(FrontFit::new(&first, &samples, out).unwrap().sample, 0);
         let named = session::fit::Request::preview(Some("frame-0036".into())).unwrap();
         assert_eq!(FrontFit::new(&named, &samples, out).unwrap().sample, 1);
+    }
+
+    /// REF-020A (Q-2211): a capture that carries a setup replays it as a live session whatever its folder. A
+    /// `ui/options-*` capture with `start.toml` and `steps.toml` takes the live-session route; without them (or with
+    /// one alone) it keeps the developer options page route, and a setup folder's capture still takes the setup route.
+    #[test]
+    fn ref_020a_q2211_options_capture_with_a_setup_replays_live_and_without_keeps_the_options_page() {
+        const MANIFEST: &str = "id = 'ui/options-x-y-a'\nkind = 'screenshot'\nzone = 'zones/synthetic.cszone'\n\
+                                viewport = { width = 64, height = 48 }\n[settings]\n'video.shadows' = false\n";
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("reference");
+        let relative = Path::new("ui/options-x-y-a/capture.toml");
+        let file = root.join(relative);
+        let folder = file.parent().unwrap();
+        fs::create_dir_all(folder).unwrap();
+        fs::write(&file, MANIFEST).unwrap();
+        let (capture, _) = read_manifest(&file).unwrap();
+
+        // No setup: the runner hands it to `run_one`, which opens the developer options page.
+        assert!(!setup_capture(&root, relative, folder));
+        assert_eq!(options::parts(&capture, "options-x-y-a"), Some(("x", "y")));
+        assert!(validate_manifest(&file).unwrap());
+
+        // One setup file alone is no setup.
+        fs::write(folder.join("start.toml"), "").unwrap();
+        assert!(!setup_capture(&root, relative, folder));
+
+        // Both files: the live-session route, before any options page.
+        fs::write(folder.join("steps.toml"), "").unwrap();
+        assert!(setup_capture(&root, relative, folder));
+        // The same with the capture folder as the reference root.
+        assert!(setup_capture(folder, Path::new("capture.toml"), folder));
+
+        // A setup folder's capture takes the setup route without its files (and is then skipped as `no setup`).
+        let hud = root.join("hud/x");
+        assert!(setup_capture(&root, Path::new("hud/x/capture.toml"), &hud));
+        assert!(!has_setup(&hud));
     }
 
     #[test]

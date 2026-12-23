@@ -148,7 +148,10 @@ The runner's generated account names and passwords fit the release's `front.logi
 
 Captures in `hud/`, `windows/`, `war/` and `entities/` use `start.toml` and `steps.toml`
 beside `capture.toml`. Put the start fields at the top level of `start.toml` or under `[start]`.
-A capture missing either sidecar is skipped with reason `no setup`. Put one mark in
+A capture in those folders missing either sidecar is skipped with reason `no setup`. A capture in
+any other folder that has both sidecars, such as a `ui/options-*` capture recorded from a setup,
+is also replayed as a live session (Q-2211). Without them it keeps its own route, such as the
+developer options page. Put one mark in
 `steps.toml` for each PNG listed by `[[frames]]` or `[sequence]`. Name the mark after the
 file stem, such as `image` for `image.png`. Each mark samples a still on the 60 Hz replay clock.
 If supplied, the mark's `kind` must be `"still"` and its `settle` must be `0`.

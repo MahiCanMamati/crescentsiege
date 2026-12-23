@@ -96,6 +96,10 @@ struct SessionDirectory {
     /// REF-020A (Q-1801): quests a character's next login counts as already offered (NQS-051), set by a replay
     /// before the character enters; the session that login registers takes them.
     offered_on_login: HashMap<(WorldId, CharId), std::collections::BTreeSet<u32>>,
+    /// REF-030 (Q-2224): characters whose next login's own triggers drop their `story_scene` actions, set by a
+    /// replay before the character enters; the session that login registers takes the mark. Test builds only.
+    #[cfg(feature = "test-hooks")]
+    skip_login_scenes: std::collections::HashSet<(WorldId, CharId)>,
 }
 
 /// Test gates that hold a war kill award's offline write and a character selection, to force the
@@ -583,6 +587,18 @@ impl Simulation {
             .extend(quests);
     }
 
+    /// REF-030 (Q-2224): the character's next login drops every `story_scene` that its own triggers run (the
+    /// `on_login` event and the automatic quest offer), for that one login; later logins send them as usual.
+    /// In memory only. Replay and test builds only.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn skip_login_story_scenes(&self, world: WorldId, id: CharId) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .skip_login_scenes
+            .insert((world, id));
+    }
+
     pub(crate) fn selecting_or_present(&self, world: WorldId, id: CharId) -> bool {
         let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         // Registration replaces the selection marker with a session under the same lock.
@@ -682,6 +698,10 @@ impl Simulation {
                     .offered_on_login
                     .remove(&selection.key)
                     .unwrap_or_default(),
+                #[cfg(feature = "test-hooks")]
+                skip_login_scenes: sessions.skip_login_scenes.remove(&selection.key),
+                #[cfg(feature = "test-hooks")]
+                drop_next_scenes: false,
                 phase: Phase::Loading,
                 gm: GmState {
                     level,
@@ -1053,6 +1073,14 @@ pub(super) struct LiveSession {
     pub(super) quest_checks: BTreeMap<u32, tokio::time::Instant>,
     pub(super) quest_kills: Vec<u32>,
     pub(super) offered_quests: std::collections::BTreeSet<u32>,
+    /// REF-030 (Q-2224): this session's login drops the `story_scene` actions of its own triggers (the
+    /// `on_login` event and the automatic quest offer); the login takes it. Test builds only.
+    #[cfg(feature = "test-hooks")]
+    pub(super) skip_login_scenes: bool,
+    /// Set by the login only while it queues one of its own triggers: the next run built for the session takes
+    /// it and drops its `story_scene` actions (Q-2224). Test builds only.
+    #[cfg(feature = "test-hooks")]
+    pub(super) drop_next_scenes: bool,
     phase: Phase,
     pub(super) gm: GmState,
     whispers: VecDeque<ChatReceive>,

@@ -1802,3 +1802,9 @@ async fn css_133_a_repeated_sit_or_stand_keeps_a_room_member() {
         f.world.harness.shutdown().await.unwrap();
     }
 }
+
+#[path = "social_services/item_use.rs"]
+mod item_use;
+
+#[path = "social_services/stat_points.rs"]
+mod stat_points;

@@ -1487,6 +1487,28 @@ mod presentation_tests {
         assert_eq!(minimap_state(&front), (true, false), "the player opens it");
     }
 
+    /// ENG-160 (Q-2220): world entry shows exactly the shared entry set (`WindowRole::entry_set`), which the
+    /// viewer's HUD preview draws by default: the windows of the set with a layout, the minimap under HUD-150.
+    #[test]
+    fn eng_160_q2220_world_entry_shows_the_shared_entry_set() {
+        let on = Some("minimap.start_visible = true");
+        for (values, zone, has_map) in [(on, 14, true), (on, 15, false), (None, 14, true)] {
+            let front = minimap_front(values, zone);
+            let hud = front.hud.as_ref().unwrap();
+            let shown: Vec<_> = hud::WindowRole::ALL
+                .iter()
+                .copied()
+                .filter(|role| hud.windows.visible(&front.ui.windows, *role))
+                .collect();
+            let expected: Vec<_> = hud::WindowRole::entry_set(&front.content.profile, has_map)
+                .into_iter()
+                .filter(|role| hud.windows.has_layout(&front.ui.windows, *role))
+                .collect();
+            assert!(!expected.is_empty(), "{values:?} {zone}");
+            assert_eq!(shown, expected, "{values:?} {zone}");
+        }
+    }
+
     /// HUD-118 (Q-2057): a task-bar button with the action `input` runs its INP-030 action as one press of the
     /// action's key: `hud.minimap` toggles the minimap through the key's path on the next frame, once.
     #[test]

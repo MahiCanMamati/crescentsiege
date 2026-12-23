@@ -50,10 +50,24 @@ pub(super) fn registry_id() -> Result<AssetId, AssetIdError> {
 /// The registry windows a layout subject draws.
 pub(super) enum Windows<'a> {
     One(&'a str),
-    /// Every HUD window (HUD-001) the registry names, but templates, which only run-time copies are made from.
-    Hud,
+    /// The HUD windows (HUD-001) the registry names, but templates, which only run-time copies are made from: with
+    /// `all`, every one; otherwise the world-entry set `cs-client` shows with no input (ENG-160, Q-2220).
+    Hud {
+        all: bool,
+    },
     /// The windows a front-end screen shows (GST-010) that the registry names, by the screen's ID (GST-001).
     Screen(&'a str),
+}
+
+/// The HUD roles a HUD subject draws: every role with `all`; otherwise the client's own world-entry set, taken from
+/// the code its world entry uses so the two can't drift (ENG-160, Q-2220). The preview has no zone, so it draws the
+/// minimap as an entry into a zone with a map would (HUD-150).
+pub(super) fn hud_roles(all: bool, profile: &Profile) -> Vec<WindowRole> {
+    if all {
+        WindowRole::ALL.to_vec()
+    } else {
+        WindowRole::entry_set(profile, true)
+    }
 }
 
 /// The front-end screens (GST-001) and the windows each shows when it starts (GST-010). Overlays a screen opens on a
@@ -130,8 +144,8 @@ impl LayoutScene {
                 }
                 vec![name.to_owned()]
             }
-            Windows::Hud => WindowRole::ALL
-                .iter()
+            Windows::Hud { all } => hud_roles(all, context.profile)
+                .into_iter()
                 .map(|role| role.name())
                 .filter(|name| registry.get(*name).is_some_and(|window| !window.template))
                 .map(str::to_owned)
@@ -242,6 +256,11 @@ impl LayoutScene {
     }
 
     /// The windows' UI draw for a target of `size`, laid out again when the size changed.
+    /// The registry windows this subject draws, by name in draw order.
+    pub(super) fn window_names(&self) -> &[String] {
+        &self.windows
+    }
+
     pub(super) fn prepare(&mut self, size: PixelSize) -> Result<PreparedUi, ViewportError> {
         if size != self.size {
             self.lay_out(size)?;

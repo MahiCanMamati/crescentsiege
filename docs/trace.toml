@@ -165,6 +165,9 @@ tested = [
     "cs-client::config::tests::arch_061_schema_lists_declared_keys",
     "cs-client::config::tests::arch_061_registry_defaults_load_into_client_settings",
     "cs-platform/tests/config_sections.rs::t_arch_06_repeatable_entries_keep_order_defaults_and_sources",
+    "cs-server::config::key_checks::arch_062_lim_004_blocklist_poll_interval_loads_up_to_its_declared_366_days",
+    "cs-server::config::key_checks::arch_061_cha_003_storage_settings_carry_the_configured_rules_limits_and_retention",
+    "cs-server::config::key_checks::arch_061_config_schema_and_dump_write_keys_and_refuse_invalid_input",
 ]
 
 [id."ARCH-062"]
@@ -176,6 +179,11 @@ tested = [
     "cs-platform/tests/config_sections.rs::t_arch_06_invalid_repeatable_entries_report_their_index",
     "cs-viewer::config::tests::t_arch_06_rejects_unknown_or_out_of_range_values",
     "cs-platform/tests/config_sections.rs::arch_062_unknown_keys_and_out_of_range_values_fail_the_load",
+    "cs-server::config::key_checks::arch_062_lim_004_blocklist_poll_interval_loads_up_to_its_declared_366_days",
+    "cs-server::config::key_checks::arch_062_each_lower_bound_may_equal_its_upper_bound_but_never_exceed_it",
+    "cs-server::config::key_checks::war_113_an_unreadable_war_schedule_entry_refuses_the_configuration",
+    "cs-server::config::key_checks::arch_062_srv_003_only_the_moved_shutdown_key_names_its_new_home",
+    "cs-server::config::key_checks::net_005_trusted_proxy_addresses_are_read_in_order_and_must_be_addresses",
 ]
 
 [id."ARCH-063"]
@@ -186,6 +194,8 @@ tested = [
     "cs-platform/tests/config_layers.rs::t_arch_06_only_secret_references_are_accepted_and_errors_redact_input",
     "cs-platform/tests/config_sections.rs::t_arch_06_optional_secret_dump_works_without_its_file",
     "cs-platform/tests/config_sections.rs::t_arch_06_repeatable_secret_errors_use_the_entry_index_and_redact",
+    "cs-server::config::key_checks::arch_123_secret_bytes_print_as_the_redacted_marker",
+    "cs-server::config::key_checks::arch_063_tls_settings_refuse_pem_text_in_place_of_a_file_name",
 ]
 
 [id."ARCH-064"]
@@ -244,7 +254,7 @@ tested = ["cs-server/tests/world/items.rs::t_isv_04_open_storage_move_checks_wei
 [id."ARCH-092"]
 file = "02-architecture.md"
 implemented = ["crates/cs-storage/src/password.rs", "crates/cs-server/src/login/mod.rs"]
-tested = ["cs-storage::password::tests::arch_092_passwords_are_hashed_with_argon2id_under_the_configured_parameters"]
+tested = ["cs-storage::password::tests::arch_092_passwords_are_hashed_with_argon2id_under_the_configured_parameters", "cs-server::config::key_checks::arch_092_acc_002_every_argon2_key_reaches_the_password_hash_parameters"]
 
 [id."ARCH-093"]
 file = "02-architecture.md"
@@ -302,7 +312,7 @@ file = "02-architecture.md"
 # Q-1694: the size bound (`log.max_files` parts of `log.max_file_mib`) counts log bytes. The empty lock files kept beside
 # retained parts, pruned with them, and the per-prefix retention lock are not counted (docs/hosting.md, Log files).
 implemented = ["crates/cs-platform/src/log.rs", "crates/cs-client/src/main.rs", "crates/cs-launcher/src/logging.rs", "crates/cs-server/src/config.rs::to_platform_for_admin", "crates/cs-server/src/main.rs", "crates/cs-server/src/logging.rs"]
-tested = ["cs-platform/tests/log_tests.rs::log_rotation_via_tracing_subscriber_and_ring_buffer", "cs-server::config::tests::ops_arch_120_log_files_stay_within_max_files_of_max_file_mib", "cs-server::config::tests::ops_srv_010_q_1682_log_queue_keys_have_their_defaults_and_ranges", "cs-server::config::tests::ops_srv_003_the_last_lines_before_exit_are_in_the_log_file", "cs-server/tests/unit_server/ops_log.rs::ops_srv_010_a_stalled_log_file_never_stalls_a_zone_tick", "cs-server::logging::tests::arch_120_lines_keep_the_platform_format", "cs-server::logging::tests::q_1682_a_full_audit_queue_waits_and_drops_nothing_while_ordinary_lines_drop", "cs-server::logging::tests::arch_120_dropping_the_log_closes_its_file_first"]
+tested = ["cs-platform/tests/log_tests.rs::log_rotation_via_tracing_subscriber_and_ring_buffer", "cs-server::config::tests::ops_arch_120_log_files_stay_within_max_files_of_max_file_mib", "cs-server::config::tests::ops_srv_010_q_1682_log_queue_keys_have_their_defaults_and_ranges", "cs-server::config::tests::ops_srv_003_the_last_lines_before_exit_are_in_the_log_file", "cs-server/tests/unit_server/ops_log.rs::ops_srv_010_a_stalled_log_file_never_stalls_a_zone_tick", "cs-server::logging::tests::arch_120_lines_keep_the_platform_format", "cs-server::logging::tests::q_1682_a_full_audit_queue_waits_and_drops_nothing_while_ordinary_lines_drop", "cs-server::logging::tests::arch_120_dropping_the_log_closes_its_file_first", "cs-server::config::key_checks::arch_120_ops_033_every_log_key_reaches_the_platform_and_audit_settings"]
 
 [id."ARCH-121"]
 file = "02-architecture.md"
@@ -330,6 +340,7 @@ tested = [
     "cs-server::logging::tests::q_1682_audit_lines_are_the_command_events",
     "cs-server::logging::tests::q_1682_command_events_go_to_the_audit_queue",
     "cs-server::logging::tests::q_1682_a_full_audit_queue_waits_and_drops_nothing_while_ordinary_lines_drop",
+    "cs-server::config::key_checks::arch_123_secret_bytes_print_as_the_redacted_marker",
 ]
 
 [file."03-platform.md"]
@@ -6351,6 +6362,9 @@ implemented = [
     "crates/cs-viewer/src/viewport/prepare.rs::Preparation",
     "crates/cs-viewer/src/viewport/compose.rs::Compose",
     "crates/cs-viewer/src/viewport/layout.rs::LayoutScene",
+    "crates/cs-viewer/src/viewport/layout.rs::hud_roles", # Q-2220: the HUD subject's default is the world-entry set
+    "crates/cs-viewer/src/viewport.rs::Viewport::layout_windows", # Q-2220
+    "crates/cs-profile/src/engine/hud/windows.rs::WindowRole::entry_set", # Q-2220: shared with the client's world entry
     "crates/cs-viewer/src/capture/effects.rs::advance_looping",
     "crates/cs-viewer/src/capture/effects.rs::loop_draws",
     "crates/cs-viewer/src/capture/effects.rs::loop_seconds",
@@ -6378,6 +6392,8 @@ tested = [
     "cs-viewer::capture::effects::tests::eng_160_effect_loop_bounds_leave_out_a_fade_below_one_alpha_step",
     "cs-viewer::capture::effects::tests::eng_160_a_line_trail_or_mesh_part_with_no_extent_draws_nothing",
     "cs-viewer::viewport::tests::eng_160_a_layout_window_and_the_hud_set_reach_ready",
+    "cs-viewer::viewport::tests::eng_160_q2220_the_hud_subject_draws_the_world_entry_set_by_default", # Q-2220
+    "cs-client::front::hud_runtime::presentation_tests::eng_160_q2220_world_entry_shows_the_shared_entry_set", # Q-2220
     "cs-viewer::viewport::tests::eng_160_a_front_end_screen_draws_its_windows",
     "cs-viewer::viewport::tests::eng_160_a_missing_id_and_a_broken_asset_fail_as_values",
     "cs-viewer::viewport::tests::eng_160_a_subject_changed_mid_load_replaces_the_waiting_one",
@@ -17844,6 +17860,7 @@ implemented = [
     "crates/cs-client/src/m10/scenes/story.rs::sync_story_windows",
 ]
 tested = [
+    "cs-server/tests/unit_server/story.rs::ref_030_q2224_skip_login_story_scenes_drops_only_that_logins_own_scenes", # Q-2224: the replay server drops an armed login's entry scenes
     "cs-client/tests/world_session/m10/scenes.rs::t_blc_06_waits_for_backdrop_and_plays_captions_on_open",
     "cs-client/tests/world_session/m10/scenes.rs::t_blc_06_missing_backdrop_opens_late_and_dead_or_loading_ignores_scenes",
 ]
@@ -17973,6 +17990,7 @@ tested = [
     "cs-net::proxy::tests::net_005_proxy_v2_tlvs_are_framed_and_ignored",
     "cs-net::proxy::tests::net_005_proxy_v2_local_commands_are_consumed_without_an_address",
     "cs-net::proxy::tests::net_005_proxy_v2_headers_are_bounded_and_refused_when_malformed",
+    "cs-server::config::key_checks::net_005_trusted_proxy_addresses_are_read_in_order_and_must_be_addresses",
 ]
 
 [id."NET-010"]
@@ -18344,7 +18362,7 @@ tested = [
 [id."MSG-023"]
 file = "32-messages.md"
 implemented = ["crates/cs-proto/src/items.rs", "crates/cs-proto/protocol/messages.toml", "crates/cs-server/src/inventory/moves.rs", "crates/cs-server/src/zone/inventory/requests.rs"]
-tested = ["cs-proto/tests/item_messages.rs::t_msg_11_money_stat_service_and_shop_numeric_bounds", "cs-server/tests/world/shops.rs::t_isv_08_range_death_and_common_checks", "cs-server/tests/world/items.rs::t_isv_03_move_displacement_splits_merges_and_appearance"]
+tested = ["cs-proto/tests/item_messages.rs::t_msg_11_money_stat_service_and_shop_numeric_bounds", "cs-server/tests/world/shops.rs::t_isv_08_range_death_and_common_checks", "cs-server/tests/world/items.rs::t_isv_03_move_displacement_splits_merges_and_appearance", "cs-server/tests/unit_items/transfers/request_checks.rs::isv_031_msg_023_a_move_out_of_closed_storage_is_wrong_state_or_stale_out_of_bounds"]
 
 [id."MSG-024"]
 file = "32-messages.md"
@@ -18700,7 +18718,7 @@ tested = ["cs-server/tests/world/sale_board.rs::t_bls_01_enabled_session_pages_a
 [id."MSG-166"]
 file = "32-messages.md"
 implemented = ["crates/cs-server/src/zone/events/actions.rs::publish_story_scene", "crates/cs-server/src/zone/events/mod.rs"]
-tested = ["cs-server/tests/zone/dialogues.rs::t_bls_06_story_scene_audiences_and_committed_order", "cs-server/tests/unit_server/messages.rs::msg_166_story_scenes_follow_the_commit_in_run_order_and_are_not_repeated", "cs-server/tests/unit_server/boards.rs::t_msg_80_board_and_scene_message_orders_match_the_notes"]
+tested = ["cs-server/tests/unit_server/story.rs::ref_030_q2224_skip_login_story_scenes_drops_only_that_logins_own_scenes", "cs-server/tests/zone/dialogues.rs::t_bls_06_story_scene_audiences_and_committed_order", "cs-server/tests/unit_server/messages.rs::msg_166_story_scenes_follow_the_commit_in_run_order_and_are_not_repeated", "cs-server/tests/unit_server/boards.rs::t_msg_80_board_and_scene_message_orders_match_the_notes"]
 
 [id."MSG-009A"]
 file = "32-messages.md"
@@ -18771,7 +18789,7 @@ file = "40-server.md"
 # (Zone::apply_waiting_moves, from Command::Freeze and transfer_admitted); a leaving character starts no warp or area
 # event. The shutdown drill sends a move right before its SIGTERM and finds it saved.
 implemented = ["crates/cs-server/src/zone/live.rs::apply_waiting_moves", "crates/cs-server/src/ops/shutdown.rs", "crates/cs-server/src/world/session.rs::finish", "crates/cs-server/src/server.rs::run_until_signal", "crates/cs-server/src/ops/stop_file.rs", "crates/cs-server/src/server.rs::RealTimeDeadline"]
-tested = ["cs-server/tests/ops/network.rs::t_srv_03_ten_clients_get_the_notice_are_saved_and_the_server_exits_zero", "cs-server/tests/ops/network.rs::srv_003_countdown_refuses_new_logins", "cs-server/tests/unit_harness.rs::tst_007_harness_steps_ticks_and_clocks_and_admits_by_peer", "cs-server/tests/unit_server/ops_stop.rs::ops_tst_046_srv_003_a_stop_file_shuts_the_server_down_and_the_ready_file_goes_last", "cs-server/tests/unit_server/ops_stop.rs::ops_srv_003_a_console_close_saves_every_character_at_once_without_the_countdown", "cs-server/tests/unit_server/ops_stop.rs::ops_srv_003_a_signal_after_a_console_close_forces_exit_3", "cs-server/tests/unit_server/ops_stop.rs::ops_srv_003_a_sigterm_still_waits_out_the_countdown", "cs-server::ops::stop_file::tests::tst_046_a_stop_file_left_at_start_up_is_removed", "cs-server::ops::stop_file::tests::tst_046_a_stop_file_that_cannot_be_removed_refuses_start_up", "cs-server::ops::stop_file::tests::tst_046_each_new_stop_file_is_one_request", "cs-server::ops::stop_file::tests::tst_046_a_stop_file_that_cannot_be_removed_counts_once", "cs-server/tests/unit_server/ops_realm.rs::ops_srv_003_a_stop_with_two_players_online_warns_and_saves_both_and_a_restart_restores_them", "cs-server::config::tests::ops_srv_003_the_stop_timeouts_cover_the_countdown_and_the_save_timeout", "cs-server::ops::shutdown::tests::srv_003_the_countdown_announces_its_start_and_the_marks_that_fit", "cs-server/tests/unit_server/ops_realm.rs::ops_srv_002_srv_003_cs_server_shutdown_warns_a_player_saves_and_exits_zero", "cs-server/tests/unit_server/ops_realm.rs::ops_srv_002_srv_003_a_second_cs_server_shutdown_skips_the_rest_of_the_countdown", "cs-server::config::tests::ops_srv_003_the_last_lines_before_exit_are_in_the_log_file", "cs-server::server::tests::srv_003_the_save_bound_is_real_time_that_a_paused_clock_cannot_skip", "cs-server::server::tests::srv_003_the_save_bound_ends_the_wait_once_it_has_passed", "cs-server/tests/ops/drills.rs::srv_003_ops_030_an_operator_drain_saves_everyone_and_a_restart_finds_them_there", "cs-server/tests/ops/drills.rs::srv_003_a_stop_file_drains_and_a_sigterm_skips_an_operator_countdown", "cs-server/tests/unit_server/leave_moves.rs::srv_003_q1690_a_move_sent_right_before_logout_is_saved", "cs-server/tests/unit_server/leave_moves.rs::srv_003_q1690_a_move_sent_right_before_a_disconnect_is_saved", "cs-server/tests/unit_server/leave_moves.rs::srv_003_q1690_a_move_sent_right_before_shutdown_is_saved", "cs-server/tests/unit_server/leave_moves.rs::srv_003_q1690_moves_sent_right_before_a_zone_change_are_judged_before_it", "cs-server/tests/unit_server/leave_moves.rs::srv_003_q1690_a_leave_judges_its_waiting_moves_one_tick_period_on", "cs-server::net::tests::srv_002_a_shutdown_reports_its_countdown_left_in_whole_seconds_rounded_up"]
+tested = ["cs-server/tests/ops/network.rs::t_srv_03_ten_clients_get_the_notice_are_saved_and_the_server_exits_zero", "cs-server/tests/ops/network.rs::srv_003_countdown_refuses_new_logins", "cs-server/tests/unit_harness.rs::tst_007_harness_steps_ticks_and_clocks_and_admits_by_peer", "cs-server/tests/unit_server/ops_stop.rs::ops_tst_046_srv_003_a_stop_file_shuts_the_server_down_and_the_ready_file_goes_last", "cs-server/tests/unit_server/ops_stop.rs::ops_srv_003_a_console_close_saves_every_character_at_once_without_the_countdown", "cs-server/tests/unit_server/ops_stop.rs::ops_srv_003_a_signal_after_a_console_close_forces_exit_3", "cs-server/tests/unit_server/ops_stop.rs::ops_srv_003_a_sigterm_still_waits_out_the_countdown", "cs-server::ops::stop_file::tests::tst_046_a_stop_file_left_at_start_up_is_removed", "cs-server::ops::stop_file::tests::tst_046_a_stop_file_that_cannot_be_removed_refuses_start_up", "cs-server::ops::stop_file::tests::tst_046_each_new_stop_file_is_one_request", "cs-server::ops::stop_file::tests::tst_046_a_stop_file_that_cannot_be_removed_counts_once", "cs-server/tests/unit_server/ops_realm.rs::ops_srv_003_a_stop_with_two_players_online_warns_and_saves_both_and_a_restart_restores_them", "cs-server::config::tests::ops_srv_003_the_stop_timeouts_cover_the_countdown_and_the_save_timeout", "cs-server::ops::shutdown::tests::srv_003_the_countdown_announces_its_start_and_the_marks_that_fit", "cs-server/tests/unit_server/ops_realm.rs::ops_srv_002_srv_003_cs_server_shutdown_warns_a_player_saves_and_exits_zero", "cs-server/tests/unit_server/ops_realm.rs::ops_srv_002_srv_003_a_second_cs_server_shutdown_skips_the_rest_of_the_countdown", "cs-server::config::tests::ops_srv_003_the_last_lines_before_exit_are_in_the_log_file", "cs-server::server::tests::srv_003_the_save_bound_is_real_time_that_a_paused_clock_cannot_skip", "cs-server::server::tests::srv_003_the_save_bound_ends_the_wait_once_it_has_passed", "cs-server/tests/ops/drills.rs::srv_003_ops_030_an_operator_drain_saves_everyone_and_a_restart_finds_them_there", "cs-server/tests/ops/drills.rs::srv_003_a_stop_file_drains_and_a_sigterm_skips_an_operator_countdown", "cs-server/tests/unit_server/leave_moves.rs::srv_003_q1690_a_move_sent_right_before_logout_is_saved", "cs-server/tests/unit_server/leave_moves.rs::srv_003_q1690_a_move_sent_right_before_a_disconnect_is_saved", "cs-server/tests/unit_server/leave_moves.rs::srv_003_q1690_a_move_sent_right_before_shutdown_is_saved", "cs-server/tests/unit_server/leave_moves.rs::srv_003_q1690_moves_sent_right_before_a_zone_change_are_judged_before_it", "cs-server/tests/unit_server/leave_moves.rs::srv_003_q1690_a_leave_judges_its_waiting_moves_one_tick_period_on", "cs-server::net::tests::srv_002_a_shutdown_reports_its_countdown_left_in_whole_seconds_rounded_up", "cs-server::config::key_checks::arch_062_srv_003_only_the_moved_shutdown_key_names_its_new_home"]
 
 [id."SRV-004"]
 file = "40-server.md"
@@ -18839,6 +18857,7 @@ tested = [
     "cs-storage/tests/storage_heavy.rs::acc_002_default_argon2id_hash_verifies_and_needs_no_rehash",
     "cs-server/tests/login/network.rs::t_acc_01_upgrade_hash_and_reset_account_failure_count",
     "cs-server/tests/unit_server/sessions.rs::acc_002_argon2id_hash_records_its_parameters_and_a_successful_login_upgrades_it",
+    "cs-server::config::key_checks::arch_092_acc_002_every_argon2_key_reaches_the_password_hash_parameters",
 ]
 
 [id."ACC-003"]
@@ -18918,6 +18937,7 @@ implemented = ["crates/cs-storage/src/names.rs", "crates/cs-storage/src/sqlite.r
 tested = [
     "cs-storage/tests/storage_tests.rs::t_cha_02_case_folding_name_holds_and_soft_delete_purge",
     "cs-storage::sqlite::character_tests::cha_003_names_unique_per_world_by_case_folding_and_held_after_deletion",
+    "cs-server::config::key_checks::arch_061_cha_003_storage_settings_carry_the_configured_rules_limits_and_retention",
 ]
 
 [id."CHA-004"]
@@ -18934,6 +18954,7 @@ tested = [
     "cs-storage::sqlite::character_tests::ops_033_purge_takes_an_expired_character_with_its_items_and_keeps_the_logs",
     "cs-server::retention::tests::ops_033_the_daily_purge_goes_in_bounded_batches_and_keeps_what_is_younger",
     "cs-storage::sqlite::character_tests::ops_033_q_1702_purge_takes_the_sealed_characters_its_items_hold_and_keeps_the_others",
+    "cs-server::config::key_checks::arch_061_cha_003_storage_settings_carry_the_configured_rules_limits_and_retention",
 ]
 
 [id."CHA-006"]
@@ -19760,6 +19781,7 @@ tested = [
     "cs-net/tests/limits_blocks.rs::lim_004_maintenance_ends_every_expired_block_and_forgets_old_strikes",
     "cs-net/tests/limits_blocks.rs::lim_004_a_block_list_path_that_cannot_be_checked_fails_and_is_not_taken_as_missing",
     "cs-net::limits::admission::tests::lim_004_one_call_releases_at_most_16_addresses_whose_strikes_expired",
+    "cs-server::config::key_checks::arch_062_lim_004_blocklist_poll_interval_loads_up_to_its_declared_366_days",
 ]
 
 [id."LIM-010"]
@@ -19837,7 +19859,7 @@ tested = ["cs-server::t_isv_01_area_kinds_and_free_place_order", "cs-server/test
 [id."ISV-011"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/inventory/profile.rs", "crates/cs-server/src/inventory/moves.rs", "crates/cs-server/src/zone/familiars/mod.rs"]
-tested = ["cs-server::t_isv_01_area_kinds_and_free_place_order", "cs-server/tests/zone/familiars.rs::t_fms_03_06_07_09_familiar_lifecycle_food_places_and_cast_cooldown", "cs-server/tests/unit_items/transfers.rs::isv_011_075_an_enabling_stack_offers_only_a_part", "cs-server::isv_011_enabling_places_may_not_form_a_cycle"]
+tested = ["cs-server::t_isv_01_area_kinds_and_free_place_order", "cs-server/tests/zone/familiars.rs::t_fms_03_06_07_09_familiar_lifecycle_food_places_and_cast_cooldown", "cs-server/tests/unit_items/transfers.rs::isv_011_075_an_enabling_stack_offers_only_a_part", "cs-server::isv_011_enabling_places_may_not_form_a_cycle", "cs-server/tests/unit_items/transfers/request_checks.rs::isv_011_032_an_enabling_stack_is_destroyed_only_in_part"]
 
 [id."ISV-012"]
 file = "46-items-server.md"
@@ -19906,7 +19928,7 @@ tested = ["cs-server/tests/world/network.rs::t_isv_02_duplicate_and_expired_inve
 [id."ISV-019"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/inventory/view.rs::check_familiar", "crates/cs-server/src/zone/inventory/requests.rs", "crates/cs-server/src/zone/ground/requests.rs", "crates/cs-server/src/zone/inventory/trade.rs", "crates/cs-server/src/zone/social/mail.rs"]
-tested = ["cs-server/tests/zone/familiars/lifecycle.rs::t_fms_02_live_refusals_trade_storage_mail_and_restart", "cs-server/tests/zone/familiars.rs::t_fms_03_06_07_09_familiar_lifecycle_food_places_and_cast_cooldown", "cs-server/tests/unit_items/familiars.rs::isv_019_familiar_item_with_contents_is_not_destroyed_dropped_stored_sold_or_traded", "cs-server/tests/unit_items/familiars/records.rs::isv_019_css_110_a_refused_letter_names_the_familiar_only_for_its_own_place"]
+tested = ["cs-server/tests/zone/familiars/lifecycle.rs::t_fms_02_live_refusals_trade_storage_mail_and_restart", "cs-server/tests/zone/familiars.rs::t_fms_03_06_07_09_familiar_lifecycle_food_places_and_cast_cooldown", "cs-server/tests/unit_items/familiars.rs::isv_019_familiar_item_with_contents_is_not_destroyed_dropped_stored_sold_or_traded", "cs-server/tests/unit_items/familiars/records.rs::isv_019_css_110_a_refused_letter_names_the_familiar_only_for_its_own_place", "cs-server/tests/unit_items/familiars/storage_swap.rs::isv_019_fms_011_a_swap_out_of_storage_never_stores_a_filled_familiar_item"]
 
 [id."ISV-020"]
 file = "46-items-server.md"
@@ -19936,22 +19958,22 @@ tested = ["cs-server::t_isv_04_weight_money_and_inventory_batching", "cs-server/
 [id."ISV-030"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/zone/inventory/requests.rs::apply_item_request", "crates/cs-server/src/zone/inventory/trade.rs::locks"]
-tested = ["cs-server/tests/world/shops.rs::t_isv_08_range_death_and_common_checks", "cs-server/tests/world/items.rs::t_isv_05_and_msg_004_destroy_use_cooldown_and_dead_requests", "cs-server/tests/world/transfers.rs::t_isv_10_trade_offers_locks_decisions_and_failed_money_recheck", "cs-server/tests/unit_items/inventory.rs::isv_030_032_common_checks_destroy_and_requests_of_the_dead", "cs-server/tests/unit_items/shops.rs::isv_030_090_common_checks_answer_stale_dead_trading_and_busy_in_order", "cs-server/tests/unit_items/transfers.rs::isv_075_076_offers_lock_places_clear_decisions_and_a_failed_trade_moves_nothing", "cs-server/tests/unit_items/transfers.rs::isv_030_075_an_open_trade_locks_only_its_offered_places_and_money", "cs-server/tests/unit_server/item_extras/seal_locks.rs::isv_030_a_seal_listing_for_a_place_on_the_stall_is_busy"]
+tested = ["cs-server/tests/world/shops.rs::t_isv_08_range_death_and_common_checks", "cs-server/tests/world/items.rs::t_isv_05_and_msg_004_destroy_use_cooldown_and_dead_requests", "cs-server/tests/world/transfers.rs::t_isv_10_trade_offers_locks_decisions_and_failed_money_recheck", "cs-server/tests/unit_items/inventory.rs::isv_030_032_common_checks_destroy_and_requests_of_the_dead", "cs-server/tests/unit_items/shops.rs::isv_030_090_common_checks_answer_stale_dead_trading_and_busy_in_order", "cs-server/tests/unit_items/transfers.rs::isv_075_076_offers_lock_places_clear_decisions_and_a_failed_trade_moves_nothing", "cs-server/tests/unit_items/transfers.rs::isv_030_075_an_open_trade_locks_only_its_offered_places_and_money", "cs-server/tests/unit_server/item_extras/seal_locks.rs::isv_030_a_seal_listing_for_a_place_on_the_stall_is_busy", "cs-server/tests/unit_items/transfers/request_checks.rs::isv_031_msg_023_a_move_out_of_closed_storage_is_wrong_state_or_stale_out_of_bounds", "cs-server/tests/unit_server/social_services/item_use.rs::isv_030_a_use_of_a_locked_place_is_busy_even_when_it_changes_nothing"]
 
 [id."ISV-031"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/inventory/moves.rs::move_place", "crates/cs-server/src/zone/inventory/requests.rs"]
-tested = ["cs-server/tests/world/items.rs::t_isv_03_move_displacement_splits_merges_and_appearance", "cs-server/tests/world/items.rs::t_isv_03_merge_switch_and_atomic_multi_displacement", "cs-server/tests/world/items.rs::t_isv_04_open_storage_move_checks_weight_and_commits_before_reply", "cs-server/tests/unit_items/inventory.rs::isv_031_moves_equip_displace_split_merge_and_refuse_by_code", "cs-server/tests/unit_items/inventory.rs::isv_031_merge_switch_off_swaps_whole_places_and_displacement_is_atomic"]
+tested = ["cs-server/tests/world/items.rs::t_isv_03_move_displacement_splits_merges_and_appearance", "cs-server/tests/world/items.rs::t_isv_03_merge_switch_and_atomic_multi_displacement", "cs-server/tests/world/items.rs::t_isv_04_open_storage_move_checks_weight_and_commits_before_reply", "cs-server/tests/unit_items/inventory.rs::isv_031_moves_equip_displace_split_merge_and_refuse_by_code", "cs-server/tests/unit_items/inventory.rs::isv_031_merge_switch_off_swaps_whole_places_and_displacement_is_atomic", "cs-server/tests/unit_items/transfers/request_checks.rs::isv_031_msg_023_a_move_out_of_closed_storage_is_wrong_state_or_stale_out_of_bounds", "cs-server/tests/unit_items/familiars/storage_swap.rs::isv_019_fms_011_a_swap_out_of_storage_never_stores_a_filled_familiar_item"]
 
 [id."ISV-032"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/zone/inventory/requests.rs::remove_item"]
-tested = ["cs-server/tests/world/items.rs::t_isv_05_and_msg_004_destroy_use_cooldown_and_dead_requests", "cs-server/tests/unit_items/inventory.rs::isv_030_032_common_checks_destroy_and_requests_of_the_dead", "cs-server/tests/unit_items/familiars/progress.rs::fms_013_070_progress_flushes_on_its_own_interval_and_satiety_on_the_minute"]
+tested = ["cs-server/tests/world/items.rs::t_isv_05_and_msg_004_destroy_use_cooldown_and_dead_requests", "cs-server/tests/unit_items/inventory.rs::isv_030_032_common_checks_destroy_and_requests_of_the_dead", "cs-server/tests/unit_items/familiars/progress.rs::fms_013_070_progress_flushes_on_its_own_interval_and_satiety_on_the_minute", "cs-server/tests/unit_items/transfers/request_checks.rs::isv_011_032_an_enabling_stack_is_destroyed_only_in_part", "cs-server/tests/unit_server/social_services/item_use.rs::isv_110_destroy_and_a_consuming_use_write_their_item_log_rows"]
 
 [id."ISV-033"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/zone/inventory/requests.rs::check_item_use", "crates/cs-server/src/zone/skills/casting.rs", "crates/cs-server/src/zone/names.rs"]
-tested = ["cs-server/tests/world/items.rs::t_isv_05_and_msg_004_destroy_use_cooldown_and_dead_requests", "cs-proto/tests/item_messages.rs::t_msg_11_15_item_use_checks_optional_aim_and_preserves_status"]
+tested = ["cs-server/tests/world/items.rs::t_isv_05_and_msg_004_destroy_use_cooldown_and_dead_requests", "cs-proto/tests/item_messages.rs::t_msg_11_15_item_use_checks_optional_aim_and_preserves_status", "cs-server/tests/unit_server/social_services/item_use.rs::isv_033_css_141_an_item_that_opens_a_name_change_starts_its_cooldown", "cs-server/tests/unit_server/social_services/item_use.rs::isv_033_a_use_that_consumes_nothing_answers_ok_and_keeps_the_place"]
 
 [id."ISV-034"]
 file = "46-items-server.md"
@@ -19971,7 +19993,7 @@ tested = ["cs-server/tests/world/items.rs::t_isv_04_and_05_event_grants_and_atom
 [id."ISV-037"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/zone/inventory/requests.rs::spend_stat_point", "crates/cs-server/src/world/stats.rs::stat_point_spend", "crates/cs-server/src/world/stats.rs::wire_stats"]
-tested = ["cs-server/tests/world/items.rs::t_isv_15_stat_point_cost_and_neutral_empty_defaults", "cs-server/tests/zone/progression.rs::isv_037_q_1330_level_award_points_are_spendable", "cs-server::self_stats_carry_the_pools_within_the_wire_bound"]
+tested = ["cs-server/tests/world/items.rs::t_isv_15_stat_point_cost_and_neutral_empty_defaults", "cs-server/tests/zone/progression.rs::isv_037_q_1330_level_award_points_are_spendable", "cs-server::self_stats_carry_the_pools_within_the_wire_bound", "cs-server/tests/unit_server/social_services/stat_points.rs::isv_037_spending_reads_the_pool_and_the_stat_by_their_ids"]
 
 [id."ISV-040"]
 file = "46-items-server.md"
@@ -20067,7 +20089,7 @@ tested = ["cs-server/tests/world/transfers.rs::t_isv_09_storage_scope_fees_balan
 [id."ISV-073"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/inventory/moves.rs::move_place", "crates/cs-server/src/zone/inventory/storage.rs"]
-tested = ["cs-server/tests/world/transfers.rs::t_isv_09_storage_scope_fees_balances_resync_and_item_rules", "cs-server/tests/world/items.rs::t_isv_04_open_storage_move_checks_weight_and_commits_before_reply", "cs-server/tests/unit_items/transfers.rs::isv_070_071_072_073_account_storage_fee_money_bounds_and_item_rules", "cs-server/tests/unit_items/transfers.rs::isv_070_071_072_073_character_storage_fee_money_bounds_and_item_rules"]
+tested = ["cs-server/tests/world/transfers.rs::t_isv_09_storage_scope_fees_balances_resync_and_item_rules", "cs-server/tests/world/items.rs::t_isv_04_open_storage_move_checks_weight_and_commits_before_reply", "cs-server/tests/unit_items/transfers.rs::isv_070_071_072_073_account_storage_fee_money_bounds_and_item_rules", "cs-server/tests/unit_items/transfers.rs::isv_070_071_072_073_character_storage_fee_money_bounds_and_item_rules", "cs-server/tests/unit_items/transfers/request_checks.rs::isv_031_msg_023_a_move_out_of_closed_storage_is_wrong_state_or_stale_out_of_bounds"]
 
 [id."ISV-074"]
 file = "46-items-server.md"
@@ -20177,6 +20199,7 @@ tested = [
     "cs-server/tests/unit_server/social.rs::css_111_mail_logs_money_only_when_sent_and_postage_only_when_charged",
     "cs-server/tests/unit_server/gm.rs::nqs_022_isv_110_wld_094_event_money_points_and_experience",
     "cs-server/tests/unit_server/npc_events.rs::nqs_022_isv_110_take_and_give_item_log_moved_units_and_keep_enabling_places",
+    "cs-server/tests/unit_server/social_services/item_use.rs::isv_110_destroy_and_a_consuming_use_write_their_item_log_rows",
 ]
 
 [id."ISV-120"]
@@ -21417,7 +21440,7 @@ tested = ["cs-server::t_css_02_creation_order_money_fold_and_hold", "cs-server::
 [id."CSS-141"]
 file = "49-clans-social-server.md"
 implemented = ["crates/cs-server/src/clans/names.rs::open_name_change", "crates/cs-server/src/clans/names.rs::subject_for", "crates/cs-server/src/zone/inventory/requests.rs"]
-tested = ["cs-server::t_css_16_item_and_gm_renames_follow_character_ids_and_hold_old_names", "cs-server::t_css_16_item_tickets_rename_characters_and_clans"]
+tested = ["cs-server::t_css_16_item_and_gm_renames_follow_character_ids_and_hold_old_names", "cs-server::t_css_16_item_tickets_rename_characters_and_clans", "cs-server/tests/unit_server/social_services/item_use.rs::isv_033_css_141_an_item_that_opens_a_name_change_starts_its_cooldown"]
 
 [id."CSS-142"]
 file = "49-clans-social-server.md"
@@ -21875,7 +21898,7 @@ tested = ["cs-server::entry_notices_reload_as_a_pair_and_bad_reload_keeps_both",
 [id."WAR-113"]
 file = "4A-war-server.md"
 implemented = ["crates/cs-server/src/war/schedule.rs", "crates/cs-server/src/war/state.rs::advance", "crates/cs-server/src/war/mod.rs::validate_schedule_fields"]
-tested = ["cs-server::t_war_03_realm_schedule_at_utc_plus_540_and_overnight", "cs-server::t_war_03_starts_inside_configured_realm_window", "cs-server/tests/acceptance.rs::war_113_reads_ordered_schedule_entries_with_weekdays_and_warnings", "cs-server::war_113_typed_schedule_refuses_the_65th_entry_and_invalid_days_and_warnings", "cs-server::t_bls_08_upcoming_warns_everyone_and_delay_starts_waves", "cs-server/tests/unit_server/war_life.rs::war_113_a_start_inside_the_window_opens_only_a_war_not_yet_run_in_it"]
+tested = ["cs-server::t_war_03_realm_schedule_at_utc_plus_540_and_overnight", "cs-server::t_war_03_starts_inside_configured_realm_window", "cs-server/tests/acceptance.rs::war_113_reads_ordered_schedule_entries_with_weekdays_and_warnings", "cs-server::war_113_typed_schedule_refuses_the_65th_entry_and_invalid_days_and_warnings", "cs-server::t_bls_08_upcoming_warns_everyone_and_delay_starts_waves", "cs-server/tests/unit_server/war_life.rs::war_113_a_start_inside_the_window_opens_only_a_war_not_yet_run_in_it", "cs-server::config::key_checks::war_113_an_unreadable_war_schedule_entry_refuses_the_configuration"]
 
 [id."WAR-115"]
 file = "4A-war-server.md"
@@ -22009,7 +22032,7 @@ tested = ["cs-server::t_fms_10_hatch_stacked_egg_replies_with_record_first_and_r
 [id."FMS-011"]
 file = "4C-familiars-server.md"
 implemented = ["crates/cs-server/src/inventory/view.rs::check_familiar", "crates/cs-storage/src/sqlite/familiars.rs", "crates/cs-server/src/zone/familiars/mod.rs::publish_removed_familiar_records"]
-tested = ["cs-server::t_fms_02_live_refusals_trade_storage_mail_and_restart", "cs-storage/tests/storage_tests.rs::t_fms_02_serial_record_moves_between_trade_storage_and_mail_and_survives_reopen", "cs-server::fms_011_ground_preserves_record_during_autosave_and_rehomes_it_before_pickup_reply", "cs-server::fms_011_and_091_wear_and_expiry_commit_familiar_places_before_inventory_updates", "cs-server/tests/unit_items/familiars/records.rs::fms_010_011_012_record_follows_trade_storage_mail_and_refuses_while_filled", "cs-server/tests/unit_items/familiars/places.rs::fms_011_043_052_090_091_places_casts_cooldown_and_supply_fallback", "cs-server/tests/unit_items/familiars.rs::isv_063_fms_011_012_a_sold_familiar_item_takes_its_record_and_another_sale_none", "cs-server::mcs_002_fms_011_a_familiar_item_is_listed_only_with_its_record", "cs-server/tests/unit_items/familiars/casts.rs::fms_011_sks_088_a_cast_paid_from_the_bag_leaves_the_familiar_item_empty", "cs-server/tests/unit_items/familiars/records.rs::fms_011_a_an_expired_familiar_item_removes_its_record", "cs-server/tests/unit_items/familiars/loot.rs::fms_080_081_082_walk_tie_break_strict_range_money_filter_weight_and_owner_notice"]
+tested = ["cs-server::t_fms_02_live_refusals_trade_storage_mail_and_restart", "cs-storage/tests/storage_tests.rs::t_fms_02_serial_record_moves_between_trade_storage_and_mail_and_survives_reopen", "cs-server::fms_011_ground_preserves_record_during_autosave_and_rehomes_it_before_pickup_reply", "cs-server::fms_011_and_091_wear_and_expiry_commit_familiar_places_before_inventory_updates", "cs-server/tests/unit_items/familiars/records.rs::fms_010_011_012_record_follows_trade_storage_mail_and_refuses_while_filled", "cs-server/tests/unit_items/familiars/places.rs::fms_011_043_052_090_091_places_casts_cooldown_and_supply_fallback", "cs-server/tests/unit_items/familiars.rs::isv_063_fms_011_012_a_sold_familiar_item_takes_its_record_and_another_sale_none", "cs-server::mcs_002_fms_011_a_familiar_item_is_listed_only_with_its_record", "cs-server/tests/unit_items/familiars/casts.rs::fms_011_sks_088_a_cast_paid_from_the_bag_leaves_the_familiar_item_empty", "cs-server/tests/unit_items/familiars/records.rs::fms_011_a_an_expired_familiar_item_removes_its_record", "cs-server/tests/unit_items/familiars/loot.rs::fms_080_081_082_walk_tie_break_strict_range_money_filter_weight_and_owner_notice", "cs-server/tests/unit_items/familiars/storage_swap.rs::isv_019_fms_011_a_swap_out_of_storage_never_stores_a_filled_familiar_item"]
 
 [id."FMS-012"]
 file = "4C-familiars-server.md"
@@ -23760,6 +23783,8 @@ implemented = [
     "crates/cs-server/src/war/replay_hooks.rs::ReplayWar", # Q-1926: the replay override in the world's war state
     "crates/cs-server/src/war/state.rs::info", # Q-1926: WarInfoRequest answered from the override, with or without a war instance
     "crates/cs-server/src/war/objectives.rs::calculate_scores", # Q-1926: the recalculation keeps the replayed scores
+    "crates/cs-client/src/capture/runner.rs::setup_capture", # Q-2211: a setup folder, or a setup beside any capture, replays live
+    "crates/cs-client/src/capture/runner.rs::has_setup", # Q-2211: both setup files beside capture.toml
 ]
 tested = [
     "cs-server/tests/unit_world/npc.rs::q_2054_replay_npc_hp_fraction_and_loot",
@@ -23981,6 +24006,7 @@ tested = [
     "cs-client::capture::session::server::setup_tests::q1926_warmap_events_set_the_war_info_answer_with_the_war_open", # Q-1926
     "cs-server/tests/unit_server/npc_events.rs::ref_020a_q_1819_a_cleared_replay_feature_keeps_the_shop_and_opens_no_board",
     "cs-server/tests/unit_server/npc_events.rs::ref_020a_q_1940_a_replay_service_opens_on_an_auto_talk",
+    "cs-client::capture::runner::tests::ref_020a_q2211_options_capture_with_a_setup_replays_live_and_without_keeps_the_options_page", # Q-2211: a setup replays live whatever its folder
 ]
 
 [id."REF-021"]
@@ -23995,11 +24021,17 @@ tested = [
 [id."REF-030"]
 file = "61-reference-captures.md"
 implemented = [
+    "crates/cs-server/src/server/replay.rs::skip_login_story_scenes_for_test", # Q-2224: an armed login's own triggers send no StoryScene
+    "crates/cs-server/src/zone/events/mod.rs::event_login", # Q-2224: only the runs the login's own triggers build are marked
     "crates/cs-client/src/capture/session/start.rs::Start", # Q-1972: notice_tip, the text id of the tip shown
     "crates/cs-client/src/capture/session/live.rs::setup", # Q-1972: the named tip set before any notice arrives
     "crates/cs-client/src/hud/server_notice.rs::replay_notice_tip", # Q-1972: an id no tip carries is refused
     "crates/cs-client/src/hud/server_notice.rs::tip_for_text_id", # Q-1972: the tip whose string id ends in the text id
     "crates/cs-client/src/capture/session/live.rs::closes_on_entry", # Q-2136: a first session keeps only the client side's entry boxes
+    "crates/cs-client/src/capture/session/traffic.rs::EntryScene", # Q-2212: no first session, no entry StoryScene reaches the client; noted
+    "crates/cs-client/src/capture/session/traffic.rs::admit", # Q-2212: the link holds the entry scene back as it takes the port's events
+    "crates/cs-client/src/capture/session/live.rs::ends_entry", # Q-2212: the first step in the world that acts ends the entry
+    "crates/cs-client/src/capture/session/live.rs::note_held_scenes", # Q-2212: the report names each scene held back
     "crates/cs-client/src/capture/session/model.rs",
     "crates/cs-client/src/capture/session/mod.rs::validate",
     "crates/cs-client/src/capture/session/start.rs::QuestState",
@@ -24087,7 +24119,9 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::step", # Q-2157: open_runtime installs those folders for the client's symbol sources; each step waits for the symbol file jobs
 ]
 tested = [
+    "cs-server/tests/unit_server/story.rs::ref_030_q2224_skip_login_story_scenes_drops_only_that_logins_own_scenes", # Q-2224
     "cs-client::capture::session::live::tests::q2136_first_session_keeps_only_the_client_sides_entry_boxes",
+    "cs-client::capture::session::live::tests::ref_030_q2212_no_entry_story_scene_without_a_first_session", # Q-2212
     "cs-client::capture::session::model::tests::ref_030_session_viewport_must_be_1024_by_768", # play sessions only, not REF-020A setups
     "cs-client::capture::session::server::rank_mark_tests::q1987_seeded_midnight_ranking_mark_survives_the_start_date", # Q-1987, Q-1988: the seeded mark survives the start date
     "cs-client::capture::session::model::tests::q1931_menu_server_is_accepted_on_a_click_naming_an_npc_placement", # Q-1931
@@ -24686,6 +24720,7 @@ tested = [
     "cs-profile/tests/server_profile.rs::ops_033_social_pending_days_loads_from_the_social_file",
     "cs-storage::sqlite::character_tests::ops_033_q_1702_purge_takes_the_sealed_characters_its_items_hold_and_keeps_the_others",
     "cs-server::retention::tests::ops_033_q_1702_pending_days_0_keeps_every_social_pending_row",
+    "cs-server::config::key_checks::arch_120_ops_033_every_log_key_reaches_the_platform_and_audit_settings",
 ]
 
 [id."OPS-032"]
