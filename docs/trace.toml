@@ -3129,6 +3129,36 @@ implemented = [
 tested = ["cs-client/tests/front_runtime_stub.rs::t_gst_17_bare_equipment_resolves_full_item_numbers_through_variants"]
 source = "auto"
 
+# Q-2198: every item-naming column, record field and event operation holds a full item number, variant included;
+# reference checks resolve it by ITM-001/ITM-002 and never need an `items` row of that exact key; held items match
+# the whole number. Event operations' item references are checked by the server data checks.
+[id."ITM-002A"]
+file = "1D-items-looks.md"
+implemented = [
+    "crates/cs-pack/src/validate/server_data.rs::check", # Q-2198: events check item numbers with the variant builder
+    "crates/cs-profile/src/engine/item_server.rs::is_item_number_reference", # Q-2198: production, form choice costs and preview entries
+    "crates/cs-profile/src/engine/item_server.rs::validate_item_numbers", # Q-2198
+    "crates/cs-profile/src/engine/c6.rs::validate_quest_item_references", # Q-2198: needs, kills and rewards
+    "crates/cs-pack/src/tables.rs", # Q-2198
+    "crates/cs-client/src/m10/runtime/quests.rs::nqp_item_display", # Q-2198: the viewer resolves variant numbers
+    "crates/cs-server-data/src/events/mod.rs",
+    "crates/cs-server/src/content.rs",
+    "crates/cs-server/src/data/events.rs",
+]
+tested = [
+    "cs-pack/tests/cli/server_data.rs::itm_002a_event_item_numbers_resolve_variants", # Q-2198
+    "cs-pack::build::cursor_tests::itm_002a_item_columns_accept_variant_numbers_and_refuse_unknown_ones", # Q-2198
+    "cs-pack::build::cursor_tests::map_413_accepts_combined_shop_numbers_in_source_and_compiled_tables",
+    "cs-profile/tests/item_server.rs::full_item_number_checks_keep_recipes_with_unknown_materials", # Q-2198
+    "cs-profile/tests/quests_party.rs::map_547_validates_full_numbers_in_needs_and_rewards", # Q-2198: needs, rewards and kills[].item
+    "cs-client::front::nqp_runtime::quests::tests::itm_002a_quest_viewer_shows_variant_needs_and_rewards", # Q-2198
+    "cs-server-data::events::tests::itm_002a_q2198_event_item_numbers_resolve_by_variant_not_exact_key",
+    "cs-server-data::events::tests::itm_002a_q2198_event_item_resolution_matches_the_profile_resolver",
+    "cs-server/tests/unit_server/item_variants.rs::itm_002a_q2198_check_content_accepts_variant_numbers_and_refuses_unknown_ones",
+    "cs-server/tests/unit_server/item_variants.rs::itm_002a_q2198_a_variant_need_is_met_only_by_that_variant_and_the_reward_grants_it",
+    "cs-server/tests/unit_server/item_variants.rs::itm_002a_q2198_event_item_operations_use_the_whole_variant_number",
+]
+
 [id."ITM-003"]
 file = "1D-items-looks.md"
 implemented = ["crates/cs-profile/src/engine/items.rs", "crates/cs-world/src/items/mod.rs"]
@@ -14485,6 +14515,7 @@ implemented = [
 ]
 tested = [
     "cs-client/tests/world_session/m10/audit.rs::t_nqp_03_dialogue_and_quest_list_title_order",
+    "cs-client/tests/world_session/m10/audit.rs::t_nqp_027_npc_list_shows_the_quests_as_sent", # Q-2199: the listed quests in the order received
     "cs-client::front::nqp_runtime::dialogue::tests::q1938_npc_quest_list_shows_its_portrait", # Q-1938
     "cs-client::front::nqp_runtime::dialogue::tests::q1938_quest_list_without_a_portrait_shows_the_layouts_own_image", # Q-1938
     "cs-client::front::nqp_runtime::dialogue::tests::q1942_animated_portrait_frames_keep_their_authored_fraction", # Q-1942: list portrait under LAY-022
@@ -14628,6 +14659,7 @@ tested = [
     "cs-client::front::nqp_runtime::quests::tests::nqp_044_reward_moves_beside_the_viewer_only_on_a_dialogue_fill_while_shown",
     "cs-client/tests/world_session/m10/audit.rs::t_nqp_05_viewer_and_reward_icons_draw_over_frames",
     "cs-client/tests/world_session/m10.rs::t_nqp_05_viewer_pick_uses_the_index_in_the_reward_table",
+    "cs-client::front::nqp_runtime::quests::tests::itm_002a_quest_viewer_shows_variant_needs_and_rewards", # Q-2198: variant needs, kills and rewards
 ]
 
 [id."NQP-045"]
@@ -20221,10 +20253,11 @@ file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/known.rs::skill_point_spend", "crates/cs-server/src/zone/skills/requests.rs::spend_skill_points"]
 tested = ["cs-server::t_sks_02_spending_checks_return_authoritative_values", "cs-server::t_sks_02_skill_requests_over_tls", "cs-server/tests/unit_world/bot_roles.rs::sks_022_a_load_bot_spends_skill_points_and_casts_the_skill_they_open"]
 
+# Q-2197 (spec 077a7f6): the price query answers ok with the price and runs no refusal (only the session checks); the reset keeps them.
 [id."SKS-023"]
 file = "47-skills-server.md"
 implemented = ["crates/cs-server/src/zone/skills/requests.rs::reset_skills", "crates/cs-server/src/zone/skills/requests.rs::reset_skill_total", "crates/cs-server/src/zone/skills/requests.rs::log_skill_payment"]
-tested = ["cs-server::t_sks_02_skill_requests_over_tls", "cs-server::t_sks_13_shared_reset_price_uses_a_last_winner_outside_the_war_zone"]
+tested = ["cs-server::t_sks_02_skill_requests_over_tls", "cs-server::t_sks_13_shared_reset_price_uses_a_last_winner_outside_the_war_zone", "cs-server::sks_023_q2197_query_answers_ok_and_the_price_to_a_poor_character"]
 
 # Q-1529 (spec 80864b5): an event's NPC-less class-change offer (npc 0 = none) stands in for the NPC check until the next offer, a zone change, logout or 300 s; the other checks are unchanged, inclusion being in that offer.
 [id."SKS-024"]
@@ -20623,9 +20656,10 @@ tested = ["cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-ser
 
 [id."NQS-005"]
 file = "48-npc-quest-party-server.md"
+# Q-2200, Q-2201: the giver entry's list_order and text are declared in cs-profile's engine quests schema.
 # Q-1938: npc_quest_list sends the template's quest_portrait in NpcQuestList's trailing portrait (left out for 0).
-implemented = ["crates/cs-server/src/zone/events/quests.rs::relevant_quests", "crates/cs-server/src/zone/events/quests.rs::event_quest_list", "crates/cs-server/src/zone/events/quests.rs::npc_quest_list"] # Q-1760: relevant_quests also serves the quest helper's list of every giver
-tested = ["cs-server/tests/unit_server/npc_events.rs::q1938_npc_quest_list_carries_the_template_portrait", "cs-server::t_svd_02_and_03_load_all_fields_in_hosted_release", "cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::t_nqs_01_quest_priority_and_single_offer_shortcut", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_005_006_quest_list_choices_are_checked_and_single_use", "cs-server::nqs_005_npc_first_and_the_single_quest_shortcut", "cs-server/tests/unit_server/quests.rs::nqs_005_pending_first_needs_a_ready_step_at_this_npc_and_talk_quests_without_arg_has_no_more", "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc", "cs-server/tests/unit_server/npc_events.rs::isv_060_nqs_005_a_client_close_ends_only_the_matching_quest_list"]
+implemented = ["crates/cs-server/src/zone/events/quests.rs::relevant_quests", "crates/cs-server/src/zone/events/quests.rs::event_quest_list", "crates/cs-server/src/zone/events/quests.rs::npc_quest_list", "crates/cs-server/src/zone/events/quests.rs::log_left_out", "crates/cs-profile/src/engine/c6/quests.toml"] # Q-1760: relevant_quests also serves the quest helper's list of every giver
+tested = ["cs-server/tests/unit_server/npc_events.rs::q1938_npc_quest_list_carries_the_template_portrait", "cs-server::t_svd_02_and_03_load_all_fields_in_hosted_release", "cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::t_nqs_01_quest_priority_and_single_offer_shortcut", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_005_006_quest_list_choices_are_checked_and_single_use", "cs-server::nqs_005_npc_first_and_the_single_quest_shortcut", "cs-server/tests/unit_server/quests.rs::nqs_005_pending_first_needs_a_ready_step_at_this_npc_and_talk_quests_without_arg_has_no_more", "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc", "cs-server/tests/unit_server/npc_events.rs::isv_060_nqs_005_a_client_close_ends_only_the_matching_quest_list", "cs-server::nqs_005_a_promoted_class_sees_its_line_filtered_quests", "cs-server/tests/unit_server/quests.rs::nqs_005_the_list_logs_why_it_leaves_out_each_quest", "cs-profile/tests/quests_party.rs::nqs_005_q2200_q2201_giver_entries_take_an_optional_list_order_and_text"]
 
 [id."NQS-006"]
 file = "48-npc-quest-party-server.md"
@@ -20736,7 +20770,7 @@ tested = ["cs-pack/tests/cli/server_data.rs::t_nqs_03_build_refuses_invalid_even
 [id."NQS-040"]
 file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-profile/src/engine/c6/quests.toml", "crates/cs-server/src/data/quests.rs", "crates/cs-server/src/zone/events/quests/state.rs::start_variant"]
-tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_040_giver_filters_list_order_and_terminal_dialogues"]
+tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_040_giver_filters_list_order_and_terminal_dialogues", "cs-server::nqs_005_a_promoted_class_sees_its_line_filtered_quests"]
 
 [id."NQS-041"]
 file = "48-npc-quest-party-server.md"
@@ -20904,10 +20938,11 @@ file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-server/src/zone/inventory/windows.rs::dispatch_npc_talk", "crates/cs-server/src/zone/inventory/windows.rs::choose_npc_menu", "crates/cs-server/src/zone/skills/requests.rs::skill_npc"]
 tested = ["cs-server::t_nqs_12_stat_reset_quote_refusals_and_skill_dispatch", "cs-server::t_sks_02_skill_requests_over_tls", "cs-server::nqs_090_091_stat_reset_quote_refusals_and_dispatch"]
 
+# Q-2197 (spec 077a7f6): the price query answers ok with the price, running no check and no money test.
 [id."NQS-091"]
 file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-server/src/zone/inventory/stat_reset.rs::stat_reset", "crates/cs-server/src/zone/inventory/stat_reset.rs::finish_stat_reset", "crates/cs-server/src/zone/inventory/stat_reset.rs::gm_stat_reset"]
-tested = ["cs-server::t_nqs_12_stat_reset_quote_refusals_and_skill_dispatch", "cs-server::t_nqs_12_paid_reset_publishes_fee_stats_and_result_after_storage", "cs-server::nqs_090_091_stat_reset_quote_refusals_and_dispatch", "cs-server::nqs_091_paid_reset_fee_stats_and_result_after_storage", "cs-server/tests/unit_server/gm.rs::gm_002_nqs_091_q_1603_statreset_resets_at_price_zero_with_no_npc"]
+tested = ["cs-server::t_nqs_12_stat_reset_quote_refusals_and_skill_dispatch", "cs-server::t_nqs_12_paid_reset_publishes_fee_stats_and_result_after_storage", "cs-server::nqs_090_091_stat_reset_quote_refusals_and_dispatch", "cs-server::nqs_091_paid_reset_fee_stats_and_result_after_storage", "cs-server/tests/unit_server/gm.rs::gm_002_nqs_091_q_1603_statreset_resets_at_price_zero_with_no_npc", "cs-server::nqs_091_q2197_query_answers_ok_and_the_price_to_a_poor_character"]
 
 [id."NQS-100"]
 file = "48-npc-quest-party-server.md"
@@ -22931,6 +22966,11 @@ implemented = [
     "crates/cs-client/src/capture/session/smoke/mod.rs::run_smoke_create",
     "crates/cs-client/src/capture/session/smoke/mod.rs::race_button_resolves", # GST-010, GST-117: the create window's race button
     "crates/cs-client/src/capture/session/smoke/mod.rs::press_start", # GST-104A: start, else Enter
+    "crates/cs-client/src/capture/session/smoke/entry.rs::enter_nation", # specs/60 §6, smoke per nation
+    "crates/cs-client/src/capture/session/smoke/entry.rs::starts", # specs/60 §6, smoke per nation
+    "crates/cs-client/src/capture/session/smoke/mod.rs::Creation", # specs/60 §6, smoke per nation
+    "crates/cs-client/src/capture/session/smoke/mod.rs::run_smoke_world_entry", # specs/60 §6, smoke per nation
+    "crates/cs-client/src/capture/session/smoke/motion.rs::await_entered", # specs/60 §6, smoke per nation
 ]
 tested = [
     "cs-client::capture::session::smoke::tests::step_five_fails_when_the_first_run_cell_is_missing",
@@ -22992,6 +23032,9 @@ tested = [
     "cs-client/tests/smoke_session.rs::tst_042_create_names_the_layout_that_lacks_the_race_button",
     "cs-client/tests/smoke_session.rs::tst_042_gst_104a_world_entry_starts_with_enter_without_a_start_control", # GST-104A
     "cs-client/tests/smoke_session.rs::tst_042_gst_080_create_without_a_select_scene_logs_the_skipped_heading_checks", # Q-2111
+    "cs-client/tests/smoke_session.rs::tst_042_world_entry_enters_each_nation_by_enter_and_by_a_start_region_click", # specs/60 §6, smoke per nation
+    "cs-client/tests/smoke_session.rs::tst_042_world_entry_clicks_the_start_control_and_the_start_region", # specs/60 §6, smoke per nation
+    "cs-client::capture::session::smoke::entry::tests::tst_042_world_entry_starts_swap_between_neighbouring_nations", # specs/60 §6, smoke per nation
 ]
 
 [id."TST-042A"]
@@ -23042,6 +23085,8 @@ tested = [
     "cs-client::capture::session::smoke::front_end::tests::tst_042a_gst_052a_list_rows_hold_the_world_names_and_a_blank_name_fails", # Q-2158
     "cs-client/tests/smoke_session.rs::tst_042a_gst_052a_login_selects_the_first_row_of_a_list_world_list", # Q-2158
     "cs-client/tests/smoke_session.rs::tst_042a_bottom_bar_measures_a_task_bar_with_a_layout_per_nation",
+    "cs-client/tests/smoke_session.rs::tst_042_world_entry_enters_each_nation_by_enter_and_by_a_start_region_click", # specs/60 §6, smoke per nation
+    "cs-client/tests/smoke_session.rs::tst_042_world_entry_clicks_the_start_control_and_the_start_region", # specs/60 §6, smoke per nation
 ]
 
 [id."TST-043"]

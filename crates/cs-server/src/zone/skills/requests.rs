@@ -100,11 +100,16 @@ impl Zone {
             .and_then(|value| u64::try_from(value.as_int()?).ok())
             .unwrap_or_default();
         let template = self.skill_npc(player, request.npc, "skill_reset");
-        let mut code = if template.is_none()
-            || self
-                .rules
-                .call_override("skill_reset_allowed", args)
-                .is_some_and(|value| value.as_str() == Some("not_allowed"))
+        // SKS-023 (Q-2197): the price query runs only the session checks, none of the refusals,
+        // so the bill shows the price whatever the character carries.
+        let mut code = if template.is_none() {
+            SkillResetCode::NotAllowed
+        } else if request.query {
+            SkillResetCode::Ok
+        } else if self
+            .rules
+            .call_override("skill_reset_allowed", args)
+            .is_some_and(|value| value.as_str() == Some("not_allowed"))
         {
             SkillResetCode::NotAllowed
         } else if player
@@ -117,7 +122,7 @@ impl Zone {
             SkillResetCode::Nothing
         } else if player.character.state.money < price {
             SkillResetCode::Money
-        } else if !request.query && request.price != price {
+        } else if request.price != price {
             SkillResetCode::PriceChanged
         } else {
             SkillResetCode::Ok

@@ -63,6 +63,15 @@ impl Assets<'_> {
                 keys.extend(strings.entries().map(|(id, _)| id.to_owned()));
             }
             ReferenceAssets::load(&table, &Arc::new(keys))
+                // ITM-002A (Q-2198): an event's item numbers resolve by ITM-001, variants included, as the
+                // server's own event data does.
+                .with_item_variants(
+                    profile
+                        .int(cs_profile::engine::items::VARIANT_DIVISOR)
+                        .and_then(|divisor| u32::try_from(divisor).ok())
+                        .unwrap_or_default(),
+                    profile.str(cs_profile::engine::items::MISSING_VARIANT) == Some("base"),
+                )
         };
         let hooks = ["events.on_login", "events.on_level"].map(|key| {
             profile

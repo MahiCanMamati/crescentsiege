@@ -258,6 +258,36 @@ fn map_547_validates_full_numbers_in_needs_and_rewards() {
     assert!(error.contains("needs[0].item: unknown item number 21"), "{error}");
     check("base", true).unwrap();
 
+    // ITM-002A (Q-2198): needs, rewards and kills[].item take a variant number that resolves, and refuse one that
+    // does not; no `items` row has the key 21.
+    let kills = |item: u32| {
+        source
+            .clone()
+            .with(
+                "profile/items.toml",
+                "variant_divisor=10\nmissing_variant='unknown'",
+            )
+            .with("tables/item_variants.cstbl", variants.clone())
+            .with(
+                "tables/quest_steps.cstbl",
+                compile(
+                    "quest_steps",
+                    "quest_steps.toml",
+                    &format!(
+                        "[[row]]\nquest=1\nstep=1\nvariant=0\nneeds=[{{kind='item',item=21,count=1}}]\n\
+                         kills=[{{templates=[],count=1,item={item}}}]\n\
+                         rewards=[{{kind='item',item=21,count=1}}]"
+                    ),
+                ),
+            )
+    };
+    Profile::load(&kills(21), &schema, &tables).unwrap();
+    let error = Profile::load(&kills(23), &schema, &tables)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("kills[0].item: unknown item number 23"), "{error}");
+
     // A source without compiled `items` can't resolve item numbers, so the check is skipped and the load succeeds.
     let without_items = MemorySource::new()
         .with(MANIFEST_ID, manifest)
@@ -274,4 +304,41 @@ fn map_547_validates_full_numbers_in_needs_and_rewards() {
             ),
         );
     Profile::load(&without_items, &schema, &tables).unwrap();
+}
+
+#[test]
+fn nqs_005_q2200_q2201_giver_entries_take_an_optional_list_order_and_text() {
+    use cs_formats::table::{NoResolver, compile_with_schema};
+
+    let tables = engine::engine_tables().unwrap();
+    let compile = |input: &str| {
+        compile_with_schema(
+            tables.get("quests").unwrap(),
+            "quests.toml",
+            input.as_bytes(),
+            &NoResolver,
+            &Default::default(),
+        )
+    };
+    // An entry may carry its own list_order and greeting text; without them they are null, and the quest's own
+    // list_order and the template's quest_text apply (NQS-005, Q-2200, Q-2201).
+    compile(
+        "[[row]]\nid=1\ntitle='test.title'\ngiver=[{template=7,classes=[1],list_order=10275,text='test.talk'},{template=7,classes=[2]}]",
+    )
+    .unwrap();
+    let error = compile("[[row]]\nid=1\ntitle='test.title'\ngiver=[{template=7,text=5}]")
+        .err()
+        .unwrap();
+    let error = format!("{error:?}");
+    assert!(error.contains("text"), "{error}");
+    let error = compile("[[row]]\nid=1\ntitle='test.title'\ngiver=[{template=7,list_order=-1}]")
+        .err()
+        .unwrap();
+    let error = format!("{error:?}");
+    assert!(error.contains("list_order"), "{error}");
+    let error = compile("[[row]]\nid=1\ntitle='test.title'\ngiver=[{template=7,list_order=4294967296}]")
+        .err()
+        .unwrap();
+    let error = format!("{error:?}");
+    assert!(error.contains("list_order"), "{error}");
 }

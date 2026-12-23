@@ -449,10 +449,27 @@ fn full_item_number_checks_keep_recipes_with_unknown_materials() {
         "service_recipes.toml",
         "[[row]]\nservice=1\nid=1\nmatch=[]\nmaterials=[{item=21,count=1},{item=22,count=1}]\ncost=0\nchance=1\nsuccess={outcome=1,target='keep',consume=[]}\nfailure={outcome=2,target='keep',consume=[]}",
     );
+    // ITM-002A (Q-2198): production and preview entries hold full item numbers too.
+    let production = make(
+        PRODUCTION,
+        "production.csv",
+        "code,index,item,weight\n1,0,21,1\n1,1,22,1\n",
+    );
+    let preview = make(
+        cs_profile::engine::merchant_tables::PREVIEW_ITEMS,
+        "preview_items.toml",
+        "[[row]]\nid=1\ntab=0\nsub_tab=0\nitem=21\nwith=[21,22]\nicon=21\nname='test.entry'\norder=0",
+    );
     for (name, table, expected) in [
         (SHOP_ITEMS, &shops, (false, "column item")),
         (DROP_ENTRIES, &drops, (false, "column value")),
         (SERVICE_RECIPES, &recipes, (true, "column materials[1].item")),
+        (PRODUCTION, &production, (false, "column item")),
+        (
+            cs_profile::engine::merchant_tables::PREVIEW_ITEMS,
+            &preview,
+            (false, "column with[1]"),
+        ),
     ] {
         let mut diagnostics = Vec::new();
         validate_item_numbers(

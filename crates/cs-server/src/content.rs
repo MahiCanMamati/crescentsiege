@@ -1238,7 +1238,7 @@ fn check_server_data_asset(id: &AssetId, kind: AssetKind, role: Role, problems: 
 fn client_reference_names(tables: &BTreeMap<String, Arc<Table>>) -> BTreeSet<&str> {
     data::reference_targets(tables)
         .into_iter()
-        .chain(["portraits", "quests", "items"])
+        .chain(["portraits", "quests", "items", "item_variants"])
         .collect()
 }
 

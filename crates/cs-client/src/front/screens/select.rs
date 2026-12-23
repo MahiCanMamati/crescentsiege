@@ -309,26 +309,28 @@ impl FrontRuntime {
     }
 
     fn in_start_region(&self, frame: &UiFrame) -> bool {
-        let Some([left, top, right, bottom]) = self
-            .select_camera()
-            .and_then(|camera| camera.descriptor().start_region())
-        else {
+        let Some(region) = self.start_region_pixels() else {
             return false;
         };
         let Some(point) = frame.input.cursor else {
             return false;
         };
+        cs_ui::placement::contains_exclusive(region, point)
+    }
+
+    /// GST-102: the select scene's `start_region` as the pixel rectangle `[l, t, r, b]` of the current viewport, each
+    /// edge floored; the left and top edges are inside it, the right and bottom ones are not. None when the nation
+    /// has no select scene or its scene no `start_region` (GST-080, Q-2111).
+    pub(crate) fn start_region_pixels(&self) -> Option<[i32; 4]> {
+        let [left, top, right, bottom] = self.select_camera()?.descriptor().start_region()?;
         let [width, height] = self.ui.windows.viewport().map(f64::from);
         let edge = |fraction: f64, size: f64| (fraction * size).floor() as i32;
-        cs_ui::placement::contains_exclusive(
-            [
-                edge(left, width),
-                edge(top, height),
-                edge(right, width),
-                edge(bottom, height),
-            ],
-            point,
-        )
+        Some([
+            edge(left, width),
+            edge(top, height),
+            edge(right, width),
+            edge(bottom, height),
+        ])
     }
 
     pub(in crate::front) fn select_action(&mut self, action: ScreenAction) -> bool {

@@ -67,7 +67,11 @@ pub fn check<'a>(
                     && match reference {
                         Reference::Event(_) => global.is_none(),
                         Reference::Quest(_) => table("quests").is_none(),
-                        Reference::Item(_) => table("items").is_none(),
+                        // A variant row may come from a dependency when this package has no variant table.
+                        Reference::Item(id) => {
+                            table("items").is_none()
+                                || table("item_variants").is_none() && references.resolves_item(id, true)
+                        }
                         Reference::Template(_) => table("npc_templates").is_none(),
                         Reference::Portrait(_) => table("portraits").is_none(),
                         Reference::String(_) | Reference::Bind(_) | Reference::Warp(_) => true,
@@ -161,10 +165,66 @@ pub fn check_schedules(
     }
 }
 
+/// ITM-001's inputs for an item number that data names (ITM-002A, Q-2198): the `items` keys with each row's
+/// `variant_set`, the `item_variants` keys, and the profile's `items.variant_divisor` and
+/// `items.missing_variant`. The default resolves exact `items` keys only, as D = 0 does.
+#[derive(Debug, Default)]
+struct ItemNumbers {
+    bases: BTreeMap<u32, Option<u64>>,
+    /// None when the `item_variants` table was not supplied.
+    variants: Option<BTreeSet<u32>>,
+    divisor: u32,
+    missing_variant_uses_base: bool,
+}
+
+impl ItemNumbers {
+    fn load(items: Option<&Table>, variants: Option<&Table>) -> Self {
+        let key = |row: &cs_formats::table::RowRef<'_>| match row.key() {
+            KeyRef::U32(id) => Some(id),
+            _ => None,
+        };
+        Self {
+            bases: items
+                .into_iter()
+                .flat_map(Table::rows)
+                .filter_map(|row| Some((key(&row)?, uint(&row, "variant_set"))))
+                .collect(),
+            variants: variants.map(|table| table.rows().filter_map(|row| key(&row)).collect()),
+            divisor: 0,
+            missing_variant_uses_base: false,
+        }
+    }
+
+    /// Whether `number` resolves by ITM-001 and is not unknown by ITM-002, as
+    /// `cs_profile::engine::items::resolve_rows` decides (ITM-003). With `defer_variant`, a missing
+    /// `item_variants` table leaves the variant row to release composition.
+    fn resolves(&self, number: u32, defer_variant: bool) -> bool {
+        let variant = number.checked_rem(self.divisor).unwrap_or_default();
+        let Some(&set) = self.bases.get(&(number - variant)).filter(|_| number != 0) else {
+            return false;
+        };
+        let Some(set) = set.filter(|_| self.divisor > 0) else {
+            return variant == 0;
+        };
+        let Some(key) = u16::try_from(set)
+            .ok()
+            .and_then(|set| u32::from(set).checked_mul(self.divisor))
+            .and_then(|key| key.checked_add(variant))
+        else {
+            return false;
+        };
+        self.missing_variant_uses_base
+            || match &self.variants {
+                Some(keys) => keys.contains(&key),
+                None => defer_variant,
+            }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ReferenceAssets {
     quests: BTreeSet<u32>,
-    items: BTreeSet<u32>,
+    items: ItemNumbers,
     templates: BTreeSet<u32>,
     portraits: BTreeSet<u32>,
     strings: Arc<BTreeSet<String>>,
@@ -184,11 +244,26 @@ impl ReferenceAssets {
         };
         Self {
             quests: keys("quests"),
-            items: keys("items"),
+            items: ItemNumbers::load(table("items"), table("item_variants")),
             templates: keys("npc_templates"),
             portraits: keys("portraits"),
             strings: Arc::clone(strings),
         }
+    }
+
+    /// ITM-002A (Q-2198): an item number an event names resolves by ITM-001 with the profile's
+    /// `items.variant_divisor` and `items.missing_variant` = `base`, never by an exact `items` key alone.
+    /// Without this call only exact keys resolve, as with a divisor of 0.
+    #[must_use]
+    pub fn with_item_variants(mut self, divisor: u32, missing_variant_uses_base: bool) -> Self {
+        self.items.divisor = divisor;
+        self.items.missing_variant_uses_base = missing_variant_uses_base;
+        self
+    }
+
+    /// Whether item number `number` resolves (ITM-002A); `defer_variant` as `ItemNumbers::resolves`.
+    pub fn resolves_item(&self, number: u32, defer_variant: bool) -> bool {
+        self.items.resolves(number, defer_variant)
     }
 
     pub fn contains<'a>(
@@ -199,7 +274,7 @@ impl ReferenceAssets {
         match reference {
             Reference::Event(_) => false, // Event lookup depends on the current local and global sets.
             Reference::Quest(id) => self.quests.contains(&id),
-            Reference::Item(id) => self.items.contains(&id),
+            Reference::Item(id) => self.items.resolves(id, false),
             Reference::Template(id) => self.templates.contains(&id),
             Reference::Portrait(id) => self.portraits.contains(&id),
             Reference::String(id) => self.strings.contains(id),
@@ -442,5 +517,156 @@ do=[{op='effect',event='procesison',on='npc'},{op='action',action=3}]
             ),
             ["events/dock.csevt: event 1: missing Item(7)"]
         );
+
+        // ITM-002A (Q-2198): an item resolves by ITM-001, so variant 501 of base 500 needs no `items` row
+        // 501 once the profile's divisor is given, in a package too; without it only exact keys resolve.
+        let (items, variants) = variant_tables();
+        let table = |name: &str| match name {
+            "items" => Some(&items),
+            "item_variants" => Some(&variants),
+            _ => None,
+        };
+        let variant_problems = |divisor, scope| {
+            let assets = ReferenceAssets::load(table, &Arc::default()).with_item_variants(divisor, false);
+            let mut diagnostics = ContentDiagnostics::default();
+            let sets = set("{op='give_item', item=501}");
+            check(
+                &sets,
+                &BTreeMap::new(),
+                table,
+                &assets,
+                [1, 1],
+                scope,
+                &mut diagnostics,
+            );
+            diagnostics
+                .problems
+                .iter()
+                .map(ToString::to_string)
+                .filter(|problem| problem.contains("Item("))
+                .collect::<Vec<_>>()
+        };
+        let package = Scope::Package {
+            external_assets: true,
+        };
+        assert!(variant_problems(10, Scope::Server).is_empty());
+        assert!(variant_problems(10, package).is_empty());
+        assert_eq!(
+            variant_problems(0, package),
+            ["events/dock.csevt: event 1: missing Item(501)"]
+        );
+    }
+
+    const VARIANT_ITEMS: &str = r#"column = [{ name = "id", type = "u32", key = true }, { name = "variant_set", type = "u32", nullable = true }]"#;
+
+    /// Bases 500 (variant set 3), 600 (no set) and 700 (a set past u16), for a divisor of 10, and variant rows
+    /// 30 to 32.
+    fn variant_tables() -> (Table, Table) {
+        (
+            crate::test_table(
+                VARIANT_ITEMS,
+                "[[row]]\nid = 500\nvariant_set = 3\n[[row]]\nid = 600\n[[row]]\nid = 700\nvariant_set = 70000\n",
+            ),
+            crate::test_table(ITEMS, "[[row]]\nid = 30\n[[row]]\nid = 31\n[[row]]\nid = 32\n"),
+        )
+    }
+
+    /// ITM-002A (Q-2198): an event's `give_item`, `take_item` and `item` condition hold an item number,
+    /// variant included; the check accepts a number that resolves by ITM-001 though no `items` row has
+    /// that key, and still refuses a number unknown by ITM-002 (no variant row, a variant of a base
+    /// without a set, no base row).
+    #[test]
+    fn itm_002a_q2198_event_item_numbers_resolve_by_variant_not_exact_key() {
+        let (items, variants) = variant_tables();
+        let table = |name: &str| match name {
+            "items" => Some(&items),
+            "item_variants" => Some(&variants),
+            _ => None,
+        };
+        let problems = |ops: &str, divisor, uses_base| {
+            let mut sets = EventAssets::new();
+            sets.insert(
+                "events/dock.csevt".parse().unwrap(),
+                EventSet::from_slice(
+                    format!(
+                        "format=1\n[[event]]\nid=1\nwhen=[{{op='item',item=501}}]\ndo=[{ops}]\n\
+                         [[event]]\nid=2\ndo=[{{op='take_item',item=502}}]\n"
+                    )
+                    .as_bytes(),
+                )
+                .unwrap(),
+            );
+            let assets = ReferenceAssets::load(table, &Arc::default()).with_item_variants(divisor, uses_base);
+            let mut diagnostics = ContentDiagnostics::default();
+            check(
+                &sets,
+                &BTreeMap::new(),
+                table,
+                &assets,
+                [1, 1],
+                Scope::Server,
+                &mut diagnostics,
+            );
+            diagnostics
+                .problems
+                .iter()
+                .map(ToString::to_string)
+                .filter(|problem| problem.contains("Item("))
+                .collect::<Vec<_>>()
+        };
+        assert!(problems("{op='give_item',item=502}", 10, false).is_empty());
+        assert!(problems("{op='give_item',item=500},{op='give_item',item=600}", 10, false).is_empty());
+        for unknown in [503, 601, 400, 0, 701] {
+            assert_eq!(
+                problems(&format!("{{op='give_item',item={unknown}}}"), 10, false),
+                [format!("events/dock.csevt: event 1: missing Item({unknown})")],
+                "{unknown}"
+            );
+        }
+        // `items.missing_variant` = `base`: a missing variant row resolves to the base row alone.
+        assert!(problems("{op='give_item',item=503}", 10, true).is_empty());
+        assert_eq!(
+            problems("{op='give_item',item=601}", 10, true),
+            ["events/dock.csevt: event 1: missing Item(601)"]
+        );
+        // Without the profile's divisor only exact keys resolve, as D = 0 does.
+        assert_eq!(
+            problems("{op='give_item',item=500}", 0, false),
+            ["events/dock.csevt: event 1: missing Item(501)"]
+        );
+    }
+
+    /// ITM-003 with ITM-002A (Q-2198): the event check resolves every number as the profile's
+    /// `resolve_rows` does, for both `items.missing_variant` policies and with or without the variant table.
+    #[test]
+    fn itm_002a_q2198_event_item_resolution_matches_the_profile_resolver() {
+        let (items, variants) = variant_tables();
+        for divisor in [0, 10] {
+            for uses_base in [false, true] {
+                for with_variants in [false, true] {
+                    let variants = with_variants.then_some(&variants);
+                    let numbers = ItemNumbers {
+                        divisor,
+                        missing_variant_uses_base: uses_base,
+                        ..ItemNumbers::load(Some(&items), variants)
+                    };
+                    for number in (0..=720).chain([u32::MAX - 5, u32::MAX]) {
+                        let expected = cs_profile::engine::items::resolve_rows(
+                            Some(&items),
+                            variants,
+                            divisor,
+                            uses_base,
+                            number,
+                        )
+                        .is_ok();
+                        assert_eq!(
+                            numbers.resolves(number, false),
+                            expected,
+                            "{number} with D = {divisor}, base fallback {uses_base}, variants {with_variants}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

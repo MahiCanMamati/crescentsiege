@@ -20,7 +20,7 @@ use super::{
     queue_chord, string, uint,
 };
 use crate::{
-    front::FrontRuntime,
+    front::{FrontRuntime, Screen},
     session::messages::ServerMessage,
     world::pick::{Selection, press_point::PressCandidate},
 };
@@ -124,9 +124,20 @@ pub(super) fn walk_and_run(live: &mut Live<'_>, measurements: &mut Measurements)
 
 /// Enters the world from character select with the selected character, as a player would: `start`, then past the
 /// entry overlays and story windows, until the own model has loaded.
+///
+/// The world entry step (TST-042) may already have left the player's character in the world, when the release gives
+/// no way back to character select; then the start is not pressed again.
 pub(super) fn enter_world(live: &mut Live<'_>) -> Result<()> {
-    // GST-101, GST-104A: the bar's `start`, or Enter where the select window has none.
-    super::press_start(live)?;
+    if live.front.screen() != Screen::World {
+        // GST-101, GST-104A: the bar's `start`, or Enter where the select window has none.
+        super::press_start(live)?;
+    }
+    await_entered(live)
+}
+
+/// Waits, after a start on character select, until the character has entered the world: the world screen with its
+/// entities loaded, past the entry overlays and story windows, and the own model loaded.
+pub(super) fn await_entered(live: &mut Live<'_>) -> Result<()> {
     live.until("world entry", super::super::live::world_ready)?;
     // Entry may display a profile-authored overlay before the player can move.
     for _ in 0..6 {

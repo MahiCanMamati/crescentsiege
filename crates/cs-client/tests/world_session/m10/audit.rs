@@ -111,7 +111,7 @@ fn t_nqp_012_switch_result_uses_service_text_and_colour() {
 }
 
 #[test]
-fn t_nqp_027_npc_list_filters_givers_and_done_then_sorts() {
+fn t_nqp_027_npc_list_shows_the_quests_as_sent() {
     use cs_formats::table::{KeyRef, Lookup, Schema, Table, source};
     let mut layout = String::new();
     for index in 0..4 {
@@ -209,19 +209,25 @@ giver=[{template=7}]
     deliver(&mut front, &mut clock, 102);
     let window = front.ui.windows.named_window("npc_dialogue_menu").unwrap();
     let tree = &front.ui.windows.window(window).unwrap().tree;
-    for (row, label) in [("group_menu_0", "Supplies"), ("group_menu_1", "Field work")] {
+    // NQP-027 (Q-2199): every listed quest is a choice, in the order received, whatever its giver entries
+    // or list_order; only the done quest goes (quests.npc_list_done = false).
+    for (row, label) in [
+        ("group_menu_0", "Field work"),
+        ("group_menu_1", "Bring supplies"),
+        ("group_menu_2", "Practice field"),
+        ("group_menu_3", "Supplies"),
+    ] {
         let group = tree.find([row]).unwrap();
         let button = tree.node(group).unwrap().children()[0];
         let label_node = tree.node(button).unwrap().children()[0];
         assert_eq!(tree.node(label_node).unwrap().text.as_deref(), Some(label));
     }
-    assert!(tree.node(tree.find(["group_menu_2"]).unwrap()).unwrap().hidden);
-    ui_click(&mut front, &mut clock, "npc_dialogue_menu", "btn_0");
+    ui_click(&mut front, &mut clock, "npc_dialogue_menu", "btn_2");
     assert!(
         recording
             .requests()
             .iter()
-            .any(|entry| entry.request == M10::NpcQuestChoose { npc: 12, quest: 4 }.into())
+            .any(|entry| entry.request == M10::NpcQuestChoose { npc: 12, quest: 3 }.into())
     );
 }
 

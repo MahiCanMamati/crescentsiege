@@ -1284,6 +1284,7 @@ version = "0.1.15"
 dependencies = [
  "cs-formats",
  "cs-pack-core",
+ "cs-profile",
  "toml",
 ]
 

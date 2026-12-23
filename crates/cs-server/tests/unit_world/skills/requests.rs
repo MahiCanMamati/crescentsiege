@@ -382,8 +382,9 @@ async fn sks_021_024_025_points_resets_and_class_changes() {
             offer(&mut bot, unusable, Offer::NotAllowed, &[]).await;
         }
     }
+    // Q-2197: the price query runs none of the refusals; the reset keeps them.
     bot.query_skill_reset(menu).unwrap();
-    reset_result(&mut bot, true, Reset::Money, 19).await;
+    reset_result(&mut bot, true, Reset::Ok, 19).await;
     bot.skill_reset(SkillReset {
         npc: menu,
         query: false,
@@ -396,7 +397,14 @@ async fn sks_021_024_025_points_resets_and_class_changes() {
         matches!(recv(&mut bot).await, ServerMessage::InventoryUpdate(update) if update.money == Some(1))
     );
     bot.query_skill_reset(menu).unwrap();
-    reset_result(&mut bot, true, Reset::NotAllowed, 19).await;
+    reset_result(&mut bot, true, Reset::Ok, 19).await;
+    bot.skill_reset(SkillReset {
+        npc: menu,
+        query: false,
+        price: 13,
+    })
+    .unwrap();
+    reset_result(&mut bot, false, Reset::NotAllowed, 19).await;
     gm(&mut observer, "money 100 Scholar", true).await;
     assert!(
         matches!(recv(&mut bot).await, ServerMessage::InventoryUpdate(update) if update.money == Some(100))
@@ -422,7 +430,14 @@ async fn sks_021_024_025_points_resets_and_class_changes() {
     assert_eq!(recv(&mut bot).await, expected_points(Points::Reset, 30, &empty));
     reset_result(&mut bot, false, Reset::Ok, 30).await;
     bot.query_skill_reset(menu).unwrap();
-    reset_result(&mut bot, true, Reset::Nothing, 30).await;
+    reset_result(&mut bot, true, Reset::Ok, 30).await;
+    bot.skill_reset(SkillReset {
+        npc: menu,
+        query: false,
+        price: 13,
+    })
+    .unwrap();
+    reset_result(&mut bot, false, Reset::Nothing, 30).await;
     bot.skill_point_spend(2, 1).unwrap();
     assert_eq!(
         recv(&mut bot).await,
@@ -616,6 +631,62 @@ async fn sks_021_024_025_points_resets_and_class_changes() {
     assert_eq!(saved.state.money, 57);
     assert_eq!(saved.state.skill_points, [(4, 1)].into());
     assert_eq!(saved.state.stats, [StoredStat { id: 31, value: 25 }]);
+    harness.shutdown().await.unwrap();
+}
+
+/// SKS-023 (Q-2197): the price query runs none of the reset's refusals, so a character too poor
+/// for the price is answered `ok` with the price; the reset itself still refuses `money` and
+/// changes nothing.
+#[tokio::test]
+async fn sks_023_q2197_query_answers_ok_and_the_price_to_a_poor_character() {
+    let _timed = Timed::start("sks_023_q2197");
+    let release = release();
+    let harness = server(&release).await;
+    let id = seed_player(
+        &harness,
+        "Scholar",
+        GmLevel::Player,
+        CharacterState {
+            stats: vec![StoredStat { id: 31, value: 20 }],
+            skill_points: [(1, 2)].into(),
+            money: 5,
+            ..CharacterState::default()
+        },
+    )
+    .await;
+    let (mut bot, _, entry) = join(&harness, "Scholar", id).await;
+    let menu = entry
+        .npcs()
+        .find(|spawn| spawn.template == 1 && spawn.position[0] == 5.0)
+        .unwrap()
+        .id;
+    bot.send(ClientMessage::Interact(Interact { target: menu }))
+        .unwrap();
+    async fn reply(bot: &mut Bot) -> SkillResetResult {
+        world_message(bot, |message| match message {
+            ServerMessage::SkillResetResult(result) => Some(result),
+            _ => None,
+        })
+        .await
+    }
+    bot.query_skill_reset(menu).unwrap();
+    let quoted = reply(&mut bot).await;
+    assert_eq!(
+        (quoted.query, quoted.code, quoted.price),
+        (true, SkillResetCode::Ok, 13)
+    );
+    bot.skill_reset(SkillReset {
+        npc: menu,
+        query: false,
+        price: 13,
+    })
+    .unwrap();
+    let refused = reply(&mut bot).await;
+    assert_eq!(
+        (refused.query, refused.code, refused.price),
+        (false, SkillResetCode::Money, 13)
+    );
+    assert_eq!(purse(&mut bot).await, 5);
     harness.shutdown().await.unwrap();
 }
 

@@ -256,7 +256,7 @@ fn t_tbl_022_companion_sources_refuse_invalid_rows() {
             FORMS,
             "cast_item = 1",
             "cast_item = 9",
-            "missing key 9 in table items",
+            "unknown item number 9",
         ),
         (
             "form_choices",

@@ -192,6 +192,40 @@ fn t_nqs_03_build_refuses_invalid_event_references() {
     }
 }
 
+#[test] // ITM-002A (Q-2198): an event's item numbers resolve by ITM-001, variants included.
+fn itm_002a_event_item_numbers_resolve_variants() {
+    let fixture = Fixture::new();
+    let input = fixture.input();
+    put(
+        &input,
+        "profile/profile.toml",
+        "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n[parts]\nvalues = ['war', 'items']\n",
+    );
+    put(&input, "profile/items.toml", "variant_divisor = 10\n");
+    put(
+        &input,
+        "tables/items.toml",
+        "[[row]]\nid=101\nname='dock.item'\ncategory='other'\n[[row]]\nid=120\nname='dock.item'\ncategory='other'\nvariant_set=3\n[[row]]\nid=130\nname='dock.item'\ncategory='other'",
+    );
+    put(&input, "tables/item_variants.toml", "[[row]]\nid=31");
+    // With a divisor of 10, 101 would be variant 1 of 100; the offer names 130, an item without a variant set.
+    put(&input, MALL_FILE, MALL.replace("item = 101", "item = 130"));
+    // 121 is variant 1 of 120 (variant set 3 has row 31); no `items` row has the key 121.
+    put(
+        &input,
+        LOCAL,
+        "format=1\n[[event]]\nid=20\nwhen=[{op='item',item=121}]\ndo=[{op='give_item',item=121}]",
+    );
+    success(&mut fixture.build());
+    // 122 would be variant 2, which set 3 lacks.
+    put(
+        &input,
+        LOCAL,
+        "format=1\n[[event]]\nid=20\ndo=[{op='give_item',item=122}]",
+    );
+    failed(&mut fixture.build(), &[LOCAL, "missing Item(122)"]);
+}
+
 #[test]
 fn t_nqs_03_build_warns_on_event_graph_and_only_undefined_rules() {
     let fixture = Fixture::new();

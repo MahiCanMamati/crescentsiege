@@ -1480,37 +1480,6 @@ impl FrontRuntime {
         })
     }
 
-    pub(super) fn nqp_list_order(&self, quest: u32, npc: u32, status: Option<QuestStatus>) -> Option<u64> {
-        let Some(row) = self.nqp_quest(quest) else {
-            return Some(0);
-        };
-        if let Some(template) = self
-            .world_entities()
-            .and_then(|store| store.get(npc))
-            .map(|npc| u64::from(npc.template))
-            && matches!(row.get("giver"), Some(Value::List(givers)) if !givers.is_empty())
-            && !self.nqp_givers(row).any(|giver| giver == template)
-        {
-            // Existing quests can be handed in at a step NPC other than their offer givers.
-            let hand_in = status.is_some_and(|status| {
-                matches!(
-                    status,
-                    QuestStatus::Active | QuestStatus::Ready | QuestStatus::Done
-                )
-            }) && self
-                .nqp
-                .quests
-                .record(quest)
-                .and_then(|record| self.nqp_step(quest, record.step, record.variant))
-                .and_then(|step| number(step.get("npc")))
-                == Some(template);
-            if !hand_in {
-                return None;
-            }
-        }
-        Some(number(row.get("list_order")).unwrap_or_default())
-    }
-
     pub(super) fn nqp_quest_notices(&self) -> BTreeMap<String, Notice> {
         let style = nqp_notice_style(&self.content.profile);
         let order = self.content.profile.int("nqp.notice.order").unwrap_or_default() as u16;
@@ -1873,6 +1842,32 @@ mod tests {
     /// `group_middle` (bottom at 90, so `group_bottom` keeps its place when no group is used) and
     /// `group_bottom`'s `btn_menu_0`, `btn_menu_1` and `btn_close`.
     fn quest_fixture_with(viewer: &str) -> TestResult<FrontRuntime> {
+        quest_fixture_items(viewer, None, QUEST_ROWS)
+    }
+
+    /// The table rows of [`quest_fixture`]: items 1 to 3 and quest 1, whose step needs item 1 and rewards items
+    /// 2 and 3.
+    const QUEST_ROWS: &[(&str, &str)] = &[
+        (
+            "items",
+            "[[row]]\nid=1\nname='fixture.need'\nicon='ui/need.ktx2'\n\
+             [[row]]\nid=2\nname='fixture.reward'\nicon='ui/reward.ktx2'\n\
+             [[row]]\nid=3\nname='fixture.bonus'\nicon='ui/bonus.ktx2'",
+        ),
+        ("quests", "[[row]]\nid=1\ntitle='fixture.training'"),
+        (
+            "quest_steps",
+            "[[row]]\nquest=1\nstep=1\nvariant=0\nneeds=[{kind='item',item=1,count=3}]\n\
+             rewards=[{kind='item',item=2,count=1},{kind='item',item=3,count=1}]",
+        ),
+    ];
+
+    /// [`quest_fixture_with`] with `items` as `profile/items.toml` and the tables `rows`, compiled in order.
+    fn quest_fixture_items(
+        viewer: &str,
+        items: Option<&str>,
+        rows: &[(&str, &str)],
+    ) -> TestResult<FrontRuntime> {
         use crate::front::{FrontOptions, Screen, roles::FrontContent, stub::StubConfig};
         use cs_formats::{
             font::roles,
@@ -1994,11 +1989,22 @@ rect=[0,0,30,30]
         reward.push_str("[[root.children]]\nid='group_bottom'\nkind='window'\nrect=[0,70,120,80]\n");
         let reward = layout::write(&layout::read(reward.as_bytes())?)?;
         let tables = engine::engine_tables()?;
+        let parts = if items.is_some() {
+            "'quests_party_ui','items'"
+        } else {
+            "'quests_party_ui'"
+        };
+        let mut source = MemorySource::new();
+        if let Some(items) = items {
+            source.insert("profile/items.toml", items);
+        }
         let profile = Profile::load(
-            &MemorySource::new()
+            &source
                 .with(
                     cs_profile::MANIFEST_ID,
-                    "name='viewer-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['quests_party_ui']",
+                    format!(
+                        "name='viewer-fixture'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=[{parts}]"
+                    ),
                 )
                 .with(
                     registry::ASSET_ID,
@@ -2042,20 +2048,7 @@ tags=[{{when='id = 2',tag=true,shade=true}}]
             "fonts/fixture.ttf".parse()?,
             (&include_bytes!("../../../../cs-testdata/fixtures/captures/regular.ttf")[..]).into(),
         );
-        for (name, rows) in [
-            (
-                "items",
-                "[[row]]\nid=1\nname='fixture.need'\nicon='ui/need.ktx2'\n\
-                 [[row]]\nid=2\nname='fixture.reward'\nicon='ui/reward.ktx2'\n\
-                 [[row]]\nid=3\nname='fixture.bonus'\nicon='ui/bonus.ktx2'",
-            ),
-            ("quests", "[[row]]\nid=1\ntitle='fixture.training'"),
-            (
-                "quest_steps",
-                "[[row]]\nquest=1\nstep=1\nvariant=0\nneeds=[{kind='item',item=1,count=3}]\n\
-                 rewards=[{kind='item',item=2,count=1},{kind='item',item=3,count=1}]",
-            ),
-        ] {
+        for &(name, rows) in rows {
             let schema = tables.get(name).ok_or("missing quest table schema")?;
             let compiled = source::compile_with_schema(
                 schema,
@@ -2307,6 +2300,99 @@ tags=[{{when='id = 2',tag=true,shade=true}}]
             front.draw_nqp_viewer(None, String::new(), 0, None);
             assert!(viewer_shows(&front, "group_bottom/btn_close")?, "{setting:?}");
         }
+        Ok(())
+    }
+
+    #[test] // ITM-002A (Q-2198): needs, kills and rewards naming a variant show that variant's name and icon.
+    fn itm_002a_quest_viewer_shows_variant_needs_and_rewards() -> TestResult {
+        use cs_ui::draw::{UiDrawList, UiTexture};
+
+        // Base 10 has variant set 1: variant 0 (row 10) changes nothing, variant 2 (row 12) replaces the name and
+        // the icon.
+        let mut front = quest_fixture_items(
+            "",
+            Some("variant_divisor = 10"),
+            &[
+                (
+                    "items",
+                    "[[row]]\nid=10\nname='fixture.base'\nicon='ui/base.ktx2'\nvariant_set=1",
+                ),
+                (
+                    "item_variants",
+                    "[[row]]\nid=10\n[[row]]\nid=12\nname='fixture.variant'\nname_mode='replace'\n\
+                     icon='ui/variant.ktx2'",
+                ),
+                ("quests", "[[row]]\nid=1\ntitle='fixture.training'"),
+                (
+                    "quest_steps",
+                    "[[row]]\nquest=1\nstep=1\nvariant=0\nneeds=[{kind='item',item=12,count=3}]\n\
+                     kills=[{templates=[],count=2,item=12}]\n\
+                     rewards=[{kind='item',item=12,count=1},{kind='item',item=10,count=1}]",
+                ),
+            ],
+        )?;
+        let step = front.nqp_step(1, 1, 0).ok_or("missing quest step")?;
+        let shown = |rows: Vec<Requirement>| {
+            rows.into_iter()
+                .map(|row| (row.name, row.asset, row.display_item))
+                .collect::<Vec<_>>()
+        };
+        let variant = (
+            "[fixture.variant]".to_owned(),
+            Some("ui/variant.ktx2".to_owned()),
+            Some(12),
+        );
+        assert_eq!(
+            shown(front.nqp_requirements(step, None)),
+            [variant.clone(), variant.clone()]
+        );
+        let rewards = item_rewards(&front, &[12, 10]);
+        let shown: Vec<_> = rewards
+            .iter()
+            .map(|row| (row.name.clone(), row.asset.clone(), row.display_item))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                variant,
+                (
+                    "[fixture.base]".to_owned(),
+                    Some("ui/base.ktx2".to_owned()),
+                    Some(10)
+                ),
+            ]
+        );
+
+        let (_, reward) = quest_windows(&mut front, [0, 0])?;
+        let selection = DialogQuest {
+            quest: 1,
+            step: 1,
+            variant: 0,
+        };
+        front.draw_dialogue_viewer(Some(&selection), 0, "", &[]);
+        front.draw_nqp_rewards(&rewards);
+        front.ui.windows.move_to(reward, [600, 600]);
+        let mut list = UiDrawList::default();
+        front.draw_ui(&mut list);
+        let icons: Vec<_> = list
+            .quads
+            .iter()
+            .filter_map(|quad| match &quad.texture {
+                UiTexture::MappedAsset { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        // The viewer has one need area (the kill, row 0) and two return areas; then the reward window's two.
+        assert_eq!(
+            icons,
+            [
+                "ui/variant.ktx2",
+                "ui/variant.ktx2",
+                "ui/base.ktx2",
+                "ui/variant.ktx2",
+                "ui/base.ktx2",
+            ]
+        );
         Ok(())
     }
 

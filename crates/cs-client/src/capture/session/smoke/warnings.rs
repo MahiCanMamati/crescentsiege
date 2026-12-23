@@ -68,6 +68,17 @@ impl Warnings {
         }
         std::mem::take(&mut *pending)
     }
+
+    /// Puts warnings taken with [`Warnings::finish_step`] back, for the step they belong to: one that pauses while
+    /// another step runs on its session.
+    pub fn restore(&self, warnings: StepWarnings) {
+        let mut pending = self.lock();
+        for (key, count) in warnings.rules {
+            *pending.rules.entry(key).or_default() += count;
+        }
+        let later = std::mem::replace(&mut pending.paths, warnings.paths);
+        pending.paths.extend(later);
+    }
 }
 
 fn is_step_warning(meta: &Metadata<'_>) -> bool {

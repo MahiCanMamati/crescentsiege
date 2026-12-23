@@ -1238,6 +1238,268 @@ portrait=5
     world.end().await;
 }
 
+/// NQS-005 and NQS-040 (a candidate question, the shape of a reported capture): a promoted
+/// class (112, whose `classes` row names the line 104) of nation 1, race 2, level 80, holding
+/// eight `done` records of other NPCs' quests, clicks an NPC whose quests are unfiltered (one start
+/// variant with `classes = []`) or filtered by line (a giver entry for the lines 101 to 104 and 201
+/// to 204, and one start variant per pair of lines, four or eight of them). The `done` records
+/// count toward neither `max_active` nor the list, and the list holds all four quests: the giver
+/// entry and the start variant both match the class through its line. Two more line-filtered
+/// quests whose giver entry also names the nation 1 and whose quest row names `nations = [1]`,
+/// `races = []` (and for one the lines) are listed too.
+#[tokio::test]
+async fn nqs_005_a_promoted_class_sees_its_line_filtered_quests() {
+    let _timed = Timed::start("nqs_005_promoted");
+    let lines = "[101,102,103,104,201,202,203,204]";
+    let quest = |id: u32, giver: &str| {
+        format!(
+            "[[row]]\nid={id}\ntitle='test.quest'\nlevel_min=16\nexperience_min=1000\nlist='shown'\n\
+             repeat='once'\ngiver=[{giver}]\n"
+        )
+    };
+    let mut quests = String::new();
+    let mut steps = String::new();
+    // Eight finished quests of another NPC (template 16), as the character's records.
+    let done = [500, 54, 518, 519, 520, 521, 522, 523];
+    for id in done {
+        quests.push_str(&quest(id, "{template=16}"));
+        writeln!(steps, "[[row]]\nquest={id}\nstep=1\nvariant=0").unwrap();
+    }
+    // Two unfiltered quests and two filtered by line, at template 4 (talk `quests`).
+    for id in [600, 601] {
+        quests.push_str(&quest(id, "{template=4}"));
+        writeln!(steps, "[[row]]\nquest={id}\nstep=1\nvariant=0").unwrap();
+    }
+    for (id, repeats) in [(602, 1), (603, 2)] {
+        quests.push_str(&quest(id, &format!("{{template=4,classes={lines}}}")));
+        let mut variant = 0;
+        for _ in 0..repeats {
+            for line in [101, 102, 103, 104] {
+                writeln!(
+                    steps,
+                    "[[row]]\nquest={id}\nstep=1\nvariant={variant}\nclasses=[{line},{}]",
+                    line + 100
+                )
+                .unwrap();
+                variant += 1;
+            }
+        }
+    }
+    // The same two shapes with the giver entry and quest-level filters a converted table may
+    // carry: the entry also names `nations = [1]`, the quest `nations = [1]` and `races = []`, and
+    // 605 also the lines at quest level.
+    for (id, quest_classes) in [(604, "[]"), (605, lines)] {
+        quests.push_str(&quest(id, &format!("{{template=4,classes={lines},nations=[1]}}")));
+        writeln!(quests, "nations=[1]\nraces=[]\nclasses={quest_classes}").unwrap();
+        for (variant, line) in [101, 102, 103, 104].into_iter().enumerate() {
+            writeln!(
+                steps,
+                "[[row]]\nquest={id}\nstep=1\nvariant={variant}\nclasses=[{line},{}]\nraces=[]\nnations=[]",
+                line + 100
+            )
+            .unwrap();
+        }
+    }
+    let mut classes = String::new();
+    for nation in [100, 200] {
+        for id in 1..=12 {
+            // 105 and 106 of the line 101, ..., 111 and 112 of the line 104.
+            let line = if id > 4 {
+                format!("line={}\n", nation + (id - 5) / 2 + 1)
+            } else {
+                String::new()
+            };
+            writeln!(classes, "[[row]]\nid={}\n{line}name='test.quest'", nation + id).unwrap();
+        }
+    }
+    let mut levels = String::new();
+    for level in 1..=81 {
+        writeln!(levels, "[[row]]\nlevel={level}\nexperience={}", level * 10_000).unwrap();
+    }
+    let content = talk_content("", "return {}", "[quests]\nnpc_more=false", "")
+        .file("tables/quests.toml", &quests)
+        .file("tables/quest_steps.toml", &steps)
+        .file("tables/classes.toml", &classes)
+        .file("tables/levels.toml", &levels);
+    let world = quest_world(content).await;
+    let account = world.account("Promoted", GmLevel::GameMaster).await;
+    let id = world
+        .storage()
+        .create_character(NewCharacter {
+            account_id: account,
+            world: WORLD,
+            slot: 0,
+            name: "Promoted".to_owned(),
+            nation: 1,
+            race: 2,
+            class: 112,
+            appearance: vec![],
+            state: CharacterState {
+                zone: 1,
+                position: [4.0, 0.0, 4.0],
+                level: 80,
+                // 20% of level 80's experience.
+                experience: 160_000,
+                hp: 100,
+                mp: 50,
+                ..CharacterState::default()
+            },
+        })
+        .unwrap()
+        .await
+        .unwrap()
+        .id;
+    let mut state = world.saved(id).await;
+    state.events.quests = done
+        .into_iter()
+        .map(|quest| (quest, stored(StoredStatus::Done, 1, 1, Some(1))))
+        .collect();
+    world
+        .storage()
+        .save_character_state(id, state)
+        .unwrap()
+        .await
+        .unwrap();
+    let (mut bot, _, entry) = world.join("Promoted", id).await;
+    let giver = entry.npcs().find(|npc| npc.template == 4).unwrap().id;
+    // The click: `Interact` reaches NQS-002's talk dispatch, which sends NQS-005's list.
+    let list = npc_quest_list(&mut bot, giver).await;
+    assert_eq!(
+        list.quests
+            .iter()
+            .map(|row| (row.quest, row.status))
+            .collect::<Vec<_>>(),
+        [
+            (600, None),
+            (601, None),
+            (602, None),
+            (603, None),
+            (604, None),
+            (605, None)
+        ]
+    );
+    world.end().await;
+}
+
+/// NQS-005 diagnostics: with `cs_server::quest_list` at `debug`, the list logs, for each quest the
+/// NPC's `givers` index names but the list leaves out, the first reason: `giver` (the entry
+/// fields that fail, the class and its line), `hidden`, or `start_variant` with the code (and for
+/// `Class` whether the quest row or every start variant left the character out).
+#[tokio::test]
+async fn nqs_005_the_list_logs_why_it_leaves_out_each_quest() {
+    let _timed = Timed::start("nqs_005_why");
+    // Reads lines from a scoped subscriber, so it runs alone (crate::test_process).
+    if !crate::test_process::alone(concat!(
+        module_path!(),
+        "::nqs_005_the_list_logs_why_it_leaves_out_each_quest"
+    )) {
+        return;
+    }
+    let capture = super::gm_commands::Audit::default();
+    let _logs = tracing::subscriber::set_default(capture.subscriber("cs_server::quest_list"));
+    let quests = "
+[[row]]
+id=700
+title='test.quest'
+giver=[{template=4,classes=[2],nations=[1]}]
+[[row]]
+id=701
+title='test.quest'
+list='hidden'
+giver=[{template=4}]
+[[row]]
+id=702
+title='test.quest'
+level_min=90
+giver=[{template=4}]
+[[row]]
+id=703
+title='test.quest'
+giver=[{template=4}]
+[[row]]
+id=704
+title='test.quest'
+nations=[2]
+giver=[{template=4}]
+[[row]]
+id=705
+title='test.quest'
+classes=[2]
+giver=[{template=4}]
+[[row]]
+id=706
+title='test.quest'
+giver=[{template=4}]
+[[row]]
+id=707
+title='test.quest'
+giver=[{template=4}]
+";
+    let mut steps = String::new();
+    for id in 700..=707 {
+        let classes = if id == 703 { "\nclasses=[2,3]" } else { "" };
+        writeln!(steps, "[[row]]\nquest={id}\nstep=1\nvariant=0{classes}").unwrap();
+    }
+    let world = quest_world(small_content("", "[quests]\nnpc_more=false", quests, &steps)).await;
+    let id = seed_player(&world, "Diagnosed", 11, BTreeMap::new()).await;
+    let (mut bot, _, entry) = world.join("Diagnosed", id).await;
+    let giver = entry.npcs().find(|npc| npc.template == 4).unwrap().id;
+    let list = npc_quest_list(&mut bot, giver).await;
+    assert_eq!(
+        list.quests.iter().map(|row| row.quest).collect::<Vec<_>>(),
+        [706, 707]
+    );
+    world.end().await;
+    let logs = capture.text();
+    let line = |quest: u32| {
+        logs.lines()
+            .find(|line| line.contains(&format!("quest={quest} ")))
+            .unwrap_or_else(|| panic!("no line for {quest} in {logs}"))
+            .to_owned()
+    };
+    for (quest, parts) in [
+        (
+            700,
+            &[
+                "reason=\"giver\"",
+                "class=11",
+                "line=1",
+                "entries=classes=[2] races=[] nations=[1] fails classes",
+            ][..],
+        ),
+        (701, &["reason=\"hidden\""][..]),
+        (
+            702,
+            &["reason=\"start_variant\"", "code=Level", "level_min=90"][..],
+        ),
+        (
+            703,
+            &[
+                "code=Class",
+                "scope=\"variant\"",
+                "variants=1",
+                "line=1",
+                "fails=0: classes=[2, 3] races=[] nations=[] fails classes",
+            ][..],
+        ),
+        (704, &["reason=\"start_variant\"", "code=Nation"][..]),
+        (
+            705,
+            &["code=Class", "scope=\"quest\"", "fails=classes", "class=11"][..],
+        ),
+    ] {
+        let line = line(quest);
+        assert!(line.contains("template=4"), "{line}");
+        for part in parts {
+            assert!(line.contains(part), "{part} not in {line}");
+        }
+    }
+    assert!(
+        !logs.contains("quest=706 ") && !logs.contains("quest=707 "),
+        "{logs}"
+    );
+}
+
 /// NQS-040: a `giver` entry counts only when its `classes` (also by class line) and `nations` fit
 /// the character; the list is in `list_order`, then id; a `QuestRequest start` of a quest whose
 /// giver entries do not fit the character answers `too_far`. NQS-005 and NQS-048: the list holds

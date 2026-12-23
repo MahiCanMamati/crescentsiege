@@ -418,8 +418,9 @@ async fn t_sks_02_skill_requests_over_tls() {
             offer(&mut bot, unusable, Offer::NotAllowed, &[]).await;
         }
     }
+    // Q-2197: the price query runs none of the refusals; the reset keeps them.
     bot.query_skill_reset(menu).unwrap();
-    reset_result(&mut bot, true, Reset::Money, 19).await;
+    reset_result(&mut bot, true, Reset::Ok, 19).await;
     bot.skill_reset(SkillReset {
         npc: menu,
         query: false,
@@ -432,7 +433,14 @@ async fn t_sks_02_skill_requests_over_tls() {
         matches!(recv(&mut bot).await, ServerMessage::InventoryUpdate(update) if update.money == Some(1))
     );
     bot.query_skill_reset(menu).unwrap();
-    reset_result(&mut bot, true, Reset::NotAllowed, 19).await;
+    reset_result(&mut bot, true, Reset::Ok, 19).await;
+    bot.skill_reset(SkillReset {
+        npc: menu,
+        query: false,
+        price: 13,
+    })
+    .unwrap();
+    reset_result(&mut bot, false, Reset::NotAllowed, 19).await;
     gm(&mut observer, "money 100 Scholar", true).await;
     assert!(
         matches!(recv(&mut bot).await, ServerMessage::InventoryUpdate(update) if update.money == Some(100))
@@ -458,7 +466,14 @@ async fn t_sks_02_skill_requests_over_tls() {
     assert_eq!(recv(&mut bot).await, expected_points(Points::Reset, 30, &empty));
     reset_result(&mut bot, false, Reset::Ok, 30).await;
     bot.query_skill_reset(menu).unwrap();
-    reset_result(&mut bot, true, Reset::Nothing, 30).await;
+    reset_result(&mut bot, true, Reset::Ok, 30).await;
+    bot.skill_reset(SkillReset {
+        npc: menu,
+        query: false,
+        price: 13,
+    })
+    .unwrap();
+    reset_result(&mut bot, false, Reset::Nothing, 30).await;
     bot.skill_point_spend(2, 1).unwrap();
     assert_eq!(
         recv(&mut bot).await,

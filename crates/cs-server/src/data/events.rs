@@ -83,6 +83,14 @@ impl Events {
                         .or_else(|| client_tables.get(name))
                 },
                 strings,
+            )
+            // ITM-002A (Q-2198): an event's item numbers resolve by ITM-001, variants included.
+            .with_item_variants(
+                profile
+                    .int(cs_profile::engine::items::VARIANT_DIVISOR)
+                    .and_then(|divisor| u32::try_from(divisor).ok())
+                    .unwrap_or_default(),
+                profile.str(cs_profile::engine::items::MISSING_VARIANT) == Some("base"),
             ),
             global: global.map_or_else(BTreeMap::new, index),
             local: sets

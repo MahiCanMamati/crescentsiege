@@ -644,16 +644,22 @@ pub(super) fn validate_table(
     Ok(())
 }
 
-/// Columns whose existing CSTBL references carry full item numbers.
+/// Columns whose CSTBL references to `items` carry full item numbers, variants included (ITM-002A, Q-2198): they
+/// resolve by ITM-001 and ITM-002 in [`validate_item_numbers`] and never need an `items` row of that exact key.
 pub fn is_item_number_reference(name: &str, column: &str) -> bool {
+    use super::{companion_tables::FORM_CHOICES, merchant_tables::PREVIEW_ITEMS};
     matches!(
         (name, column),
-        (SHOP_ITEMS, "item") | (SERVICE_RECIPES, "materials.item")
+        (SHOP_ITEMS | PRODUCTION, "item")
+            | (SERVICE_RECIPES, "materials.item")
+            | (FORM_CHOICES, "cast_item")
+            | (PREVIEW_ITEMS, "item" | "with" | "icon")
     )
 }
 
-/// Checks full item numbers in shops, direct drops, and recipe materials when the items table is available.
-/// The report flag is true for a recipe material warning and false for a refusal.
+/// Checks full item numbers (ITM-002A) in shops, direct drops, production, recipe materials, form choice costs
+/// and preview entries when the items table is available. The report flag is true for a recipe material warning
+/// and false for a refusal.
 pub fn validate_item_numbers(
     profile: &crate::Profile,
     name: &str,
@@ -691,6 +697,28 @@ pub fn validate_item_numbers(
                     && let Some(number @ Value::UInt(1..)) = row.get("value")
                 {
                     check("value", number, false);
+                }
+            }
+            PRODUCTION => {
+                if let Some(number) = row.get("item") {
+                    check("item", number, false);
+                }
+            }
+            super::companion_tables::FORM_CHOICES => {
+                if let Some(number) = row.get("cast_item") {
+                    check("cast_item", number, false);
+                }
+            }
+            super::merchant_tables::PREVIEW_ITEMS => {
+                for column in ["item", "icon"] {
+                    if let Some(number) = row.get(column) {
+                        check(column, number, false);
+                    }
+                }
+                if let Some(Value::List(numbers)) = row.get("with") {
+                    for (index, number) in numbers.into_iter().enumerate() {
+                        check(&format!("with[{index}]"), number, false);
+                    }
                 }
             }
             SERVICE_RECIPES => {

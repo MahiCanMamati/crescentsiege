@@ -206,9 +206,12 @@ async fn stat_result(bot: &mut Bot) -> proto::StatResetResult {
 #[tokio::test]
 async fn t_nqs_12_stat_reset_quote_refusals_and_skill_dispatch() {
     let release = world_release("", STAT_RULES);
+    // LIM-011: the quotes and resets (Q-2197) exceed the `social` bucket's default burst of 10.
     let (_work, _, config, tls) = fixture_with_toml(
         &release,
-        &format!("[limits]\n{ACCOUNT_LIMITS}rate_gm_burst=64\n[script]\ntime_limit_ms=100"),
+        &format!(
+            "[limits]\n{ACCOUNT_LIMITS}rate_gm_burst=64\nrate_social_burst=64\n[script]\ntime_limit_ms=100"
+        ),
     );
     let id = setup(&config, &[Player::new("Operator", GmLevel::GameMaster)])[0];
     let server = Server::start(config).await.unwrap();
@@ -265,7 +268,16 @@ async fn t_nqs_12_stat_reset_quote_refusals_and_skill_dispatch() {
         (5, StatResetCode::Other),
     ] {
         ok(gm(&mut bot, &format!("money {money}")).await);
+        // Q-2197: the price query runs no check and no money test.
         quote(&bot);
+        let result = stat_result(&mut bot).await;
+        assert_eq!((result.price, result.code), (10 + money, StatResetCode::Ok));
+        bot.stat_reset(proto::StatReset {
+            npc: menu,
+            query: false,
+            price: 10 + money,
+        })
+        .unwrap();
         let result = stat_result(&mut bot).await;
         assert_eq!((result.price, result.code), (10 + money, code));
     }

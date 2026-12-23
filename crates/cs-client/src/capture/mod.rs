@@ -33,7 +33,7 @@ pub(crate) use session::smoke::observe_item_icon;
 #[cfg(feature = "dev")]
 pub use session::smoke::{
     SmokeReport, run_smoke, run_smoke_create, run_smoke_front_end, run_smoke_with_routes,
-    run_smoke_without_item_spawns,
+    run_smoke_without_item_spawns, run_smoke_world_entry,
 };
 
 #[cfg(feature = "dev")]

@@ -390,8 +390,10 @@ impl FrontRuntime {
                 portrait,
             } => {
                 let show_done = self.content.profile.bool("quests.npc_list_done").unwrap_or(true);
-                // Q-1828: the trailing `extra` entries follow `quests` (the NPC-less replay list).
-                let mut listed: Vec<_> = quests
+                // NQP-027 (Q-2199): the listed quests are the choices, in the order received; the server has
+                // already chosen and ordered them (NQS-005). Q-1828: the trailing `extra` entries
+                // follow `quests` (the NPC-less replay list).
+                let listed: Vec<_> = quests
                     .iter()
                     .chain(extra)
                     .filter_map(|entry| {
@@ -401,19 +403,10 @@ impl FrontRuntime {
                         if !show_done && status == Some(crate::session::npc::QuestStatus::Done) {
                             return None;
                         }
-                        Some((
-                            self.nqp_list_order(entry.quest, *npc, status)?,
-                            entry.quest,
-                            status,
-                        ))
+                        Some((entry.quest, status))
                     })
                     .collect();
-                // A list addressed to no NPC (REF-020A) keeps the server's order: quest id, then
-                // giver entry (Q-1828).
-                if *npc != 0 {
-                    listed.sort_by_key(|&(order, id, _)| (order, id));
-                }
-                if let [(_, quest, _)] = listed.as_slice()
+                if let [(quest, _)] = listed.as_slice()
                     && !more
                     && self
                         .content
@@ -430,7 +423,7 @@ impl FrontRuntime {
                 }
                 let mut choices: Vec<_> = listed
                     .into_iter()
-                    .map(|(_, id, status)| {
+                    .map(|(id, status)| {
                         let mut title = self.nqp_quest_title(id);
                         if let Some(suffix) = self.nqp_status_suffix(status) {
                             title.push(' ');
@@ -2448,8 +2441,8 @@ mod tests {
     }
 
     /// NQP-027 (Q-1828): `extra` follows `quests`, so a list of 64 entries (repeats included) pages ten at a time
-    /// through seven pages; Next page shows only while entries remain, and the list addressed to no NPC keeps the
-    /// server's order although `list_order` falls as the id rises.
+    /// through seven pages; Next page shows only while entries remain, and every list keeps the server's order
+    /// although `list_order` falls as the id rises (Q-2199).
     #[test]
     fn q1828_extra_entries_follow_quests_and_page_ten_at_a_time() {
         let mut front = menu_front();
@@ -2479,9 +2472,9 @@ mod tests {
         }
         // The last page (4 entries) offers no Next page.
         assert!(!labels(&front).contains(&next));
-        // At an NPC the list is still sorted by `list_order`.
+        // At an NPC too the list keeps the order received, although `list_order` falls as the id rises (Q-2199).
         front.observe_nqp_dialogue(&quest_list(12, &[1, 2, 3], &[]));
-        assert_eq!(labels(&front), titles([3, 2, 1]));
+        assert_eq!(labels(&front), titles([1, 2, 3]));
     }
 
     /// NQP-027 (Q-1828): a page that ends the list offers no Next page, also when it is full.

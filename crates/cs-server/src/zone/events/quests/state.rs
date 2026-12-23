@@ -162,24 +162,73 @@ pub(super) fn giver_entry_fits(data: &ServerData, character: &Character, giver: 
 }
 
 fn filters(data: &ServerData, character: &Character, filters: &Filters) -> Result<(), QuestCode> {
-    let class = character.class;
-    if (!filters.classes.is_empty()
-        && !filters.classes.contains(&class)
-        && !data
-            .classes
-            .as_ref()
-            .and_then(|table| table.get(u32::from(class)))
-            .and_then(|row| uint(&row, "line"))
-            .and_then(|line| u16::try_from(line).ok())
-            .is_some_and(|line| filters.classes.contains(&line)))
-        || (!filters.races.is_empty() && !filters.races.contains(&character.race))
-    {
+    let misses = misses(data, character, filters);
+    if misses.classes || misses.races {
         return Err(QuestCode::Class);
     }
-    if !filters.nations.is_empty() && !filters.nations.contains(&character.nation) {
+    if misses.nations {
         return Err(QuestCode::Nation);
     }
     Ok(())
+}
+
+/// The class line the `classes` table names for `class`: `None` when the table, the row or its
+/// `line` is absent.
+pub(super) fn class_line(data: &ServerData, class: u16) -> Option<u16> {
+    data.classes
+        .as_ref()
+        .and_then(|table| table.get(u32::from(class)))
+        .and_then(|row| uint(&row, "line"))
+        .and_then(|line| u16::try_from(line).ok())
+}
+
+/// The fields of a quest's, a `giver` entry's or a step variant's [`Filters`] that leave a
+/// character out. Its `Display` (for NQS-005's list diagnostics) names them, or `none`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Misses {
+    pub classes: bool,
+    pub races: bool,
+    pub nations: bool,
+}
+
+impl Misses {
+    pub(super) fn any(self) -> bool {
+        self.classes || self.races || self.nations
+    }
+}
+
+impl std::fmt::Display for Misses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = [
+            (self.classes, "classes"),
+            (self.races, "races"),
+            (self.nations, "nations"),
+        ];
+        let mut first = true;
+        for (_, name) in names.iter().filter(|(miss, _)| *miss) {
+            if !first {
+                f.write_str(",")?;
+            }
+            f.write_str(name)?;
+            first = false;
+        }
+        if first {
+            f.write_str("none")?;
+        }
+        Ok(())
+    }
+}
+
+/// Which fields of `filters` leave `character` out: `classes` fit by the class or by its line.
+pub(super) fn misses(data: &ServerData, character: &Character, filters: &Filters) -> Misses {
+    let class = character.class;
+    Misses {
+        classes: !filters.classes.is_empty()
+            && !filters.classes.contains(&class)
+            && !class_line(data, class).is_some_and(|line| filters.classes.contains(&line)),
+        races: !filters.races.is_empty() && !filters.races.contains(&character.race),
+        nations: !filters.nations.is_empty() && !filters.nations.contains(&character.nation),
+    }
 }
 
 fn repeat_exhausted(quest: &Quest, record: &QuestRecord) -> bool {

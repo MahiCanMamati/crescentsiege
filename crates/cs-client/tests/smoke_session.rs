@@ -9,7 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cs_client::capture::{run_smoke, run_smoke_create, run_smoke_front_end, run_smoke_without_item_spawns};
+use cs_client::capture::{
+    run_smoke, run_smoke_create, run_smoke_front_end, run_smoke_without_item_spawns, run_smoke_world_entry,
+};
 use cs_formats::layout::registry;
 use cs_pack_core::{ClientVersions, Limits, ReleaseIdentity, ReleaseManifest, ReleasePackage};
 use cs_render::GpuDevice;
@@ -190,6 +192,252 @@ fn tst_042_gst_104a_world_entry_starts_with_enter_without_a_start_control() {
         let walk = &report.steps[1];
         assert_eq!(walk.name, "walk and run");
         assert!(walk.passed, "{:#}", walk.measured);
+        // The world entry per nation started the one nation by Enter. Without an exit menu there is no way back to
+        // character select, so its character stayed in the world for the steps that follow.
+        let (passed, entry) = world_entry(&report);
+        assert!(passed, "{entry:#}");
+        let [nation] = entry["nations"].as_array().unwrap().as_slice() else {
+            panic!("{entry:#}");
+        };
+        assert_eq!(starts(nation), [("enter", true)], "{nation:#}");
+        assert!(
+            nation["left_in_world"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("no exit_menu")),
+            "{nation:#}"
+        );
+        assert!(
+            nation["skipped"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|skip| skip["start"] == "start_region"
+                    && skip["reason"].as_str().unwrap().contains("no start_region")),
+            "{nation:#}"
+        );
+        eprintln!("world entry per nation took {} s", entry["seconds"]);
+    });
+}
+
+/// TST-042's world entry per nation in a report: whether it passed, and what it measured.
+fn world_entry(report: &cs_client::capture::SmokeReport) -> (bool, &Value) {
+    let entry = report.steps.iter().find(|step| step.step == 14).unwrap();
+    assert_eq!(entry.name, "world entry per nation");
+    (entry.passed, &entry.measured)
+}
+
+/// Each start a nation ran, with whether it entered the world.
+fn starts(nation: &Value) -> Vec<(&str, bool)> {
+    nation["starts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|start| {
+            (
+                start["start"].as_str().unwrap(),
+                start["passed"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Registers a window `name`, placed by `place`, holding a button for each of `buttons` and a text control for each of `texts`,
+/// made from the synthetic create window's button and the login screen's text control.
+fn add_window(input: &Path, name: &str, place: &str, buttons: &[&str], texts: &[&str]) {
+    use cs_formats::layout::{self, LayoutNode};
+
+    let read = |path: &str| layout::read(&fs::read(input.join(path)).unwrap()).unwrap();
+    let mut window = read("ui/smoke/character_create.cslayout");
+    let button = window
+        .root
+        .children
+        .iter()
+        .find(|node| node.id == "create")
+        .unwrap()
+        .clone();
+    let login = read("ui/login.cslayout");
+    let text = login
+        .root
+        .children
+        .iter()
+        .find(|node| node.id == "world_list")
+        .and_then(|list| list.children.iter().find(|node| node.id == "group_1"))
+        .unwrap()
+        .clone();
+    let cell = |index: usize, top: i32| {
+        let left = 4 + 95 * i32::try_from(index).unwrap();
+        [left, top, left + 89, top + 37]
+    };
+    let buttons = buttons.iter().enumerate().map(|(index, id)| LayoutNode {
+        id: (*id).into(),
+        rect: cell(index, 5),
+        ..button.clone()
+    });
+    let texts = texts.iter().enumerate().map(|(index, id)| LayoutNode {
+        id: (*id).into(),
+        rect: cell(index, 47),
+        ..text.clone()
+    });
+    window.root.children = buttons.chain(texts).collect();
+    window.root.rect = [0, 0, 300, 90];
+    let asset = format!("ui/smoke/{name}.cslayout");
+    fs::write(input.join(&asset), layout::write(&window).unwrap()).unwrap();
+    let path = input.join(registry::ASSET_ID);
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("{text}\n[{name}]\nlayout = {asset:?}\nplace = {place}\n"),
+    )
+    .unwrap();
+}
+
+/// GST-165: an exit menu whose `btn_chr` returns to character select, right of the synthetic HUD's chat and info
+/// boxes, which lie over the viewport's centre.
+fn use_exit_menu(input: &Path) {
+    add_window(
+        input,
+        "exit_menu",
+        "{centre={offset=[300,0]}}",
+        &["btn_chr", "btn_exit", "btn_cancel"],
+        &[],
+    );
+}
+
+/// GST-102: a `start_region` on the synthetic select scene, around the lower middle of the viewport.
+fn use_start_region(input: &Path) {
+    let scene = input.join("profile/front/scenes/smoke.toml");
+    let text = fs::read_to_string(&scene).unwrap();
+    fs::write(&scene, format!("start_region=[0.36,0.44,0.64,0.86]\n{text}")).unwrap();
+}
+
+/// A second nation for the synthetic release's second race, without a select scene (GST-080, Q-2111), chosen on the
+/// release's nation select with a confirmation window (GST-070, GST-072).
+fn use_second_nation_without_a_scene(input: &Path) {
+    let nations = input.join("tables/nations.toml");
+    let text = fs::read_to_string(&nations).unwrap();
+    fs::write(
+        &nations,
+        format!("{text}\n[[row]]\nid=2\nname='playtest.nation'\n"),
+    )
+    .unwrap();
+    let races = input.join("tables/races.toml");
+    let text = fs::read_to_string(&races).unwrap();
+    let second = "nation=1\nname='playtest.race_b'";
+    assert!(text.contains(second), "{text}");
+    fs::write(&races, text.replace(second, "nation=2\nname='playtest.race_b'")).unwrap();
+    let front = input.join(cs_profile::engine::front::FRONT_FILE);
+    let text = fs::read_to_string(&front).unwrap();
+    assert!(text.contains("nation_select='never'"), "{text}");
+    fs::write(
+        &front,
+        text.replace("nation_select='never'", "nation_select='auto'"),
+    )
+    .unwrap();
+    // The release's own nation select window has both nations' buttons and texts.
+    let registry = fs::read_to_string(input.join(registry::ASSET_ID)).unwrap();
+    assert!(registry.contains("[nation_select]\n"), "{registry}");
+    if !registry.contains("[nation_confirm]\n") {
+        add_window(input, "nation_confirm", "'centre'", &["ok", "cancel"], &["text"]);
+    }
+}
+
+/// TST-042, GST-101, GST-102, GST-104A: on an older select window (no `start` or `create` control) each nation enters
+/// the world. Nation 1 starts by Enter, returns through the exit menu and starts again by a click in its start
+/// region; nation 2 has no select scene, so it starts by Enter and skips the click, naming why (GST-080, Q-2111).
+#[test]
+fn tst_042_world_entry_enters_each_nation_by_enter_and_by_a_start_region_click() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        use_select_or_create(&input);
+        use_exit_menu(&input);
+        use_start_region(&input);
+        use_second_nation_without_a_scene(&input);
+        let release = build_release(&input, &temp.path().join("store"));
+        let report = run_smoke_world_entry(&release, &temp.path().join("report"), gpu).unwrap();
+        eprintln!("{}", serde_json::to_string_pretty(&report).unwrap());
+        assert!(report.session_error.is_none());
+        let [create, entry] = report.steps.as_slice() else {
+            panic!("{report:#?}");
+        };
+        assert!(create.passed, "{:#}", create.measured);
+        assert!(entry.passed, "{:#}", entry.measured);
+        let [first, second] = entry.measured["nations"].as_array().unwrap().as_slice() else {
+            panic!("{:#}", entry.measured);
+        };
+        assert_eq!(
+            (first["nation"].as_u64(), first["race"].as_u64()),
+            (Some(1), Some(1))
+        );
+        assert_eq!(
+            starts(first),
+            [("enter", true), ("start_region", true)],
+            "{first:#}"
+        );
+        let click = &first["starts"][1];
+        let region = click["region"].as_array().unwrap();
+        let viewport = [1024.0_f64, 768.0];
+        for (edge, (fraction, size)) in region.iter().zip(
+            [0.36_f64, 0.44, 0.64, 0.86]
+                .into_iter()
+                .zip([0, 1, 0, 1].map(|axis| viewport[axis])),
+        ) {
+            assert_eq!(edge.as_f64(), Some((fraction * size).floor()), "{click:#}");
+        }
+        assert_eq!(first["skipped"], json!([]), "{first:#}");
+        assert!(first.get("left_in_world").is_none(), "{first:#}");
+
+        assert_eq!(
+            (second["nation"].as_u64(), second["race"].as_u64()),
+            (Some(2), Some(2))
+        );
+        assert_eq!(starts(second), [("enter", true)], "{second:#}");
+        let [skip] = second["skipped"].as_array().unwrap().as_slice() else {
+            panic!("{second:#}");
+        };
+        assert_eq!(skip["start"], "start_region");
+        assert!(
+            skip["reason"]
+                .as_str()
+                .unwrap()
+                .contains("nation 2 has no select scene"),
+            "{second:#}"
+        );
+    });
+}
+
+/// TST-042, GST-101, GST-102: with the select bar's `start` control, the usual start is a click on it; the start
+/// region's click still runs where the scene has one, and Enter is not run, naming why.
+#[test]
+fn tst_042_world_entry_clicks_the_start_control_and_the_start_region() {
+    with_gpu(|gpu| {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("data");
+        smoke::generate(&input).unwrap();
+        use_exit_menu(&input);
+        use_start_region(&input);
+        let release = build_release(&input, &temp.path().join("store"));
+        let report = run_smoke_world_entry(&release, &temp.path().join("report"), gpu).unwrap();
+        eprintln!("{}", serde_json::to_string_pretty(&report).unwrap());
+        let (passed, entry) = world_entry(&report);
+        assert!(passed, "{entry:#}");
+        let [nation] = entry["nations"].as_array().unwrap().as_slice() else {
+            panic!("{entry:#}");
+        };
+        assert_eq!(
+            starts(nation),
+            [("start", true), ("start_region", true)],
+            "{nation:#}"
+        );
+        let [skip] = nation["skipped"].as_array().unwrap().as_slice() else {
+            panic!("{nation:#}");
+        };
+        assert_eq!(skip["start"], "enter");
+        assert!(
+            skip["reason"].as_str().unwrap().contains("start control"),
+            "{nation:#}"
+        );
     });
 }
 
@@ -618,7 +866,7 @@ fn tst_042_speed_step_closes_an_open_ok_box_before_its_input() {
 fn assert_only_failed_step(report: &cs_client::capture::SmokeReport, step: usize) {
     assert!(!report.passed());
     assert!(report.session_error.is_none(), "{report:#?}");
-    assert_eq!(report.steps.len(), 13);
+    assert_eq!(report.steps.len(), 14);
     for reading in &report.steps {
         assert_eq!(reading.passed, reading.step != step, "{reading:#?}");
         if reading.step != step {
@@ -1224,7 +1472,7 @@ fn run_cases(gpu: &GpuDevice) {
     fs::write(skill, format!("{row}\ncooldown=0.511\n")).unwrap();
     let report = run_case(gpu, &input, &baseline);
     assert!(report.passed(), "{report:#?}");
-    assert_eq!(report.steps.len(), 13);
+    assert_eq!(report.steps.len(), 14);
     assert_eq!(
         report.steps.first().unwrap().measured.as_array().unwrap().len(),
         2

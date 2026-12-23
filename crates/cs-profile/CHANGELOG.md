@@ -4,6 +4,11 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Profile API 3.0: the `quests` table's `giver` entries gain `list_order` (u32, nullable) and `text` (string ID,
+  nullable). A quest sorts in an NPC's list by the `list_order` of its first giver entry for that NPC that fits the
+  character, else by the quest's own (Q-2200); the list's greeting is the first listed quest's first fitting entry's
+  `text`, else another listed quest's, else the template's `quest_text` (Q-2201) (NQS-005). A profile that restates
+  the `quests` schema may add the fields (TBL-011).
 - Profile API 3.0: `clans.symbol.cost_line` (optional string ID, `profile/social.toml` `[clans]`), the line a
   symbol registration's `ok` result prints with the fee it reports as `{amount}` when that is above 0 (CSC-084,
   Q-2176).

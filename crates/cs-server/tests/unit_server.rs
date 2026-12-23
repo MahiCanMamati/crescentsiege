@@ -70,6 +70,8 @@ mod gm_hidden;
 mod helper;
 #[path = "unit_server/item_extras.rs"]
 mod item_extras;
+#[path = "unit_server/item_variants.rs"]
+mod item_variants;
 #[path = "unit_server/leave_moves.rs"]
 mod leave_moves;
 #[path = "unit_server/mall.rs"]

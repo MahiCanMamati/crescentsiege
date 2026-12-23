@@ -285,7 +285,16 @@ async fn nqs_090_091_stat_reset_quote_refusals_and_dispatch() {
         (5, StatResetCode::Other),
     ] {
         gm(&mut bot, &format!("money {money}")).await;
+        // Q-2197: the price query runs no check and no money test.
         quote(&bot);
+        let result = stat_result(&mut bot).await;
+        assert_eq!((result.price, result.code), (10 + money, StatResetCode::Ok));
+        bot.stat_reset(proto::StatReset {
+            npc: menu,
+            query: false,
+            price: 10 + money,
+        })
+        .unwrap();
         let result = stat_result(&mut bot).await;
         assert_eq!((result.price, result.code), (10 + money, code));
     }
@@ -306,6 +315,42 @@ async fn nqs_090_091_stat_reset_quote_refusals_and_dispatch() {
     })
     .unwrap();
     assert_eq!(stat_result(&mut bot).await.code, StatResetCode::NotEnoughMoney);
+    world.end().await;
+}
+
+/// NQS-091 (Q-2197): the price query runs no check and no money test, so a character too poor
+/// for the price is answered `ok` with the price; the reset itself still refuses
+/// `not_enough_money`.
+#[tokio::test]
+async fn nqs_091_q2197_query_answers_ok_and_the_price_to_a_poor_character() {
+    let _timed = Timed::start("nqs_091_q2197");
+    let world = services_world("", STAT_SUCCESS).await;
+    let id = world
+        .player(
+            Seed::new("Operator")
+                .gm(GmLevel::GameMaster)
+                .at(4.0, 4.0)
+                .money(5),
+        )
+        .await;
+    let (mut bot, _, entry) = world.join("Operator", id).await;
+    let menu = entry.npcs().find(|spawn| spawn.position[2] == 5.0).unwrap().id;
+    interact(&bot, menu);
+    message(&mut bot, |message| {
+        matches!(message, ServerMessage::NpcMenu(_)).then_some(())
+    })
+    .await;
+    for (query, code) in [(true, StatResetCode::Ok), (false, StatResetCode::NotEnoughMoney)] {
+        bot.stat_reset(proto::StatReset {
+            npc: menu,
+            query,
+            // 32-messages: the query carries price 0.
+            price: if query { 0 } else { 12 },
+        })
+        .unwrap();
+        let result = stat_result(&mut bot).await;
+        assert_eq!((result.query, result.code, result.price), (query, code, 12));
+    }
     world.end().await;
 }
 

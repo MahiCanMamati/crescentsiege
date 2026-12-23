@@ -50,12 +50,18 @@ impl Zone {
             .call_override("stat_reset_price", args)
             .and_then(|value| value.as_int().and_then(|price| u64::try_from(price).ok()))
             .unwrap_or(0);
-        result.code = self.stat_reset_code(&player.character, args);
+        // NQS-091 (Q-2197): the price query answers `ok` with the price, running no check and
+        // no money test.
         let state = &player.character.state;
-        if !request.query && request.price != result.price {
+        if request.query {
+            result.code = Code::Ok;
+        } else if request.price != result.price {
             result.code = Code::PriceChanged;
-        } else if !request.query && result.code == Code::Ok && state.money < result.price {
-            result.code = Code::NotEnoughMoney;
+        } else {
+            result.code = self.stat_reset_code(&player.character, args);
+            if result.code == Code::Ok && state.money < result.price {
+                result.code = Code::NotEnoughMoney;
+            }
         }
         let reset = (!request.query && result.code == Code::Ok)
             .then(|| self.stat_reset_effect(&player.character, args))

@@ -1,6 +1,7 @@
 //! TST-042 player input and measurements on the capture session's live runtime.
 
 mod bottom_bar;
+mod entry;
 mod front_end;
 mod heading;
 mod hud_checks;
@@ -40,7 +41,7 @@ pub(super) const RATE: f64 = 30.0;
 
 const CREATE: &str = "character_create";
 const SELECT: &str = "character_select";
-const STEPS: [(&str, &str); 13] = [
+const STEPS: [(&str, &str); 14] = [
     (
         "create",
         "One character per offered race: the creation model within 10° of the slot's create_heading and the select model within 10° of facing the camera",
@@ -90,11 +91,15 @@ const STEPS: [(&str, &str); 13] = [
         "names",
         "At least one monster or NPC the client holds has a display name; each nameless template is a warning",
     ),
+    (
+        "world entry per nation",
+        "Each nation with a creatable race starts a character step 1 created and enters the world, by the select bar's start (its start control, else Enter) and by a click at the centre of the select scene's start_region, returning to character select through the exit menu between them; a nation without a start region skips the click with the reason, and a release without a way back runs one start per nation, the usual start first on even nation positions and the click first on odd ones",
+    ),
 ];
-/// The order the steps run in, by index: the front end and the walk before creation, the world checks after
-/// entering, the bottom bar and the names before quitting (the names step may bring a monster in, which must not
-/// change the attack step's preparation).
-const ORDER: [usize; 13] = [6, 7, 9, 0, 1, 10, 2, 3, 4, 11, 8, 12, 5];
+/// The order the steps run in, by index: the front end and the walk before creation, the world entry per nation on
+/// creation's sessions, the world checks after entering, the bottom bar and the names before quitting (the names step
+/// may bring a monster in, which must not change the attack step's preparation).
+const ORDER: [usize; 14] = [6, 7, 9, 0, entry::STEP, 1, 10, 2, 3, 4, 11, 8, 12, 5];
 
 #[derive(Debug, Default, Serialize)]
 pub struct SmokeReport {
@@ -273,6 +278,36 @@ pub fn run_smoke_create(release: &Path, dir: &Path, gpu: &GpuDevice) -> Result<S
     Ok(report)
 }
 
+/// Runs only TST-042's create step and its world entry per nation against an embedded server, for tests; the steps
+/// they do not run are left out of the report.
+#[doc(hidden)]
+pub fn run_smoke_world_entry(release: &Path, dir: &Path, gpu: &GpuDevice) -> Result<SmokeReport> {
+    fs::create_dir_all(dir)?;
+    let warnings = Warnings::default();
+    let dispatch = warnings.dispatch(dir)?;
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    let mut report = SmokeReport::default();
+    let start = Instant::now();
+    let source = Content::open(release)?;
+    let races = source.profile()?.front_data().creation.race_ids();
+    let accounts: Vec<_> = (0..races.len()).map(|index| format!("Smoke{index}")).collect();
+    let server = Embedded::start_smoke(&source, release, &accounts)?;
+    let creation = Creation {
+        source: &source,
+        endpoint: &server.endpoint,
+        gpu,
+        dir,
+        start,
+    };
+    let player = creation.run(&mut report, &warnings, &accounts)?;
+    drop(player);
+    server.shutdown()?;
+    report.elapsed_seconds = start.elapsed().as_secs_f64();
+    report.steps.sort_by_key(|step| step.step);
+    fs::write(dir.join("report.json"), serde_json::to_vec_pretty(&report)?)?;
+    Ok(report)
+}
+
 fn run_smoke_session(
     release: &Path,
     dir: &Path,
@@ -365,46 +400,16 @@ fn run_release(
         walk_routes,
     };
     walker.run(dir, report, warnings)?;
-    let mut player = None;
-    let mut creations = Vec::new();
-    let mut frame = None;
-    let mut passed = true;
-    for (index, (race, account)) in races.into_iter().zip(accounts).enumerate() {
-        let mut live = Live::open_smoke(source.clone(), &endpoint, gpu)?;
-        let mut reading =
-            create(&mut live, &account, index, race, player.is_none()).unwrap_or_else(Reading::error);
-        if frame.is_none() && (!reading.passed || warnings.pending()) {
-            frame = capture_frame(&mut live, dir, 0, &mut reading);
-        }
-        creations.push(json!({"race": race, "passed": reading.passed, "result": reading.measured}));
-        passed &= reading.passed;
-        if player.is_none()
-            && live
-                .front
-                .state()
-                .slots
-                .iter()
-                .flatten()
-                .any(|slot| u32::from(slot.race) == race)
-        {
-            player = Some(live);
-        }
-    }
-    let mut reading = Reading::new(passed, json!(creations));
-    let Some(mut live) = player else {
-        let stopped = server.shutdown();
-        warnings.finish_step(|| {}).apply(&mut reading);
-        report.record(0, start, reading, frame);
-        return stopped;
+    let creation = Creation {
+        source: &source,
+        endpoint: &endpoint,
+        gpu,
+        dir,
+        start,
     };
-    warnings
-        .finish_step(|| {
-            if frame.is_none() {
-                frame = capture_frame(&mut live, dir, 0, &mut reading);
-            }
-        })
-        .apply(&mut reading);
-    report.record(0, start, reading, frame);
+    let Some(mut live) = creation.run(report, warnings, &accounts)? else {
+        return server.shutdown();
+    };
     live.link.borrow_mut().suppress_item_spawns = suppress_item_spawns;
     let mut state = motion::Measurements::default();
     run_step(&mut live, dir, report, warnings, 1, |live| {
@@ -445,6 +450,126 @@ fn run_release(
         reading
     });
     stopped
+}
+
+/// TST-042's step 1, one character per offered race on its own fresh account, and the world entry per nation on
+/// those sessions: the first created character of each nation is started right after its creation, while its
+/// session is still logged in.
+struct Creation<'a> {
+    source: &'a std::sync::Arc<Content>,
+    endpoint: &'a super::Endpoint,
+    gpu: &'a GpuDevice,
+    dir: &'a Path,
+    start: Instant,
+}
+
+impl<'a> Creation<'a> {
+    /// Records step 1 and the world entry per nation, and returns the session of the player's character, the first
+    /// created, at character select (in the world where the release gives no way back to it); none when no
+    /// character was created.
+    fn run(
+        &self,
+        report: &mut SmokeReport,
+        warnings: &Warnings,
+        accounts: &[String],
+    ) -> Result<Option<Live<'a>>> {
+        let profile = self.source.profile()?;
+        let races = profile.front_data().creation.race_ids();
+        let mut nations: Vec<u32> = races
+            .iter()
+            .filter_map(|&race| race_nation(&profile, race))
+            .collect();
+        nations.sort_unstable();
+        nations.dedup();
+        let mut player = None;
+        let mut creations = Vec::new();
+        let mut frame = None;
+        let mut passed = true;
+        let mut entries = std::collections::BTreeMap::new();
+        let mut entry_frame = None;
+        let mut entry_time = Duration::ZERO;
+        for (index, (&race, account)) in races.iter().zip(accounts).enumerate() {
+            let mut live = Live::open_smoke(self.source.clone(), self.endpoint, self.gpu)?;
+            let mut reading =
+                create(&mut live, account, index, race, player.is_none()).unwrap_or_else(Reading::error);
+            if frame.is_none() && (!reading.passed || warnings.pending()) {
+                frame = capture_frame(&mut live, self.dir, 0, &mut reading);
+            }
+            creations.push(json!({"race": race, "passed": reading.passed, "result": reading.measured}));
+            passed &= reading.passed;
+            let created = live
+                .front
+                .state()
+                .slots
+                .iter()
+                .flatten()
+                .any(|slot| u32::from(slot.race) == race);
+            let is_player = player.is_none() && created;
+            if created
+                && let Some(nation) = race_nation(&profile, race)
+                && !entries.contains_key(&nation)
+            {
+                let nation = entry::Nation {
+                    id: nation,
+                    race,
+                    position: nations.iter().position(|&id| id == nation).unwrap_or_default(),
+                };
+                // The entry's warnings are its own step's; creation's so far wait for step 1.
+                let creation_warnings = warnings.finish_step(|| {});
+                let began = Instant::now();
+                let mut reading = entry::enter_nation(&mut live, &nation, is_player);
+                if !reading.passed && entry_frame.is_none() {
+                    entry_frame = capture_frame(&mut live, self.dir, entry::STEP, &mut reading);
+                }
+                warnings
+                    .finish_step(|| {
+                        if entry_frame.is_none() {
+                            entry_frame = capture_frame(&mut live, self.dir, entry::STEP, &mut reading);
+                        }
+                    })
+                    .apply(&mut reading);
+                warnings.restore(creation_warnings);
+                entry_time += began.elapsed();
+                entries.insert(nation.id, reading);
+            }
+            if is_player {
+                player = Some(live);
+            }
+        }
+        let mut reading = Reading::new(passed, json!(creations));
+        match player.as_mut() {
+            Some(live) => warnings
+                .finish_step(|| {
+                    if frame.is_none() {
+                        frame = capture_frame(live, self.dir, 0, &mut reading);
+                    }
+                })
+                .apply(&mut reading),
+            None => warnings.finish_step(|| {}).apply(&mut reading),
+        }
+        report.record(0, self.start, reading, frame);
+        for &nation in &nations {
+            entries.entry(nation).or_insert_with(|| {
+                Reading::new(
+                    false,
+                    json!({"nation": nation, "passed": false, "error": "step 1 created no character of this nation"}),
+                )
+            });
+        }
+        let entered = !entries.is_empty() && entries.values().all(|reading| reading.passed);
+        let reading = Reading::new(
+            entered,
+            json!({
+                "nations": entries.into_values().map(|reading| reading.measured).collect::<Vec<_>>(),
+                "seconds": entry_time.as_secs_f64(),
+            }),
+        );
+        let began = Instant::now()
+            .checked_sub(entry_time)
+            .unwrap_or_else(Instant::now);
+        report.record(entry::STEP, began, reading, entry_frame);
+        Ok(player)
+    }
 }
 
 /// TST-042A's first window, which needs no client: recorded as step 7. Returns the size the window opened at.
@@ -802,13 +927,18 @@ fn heading_json(value: Option<(f32, f32, f32)>) -> Json {
     value.map_or(Json::Null, |(expected, actual, delta)| json!({"expected_degrees": expected, "model_degrees": actual, "delta_degrees": delta}))
 }
 
-fn creation_choices(profile: &Profile, race: u32, classes: &[u32]) -> Result<(u32, u32, u16, String)> {
+/// The race's nation, as character creation takes it (GST-070, GST-072).
+fn race_nation(profile: &Profile, race: u32) -> Option<u32> {
     let tables = &profile.front_data().creation;
-    let nation = tables
+    tables
         .table("races")
         .and_then(|table| uint(table.get(race)?, "nation"))
         .or_else(|| tables.default_nation(profile))
-        .ok_or("race has no nation")?;
+}
+
+fn creation_choices(profile: &Profile, race: u32, classes: &[u32]) -> Result<(u32, u32, u16, String)> {
+    let tables = &profile.front_data().creation;
+    let nation = race_nation(profile, race).ok_or("race has no nation")?;
     let class_slot = |class| {
         tables.table("classes").map_or(Some(1), |table| {
             let slot = uint(table.get(class)?, "create_slot")?;

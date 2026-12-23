@@ -3,11 +3,11 @@
 mod run;
 mod state;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cs_proto::{
     DialogChoice, DialogQuest, DialogStyle, EntityId, NpcDialog, NpcQuest, NpcQuestChoose, NpcQuestList,
-    QuestAction, QuestList, QuestRequest, Role, ServerMessage,
+    QuestAction, QuestCode, QuestList, QuestRequest, Role, ServerMessage,
 };
 use cs_storage::{CharId, QuestRecord, QuestStatus, WorldId};
 
@@ -35,6 +35,10 @@ pub(in crate::zone) struct List {
     ids: Vec<u32>,
     more: bool,
 }
+
+/// The tracing target of NQS-005's list diagnostics: why an NPC's quest list leaves out a quest
+/// its `givers` index names (`debug`).
+pub(crate) const LIST_TARGET: &str = "cs_server::quest_list";
 
 /// The most entries the NPC-less replay list holds: 32 in `NpcQuestList.quests`, the rest in
 /// `extra` (REF-020A, Q-1828).
@@ -243,6 +247,9 @@ impl Zone {
         let data = &self.simulation.data;
         let config = &data.events;
         let ids = self.relevant_quests(player, template);
+        if tracing::enabled!(target: LIST_TARGET, tracing::Level::DEBUG) {
+            self.log_left_out(player, template, &ids);
+        }
         if ids.is_empty() {
             return None;
         }
@@ -450,6 +457,153 @@ impl Zone {
             }
         }
         ids.into_iter().take(32).map(|(_, id)| id).collect()
+    }
+
+    /// NQS-005 diagnostics: one `debug` line on [`LIST_TARGET`] for each quest the `givers` index
+    /// names for `template` that `listed` (its [`Self::relevant_quests`]) leaves out, with the
+    /// first reason, in the order that function tests them. Called only when that level is on.
+    fn log_left_out(&self, player: &Resident, template: u32, listed: &[u32]) {
+        let character = &player.character;
+        let data = &self.simulation.data;
+        tracing::debug!(
+            target: LIST_TARGET,
+            character = character.id.0,
+            template,
+            candidates = data.quests.givers.get(&template).map_or(0, Vec::len),
+            listed = ?listed,
+            "quest list built"
+        );
+        let now = state::now(&self.simulation);
+        let class = character.class;
+        let line = state::class_line(data, class).map_or_else(|| "none".to_owned(), |line| line.to_string());
+        for &id in data.quests.givers.get(&template).into_iter().flatten() {
+            if listed.contains(&id) {
+                continue;
+            }
+            let Some(quest) = data.quests.entries.get(&id) else {
+                tracing::debug!(target: LIST_TARGET, quest = id, template, reason = "unknown", "quest list leaves out a quest");
+                continue;
+            };
+            if !state::giver_matches(data, character, quest, template) {
+                let entries = quest
+                    .givers
+                    .iter()
+                    .filter(|giver| giver.template == template)
+                    .map(|giver| {
+                        let filters = &giver.filters;
+                        format!(
+                            "classes={:?} races={:?} nations={:?} fails {}",
+                            filters.classes,
+                            filters.races,
+                            filters.nations,
+                            state::misses(data, character, filters)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                tracing::debug!(
+                    target: LIST_TARGET,
+                    quest = id,
+                    template,
+                    reason = "giver",
+                    class,
+                    line = %line,
+                    race = character.race,
+                    nation = character.nation,
+                    entries = %entries,
+                    "quest list leaves out a quest"
+                );
+                continue;
+            }
+            let available = character
+                .state
+                .events
+                .quests
+                .get(&id)
+                .is_some_and(|record| record.status == QuestStatus::Available);
+            if !available && quest.hidden {
+                tracing::debug!(target: LIST_TARGET, quest = id, template, reason = "hidden", "quest list leaves out a quest");
+                continue;
+            }
+            match (
+                available,
+                state::start_variant(data, character, quest, id, false, now),
+            ) {
+                (false, Err(QuestCode::Class)) if state::misses(data, character, &quest.filters).any() => {
+                    tracing::debug!(
+                        target: LIST_TARGET,
+                        quest = id,
+                        template,
+                        reason = "start_variant",
+                        code = ?QuestCode::Class,
+                        scope = "quest",
+                        fails = %state::misses(data, character, &quest.filters),
+                        classes = ?quest.filters.classes,
+                        races = ?quest.filters.races,
+                        class,
+                        line = %line,
+                        race = character.race,
+                        "quest list leaves out a quest"
+                    );
+                }
+                (false, Err(QuestCode::Class)) => {
+                    let variants = quest.steps.get(&1);
+                    let fails = variants
+                        .into_iter()
+                        .flatten()
+                        .map(|(variant, step)| {
+                            format!(
+                                "{variant}: classes={:?} races={:?} nations={:?} fails {}",
+                                step.filters.classes,
+                                step.filters.races,
+                                step.filters.nations,
+                                state::misses(data, character, &step.filters)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    tracing::debug!(
+                        target: LIST_TARGET,
+                        quest = id,
+                        template,
+                        reason = "start_variant",
+                        code = ?QuestCode::Class,
+                        scope = "variant",
+                        variants = variants.map_or(0, BTreeMap::len),
+                        class,
+                        line = %line,
+                        race = character.race,
+                        nation = character.nation,
+                        fails = %fails,
+                        "quest list leaves out a quest"
+                    );
+                }
+                (false, Err(code)) => {
+                    tracing::debug!(
+                        target: LIST_TARGET,
+                        quest = id,
+                        template,
+                        reason = "start_variant",
+                        code = ?code,
+                        level = character.state.level,
+                        level_min = quest.level_min,
+                        level_max = quest.level_max,
+                        "quest list leaves out a quest"
+                    );
+                }
+                // It passed: the list holds 32 quests before it (NQS-005).
+                (true, _) | (false, Ok(_)) => {
+                    tracing::debug!(
+                        target: LIST_TARGET,
+                        quest = id,
+                        template,
+                        reason = "over_32",
+                        list_order = quest.list_order,
+                        "quest list leaves out a quest"
+                    );
+                }
+            }
+        }
     }
 
     fn show_quest(&mut self, entity: EntityId, npc: EntityId, id: u32) {

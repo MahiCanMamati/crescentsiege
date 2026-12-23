@@ -1569,6 +1569,79 @@ mod cursor_tests {
         assert!(error.contains("column item: unknown item number 21"), "{error}");
     }
 
+    #[test] // ITM-002A (Q-2198): production, form choice costs and preview entries name full item numbers.
+    fn itm_002a_item_columns_accept_variant_numbers_and_refuse_unknown_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let tables = ["production", "form_choices", "preview_items"];
+        let assets = tables.map(|name| format!("'tables/{name}.cstbl'")).join(",");
+        write_files(
+            dir,
+            &[
+                (
+                    "package.toml",
+                    &format!(
+                        "name='demo'\nversion='1.0.0'\n[kinds]\ntable=[{assets}]\n[roles]\n\
+                         server=['tables/production.cstbl']\nboth=['tables/form_choices.cstbl']\n\
+                         client=['tables/preview_items.cstbl']"
+                    ),
+                ),
+                (
+                    "profile/profile.toml",
+                    "name='demo'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['items']",
+                ),
+                ("profile/items.toml", "variant_divisor=10"),
+                (
+                    "tables/items.csv",
+                    "id,name,variant_set\n20,test.tool,3\n30,test.plain,\n",
+                ),
+                ("tables/item_variants.csv", "id\n31\n"),
+                ("tables/skills.toml", "[[row]]\nid=1\nname='test.skill'"),
+            ],
+        );
+        let rows = |production: u32, cast: u32, preview: [u32; 3]| {
+            let [item, with, icon] = preview;
+            write_files(
+                dir,
+                &[
+                    (
+                        "tables/production.csv",
+                        &format!("code,index,item,weight\n1,0,{production},1\n"),
+                    ),
+                    (
+                        "tables/form_choices.toml",
+                        &format!("[[row]]\nid=1\nlist=1\nname='test.form'\nskill=1\ncast_item={cast}"),
+                    ),
+                    (
+                        "tables/preview_items.toml",
+                        &format!(
+                            "[[row]]\nid=1\ntab=0\nsub_tab=0\nitem={item}\nwith=[30,{with}]\nicon={icon}\n\
+                             name='test.entry'\norder=0"
+                        ),
+                    ),
+                ],
+            );
+        };
+        // Variant 1 of base 20 has its row (set 3 × 10 + 1); 30 is a base with no variant set.
+        rows(21, 21, [21, 21, 21]);
+        compile(dir, None, &Limits::default(), &Progress::default()).unwrap();
+        for (production, cast, preview, expected) in [
+            (
+                22,
+                21,
+                [21, 21, 21],
+                "production.csv: row key (1, 0), column item: unknown item number 22",
+            ),
+            (21, 31, [21, 21, 21], "column cast_item: unknown item number 31"),
+            (21, 21, [22, 21, 21], "column item: unknown item number 22"),
+            (21, 21, [21, 32, 21], "column with[1]: unknown item number 32"),
+            (21, 21, [21, 21, 40], "column icon: unknown item number 40"),
+        ] {
+            rows(production, cast, preview);
+            assert_refused(dir, None, expected);
+        }
+    }
+
     fn write_files(dir: &Path, files: &[(&str, &str)]) {
         for (file, contents) in files {
             let path = dir.join(file);
