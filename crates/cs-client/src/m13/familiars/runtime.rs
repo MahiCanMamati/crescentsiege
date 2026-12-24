@@ -501,17 +501,15 @@ impl FrontRuntime {
             && view.visible(BAR)
             && let Some(id) = view.id(BAR)
         {
-            if let Some(row) = self
+            let row = self
                 .settings
                 .store
                 .effective(WINDOW_STATE)
-                .and_then(|value| value.value.get(BAR))
-            {
-                view.restore_bar(id, model, row);
-            }
+                .and_then(|value| value.value.get(BAR));
+            view.restore_bar(id, model, profile, row);
             model.bar_restored = true;
         }
-        view.follow_bar(model.dock);
+        view.follow_bar(model.dock, model.bar_layout);
         if !view.visible(ITEMS)
             || model.feed.is_some_and(|(at, serial)| {
                 !core.copy.slots.get(&at).is_some_and(|item| item.serial == serial)
@@ -847,9 +845,37 @@ impl FrontRuntime {
             ui: &mut self.ui.windows,
             bindings: &hud.windows.m13,
         };
-        if let Some(position) = view.bar_drag(&mut hud.items.familiars, released, snap) {
+        if let Some(position) = view.bar_drag(&mut hud.items.familiars, &self.content.profile, released, snap)
+        {
             self.save_familiar_bar_window(Some(position));
         }
+    }
+
+    /// FAM-051 (Q-2246): with `fam.bar.turn_with_hotkeys`, a change of the hotkey bar's layout (SKC-036) makes a
+    /// docked bar's next layout current and turns its side: above to right and back, below to left and back.
+    pub(crate) fn familiar_bar_hotkeys_turned(&mut self) {
+        if !self
+            .content
+            .profile
+            .bool("fam.bar.turn_with_hotkeys")
+            .unwrap_or_default()
+        {
+            return;
+        }
+        let Some(hud) = &mut self.hud else { return };
+        let model = &mut hud.items.familiars;
+        let Some(side) = model.dock else { return };
+        let view = View {
+            ui: &mut self.ui.windows,
+            bindings: &hud.windows.m13,
+        };
+        let next = 1 - model.bar_layout;
+        if view.node(BAR, &format!("group_layout_{next}")).is_some() {
+            model.bar_layout = next;
+        }
+        model.dock = Some(side.turned());
+        self.save_familiar_bar_window(None);
+        self.refresh_familiars();
     }
 
     fn save_familiar_bar_window(&mut self, position: Option<[i32; 2]>) {
@@ -1037,8 +1063,10 @@ impl FrontRuntime {
             let attack = click(BAR, &format!("{group}/btn_attack")) || pressed == Some("attack");
             let stance = click(BAR, &format!("{group}/btn_stance_{}", stance_name(pet.stance)))
                 || pressed == Some("stance_next");
+            // FAM-051 (Q-2246): a docked bar keeps its layout when the next one doesn't dock to its side.
             let switch_layout = click(BAR, &format!("{group}/btn_layout"))
-                && view.node(BAR, &format!("group_layout_{}", 1 - layout)).is_some();
+                && view.node(BAR, &format!("group_layout_{}", 1 - layout)).is_some()
+                && model.dock.is_none_or(|side| side.allowed(profile, 1 - layout));
             if attack {
                 command = Some((id, CompanionCommand::Attack, None, None));
                 used = true;

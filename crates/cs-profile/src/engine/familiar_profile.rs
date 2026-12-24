@@ -65,6 +65,7 @@ const GONE_REASONS: &[&str] = &[
     "other",
 ];
 const STANCE_REASONS: &[&str] = &["rule", "supply", "owner"];
+const SIDES: &[&str] = &["above", "below", "left", "right"];
 const ROLES: &[&str] = &["familiar", "guard"];
 const EVENTS: &[&str] = &[
     "familiar_summoned",
@@ -285,6 +286,24 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
             "Stance cycle, or the companion kind's order when empty.",
         ),
         Entry::binding(
+            "fam.bar.start_dock",
+            optional(V::enumeration(SIDES)),
+            ProfileValue::Unset,
+            "Side of the hotkey bar the familiar bar starts docked at without a saved position, or undocked.",
+        ),
+        Entry::binding(
+            "fam.bar.layout_sides",
+            array(name_list(SIDES), 2),
+            EMPTY,
+            "Hotkey bar sides each familiar bar layout docks to; a layout without a list docks to every side.",
+        ),
+        Entry::switch(
+            "fam.bar.turn_with_hotkeys",
+            V::Bool,
+            false,
+            "Turn a docked familiar bar's layout and side when the hotkey bar changes its layout.",
+        ),
+        Entry::binding(
             "fam.quiet_reasons",
             name_list(STANCE_REASONS),
             vec![ProfileValue::from("rule")],
@@ -472,6 +491,12 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
         "Number of familiar bar slots.",
     ))?;
     schema.register(Entry::constant(
+        "fam.bar.start_layout",
+        V::int(0, 1),
+        0,
+        "Familiar bar layout without a saved one.",
+    ))?;
+    schema.register(Entry::constant(
         "fam.skills.per_page",
         V::int(1, 32),
         10,
@@ -552,6 +577,19 @@ pub(crate) fn validate(profile: &Profile, source: &dyn ProfileSource, problems: 
                 invalid(key, "list entries must be distinct".into());
             }
         }
+    }
+    if let Some(ProfileValue::List(layouts)) = profile.get("fam.bar.layout_sides")
+        && layouts.iter().any(|sides| {
+            let mut seen = BTreeSet::new();
+            matches!(sides, ProfileValue::List(sides) if sides.iter().any(
+                |side| matches!(side, ProfileValue::Str(name) if !seen.insert(name)),
+            ))
+        })
+    {
+        invalid(
+            "fam.bar.layout_sides",
+            "sides must be distinct in each list".into(),
+        );
     }
     if let Some(ProfileValue::List(keys)) = profile.get("fam.bar.keys")
         && keys.iter().any(

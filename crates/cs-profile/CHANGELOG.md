@@ -4,6 +4,12 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Profile API 3.0: `fam.bar.start_layout` (u8, 0–1, default 0), `fam.bar.start_dock` (`above`, `below`, `left` or
+  `right`, optional, default unset: undocked), `fam.bar.layout_sides` (at most 2 lists of distinct sides, default
+  `[]`: every side for each layout) and `fam.bar.turn_with_hotkeys` (bool, default false), all in
+  `profile/ui/companions.toml` `[fam.bar]`: the familiar bar's layout and dock without a saved row, the hotkey-bar
+  sides each layout docks to, and whether a docked bar turns when the hotkey bar changes its layout (FAM-051,
+  Q-2246).
 - Profile API 3.0: `familiars.entity_name` (enum `record` or `template`, default `record`;
   `profile/world/companions.toml` `[familiars]`), the name a familiar's `EntitySpawn` carries: the record's name,
   or with `template` none, so the client shows its template's name. The familiar's window keeps the record's

@@ -30,6 +30,10 @@ slots = 8
 snap = 10
 flash = 20
 auto_interval = 0.1
+start_layout = 1
+start_dock = "above"
+layout_sides = [["left", "right"], ["above", "below"]]
+turn_with_hotkeys = true
 
 [fam.skills]
 per_page = 10

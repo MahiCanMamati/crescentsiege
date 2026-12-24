@@ -13208,11 +13208,23 @@ implemented = [
     "crates/cs-client/src/hud/mod.rs::set_text_effect",
     # Q-2076: a parked icon is not in the hand, so its cell's count string stays.
     "crates/cs-client/src/items/inventory.rs::drop_inside",
+    "crates/cs-profile/src/engine/items_ui/rows.rs::CountRule", # Q-2247: `opening`, default false
+    "crates/cs-client/src/items/core.rs::as_opened", # Q-2247: the cells a window changed since it opened
+    "crates/cs-client/src/items/core.rs::requests_changed", # Q-2247: changes that arrive while its request is pending
+    "crates/cs-client/src/items/core.rs::track_visibility", # Q-2247: a closed window's changes end
+    "crates/cs-client/src/items/service.rs::stage", # Q-2247: staging changes the copy cell
 ]
 tested = [
     "cs-client/tests/world_session/item_windows.rs::t_iwn_02_scripted_inventory_draw_lists",
     "cs-client/tests/world_session/item_windows/npc_windows.rs::iwn_006_shop_bag_counts_survive_the_merchant_no_count_rule",
     "cs-client::q2076_iwn_006_count_string_shows_while_its_icon_is_parked",
+    "cs-profile/tests/items_ui.rs::q2247_iwn_006_count_rows_take_an_opening_flag_that_defaults_to_false", # Q-2247
+    "cs-client::items::service::count_opening_tests::q2247_iwn_006_an_opening_row_shows_a_count_of_one_as_the_window_opens", # Q-2247
+    "cs-client::items::service::count_opening_tests::q2247_iwn_006_staging_falls_through_only_in_the_cell_it_changed", # Q-2247
+    "cs-client::items::service::count_opening_tests::q2247_iwn_006_a_returned_unit_falls_through_until_the_window_opens_again", # Q-2247
+    "cs-client::items::service::count_opening_tests::q2247_iwn_006_a_service_result_falls_through_and_other_changes_do_not", # Q-2247
+    "cs-client::items::service::count_opening_tests::q2247_iwn_006_rows_without_opening_match_after_a_change", # Q-2247
+    "cs-client::items::inventory::tests::q2247_iwn_006_an_inventory_move_falls_through_until_the_inventory_opens_again", # Q-2247
 ]
 
 [id."IWN-007"]
@@ -16812,8 +16824,27 @@ implemented = [
     "crates/cs-client/src/m13/familiars/runtime.rs::familiar_bar_after_input",
     "crates/cs-client/src/m13/familiars/views.rs::bar_drag",
     "crates/cs-client/src/m13/familiars/views.rs::follow_bar",
+    "crates/cs-client/src/m13/familiars/views.rs::restore_bar", # Q-2246
+    "crates/cs-client/src/m13/familiars/views.rs::bar_rect", # Q-2246
+    "crates/cs-client/src/m13/familiars/model.rs::allowed", # Q-2246
+    "crates/cs-client/src/m13/familiars/model.rs::turned", # Q-2246
+    "crates/cs-client/src/m13/familiars/runtime.rs::familiar_input", # Q-2246
+    "crates/cs-client/src/m13/familiars/runtime.rs::familiar_bar_hotkeys_turned", # Q-2246
+    "crates/cs-client/src/items/runtime.rs::item_after_input", # Q-2246
+    "crates/cs-profile/src/engine/familiar_profile.rs::register_profile", # Q-2246
+    "crates/cs-profile/src/engine/familiar_profile.rs::validate", # Q-2246
 ]
-tested = ["cs-client/tests/world_session/familiar_ui/orders.rs::t_fam_05_bar_slots_docking_keys_automatic_casts_and_answers"]
+tested = [
+    "cs-client/tests/world_session/familiar_ui/orders.rs::t_fam_05_bar_slots_docking_keys_automatic_casts_and_answers",
+    "cs-client/tests/world_session/familiar_ui/bar_start.rs::q2246_no_saved_row_starts_in_start_layout_docked_at_start_dock", # Q-2246
+    "cs-client/tests/world_session/familiar_ui/bar_start.rs::q2246_saved_position_without_dock_stays_undocked", # Q-2246
+    "cs-client/tests/world_session/familiar_ui/bar_start.rs::q2246_saved_layout_wins_over_start_layout", # Q-2246
+    "cs-client/tests/world_session/familiar_ui/bar_start.rs::q2246_layout_sides_limit_drag_docking_and_the_layout_button", # Q-2246
+    "cs-client/tests/world_session/familiar_ui/bar_start.rs::q2246_turn_with_hotkeys_turns_a_docked_bar", # Q-2246
+    "cs-client/tests/world_session/familiar_ui/bar_start.rs::q2246_defaults_keep_an_undocked_start_and_every_side", # Q-2246
+    "cs-client/tests/world_session/familiar_ui/bar_start.rs::q2246_docking_places_the_shown_layout_group", # Q-2246
+    "cs-profile/tests/familiar_profile.rs::q2246_familiar_bar_start_keys_defaults_and_ranges", # Q-2246
+]
 
 [id."FAM-052"]
 file = "2I-familiars.md"
@@ -18649,6 +18680,7 @@ tested = [
     "cs-server/tests/world/mall.rs::t_mcs_07_order_quote_limits_dates_and_session_end",
     "cs-client/tests/net_session/m13.rs::t_msg_64_75_76_m13_stub_replies_once_for_live_and_dead_players",
     "cs-server/tests/unit_server/mall.rs::msg_082_item_stall_and_mall_requests_share_one_seq_space_and_arrival_order",
+    "cs-server/tests/unit_server/mall_checks.rs::msg_082_a_mall_request_waits_for_the_characters_pending_item_transfer",
 ]
 
 [id."MSG-083"]
@@ -20304,7 +20336,7 @@ tested = [
 [id."ISV-121"]
 file = "46-items-server.md"
 implemented = ["crates/cs-storage/src/task.rs", "crates/cs-storage/src/sqlite/inventory.rs", "crates/cs-server/src/zone/inventory/storage.rs", "crates/cs-server/src/zone/inventory/trade.rs", "crates/cs-server/src/zone/inventory/shops.rs::buy_from_shop"]
-tested = ["cs-server/tests/world/network.rs::t_isv_04_bot_put_take_and_t_isv_13_pending_transfer", "cs-server/tests/world/transfers.rs::t_isv_10_t_isv_13_trade_rolls_back_then_commits_while_zone_keeps_ticking", "cs-server/tests/world/transfers.rs::t_isv_10_trade_disconnect_before_commit_and_crash_after_commit", "cs-server/tests/unit_items/transfers.rs::isv_070_071_072_073_account_storage_fee_money_bounds_and_item_rules", "cs-server/tests/unit_items/transfers.rs::isv_070_071_072_073_character_storage_fee_money_bounds_and_item_rules", "cs-server/tests/unit_items/transfers.rs::isv_076_121_trade_is_committed_for_both_before_either_is_told", "cs-server/tests/unit_items/transfers.rs::isv_121_a_failed_transfer_write_undoes_the_change_and_answers_other", "cs-server/tests/unit_items/shops.rs::isv_023_061_121_currency_shop_takes_the_stat_with_the_items_and_sends_self_stats", "cs-server/tests/unit_items/shops.rs::isv_121_a_failed_currency_purchase_write_leaves_items_and_stat_unchanged", "cs-storage::sqlite::item_tests::isv_121_a_transfer_between_owners_names_two_ends_of_one_world", "cs-storage::sqlite::item_tests::isv_018_opening_storage_removes_expired_instances_and_logs_each", "cs-server/tests/unit_items/transfers.rs::isv_018_121_transfers_commit_after_an_expiry_at_selection", "cs-server/tests/unit_server/item_extras/seal_locks.rs::isv_121_a_seal_request_during_a_pending_item_write_is_busy_and_leaves_it_pending"]
+tested = ["cs-server/tests/world/network.rs::t_isv_04_bot_put_take_and_t_isv_13_pending_transfer", "cs-server/tests/world/transfers.rs::t_isv_10_t_isv_13_trade_rolls_back_then_commits_while_zone_keeps_ticking", "cs-server/tests/world/transfers.rs::t_isv_10_trade_disconnect_before_commit_and_crash_after_commit", "cs-server/tests/unit_items/transfers.rs::isv_070_071_072_073_account_storage_fee_money_bounds_and_item_rules", "cs-server/tests/unit_items/transfers.rs::isv_070_071_072_073_character_storage_fee_money_bounds_and_item_rules", "cs-server/tests/unit_items/transfers.rs::isv_076_121_trade_is_committed_for_both_before_either_is_told", "cs-server/tests/unit_items/transfers.rs::isv_121_a_failed_transfer_write_undoes_the_change_and_answers_other", "cs-server/tests/unit_items/shops.rs::isv_023_061_121_currency_shop_takes_the_stat_with_the_items_and_sends_self_stats", "cs-server/tests/unit_items/shops.rs::isv_121_a_failed_currency_purchase_write_leaves_items_and_stat_unchanged", "cs-storage::sqlite::item_tests::isv_121_a_transfer_between_owners_names_two_ends_of_one_world", "cs-storage::sqlite::item_tests::isv_018_opening_storage_removes_expired_instances_and_logs_each", "cs-server/tests/unit_items/transfers.rs::isv_018_121_transfers_commit_after_an_expiry_at_selection", "cs-server/tests/unit_server/item_extras/seal_locks.rs::isv_121_a_seal_request_during_a_pending_item_write_is_busy_and_leaves_it_pending", "cs-server/tests/unit_server/mall_checks.rs::isv_121_a_mall_gift_while_the_characters_write_is_pending_is_refused", "cs-server/tests/unit_server/mall_checks.rs::isv_121_a_storage_mall_gift_while_a_write_is_pending_is_refused"]
 
 [id."ISV-130"]
 file = "46-items-server.md"
@@ -20851,7 +20883,7 @@ file = "48-npc-quest-party-server.md"
 # Q-2200, Q-2201: the giver entry's list_order and text are declared in cs-profile's engine quests schema.
 # Q-1938: npc_quest_list sends the template's quest_portrait in NpcQuestList's trailing portrait (left out for 0).
 implemented = ["crates/cs-server/src/zone/events/quests.rs::relevant_quests", "crates/cs-server/src/zone/events/quests.rs::event_quest_list", "crates/cs-server/src/zone/events/quests.rs::npc_quest_list", "crates/cs-server/src/zone/events/quests.rs::log_left_out", "crates/cs-server/src/zone/events/quests/state.rs::giver_list_order", "crates/cs-server/src/zone/events/quests/state.rs::giver_list_text", "crates/cs-profile/src/engine/c6/quests.toml"] # Q-2200: sorts by the fitting giver entry's list_order. Q-2201: the list text from the fitting giver entries' text. Q-1760: relevant_quests also serves the quest helper's list of every giver
-tested = ["cs-server/tests/unit_server/npc_events.rs::q1938_npc_quest_list_carries_the_template_portrait", "cs-server::t_svd_02_and_03_load_all_fields_in_hosted_release", "cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::t_nqs_01_quest_priority_and_single_offer_shortcut", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_005_006_quest_list_choices_are_checked_and_single_use", "cs-server::nqs_005_npc_first_and_the_single_quest_shortcut", "cs-server/tests/unit_server/quests.rs::nqs_005_pending_first_needs_a_ready_step_at_this_npc_and_talk_quests_without_arg_has_no_more", "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc", "cs-server/tests/unit_server/npc_events.rs::isv_060_nqs_005_a_client_close_ends_only_the_matching_quest_list", "cs-server::nqs_005_a_promoted_class_sees_its_line_filtered_quests", "cs-server/tests/unit_server/quests.rs::nqs_005_the_list_logs_why_it_leaves_out_each_quest", "cs-server/tests/unit_server/quests.rs::nqs_005_q_2200_list_sorts_by_the_fitting_giver_entrys_list_order", "cs-server/tests/unit_server/quests.rs::nqs_005_q_2201_list_text_comes_from_the_fitting_giver_entries", "cs-profile/tests/quests_party.rs::nqs_005_q2200_q2201_giver_entries_take_an_optional_list_order_and_text"]
+tested = ["cs-server/tests/unit_server/npc_events.rs::q1938_npc_quest_list_carries_the_template_portrait", "cs-server::t_svd_02_and_03_load_all_fields_in_hosted_release", "cs-server::t_nqs_01_talk_dispatch_and_single_use_quest_list", "cs-server::t_nqs_01_quest_priority_and_single_offer_shortcut", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_005_006_quest_list_choices_are_checked_and_single_use", "cs-server::nqs_005_npc_first_and_the_single_quest_shortcut", "cs-server/tests/unit_server/quests.rs::nqs_005_pending_first_needs_a_ready_step_at_this_npc_and_talk_quests_without_arg_has_no_more", "cs-server/tests/unit_server/replay_state.rs::q_1760_quest_menu_hook_lists_every_givers_relevant_quests_without_an_npc", "cs-server/tests/unit_server/npc_events.rs::isv_060_nqs_005_a_client_close_ends_only_the_matching_quest_list", "cs-server::nqs_005_a_promoted_class_sees_its_line_filtered_quests", "cs-server/tests/unit_server/quests.rs::nqs_005_the_list_logs_why_it_leaves_out_each_quest", "cs-server/tests/unit_server/quests.rs::nqs_005_q_2200_list_sorts_by_the_fitting_giver_entrys_list_order", "cs-server/tests/unit_server/quests.rs::nqs_005_q_2201_list_text_comes_from_the_fitting_giver_entries", "cs-profile/tests/quests_party.rs::nqs_005_q2200_q2201_giver_entries_take_an_optional_list_order_and_text", "cs-server::zone::events::quests::state::checks::nqs_005_only_a_done_quest_that_cannot_repeat_has_a_terminal_step", "cs-server::zone::events::quests::state::checks::nqs_005_q_2201_list_text_skips_other_templates_and_entries_that_do_not_fit", "cs-server::zone::events::quests::state::checks::nqs_005_any_one_missing_filter_leaves_a_quest_out_and_is_named"]
 
 [id."NQS-006"]
 file = "48-npc-quest-party-server.md"
@@ -20967,7 +20999,7 @@ tested = ["cs-pack/tests/cli/server_data.rs::t_nqs_03_build_refuses_invalid_even
 [id."NQS-040"]
 file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-profile/src/engine/c6/quests.toml", "crates/cs-server/src/data/quests.rs", "crates/cs-server/src/zone/events/quests/state.rs::start_variant"]
-tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_040_giver_filters_list_order_and_terminal_dialogues", "cs-server::nqs_005_a_promoted_class_sees_its_line_filtered_quests"]
+tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-server::nqs_040_giver_filters_list_order_and_terminal_dialogues", "cs-server::nqs_005_a_promoted_class_sees_its_line_filtered_quests", "cs-server::zone::events::quests::state::checks::nqs_040_each_filter_misses_only_when_its_list_leaves_the_character_out"]
 
 [id."NQS-041"]
 file = "48-npc-quest-party-server.md"
@@ -20984,7 +21016,7 @@ tested = ["cs-profile::warnings::tests::q2150_a_hidden_quest_without_step_1_is_n
 [id."NQS-043"]
 file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-server/src/zone/events/quests/run.rs::quest_start", "crates/cs-server/src/zone/events/quests/state.rs::start_variant", "crates/cs-server/src/zone/events/quests.rs::quest_request"]
-tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::nqs_043_044_start_checks_in_order_and_the_started_record", "cs-server/tests/unit_server/quests.rs::nqs_043_049_quest_times_and_repeats_follow_the_stepped_storage_clock", "cs-server/tests/unit_server/quest_runs.rs::nqs_049_a_restart_keeps_completions_and_the_last_completion_time", "cs-server/tests/unit_server/quest_runs.rs::nqs_041_043_a_start_hook_that_changes_the_record_follows_the_start_update"]
+tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::nqs_043_044_start_checks_in_order_and_the_started_record", "cs-server/tests/unit_server/quests.rs::nqs_043_049_quest_times_and_repeats_follow_the_stepped_storage_clock", "cs-server/tests/unit_server/quest_runs.rs::nqs_049_a_restart_keeps_completions_and_the_last_completion_time", "cs-server/tests/unit_server/quest_runs.rs::nqs_041_043_a_start_hook_that_changes_the_record_follows_the_start_update", "cs-server::zone::events::quests::state::checks::nqs_043_experience_min_counts_only_at_level_min"]
 
 [id."NQS-044"]
 file = "48-npc-quest-party-server.md"
@@ -20994,12 +21026,12 @@ tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs
 [id."NQS-045"]
 file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-server/src/zone/events/quests.rs::quest_kill_event", "crates/cs-server/src/zone/events/quests/state.rs::kill_progress"]
-tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_07_disconnected_damager_gets_durable_kill_credit", "cs-server::nqs_045_kill_credit_reaches_damagers_and_party_members_in_range", "cs-server::nqs_045_a_damager_that_logged_out_keeps_its_kill_credit", "cs-server/tests/unit_server/event_runs.rs::nqs_045_121_kill_credit_waiting_behind_a_commit_survives_a_logout", "cs-server/tests/unit_server/quests.rs::nqs_045_arch_081_a_credit_turned_away_by_full_storage_is_written_before_the_next_entry"]
+tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::t_nqs_07_disconnected_damager_gets_durable_kill_credit", "cs-server::nqs_045_kill_credit_reaches_damagers_and_party_members_in_range", "cs-server::nqs_045_a_damager_that_logged_out_keeps_its_kill_credit", "cs-server/tests/unit_server/event_runs.rs::nqs_045_121_kill_credit_waiting_behind_a_commit_survives_a_logout", "cs-server/tests/unit_server/quests.rs::nqs_045_arch_081_a_credit_turned_away_by_full_storage_is_written_before_the_next_entry", "cs-server::zone::events::quests::state::checks::nqs_045_a_kill_counts_only_its_own_template_and_only_up_to_the_count"]
 
 [id."NQS-046"]
 file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-server/src/zone/events/quests/state.rs::readiness", "crates/cs-server/src/zone/events/quests/state.rs::inventory_readiness", "crates/cs-server/src/zone/events/quests/run.rs::quest_check"]
-tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::nqs_046_047_048_052_requirements_hand_in_and_quest_dialogues", "cs-server/tests/unit_server/quest_runs.rs::nqs_046_047_a_complete_hook_sees_the_readiness_the_reward_caused", "cs-server/tests/unit_server/world_sessions.rs::nqs_046_a_selection_that_clamps_money_or_expires_a_need_saves_the_step_active", "cs-server/tests/unit_server/world_sessions.rs::nqs_046_an_entry_that_expires_a_need_saves_the_step_active"]
+tested = ["cs-server::t_nqs_07_specialty_party_counters_and_atomic_hand_in", "cs-server::nqs_046_047_048_052_requirements_hand_in_and_quest_dialogues", "cs-server/tests/unit_server/quest_runs.rs::nqs_046_047_a_complete_hook_sees_the_readiness_the_reward_caused", "cs-server/tests/unit_server/world_sessions.rs::nqs_046_a_selection_that_clamps_money_or_expires_a_need_saves_the_step_active", "cs-server/tests/unit_server/world_sessions.rs::nqs_046_an_entry_that_expires_a_need_saves_the_step_active", "cs-server::zone::events::quests::state::checks::nqs_046_an_inventory_change_reevaluates_only_the_quests_naming_the_item"]
 
 [id."NQS-047"]
 file = "48-npc-quest-party-server.md"
@@ -21018,7 +21050,7 @@ tested = ["cs-server::t_nqs_01_terminal_quest_routing_and_list_limit", "cs-serve
 [id."NQS-049"]
 file = "48-npc-quest-party-server.md"
 implemented = ["crates/cs-server/src/zone/events/quests/state.rs::can_repeat", "crates/cs-server/src/zone/events/quests/state.rs::next_reset"]
-tested = ["cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::reset_boundary_is_strictly_after_completion", "cs-server/tests/unit_server/quests.rs::nqs_043_049_quest_times_and_repeats_follow_the_stepped_storage_clock", "cs-server/tests/unit_server/quest_runs.rs::nqs_049_a_restart_keeps_completions_and_the_last_completion_time"]
+tested = ["cs-server::t_nqs_08_repeat_reset_cooldown_abandon_and_automatic_offers", "cs-server::reset_boundary_is_strictly_after_completion", "cs-server/tests/unit_server/quests.rs::nqs_043_049_quest_times_and_repeats_follow_the_stepped_storage_clock", "cs-server/tests/unit_server/quest_runs.rs::nqs_049_a_restart_keeps_completions_and_the_last_completion_time", "cs-server::zone::events::quests::state::checks::nqs_049_a_daily_quest_repeats_from_the_next_reset_hour", "cs-server::zone::events::quests::state::checks::nqs_049_a_weekly_quest_repeats_from_the_next_reset_weekday_and_hour"]
 
 [id."NQS-050"]
 file = "48-npc-quest-party-server.md"
@@ -22463,22 +22495,22 @@ tested = ["cs-server::mcs_051_unknown_item_dropped_and_later_id_wins_a_shared_pl
 [id."MCS-060"]
 file = "4D-merchants-mall-server.md"
 implemented = ["crates/cs-server/src/zone/mall.rs::mall_request_account", "crates/cs-server/src/zone/mall.rs::open_mall"]
-tested = ["cs-server::t_mcs_07_order_quote_limits_dates_and_session_end", "cs-server::t_mcs_07_rule_refusal_price_change_and_full_bag", "cs-server::mcs_060_064_order_quote_limits_dates_and_session_end", "cs-server::mcs_060_062_rule_refusal_price_change_and_full_bag"]
+tested = ["cs-server::t_mcs_07_order_quote_limits_dates_and_session_end", "cs-server::t_mcs_07_rule_refusal_price_change_and_full_bag", "cs-server::mcs_060_064_order_quote_limits_dates_and_session_end", "cs-server::mcs_060_062_rule_refusal_price_change_and_full_bag", "cs-server/tests/unit_server/mall_checks.rs::mcs_060_reopening_shows_a_balance_set_while_the_mall_was_closed", "cs-server/tests/unit_server/mall_checks.rs::msg_082_a_mall_request_waits_for_the_characters_pending_item_transfer"]
 
 [id."MCS-061"]
 file = "4D-merchants-mall-server.md"
 implemented = ["crates/cs-server/src/zone/mall.rs::buy_mall_offer", "crates/cs-server/src/zone/mall.rs::commit_mall_delivery", "crates/cs-storage/src/sqlite/mall.rs"]
-tested = ["cs-server::t_mcs_07_order_quote_limits_dates_and_session_end", "cs-server::t_mcs_07_rule_refusal_price_change_and_full_bag", "cs-storage/tests/mall.rs::mcs_090_fresh_and_012_upgrade_preserve_accounts_and_commit_mall_atomically"]
+tested = ["cs-server::t_mcs_07_order_quote_limits_dates_and_session_end", "cs-server::t_mcs_07_rule_refusal_price_change_and_full_bag", "cs-storage/tests/mall.rs::mcs_090_fresh_and_012_upgrade_preserve_accounts_and_commit_mall_atomically", "cs-server/tests/unit_server/mall_checks.rs::mcs_061_a_balance_equal_to_the_price_buys_the_offer", "cs-server/tests/unit_server/mall_checks.rs::mcs_061_a_purchase_logs_only_the_delivered_units"]
 
 [id."MCS-062"]
 file = "4D-merchants-mall-server.md"
 implemented = ["crates/cs-server/src/zone/mall.rs::plan_mall_delivery", "crates/cs-server/src/zone/mall.rs::mall_reply"]
-tested = ["cs-server::t_mcs_07_storage_delivery_uses_scope_and_ignores_weight", "cs-server::t_mcs_07_rule_refusal_price_change_and_full_bag", "cs-server::mcs_062_storage_delivery_uses_scope_and_ignores_weight", "cs-server::mcs_060_062_rule_refusal_price_change_and_full_bag"]
+tested = ["cs-server::t_mcs_07_storage_delivery_uses_scope_and_ignores_weight", "cs-server::t_mcs_07_rule_refusal_price_change_and_full_bag", "cs-server::mcs_062_storage_delivery_uses_scope_and_ignores_weight", "cs-server::mcs_060_062_rule_refusal_price_change_and_full_bag", "cs-server/tests/unit_server/mall_checks.rs::mcs_062_a_gm_mall_gift_to_storage_is_delivered_and_answered", "cs-server/tests/unit_server/mall_checks.rs::isv_121_a_storage_mall_gift_while_a_write_is_pending_is_refused"]
 
 [id."MCS-063"]
 file = "4D-merchants-mall-server.md"
 implemented = ["crates/cs-server/src/mall/admin.rs::apply", "crates/cs-server/src/zone/mall.rs::tick_mall", "crates/cs-storage/src/sqlite/mall.rs"]
-tested = ["cs-storage/tests/mall.rs::mcs_063_play_time_grants_points_by_interval_with_the_daily_and_balance_caps", "cs-server::t_mcs_06_operator_and_gm_levels_publish_and_audit", "cs-server::t_mcs_06_play_cap_across_midnight_and_relogin", "cs-server::mcs_063_095_gm_mall_points_by_level_publish_and_deliver", "cs-server::mcs_063_play_cap_across_midnight_and_relogin", "cs-server::mall::admin::tests::mcs_063_operator_grant_take_set_and_show_stay_within_zero_and_the_limit"]
+tested = ["cs-storage/tests/mall.rs::mcs_063_play_time_grants_points_by_interval_with_the_daily_and_balance_caps", "cs-server::t_mcs_06_operator_and_gm_levels_publish_and_audit", "cs-server::t_mcs_06_play_cap_across_midnight_and_relogin", "cs-server::mcs_063_095_gm_mall_points_by_level_publish_and_deliver", "cs-server::mcs_063_play_cap_across_midnight_and_relogin", "cs-server::mall::admin::tests::mcs_063_operator_grant_take_set_and_show_stay_within_zero_and_the_limit", "cs-server/tests/unit_server/mall_checks.rs::mcs_063_mall_balance_reaches_only_an_open_mall", "cs-server/tests/unit_server/mall_checks.rs::mcs_062_a_gm_mall_gift_to_storage_is_delivered_and_answered", "cs-server/tests/unit_server/mall_checks.rs::mcs_063_a_change_during_a_purchase_write_keeps_the_newer_balance"]
 
 [id."MCS-064"]
 file = "4D-merchants-mall-server.md"
@@ -24253,6 +24285,12 @@ implemented = [
     "crates/cs-client/src/capture/session/symbol_files.rs::write", # Q-2157: .bmp 24-bit uncompressed, .png RGBA, .tga 32-bit uncompressed true colour
     "crates/cs-client/src/capture/session/server.rs::Embedded", # Q-2157: client_folders, written before the client starts
     "crates/cs-client/src/capture/session/live.rs::step", # Q-2157: open_runtime installs those folders for the client's symbol sources; each step waits for the symbol file jobs
+    "crates/cs-server/src/zone/inventory/windows.rs::WindowSession", # Q-2248: anywhere, set only by the anywhere hook's opening
+    "crates/cs-server/src/zone/inventory/windows.rs::tick_npc_windows", # Q-2248: the periodic range check skips the distance of an anywhere window, not its NPC being gone
+    "crates/cs-server/src/zone/inventory/windows.rs::npc_live", # Q-2248
+    "crates/cs-server/src/zone/inventory/service.rs::open_service", # Q-2248: check_range false marks the window
+    "crates/cs-server/src/zone/inventory/service.rs::run_service", # Q-2248: an anywhere window's requests skip the NPC's distance
+    "crates/cs-server/src/server.rs::open_service_anywhere_for_test", # Q-2248
 ]
 tested = [
     "cs-server/tests/unit_server/story.rs::ref_030_q2224_skip_login_story_scenes_drops_only_that_logins_own_scenes", # Q-2224
@@ -24333,6 +24371,8 @@ tested = [
     "cs-client::capture::session::symbol_files::tests::q2157_symbol_files_read_back_through_the_client_symbol_loader", # Q-2157
     "cs-client::capture::session::symbol_files::tests::q2157_symbol_files_entries_are_checked", # Q-2157
     "cs-client::capture::session::server::setup_tests::q2157_symbol_files_are_written_to_the_sessions_symbols_folder", # Q-2157
+    "cs-server/tests/unit_server/anywhere_window.rs::ref_030_q2248_an_anywhere_service_window_stays_open_out_of_range", # Q-2248: the hook's window stays open past the range checks and serves requests; its NPC gone, it closes
+    "cs-server/tests/unit_server/anywhere_window.rs::ref_030_q2248_a_normal_service_window_still_closes_too_far", # Q-2248: only that window: a normal opening still closes too_far
 ]
 
 [id."REF-031"]

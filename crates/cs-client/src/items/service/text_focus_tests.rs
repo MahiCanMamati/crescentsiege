@@ -217,7 +217,7 @@ impl Fixture {
         let options = Options::from_profile(&fixture.profile);
         let data = data!(fixture, options);
         fixture.service.open(
-            &fixture.core,
+            &mut fixture.core,
             &mut fixture.ui.windows,
             &fixture.windows,
             &data,

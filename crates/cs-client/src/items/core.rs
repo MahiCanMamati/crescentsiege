@@ -1,6 +1,6 @@
 //! Shared server copy, presentation, pointer gestures and request lifetimes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cs_formats::{
     layout::{NodeKind, Rect},
@@ -84,7 +84,7 @@ pub struct Loot {
     pub entries: Vec<LootEntry>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
     Place(Place),
     TradeBag(Place),
@@ -154,6 +154,9 @@ pub struct Core {
     next_seq: u16,
     pub(crate) notices: Vec<Notice>,
     pub(crate) sounds: Vec<String>,
+    /// IWN-006 (Q-2247): the cells each window itself changed since it opened (a placement, a return or a
+    /// service's result), by the source they show; they skip the `opening` count rows until the window next opens.
+    changed_cells: HashMap<WindowId, HashSet<Source>>,
 }
 
 impl Copy {
@@ -295,6 +298,9 @@ impl Core {
     ) {
         for &window in &windows {
             ui.set_locked(window, true);
+            for &at in preview.keys() {
+                self.change_place(window, at);
+            }
         }
         self.requests.insert(
             seq,
@@ -324,6 +330,47 @@ impl Core {
 
     pub(crate) fn take_reply(&mut self, seq: u16) -> Option<&'static str> {
         self.reply_names.remove(&seq)
+    }
+
+    /// IWN-006 (Q-2247): `window` opened, so its cells show as its opening fills them.
+    pub(crate) fn opened(&mut self, window: WindowId) {
+        self.changed_cells.remove(&window);
+    }
+
+    /// IWN-006 (Q-2247): `window` itself changed the item or count of its cell showing `source`.
+    pub(crate) fn change_cell(&mut self, window: WindowId, source: Source) {
+        self.changed_cells.entry(window).or_default().insert(source);
+    }
+
+    /// IWN-006 (Q-2247): a bag place shows in a window's bag cells and, in a trade window, its trade bag cells.
+    fn change_place(&mut self, window: WindowId, at: Place) {
+        self.change_cell(window, Source::Place(at));
+        self.change_cell(window, Source::TradeBag(at));
+    }
+
+    /// IWN-006 (Q-2247): whether `window`'s cell showing `source` is still as the window's opening filled it.
+    pub fn as_opened(&self, window: WindowId, source: Source) -> bool {
+        self.changed_cells
+            .get(&window)
+            .is_none_or(|changed| !changed.contains(&source))
+    }
+
+    /// IWN-006 (Q-2247): a change that arrives while a window's request is pending is that window's own (its
+    /// placement, return or service result; ISV-024 delivers the changes before the reply).
+    fn requests_changed(&mut self, sources: &[Source], places: &[Place]) {
+        let windows: Vec<_> = self
+            .requests
+            .values()
+            .flat_map(|request| request.windows.iter().copied())
+            .collect();
+        for window in windows {
+            for &source in sources {
+                self.change_cell(window, source);
+            }
+            for &at in places {
+                self.change_place(window, at);
+            }
+        }
     }
 
     fn release(&mut self, ui: &mut WindowManager, seq: u16) -> Option<Request> {
@@ -430,6 +477,7 @@ impl Core {
                 self.changed(
                     |source| matches!(source, Source::Place(at) | Source::TradeBag(at) if changes.contains_key(&at) || closed(at)),
                 );
+                self.requests_changed(&[], &changes.keys().copied().collect::<Vec<_>>());
                 if !sizes.is_empty() {
                     self.copy.slots.retain(|&at, _| !closed(at));
                 }
@@ -506,6 +554,14 @@ impl Core {
                 entries,
             } => {
                 self.changed(|source| matches!(source, Source::Loot(_)));
+                let old = self.copy.loot.as_ref().map_or(&[][..], |loot| &loot.entries[..]);
+                let taken: Vec<_> = old
+                    .iter()
+                    .chain(entries)
+                    .filter(|entry| !(old.contains(entry) && entries.contains(entry)))
+                    .map(|entry| Source::Loot(entry.index))
+                    .collect();
+                self.requests_changed(&taken, &[]);
                 self.copy.loot = Some(Loot {
                     bundle: *bundle,
                     money: *money,
@@ -527,6 +583,27 @@ impl Core {
                     Source::TradeBag(_) => *side == TradeSide::Own,
                     _ => false,
                 });
+                if *side == TradeSide::Own {
+                    // IWN-006 (Q-2247): an own offer's entries and the bag places they come from.
+                    let old = &self.copy.trade_own.items;
+                    let offered: Vec<_> = old
+                        .iter()
+                        .chain(items)
+                        .filter(|entry| !(old.contains(entry) && items.contains(entry)))
+                        .collect();
+                    let sources: Vec<_> = offered
+                        .iter()
+                        .map(|entry| Source::TradeOwn(entry.index))
+                        .collect();
+                    let places: Vec<_> = self
+                        .copy
+                        .slots
+                        .iter()
+                        .filter(|(_, item)| offered.iter().any(|entry| entry.inst.serial == item.serial))
+                        .map(|(&at, _)| at)
+                        .collect();
+                    self.requests_changed(&sources, &places);
+                }
                 let offers = match side {
                     TradeSide::Own => &mut self.copy.trade_own,
                     TradeSide::Partner => &mut self.copy.trade_partner,
@@ -635,6 +712,12 @@ impl Core {
 
     pub fn track_visibility(&mut self, ui: &mut WindowManager) {
         let shown = |id| ui.window(id).is_some_and(|window| window.accepts_input());
+        // IWN-006 (Q-2247): a closed window's changes end, so it shows its opening again when it next opens; a
+        // window hidden with the whole interface stays open.
+        self.changed_cells.retain(|&id, _| {
+            ui.window(id)
+                .is_some_and(|window| window.accepts_input() || window.hidden_by_hide_all())
+        });
         if self.hand.as_ref().is_some_and(|hand| !shown(hand.cell.window)) {
             self.return_hand();
         }
@@ -762,8 +845,13 @@ impl Core {
             if matches!(cell.source, Source::LootMoney(_)) {
                 return self.copy.loot.as_ref().map(|loot| data.money(loot.money));
             }
-            data.count(&self.item(cell.source)?, window.name(), cell.role)
-                .map(|count| count.to_string())
+            data.count(
+                &self.item(cell.source)?,
+                window.name(),
+                cell.role,
+                self.as_opened(cell.window, cell.source),
+            )
+            .map(|count| count.to_string())
         });
         if let Some(count) = cell.count
             && let Some(window) = ui.window_mut(cell.window)
@@ -1225,8 +1313,10 @@ impl Data<'_> {
         }
     }
 
-    pub fn count(&self, item: &ItemInst, window: &str, role: CellRole) -> Option<u32> {
-        u32::try_from(self.count_total(item, window, role, u64::from(item.count))?).ok()
+    /// IWN-006: the count string of a cell of `window` holding `item`; `as_opened` says whether the cell is still
+    /// as the window's opening filled it, which the `opening` rows need (Q-2247).
+    pub fn count(&self, item: &ItemInst, window: &str, role: CellRole, as_opened: bool) -> Option<u32> {
+        u32::try_from(self.count_total(item, window, role, u64::from(item.count), as_opened)?).ok()
     }
 
     pub(crate) fn count_total(
@@ -1235,10 +1325,12 @@ impl Data<'_> {
         window: &str,
         role: CellRole,
         total: u64,
+        as_opened: bool,
     ) -> Option<u64> {
         let context = self.context(item, window);
         let row = self.rows.count_rules.iter().find(|row| {
-            (row.windows.is_empty() || row.windows.iter().any(|name| name == window))
+            (as_opened || !row.opening)
+                && (row.windows.is_empty() || row.windows.iter().any(|name| name == window))
                 && (row.roles.is_empty() || row.roles.contains(&role))
                 && self.matches(&row.when, &context)
         })?;

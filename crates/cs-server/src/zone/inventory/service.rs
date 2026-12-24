@@ -148,15 +148,7 @@ impl Zone {
         if player.inventory.transfer_pending {
             return Err(ItemError::Busy);
         }
-        if check_range {
-            self.service_npc(player, npc)?;
-        } else {
-            self.npcs
-                .entities
-                .get(&npc)
-                .filter(|npc| npc.alive())
-                .ok_or(ItemError::WrongState)?;
-        }
+        self.service_npc(player, npc, check_range)?;
         if !self.simulation.inventory.services.entries.contains_key(&service) {
             return Err(ItemError::Refused(ItemCode::Unavailable));
         }
@@ -172,6 +164,17 @@ impl Zone {
             0,
             ServerMessage::ServiceOpen(ServiceOpen { npc, service }),
         );
+        // Q-2248 (REF-030): the window opened without a range check keeps that mark, so the
+        // periodic range check and its requests skip the NPC's distance.
+        #[cfg(feature = "test-hooks")]
+        if !check_range
+            && let Some(session) = self
+                .residents
+                .get_mut(&entity)
+                .and_then(|player| player.inventory.window.as_mut())
+        {
+            session.anywhere = true;
+        }
         Ok(())
     }
 
@@ -205,14 +208,20 @@ impl Zone {
         Ok(())
     }
 
-    fn service_npc(&self, player: &Resident, npc: EntityId) -> ItemOutcome<&crate::zone::npc::Npc> {
+    /// The live NPC `npc`, refused `too_far` out of the window range when `check_range`.
+    fn service_npc(
+        &self,
+        player: &Resident,
+        npc: EntityId,
+        check_range: bool,
+    ) -> ItemOutcome<&crate::zone::npc::Npc> {
         let npc = self
             .npcs
             .entities
             .get(&npc)
             .filter(|npc| npc.alive())
             .ok_or(ItemError::WrongState)?;
-        if !self.npc_in_range(player, npc.id) {
+        if check_range && !self.npc_in_range(player, npc.id) {
             return Err(ItemError::Refused(ItemCode::TooFar));
         }
         Ok(npc)
@@ -261,7 +270,15 @@ impl Zone {
             {
                 return Err(ItemCode::TooFar.into());
             }
-            let npc = npc.map(|id| self.service_npc(player, id)).transpose()?;
+            // Q-2248: a window opened with no NPC to stand by is served at any distance.
+            let check_range = !player
+                .inventory
+                .window
+                .as_ref()
+                .is_some_and(|session| session.anywhere());
+            let npc = npc
+                .map(|id| self.service_npc(player, id, check_range))
+                .transpose()?;
             session_npc = npc.map(|npc| npc.id);
             let service = profile
                 .services

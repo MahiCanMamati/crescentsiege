@@ -334,6 +334,11 @@ impl Hotkey {
         !self.references.contains_key(key) && !self.reserved.contains_key(key)
     }
 
+    /// The layout the bar shows (SKC-036).
+    pub(crate) fn layout(&self) -> u8 {
+        self.layout
+    }
+
     fn slot_layout(&self) -> u8 {
         if self.shared_slots { 0 } else { self.layout }
     }
@@ -1072,7 +1077,9 @@ impl Hotkey {
             Reference::ItemSkill { skill, .. } => integer(skill_row(data, skill)?.get("item"))?,
         };
         let (item, count) = held_count(copy, data, id)?;
-        data.count_total(item, NAME, CellRole::Hotkey, count)
+        // IWN-006 (Q-2247): a slot counts the bag's units (IWN-091), not what an opening filled in, so the bar's
+        // slots skip the `opening` rows.
+        data.count_total(item, NAME, CellRole::Hotkey, count, false)
     }
 
     pub(crate) fn sync_layout(
@@ -2295,6 +2302,7 @@ rect=[10,20,42,52]
             windows: Vec::new(),
             roles: Vec::new(),
             hide_at_most: None,
+            opening: false,
         }];
         let mut options = items_ui::Options::from_profile(&profile);
         options.hotkey_count_mode = mode;
@@ -2453,6 +2461,7 @@ rect=[10,20,42,52]
             windows: Vec::new(),
             roles: Vec::new(),
             hide_at_most: None,
+            opening: false,
         }];
         let mut options = items_ui::Options::from_profile(&profile);
         options.hotkey_count_mode = CountMode::First;

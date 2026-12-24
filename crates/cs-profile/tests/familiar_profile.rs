@@ -151,3 +151,48 @@ fn q_976_lines_texts_and_stance_lines_take_string_or_coloured_record() {
         assert!(load("companions_ui", FILE, contents).is_err(), "{contents}");
     }
 }
+
+#[test]
+fn q2246_familiar_bar_start_keys_defaults_and_ranges() {
+    let defaults = load("companions_ui", FILE, "").unwrap();
+    assert_eq!(defaults.int("fam.bar.start_layout"), Some(0));
+    assert_eq!(defaults.get("fam.bar.start_dock"), Some(&ProfileValue::Unset));
+    assert_eq!(
+        defaults.get("fam.bar.layout_sides"),
+        Some(&ProfileValue::List(vec![]))
+    );
+    assert_eq!(defaults.bool("fam.bar.turn_with_hotkeys"), Some(false));
+    let set = load(
+        "companions_ui",
+        FILE,
+        "[fam.bar]\nstart_layout=1\nstart_dock='above'\nlayout_sides=[['left','right'],['above','below']]\nturn_with_hotkeys=true",
+    )
+    .unwrap();
+    assert_eq!(set.int("fam.bar.start_layout"), Some(1));
+    assert_eq!(set.str("fam.bar.start_dock"), Some("above"));
+    assert_eq!(
+        set.get("fam.bar.layout_sides"),
+        Some(&ProfileValue::List(vec![
+            vec!["left", "right"].into(),
+            vec!["above", "below"].into(),
+        ]))
+    );
+    assert_eq!(set.bool("fam.bar.turn_with_hotkeys"), Some(true));
+    for side in ["below", "left", "right"] {
+        let contents = format!("[fam.bar]\nstart_dock='{side}'");
+        assert!(load("companions_ui", FILE, &contents).is_ok(), "{contents}");
+    }
+    assert!(load("companions_ui", FILE, "[fam.bar]\nlayout_sides=[[]]").is_ok());
+    for contents in [
+        "[fam.bar]\nstart_layout=2",
+        "[fam.bar]\nstart_layout=-1",
+        "[fam.bar]\nstart_dock='top'",
+        "[fam.bar]\nlayout_sides=[['left'],['right'],['above']]",
+        "[fam.bar]\nlayout_sides=[['side']]",
+        "[fam.bar]\nlayout_sides=[['left','left']]",
+        "[fam.bar]\nlayout_sides=['left']",
+        "[fam.bar]\nturn_with_hotkeys=1",
+    ] {
+        assert!(load("companions_ui", FILE, contents).is_err(), "{contents}");
+    }
+}

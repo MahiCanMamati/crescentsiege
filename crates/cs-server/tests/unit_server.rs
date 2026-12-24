@@ -40,6 +40,8 @@ mod declared_args;
 mod release;
 use release::{Content, REALM, Release};
 
+#[path = "unit_server/anywhere_window.rs"]
+mod anywhere_window;
 #[path = "unit_server/audit_files.rs"]
 mod audit_files;
 #[path = "unit_server/board_life.rs"]

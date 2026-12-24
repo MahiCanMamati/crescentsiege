@@ -360,29 +360,47 @@ impl View<'_> {
             .map(|window| window.rect())
     }
 
-    pub(super) fn restore_bar(&mut self, id: WindowId, model: &mut Familiars, row: &toml::Value) {
-        model.bar_layout = row
-            .get("layout")
-            .and_then(toml::Value::as_integer)
-            .filter(|&layout| layout == 1 && self.node(BAR, "group_layout_1").is_some())
-            .map_or(0, |_| 1);
-        model.dock = row
-            .get("dock")
-            .and_then(Dock::from_setting)
-            .filter(|_| self.hotkey_rect().is_some());
+    /// FAM-051 (Q-2246): a saved row wins; without a saved `layout` the bar starts in `fam.bar.start_layout`, and
+    /// with neither a saved `dock` nor a saved `x` or `y` it starts docked at `fam.bar.start_dock`.
+    pub(super) fn restore_bar(
+        &mut self,
+        id: WindowId,
+        model: &mut Familiars,
+        profile: &Profile,
+        row: Option<&toml::Value>,
+    ) {
+        let saved = |key| row.and_then(|row| row.get(key));
+        let layout = saved("layout").map_or_else(
+            || profile.int("fam.bar.start_layout").unwrap_or_default(),
+            |layout| layout.as_integer().unwrap_or_default(),
+        );
+        model.bar_layout = usize::from(layout == 1 && self.node(BAR, "group_layout_1").is_some());
+        let dock = if saved("dock").is_some() || saved("x").is_some() || saved("y").is_some() {
+            saved("dock").and_then(Dock::from_setting)
+        } else {
+            profile.str("fam.bar.start_dock").and_then(Dock::from_name)
+        };
+        model.dock = dock.filter(|_| self.hotkey_rect().is_some());
         let position = ["x", "y"].map(|key| {
-            row.get(key)
+            saved(key)
                 .and_then(toml::Value::as_integer)
                 .and_then(|value| i32::try_from(value).ok())
         });
         self.ui.restore_position(id, position);
     }
 
-    pub(super) fn bar_drag(&mut self, model: &mut Familiars, released: bool, snap: u32) -> Option<[i32; 2]> {
+    pub(super) fn bar_drag(
+        &mut self,
+        model: &mut Familiars,
+        profile: &Profile,
+        released: bool,
+        snap: u32,
+    ) -> Option<[i32; 2]> {
         let origin = model.bar_drag_origin.take();
         let id = self.id(BAR).filter(|_| self.visible(BAR))?;
-        let [bl, bt, br, bb] = self.ui.window(id)?.rect();
-        let position = [bl, bt];
+        let layout = model.bar_layout;
+        let ([x, y, _, _], [bl, bt, br, bb]) = self.bar_rect(id, layout)?;
+        let position = [x, y];
         if self.ui.dragged_window() == Some(id) {
             model.bar_drag_origin = origin.or(Some(position));
             return None;
@@ -399,17 +417,32 @@ impl View<'_> {
                 (Dock::Right, bl.abs_diff(r), vertical_overlap),
             ]
             .into_iter()
-            .filter(|(_, dist, overlap)| *overlap && *dist <= snap)
+            .filter(|(side, dist, overlap)| *overlap && *dist <= snap && side.allowed(profile, layout))
             .min_by_key(|(_, dist, _)| *dist)
             .map(|(edge, _, _)| edge)
         });
         let previous = std::mem::replace(&mut model.dock, dock);
-        self.follow_bar(dock);
+        self.follow_bar(dock, layout);
         let [x, y, _, _] = self.ui.window(id)?.rect();
         (origin != [x, y] || previous != dock).then_some([x, y])
     }
 
-    pub(super) fn follow_bar(&mut self, dock: Option<Dock>) {
+    /// The bar window's rectangle and the shown layout group's, which docking places (FAM-051).
+    fn bar_rect(&self, id: WindowId, layout: usize) -> Option<(Rect, Rect)> {
+        let window = self.ui.window(id)?;
+        let rect = window.rect();
+        let shown = self
+            .node(BAR, &format!("group_layout_{layout}"))
+            .and_then(|node| window.tree.node(node))
+            .map(|node| node.rect)
+            .filter(|&[l, t, r, b]| r > l && b > t)
+            .unwrap_or(rect);
+        Some((rect, shown))
+    }
+
+    /// FAM-051 (Q-2246): docked, the bars touch, above and below with their left edges level and left and right with
+    /// their top edges level.
+    pub(super) fn follow_bar(&mut self, dock: Option<Dock>, layout: usize) {
         let Some(dock) = dock else { return };
         let Some(id) = self.id(BAR).filter(|_| self.visible(BAR)) else {
             return;
@@ -420,15 +453,20 @@ impl View<'_> {
         let Some([l, t, r, b]) = self.hotkey_rect() else {
             return;
         };
-        let Some(bar) = self.ui.window(id) else { return };
-        let [bl, bt, br, bb] = bar.rect();
-        let point = match dock {
+        let Some(([x, y, _, _], [bl, bt, br, bb])) = self.bar_rect(id, layout) else {
+            return;
+        };
+        let [px, py] = match dock {
             Dock::Above => [l, t.saturating_sub(bb.saturating_sub(bt))],
             Dock::Below => [l, b],
             Dock::Left => [l.saturating_sub(br.saturating_sub(bl)), t],
             Dock::Right => [r, t],
         };
-        if point != [bl, bt] {
+        let point = [
+            x.saturating_add(px.saturating_sub(bl)),
+            y.saturating_add(py.saturating_sub(bt)),
+        ];
+        if point != [x, y] {
             self.ui.move_to(id, point);
         }
     }

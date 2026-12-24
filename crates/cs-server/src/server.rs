@@ -1010,7 +1010,11 @@ impl Server {
 
     /// As `open_service_for_test`, but without the NPC range check: the window opens the way an
     /// operator would open it for a character standing anywhere in the zone. The other checks
-    /// (alive, not trading, no pending transfer, a live NPC, a known service) still apply.
+    /// (alive, not trading, no pending transfer, a live NPC, a known service) still apply. The
+    /// window stays open at any distance from the NPC, as a client window opened with
+    /// no NPC did: the periodic range check and the window's service requests skip the NPC's
+    /// distance, for this window only (Q-2248, REF-030). It still closes as any other window
+    /// does (death, trade, the NPC gone, a new window, the client's close).
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub async fn open_service_anywhere_for_test(

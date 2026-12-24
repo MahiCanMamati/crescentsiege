@@ -21,6 +21,8 @@ use super::{
     FrameLoop, OWN, WorldScript, enter_stub_world, key, movement_session_from, prepare_movement_session, stub,
 };
 
+#[path = "familiar_ui/bar_start.rs"]
+mod bar_start;
 #[path = "../fixtures/familiar_ui.rs"]
 mod fixture;
 #[path = "familiar_ui/lifecycle.rs"]

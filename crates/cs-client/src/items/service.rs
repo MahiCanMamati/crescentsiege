@@ -262,7 +262,7 @@ impl Service {
 
     fn open(
         &mut self,
-        core: &Core,
+        core: &mut Core,
         ui: &mut WindowManager,
         windows: &Windows,
         data: &Data<'_>,
@@ -300,6 +300,8 @@ impl Service {
         // IWN-086 (Q-1893): a click elsewhere in the window, on `str_label` included, leaves the entry's focus alone.
         ui.set_keep_entry_focus(window, true);
         ui.show(window, false);
+        // IWN-006 (Q-2247): a `ServiceOpen` that replaces the open service opens its window afresh.
+        core.opened(window);
     }
 
     pub(crate) fn close(&mut self, core: &mut Core, ui: &mut WindowManager, send: bool) -> Vec<Effect> {
@@ -898,6 +900,8 @@ impl Session {
             match self.validate(core, data, cell, at, item) {
                 Ok(count) => {
                     core.sounds.extend(data.item_sound(ui, self.window, item));
+                    // IWN-006 (Q-2247): staging places the unit and changes its copy cell's count.
+                    core.change_cell(self.window, Source::Place(at));
                     self.staged.insert(
                         cell,
                         ServiceInput {
@@ -1381,7 +1385,14 @@ impl Service {
             let count = (!core.icon_held(cell.node))
                 .then(|| session.copy_item(core, at))
                 .flatten()
-                .and_then(|item| data.count(&item, name, CellRole::Copy));
+                .and_then(|item| {
+                    data.count(
+                        &item,
+                        name,
+                        CellRole::Copy,
+                        core.as_opened(session.window, cell.source),
+                    )
+                });
             if let Some(node) = cell
                 .count
                 .and_then(|id| ui.window_mut(session.window)?.tree.node_mut(id))
@@ -1510,6 +1521,8 @@ impl Service {
     }
 }
 
+#[cfg(test)]
+mod count_opening_tests;
 #[cfg(test)]
 mod text_focus_tests;
 

@@ -1630,3 +1630,6 @@ async fn t_msg_72_stall_and_mall_replies_match_the_message_orders() {
     drop((owner, buying, browsing, mall));
     world.end().await;
 }
+
+#[path = "mall_checks.rs"]
+mod checks;

@@ -1658,3 +1658,173 @@ impl Fixture {
         [l + x, t + y, r + x, b + y]
     }
 }
+
+// IWN-006 (Q-2247): a count row with `opening = true` matches a bag cell only until the window itself changes it.
+
+/// Three bag cells with their count strings. Rectangles are relative to the parent.
+const OPENING_LAYOUT: &str = r"[[root.children]]
+id='cell0'
+kind='area'
+area_kind='bag_cells'
+rect=[10,100,50,140]
+[[root.children]]
+id='cnt0'
+kind='text'
+font={role='ui',size=10}
+rect=[10,125,50,140]
+[[root.children]]
+id='cell1'
+kind='area'
+area_kind='bag_cells'
+rect=[60,100,100,140]
+[[root.children]]
+id='cnt1'
+kind='text'
+font={role='ui',size=10}
+rect=[60,125,100,140]
+[[root.children]]
+id='cell2'
+kind='area'
+area_kind='bag_cells'
+rect=[110,100,150,140]
+[[root.children]]
+id='cnt2'
+kind='text'
+font={role='ui',size=10}
+rect=[110,125,150,140]
+";
+const OPENING_PROFILE: &str = r"[iwn]
+area_kinds = [{kind='bag_cells', role='inv', area='bag', window='inventory'}]
+count_rules = [
+    {when='', show='count', windows=['inventory'], hide_at_most=0, opening=true},
+    {when='', show='count', hide_at_most=1},
+]
+";
+
+impl Fixture {
+    /// The texts of the three count strings of [OPENING_LAYOUT].
+    fn opening_counts(&self) -> [String; 3] {
+        let tree = &self.ui.windows.window(self.id).unwrap().tree;
+        ["cnt0", "cnt1", "cnt2"].map(|id| {
+            tree.node(tree.find([id]).unwrap())
+                .unwrap()
+                .text
+                .clone()
+                .unwrap_or_default()
+        })
+    }
+}
+
+#[test]
+fn q2247_iwn_006_an_inventory_move_falls_through_until_the_inventory_opens_again() {
+    let mut fixture = Fixture::build([150, 140, 290, 300], "", OPENING_PROFILE, OPENING_LAYOUT);
+    fixture.core.copy.areas.insert(1, 4);
+    fixture
+        .core
+        .copy
+        .slots
+        .insert((1, 0), ItemInst { count: 1, ..stack() });
+    fixture.core.copy.slots.insert(
+        (1, 1),
+        ItemInst {
+            serial: 8,
+            count: 1,
+            ..stack()
+        },
+    );
+    fixture.step(None, None);
+    assert_eq!(
+        fixture.opening_counts(),
+        ["1", "1", ""],
+        "the opening row shows 1"
+    );
+    let (from, to) = (fixture.centre("cell0"), fixture.centre("cell2"));
+    fixture.step(
+        Some((
+            from,
+            MouseButtonState {
+                press: true,
+                held: true,
+                ..MouseButtonState::default()
+            },
+        )),
+        None,
+    );
+    let effects = fixture.step(
+        Some((
+            to,
+            MouseButtonState {
+                release: true,
+                ..MouseButtonState::default()
+            },
+        )),
+        None,
+    );
+    let [
+        Effect::Request {
+            message: ClientMessage::ItemMove { .. },
+            window,
+            seq,
+            preview,
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("one move: {effects:?}");
+    };
+    let seq = *seq;
+    // The host sends the move and locks the window with the plan's preview.
+    fixture.core.lock(
+        &mut fixture.ui.windows,
+        seq,
+        vec![*window],
+        10.0,
+        preview.clone(),
+        None,
+    );
+    fixture.step(None, None);
+    assert_eq!(
+        fixture.opening_counts(),
+        ["", "1", ""],
+        "the placed unit falls through to the general row; the cell the move left alone keeps its opening"
+    );
+    fixture.receive(ServerMessage::InventoryUpdate {
+        reason: crate::session::messages::InventoryReason::Move,
+        changes: vec![
+            crate::session::messages::SlotChange {
+                pos: pos((1, 0)),
+                inst: None,
+            },
+            crate::session::messages::SlotChange {
+                pos: pos((1, 2)),
+                inst: Some(ItemInst { count: 1, ..stack() }),
+            },
+        ],
+        money: None,
+        weight: None,
+        areas: None,
+        notice: None,
+    });
+    fixture.receive(ServerMessage::ItemResult {
+        seq,
+        code: ItemCode::Ok,
+        detail: None,
+    });
+    fixture.step(None, None);
+    assert_eq!(
+        fixture.opening_counts(),
+        ["", "1", ""],
+        "after the server's update"
+    );
+    fixture.toggle();
+    fixture.step(None, None);
+    assert!(!fixture.shown(fixture.id), "the inventory closes");
+    fixture.toggle();
+    fixture.step(None, None);
+    assert!(fixture.shown(fixture.id), "the inventory opens again");
+    assert_eq!(
+        fixture.opening_counts(),
+        ["", "1", "1"],
+        "a new opening shows 1 again"
+    );
+}

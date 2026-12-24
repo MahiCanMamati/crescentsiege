@@ -186,6 +186,35 @@ fn q1912_iwn_096_loot_notice_item_colour_defaults_to_false_and_parses() {
     );
 }
 
+// IWN-006 (Q-2247): a count row takes `opening`, a bool that defaults to false; any other type is refused.
+#[test]
+fn q2247_iwn_006_count_rows_take_an_opening_flag_that_defaults_to_false() {
+    let read = |values: &str| Rows::from_profile(&load(&source(values)).unwrap()).count_rules;
+    assert!(!read("")[0].opening, "the default row");
+    let rows = read(
+        "[iwn]\ncount_rules = [{ when = '', show = 'count', opening = true, hide_at_most = 0 }, \
+         { when = '', show = 'count', opening = false }, { when = '', show = 'none' }]",
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.opening).collect::<Vec<_>>(),
+        [true, false, false]
+    );
+    assert_eq!(rows[0].hide_at_most, Some(0));
+    for value in ["1", "'true'", "[true]"] {
+        let error = load(&source(&format!(
+            "[iwn]\ncount_rules = [{{ when = '', show = 'count', opening = {value} }}]"
+        )))
+        .unwrap_err();
+        assert!(
+            error.problems.iter().any(|p| p
+                .key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("iwn.count_rules"))),
+            "opening = {value}: {error}"
+        );
+    }
+}
+
 // IWN-097 (Q-1932): `iwn.money_lines` takes a list of at most 16 `InventoryUpdate` reason names (default empty) and
 // two colours (default white); an unknown reason name, a 17th entry or a colour that is not a u32 is refused.
 #[test]

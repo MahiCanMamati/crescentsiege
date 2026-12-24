@@ -91,12 +91,41 @@ impl Dock {
         if value.get("to")?.as_str()? != Self::TARGET {
             return None;
         }
-        match value.get("side")?.as_str()? {
+        Self::from_name(value.get("side")?.as_str()?)
+    }
+
+    pub(super) fn from_name(side: &str) -> Option<Self> {
+        match side {
             "above" => Some(Self::Above),
             "below" => Some(Self::Below),
             "left" => Some(Self::Left),
             "right" => Some(Self::Right),
             _ => None,
+        }
+    }
+
+    /// FAM-051 (Q-2246): the side a docked bar turns to when the hotkey bar changes its layout.
+    pub(super) fn turned(self) -> Self {
+        match self {
+            Self::Above => Self::Right,
+            Self::Right => Self::Above,
+            Self::Below => Self::Left,
+            Self::Left => Self::Below,
+        }
+    }
+
+    /// FAM-051 (Q-2246): whether `layout` docks to this side; `fam.bar.layout_sides` lists the sides per layout,
+    /// and a layout it gives no list for docks to every side.
+    pub(super) fn allowed(self, profile: &cs_profile::Profile, layout: usize) -> bool {
+        use cs_profile::ProfileValue;
+        let Some(ProfileValue::List(layouts)) = profile.get("fam.bar.layout_sides") else {
+            return true;
+        };
+        match layouts.get(layout) {
+            Some(ProfileValue::List(sides)) => sides
+                .iter()
+                .any(|side| matches!(side, ProfileValue::Str(name) if Self::from_name(name) == Some(self))),
+            _ => true,
         }
     }
 

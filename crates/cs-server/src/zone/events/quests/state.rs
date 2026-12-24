@@ -480,6 +480,10 @@ pub(in crate::zone) fn kill_readiness(
 }
 
 #[cfg(test)]
+#[path = "state_checks.rs"]
+mod checks;
+
+#[cfg(test)]
 mod tests {
     use super::next_reset;
 

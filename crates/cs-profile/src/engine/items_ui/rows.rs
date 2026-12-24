@@ -116,6 +116,8 @@ row!(Tint { when: String, colour: u32, #[serde(default)] windows: Vec<String>, #
 row!(CountRule {
     when: String, show: CountDisplay, #[serde(default)] windows: Vec<String>,
     #[serde(default)] roles: Vec<CellRole>, hide_at_most: Option<u32>,
+    /// IWN-006 (Q-2247): the row matches a cell only until the window itself first changes it after opening.
+    #[serde(default)] opening: bool,
 });
 row!(ItemSound {
     when: String,
@@ -498,9 +500,10 @@ rows! {
     count_rules: Vec<CountRule>, "iwn.count_rules",
         array(record(&[("when", CONDITION), ("show", CountDisplay::schema())], &[
             ("windows", array(symbol(64), MAX)), ("roles", array(CellRole::schema(), 12)), ("hide_at_most", optional(U32)),
+            ("opening", V::Bool),
         ]), 8),
         vec![fields([("when", "stack_max > 1".into()), ("show", "count".into())])],
-        vec![CountRule { when: "stack_max > 1".into(), show: CountDisplay::Count, windows: Vec::new(), roles: Vec::new(), hide_at_most: None }];
+        vec![CountRule { when: "stack_max > 1".into(), show: CountDisplay::Count, windows: Vec::new(), roles: Vec::new(), hide_at_most: None, opening: false }];
     sounds: Vec<ItemSound>, "iwn.sounds", array(record(&[("when", CONDITION), ("sound", U32)], &[]), 16), EMPTY, Vec::new();
     money_colours: Vec<MoneyColour>, "iwn.money_colours", money_colours(), EMPTY, Vec::new();
     equip_checks: Vec<EquipCheck>, "iwn.equip_checks",

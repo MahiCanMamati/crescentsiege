@@ -500,6 +500,7 @@ impl FrontRuntime {
             frame,
             !trade_routes && data.profile.bool("iwn.page_wheel").unwrap_or(false),
         );
+        let hotkey_layout = hud.items.hotkey.layout();
         let (hotkey_mouse, hotkey_uses) = if trade_routes {
             (false, Vec::new())
         } else {
@@ -522,6 +523,7 @@ impl FrontRuntime {
         if trade_routes {
             hud.items.hotkey.skills.cancel_pointer();
         }
+        let hotkeys_turned = hud.items.hotkey.layout() != hotkey_layout;
         let other_window = (!trade_routes && !hotkey_mouse)
             .then(|| {
                 let service_effects = hud
@@ -605,6 +607,9 @@ impl FrontRuntime {
         }
         self.item_effects(effects);
         self.save_item_hotkeys();
+        if hotkeys_turned {
+            self.familiar_bar_hotkeys_turned();
+        }
         self.item_notices();
         self.refresh_inventory();
         self.refresh_trade();

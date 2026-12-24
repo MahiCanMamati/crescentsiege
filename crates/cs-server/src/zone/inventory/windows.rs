@@ -83,6 +83,26 @@ pub(super) struct WindowSession {
     pub(super) npc: EntityId,
     pub(super) window: Window,
     pub(super) stock_revision: u64,
+    /// Q-2248 (REF-030): set only by `Server::open_service_anywhere_for_test`, which opens a
+    /// service window the way a client select message does, with no NPC to stand by.
+    #[cfg(feature = "test-hooks")]
+    pub(super) anywhere: bool,
+}
+
+impl WindowSession {
+    /// Whether this window was opened without a range check (Q-2248, REF-030): the periodic
+    /// range check and its service requests skip the NPC's distance, and only for this window.
+    /// Always false outside the test hooks.
+    pub(super) fn anywhere(&self) -> bool {
+        #[cfg(feature = "test-hooks")]
+        {
+            self.anywhere
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        {
+            false
+        }
+    }
 }
 
 impl Resident {
@@ -937,6 +957,8 @@ impl Zone {
                 npc,
                 window,
                 stock_revision,
+                #[cfg(feature = "test-hooks")]
+                anywhere: false,
             });
             player.output.send(Role::World, message);
         }
@@ -964,6 +986,11 @@ impl Zone {
         {
             player.send_window_close(npc, NpcWindow::Service, Some(code));
         }
+    }
+
+    /// Whether `npc` is a live NPC of the zone, at any distance.
+    pub(super) fn npc_live(&self, npc: EntityId) -> bool {
+        self.npcs.entities.get(&npc).is_some_and(|npc| npc.alive())
     }
 
     pub(in crate::zone) fn npc_in_range(&self, player: &Resident, npc: EntityId) -> bool {
@@ -1037,6 +1064,16 @@ impl Zone {
                     };
                     code
                 } else if self.npc_in_range(player, npc) {
+                    continue;
+                } else if player
+                    .inventory
+                    .window
+                    .as_ref()
+                    .is_some_and(WindowSession::anywhere)
+                    && self.npc_live(npc)
+                {
+                    // Q-2248: a window opened with no NPC to stand by stays open at any
+                    // distance; it still closes when its NPC is gone.
                     continue;
                 } else {
                     ItemCode::TooFar
