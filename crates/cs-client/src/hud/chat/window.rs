@@ -87,6 +87,10 @@ impl Chat {
                 state.entry_typing = None;
             }
             let handle = lookup.find(tree, "img_sizechange");
+            // The chat hit region must reach the handle after the window widens.
+            let chat_hit = (role == WindowRole::Chat)
+                .then(|| lookup.find(tree, "base_chat"))
+                .flatten();
             let stretch = hud::chat_stretch(text.profile)
                 .iter()
                 .filter_map(|control| lookup.find(tree, control))
@@ -109,7 +113,7 @@ impl Chat {
                             rect: relative(node.rect, region),
                             hit: node.hit.map(|rect| relative(rect, region)),
                             drag: node.drag.map(|rect| relative(rect, region)),
-                            stretch: id == root || stretch.contains(&id),
+                            stretch: id == root || Some(id) == chat_hit || stretch.contains(&id),
                             handle: Some(id) == handle,
                         },
                     );
