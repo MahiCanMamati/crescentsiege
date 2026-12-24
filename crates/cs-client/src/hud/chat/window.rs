@@ -958,6 +958,7 @@ impl Chat {
                 tree,
                 id,
                 slider,
+                role == WindowRole::Chat,
                 metrics,
                 self.now,
                 fade,

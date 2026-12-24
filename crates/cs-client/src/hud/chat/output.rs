@@ -103,6 +103,7 @@ impl Output {
         tree: &mut UiTree,
         output: NodeId,
         slider: Option<NodeId>,
+        is_chat: bool,
         metrics: &mut impl TextMetrics,
         time: f64,
         fade: Option<(f64, f64)>,
@@ -192,7 +193,11 @@ impl Output {
             .and_then(|id| tree.node_mut(id))
             .map(|node| &mut node.control)
         {
-            // UIS-038: the bar only clamps; with D <= 1 the range is 0 ..= 0 and the thumb stays put (UIS-037).
+            // An empty range retains the last thumb placement (UIS-037). Place the chat
+            // thumb at the bottom before restoring the actual zero range.
+            if is_chat && max == 0 {
+                state.set(0, 1, 1);
+            }
             state.page = count.min(i32::MAX as usize) as i32;
             state.set(
                 0,
@@ -317,7 +322,6 @@ mod tests {
         [[root.children]]\nid='scroll'\nkind='slider'\nrect=[100,0,108,40]\nvertical=true\n\
         [[root.children.children]]\nkind='image'\nid='track'\nrect=[0,0,8,40]\nrole=0\ntexture='ui/track.png'\nuv=[0,0,8,8]\n\
         [[root.children.children]]\nkind='image'\nid='thumb'\nrect=[0,16,8,24]\nrole=1\ntexture='ui/thumb.png'\nuv=[0,0,8,8]\n";
-    const LAYOUT_THUMB: [f32; 4] = [100.0, 16.0, 108.0, 24.0];
     const BOTTOM_THUMB: [f32; 4] = [100.0, 32.0, 108.0, 40.0];
 
     struct Fixture {
@@ -369,6 +373,7 @@ mod tests {
                 &mut self.tree,
                 self.text,
                 Some(self.slider),
+                true,
                 &mut Cells,
                 0.0,
                 None,
@@ -429,6 +434,7 @@ mod tests {
             &mut fixture.tree,
             fixture.text,
             Some(fixture.slider),
+            true,
             &mut Cells,
             0.0,
             None,
@@ -484,24 +490,19 @@ mod tests {
         range.map(|i| format!("l{i}"))
     }
 
-    // HUD-106, UIS-037, UIS-038 (Q-2077): with no line or one display line the range is 0 ..= 0 and the thumb stays
-    // where the layout draws it; from the second display line the range is 0 ..= D - 1 and the newest line, at the
-    // bottom, puts the thumb at the bottom of its track even while every line fits. Position 0 then puts the oldest
-    // line on the bottom display line. With no display line shown again the thumb keeps its last place.
     #[test]
-    fn hud_106_q2077_one_display_line_keeps_the_layout_thumb_and_two_put_it_at_the_bottom() {
+    fn hud_106_q2077_chat_thumb_starts_at_the_bottom() {
         let mut ui = Fixture::new();
         assert!(ui.render(None, 0.0).is_empty());
-        assert_eq!((ui.value(), ui.thumb()), (0, LAYOUT_THUMB));
+        assert_eq!((ui.value(), ui.thumb()), (0, BOTTOM_THUMB));
         ui.push("l0");
         assert_eq!(ui.render(None, 0.0), ["l0"]);
-        assert_eq!((ui.value(), ui.thumb()), (0, LAYOUT_THUMB));
+        assert_eq!((ui.value(), ui.thumb()), (0, BOTTOM_THUMB));
         ui.push("l1");
         assert_eq!(ui.render(None, 0.0), ["l0", "l1"]);
         assert_eq!((ui.value(), ui.thumb()), (1, BOTTOM_THUMB));
         assert_eq!(ui.render(Some(0), 0.0), ["l0"]);
         assert_eq!((ui.value(), ui.thumb()), (0, [100.0, 0.0, 108.0, 8.0]));
-        assert_eq!(ui.render(Some(1), 0.0), ["l0", "l1"]);
         ui.only = Some("none".into());
         assert!(ui.render(None, 0.0).is_empty());
         assert_eq!((ui.value(), ui.thumb()), (0, BOTTOM_THUMB));

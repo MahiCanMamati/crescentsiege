@@ -8549,7 +8549,7 @@ implemented = [
 ]
 tested = [
     "cs-ui/tests/controls.rs::t_uis_011_list_row_edges_and_scrollbar",
-    "cs-client::hud::chat::output::tests::hud_106_q2077_one_display_line_keeps_the_layout_thumb_and_two_put_it_at_the_bottom",
+    "cs-client::hud::chat::output::tests::hud_106_q2077_chat_thumb_starts_at_the_bottom",
     "cs-client::hud::chat::output::tests::hud_106_q2077_a_scrolled_up_view_holds_while_the_range_grows_and_bar_and_wheel_scroll_by_lines",
 ]
 
@@ -11521,7 +11521,7 @@ implemented = ["crates/cs-profile/src/engine/ui_bindings/hud.rs", "crates/cs-cli
 tested = [
     "cs-client/tests/hud_core/chat_acceptance.rs::t_hud_11_output_views_resize_filters_history_and_repeat",
     "cs-client::hud::chat::output::tests::chat_wrap_uses_control_policy_and_caps_the_message_at_two_rows",
-    "cs-client::hud::chat::output::tests::hud_106_q2077_one_display_line_keeps_the_layout_thumb_and_two_put_it_at_the_bottom", # Q-2077: range 0 ..= 0 below two display lines
+    "cs-client::hud::chat::output::tests::hud_106_q2077_chat_thumb_starts_at_the_bottom", # Q-2077: range 0 ..= 0 below two display lines
     "cs-client::hud::chat::output::tests::hud_106_q2077_following_puts_position_at_the_last_display_line_and_a_wrapped_line_counts_two",
     "cs-client::hud::chat::output::tests::hud_106_q2077_a_scrolled_up_view_holds_while_the_range_grows_and_bar_and_wheel_scroll_by_lines",
     "cs-client::hud::chat::output::tests::hud_106_q2077_a_resize_keeps_the_position_clamped",
