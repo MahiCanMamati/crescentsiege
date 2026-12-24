@@ -52,7 +52,7 @@ impl SessionPort for Port {
 
 const OWN: u32 = 1;
 
-fn character() -> CharacterState {
+pub(super) fn character() -> CharacterState {
     CharacterState {
         summary: CharacterSummary {
             id: 1,

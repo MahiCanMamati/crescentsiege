@@ -3,6 +3,10 @@ use cs_server::{config::ServerConfig, content};
 use std::collections::BTreeMap;
 use tempfile::TempDir;
 
+// The probe's creatable nations, in their own file.
+#[path = "rules/nation_checks.rs"]
+mod nation_checks;
+
 const RULES: &str = r#"
 return {
     level_rewards = function(c, new_level)

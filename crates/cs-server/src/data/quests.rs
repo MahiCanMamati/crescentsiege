@@ -2,36 +2,12 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use cs_formats::table::{ColumnType, KeyRef, KeyType, RowRef, ScalarType, Schema, SchemaError, Table, Value};
+use cs_formats::table::{KeyRef, RowRef, Table, Value};
 use cs_profile::{Profile, ProfileValue};
 use cs_proto::QuestRewardKind;
 use cs_storage::{QuestRecord, QuestStatus};
 
 use super::events::{uint, unsigned_list};
-
-/// The previous quest schema remains readable for signed releases built before the audit.
-pub(crate) fn legacy_schema(schema: &Schema) -> Result<Schema, SchemaError> {
-    let columns = schema.columns().iter().filter_map(|column| {
-        let mut column = column.clone();
-        match column.name.as_str() {
-            "list_order" | "offer_sound" => return None,
-            "giver" => {
-                column.ty = ColumnType::List {
-                    item: ScalarType::reference("npc_templates", KeyType::U32),
-                    max_items: 8,
-                }
-            }
-            _ => {}
-        }
-        Some(column)
-    });
-    Schema::with_constraints(
-        columns.collect(),
-        None,
-        schema.unique_sets().to_vec(),
-        schema.references().to_vec(),
-    )
-}
 
 #[derive(Debug, Default)]
 pub(crate) struct Quests {
@@ -445,15 +421,6 @@ impl Quest {
 
 impl Giver {
     fn load(value: Value<'_>) -> Option<Self> {
-        // Previously compiled quest tables store an unfiltered list of template IDs.
-        if let Some(template) = unsigned(Some(&value)) {
-            return Some(Self {
-                template,
-                filters: Filters::default(),
-                list_order: None,
-                text: None,
-            });
-        }
         Some(Self {
             template: unsigned(field(&value, "template"))?,
             filters: Filters {

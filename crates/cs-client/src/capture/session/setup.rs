@@ -581,13 +581,12 @@ impl Placement {
         Ok(())
     }
 
-    pub fn position(
-        &self,
-        terrain: &cs_world::terrain::Terrain,
-        [px, _, pz]: [f32; 3],
-        heading: f32,
-    ) -> Option<[f32; 3]> {
-        let ground = |[x, z]: [f32; 2]| terrain.height_at([x, z].into()).map(|y| [x, y, z]);
+    /// REF-020A: where the placement stands from the start character at `origin` facing `heading` (radians): its
+    /// `ground`, `ahead` or `within` point, at ZON-044's ground height there with the character's height (`origin`'s
+    /// y) as the reference height, so a placement on a raised floor stands on the floor the character stands on
+    /// (Q-2236). None off the terrain.
+    pub fn position(&self, ground: &ZoneGround, [px, py, pz]: [f32; 3], heading: f32) -> Option<[f32; 3]> {
+        let ground = |[x, z]: [f32; 2]| ground.height([x, z], py).map(|y| [x, y, z]);
         let offset = |distance, heading: f32| {
             let (sin, cos) = heading.sin_cos();
             [px + sin * distance, pz + cos * distance]
@@ -607,6 +606,44 @@ impl Placement {
                 ))
             })
             .or_else(|| ground([px, pz]))
+    }
+}
+
+/// The replay zone's ground for its placements (REF-020A, Q-2236): its terrain (TER-031) and the surfaces of its
+/// collision faces (ZON-043), with the profile's collision settings.
+pub(super) struct ZoneGround {
+    terrain: cs_world::terrain::Terrain,
+    collision: cs_world::collision::ZoneCollision,
+    settings: cs_world::collision::CollisionSettings,
+}
+
+impl ZoneGround {
+    /// The ground of the zone asset `zone` over `terrain`, with the collision settings of `profile`.
+    pub fn new(
+        terrain: cs_world::terrain::Terrain,
+        zone: &cs_formats::zone::Zone,
+        profile: &cs_profile::Profile,
+    ) -> Result<Self> {
+        Ok(Self {
+            terrain,
+            collision: cs_world::assembly::map_collision(zone),
+            settings: cs_world::collision::CollisionSettings::from_profile(profile)?,
+        })
+    }
+
+    pub fn terrain(&self) -> &cs_world::terrain::Terrain {
+        &self.terrain
+    }
+
+    /// ZON-044's ground height at `[x, z]` with reference height `reference_y`: the terrain height, or the nearest
+    /// surface when that is higher, searched from no lower than the terrain, as the server places a point. None off
+    /// the terrain.
+    pub fn height(&self, [x, z]: [f32; 2], reference_y: f32) -> Option<f32> {
+        let xz = [x, z].into();
+        let terrain = self.terrain.height_at(xz)?;
+        self.collision
+            .ground_height(xz, reference_y.max(terrain), &self.settings, |_| Some(terrain))
+            .map(|ground| ground.height)
     }
 }
 

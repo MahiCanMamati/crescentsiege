@@ -63,6 +63,12 @@ pub struct Scene {
     /// The client's asset manager, which the hosted scenes' short sounds load through (ENG-050).
     manager: Option<AssetManager>,
     select: Option<SelectScene>,
+    /// GST-040A: the login scene drawn behind the login screen's windows, while it shows one.
+    login: Option<SelectScene>,
+    /// The login scene could not be staged on this showing of the login screen; it was logged once.
+    login_failed: bool,
+    /// The time the login scene's updates have advanced it by since its last draw (ENG-012).
+    login_undrawn: Duration,
     /// The select scene's slot models loading on the worker pool (ENG-041); a host without one loads them with the
     /// scene.
     slot_models: SlotModels,
@@ -148,6 +154,9 @@ impl Scene {
             tasks: None,
             manager: None,
             select: None,
+            login: None,
+            login_failed: false,
+            login_undrawn: Duration::ZERO,
             slot_models: SlotModels::default(),
             create_preview: CreatePreview::default(),
             world: None,
@@ -591,6 +600,9 @@ impl Scene {
         if self.screen != Screen::CharacterSelect {
             self.release_select(front);
         }
+        if self.screen != Screen::Login {
+            self.release_login(front);
+        }
         // ENG-076: returning to character select, logging out or losing the connection clears the entity store.
         let world_store = front.world_entities().is_some();
         let store_cleared = std::mem::replace(&mut self.world_store, world_store) && !world_store;
@@ -697,6 +709,9 @@ impl Scene {
             return self.tick_world(Duration::from_secs_f32(front.front_time().dt));
         }
         self.world = None;
+        if front.screen() == Screen::Login {
+            return self.tick_login(front);
+        }
         if front.screen() != Screen::CharacterSelect {
             return Ok(());
         }
@@ -840,6 +855,61 @@ impl Scene {
         self.select_undrawn += step;
         front.report_chosen_clip(clip_ended);
         Ok(true)
+    }
+
+    /// GST-040A: the login scene's frame. It is staged on the login screen's first frame with `front.login.scene`, its
+    /// figures and images loaded with it; then it follows the front's login camera, and its figures play their clips.
+    /// A scene that cannot be staged is logged once and the screen draws none, as without the setting.
+    fn tick_login(&mut self, front: &mut FrontRuntime) -> Result<()> {
+        let Some(camera) = front.login_camera().cloned() else {
+            self.release_login(front);
+            return Ok(());
+        };
+        let step = Duration::from_secs_f32(front.front_time().dt);
+        if self.login.is_none() {
+            if self.login_failed {
+                return Ok(());
+            }
+            self.load_assets()?;
+            let assets = self.assets.as_mut().ok_or("missing login assets")?;
+            let (options, size, video) = (self.options, self.size, self.video);
+            let staged = assets.with_request_class(TaskClass::Blocking, |assets| {
+                SelectScene::load_login(assets, camera.clone(), options, size, video)
+            });
+            match staged {
+                Ok(scene) => {
+                    self.login = Some(scene);
+                    self.login_undrawn = Duration::ZERO;
+                }
+                Err(error) => {
+                    tracing::warn!(scene = camera.descriptor().id(), %error, "login scene not drawn");
+                    self.login_failed = true;
+                    return Ok(());
+                }
+            }
+        }
+        let (Some(scene), Some(assets)) = (&mut self.login, &mut self.assets) else {
+            return Ok(());
+        };
+        if assets.tasks.is_some() {
+            // The figures' and images' textures stream in within the frame's upload budget (REN-003, ENG-048).
+            assets.upload_pending()?;
+        }
+        scene.advance_with_camera(&camera, step)?;
+        if let Err(error) = scene.update_sound_areas(front.mixer()) {
+            tracing::warn!(%error, "login sound area update failed");
+        }
+        scene.update(self.size, assets, step, self.video)?;
+        self.login_undrawn += step;
+        Ok(())
+    }
+
+    /// Drops the login scene and releases its voices from the front-end mixer.
+    fn release_login(&mut self, front: &mut FrontRuntime) {
+        if let Some(mut login) = self.login.take() {
+            login.stop_sound_areas(front.mixer());
+        }
+        self.login_failed = false;
     }
 
     /// Drop the staged select scene and release its voices from the front-end mixer.
@@ -1158,6 +1228,18 @@ impl Scene {
                     ..WorldFrame::default()
                 },
             )?));
+        }
+        if self.screen == Screen::Login {
+            // GST-040A: the login scene, behind the login screen's windows.
+            return match (&mut self.login, &self.assets) {
+                (Some(scene), Some(assets)) => Ok(Some(scene.prepare(
+                    self.size,
+                    assets,
+                    std::mem::take(&mut self.login_undrawn),
+                    self.video,
+                )?)),
+                _ => Ok(None),
+            };
         }
         if front.loading_context() == LoadingContext::SelectBlack {
             // ENG-067 (Q-2154): the select scene loading behind the character-select context is not drawn.

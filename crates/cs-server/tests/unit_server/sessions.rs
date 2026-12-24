@@ -20,6 +20,10 @@ use super::{
     session_barrier, zone_barrier,
 };
 
+// Stored creation stats, in their own file.
+#[path = "sessions/creation_checks.rs"]
+mod creation_checks;
+
 /// Three nations, a race for each, two classes and the creation rows that pair them.
 fn creation(characters: &str) -> Content {
     Content::new()

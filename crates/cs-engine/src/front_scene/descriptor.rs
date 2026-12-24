@@ -80,6 +80,23 @@ impl SelectDescriptor {
         self.data.slots.iter().find(|slot| slot.index == index)
     }
 
+    /// GST-040A: the scene `front.login.scene` names; `None` without one. A name the store lacks is an error.
+    pub fn for_login(profile: &Profile) -> Result<Option<Self>> {
+        cs_profile::engine::front::login_scene(profile)
+            .map(|id| Self::load(profile, &id))
+            .transpose()
+    }
+
+    /// The scene's profile asset ID.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// GST-040A: the sound played in place of the front-end music on the login screen.
+    pub fn sound(&self) -> Option<SceneSound> {
+        self.data.sound
+    }
+
     pub fn backdrop(&self) -> Color {
         let [a, r, g, b] = self.data.backdrop.to_be_bytes().map(|v| f64::from(v) / 255.0);
         Color { r, g, b, a }
@@ -111,6 +128,13 @@ pub(super) struct Document {
     pub plug_joints: HandJoints,
     fade_per_second: f32,
     start_region: Option<[f64; 4]>,
+    /// GST-040A: the login screen's fixed camera pose.
+    pub view: Option<FixedView>,
+    /// GST-040A: the login screen's screen quads.
+    pub images: Vec<SceneImage>,
+    /// GST-040A: the login screen's characters.
+    pub figures: Vec<Figure>,
+    sound: Option<SceneSound>,
 }
 
 impl Default for Document {
@@ -138,8 +162,58 @@ impl Default for Document {
             plug_joints: HandJoints::default(),
             fade_per_second: 0.2588,
             start_region: None,
+            view: None,
+            images: Vec::new(),
+            figures: Vec::new(),
+            sound: None,
         }
     }
+}
+
+/// GST-040A `view`: a fixed eye and target, up +Y.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub(super) struct FixedView {
+    pub eye: [f32; 3],
+    pub at: [f32; 3],
+}
+
+/// GST-040A `images`: a texture drawn as a screen quad, placed on a 1024 × 768 grid.
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct SceneImage {
+    pub texture: String,
+    pub at: [f64; 2],
+    #[serde(default = "unit_scale")]
+    pub scale: f64,
+}
+
+fn unit_scale() -> f64 {
+    1.0
+}
+
+/// GST-040A `figures`: a character playing one clip, looped.
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct Figure {
+    pub model: String,
+    pub clip: FigureClip,
+    #[serde(default)]
+    pub position: [f32; 3],
+    #[serde(default)]
+    pub heading: f32,
+}
+
+/// A figure's clip: a name, or a 0-based index into the model's clips.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub(super) enum FigureClip {
+    Index(usize),
+    Name(String),
+}
+
+/// GST-040A `sound`: a sound ID restarted from its beginning every `restart_every` seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct SceneSound {
+    pub sound: u32,
+    pub restart_every: f64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]

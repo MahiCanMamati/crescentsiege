@@ -247,8 +247,9 @@ impl Content {
             );
         }
 
-        // The profile decides each table's schema, as it does for the packer.
-        let mut profile_files = MemorySource::new();
+        // The profile decides each table's schema, as it does for the packer, which checks its references
+        // against the composed release later (the server's own load does here).
+        let mut profile_files = MemorySource::new().with_deferred_references();
         for (id, bytes) in &files {
             // Strings too: the skills file needs its offer in the default language (SKC-090).
             if (id.starts_with("profile/") && !id.ends_with(".luau")) || id.starts_with("strings/") {

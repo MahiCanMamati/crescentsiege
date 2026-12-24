@@ -134,6 +134,8 @@ pub struct WorldFrame<'a> {
     /// mixer takes them from `WorldScene::queue_gameplay_audio`.
     pub effect_sounds: &'a [EffectSound],
     pub music: ZoneMusicInput,
+    /// GST-040A: screen images drawn after the clear and before the sky and any other 3D.
+    pub images: Option<&'a crate::front_scene::PreparedImages>,
 }
 
 /// The assembled state and render resources for an entered zone.
@@ -1252,11 +1254,17 @@ impl WorldScene {
         drop(span);
         let _span = CpuStage::ScenePrepare.start(cpu);
         let wire = lines.upload(gpu);
-        Ok(Some(target.prepare_environment_timed(
+        let images = draws.images;
+        Ok(Some(target.prepare_environment_over(
             frame,
             &mut self.sky,
             &env_frame,
             |id| self.environment_textures.view(id),
+            |pass| {
+                if let Some(images) = images {
+                    images.draw(pass);
+                }
+            },
             |stage, pass| {
                 if stage == ScenePass::WorldUi {
                     self.wire_renderer.draw(pass, &wire);

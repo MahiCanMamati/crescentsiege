@@ -3,6 +3,7 @@
 
 use cs_bot::proto::{ClientMessage, EntityKind, Interact};
 use cs_formats::walk::{Flags, WalkGrid};
+use cs_formats::zone::Face;
 use cs_server::data::NpcFeature;
 
 use super::*;
@@ -2553,5 +2554,71 @@ async fn q_2054_replay_npc_hp_fraction_and_loot() {
             "template {template}, {loot:?}, killer {killer:?}: {outcome:?}"
         );
     }
+    arena.stop().await;
+}
+
+/// spec#596 (Q-2236): a start saved at y = 0 under a raised floor, with a floor NPC beside it.
+///
+/// - ZON-050 and CHA-011: with no wall nearby the arrival is the saved point, R = P, so the
+///   server holds the character at the saved height 0, on the terrain under the floor.
+/// - NQS-002 (3D distance, specs/48's conventions): an NPC on the floor 12 m above, 2 m ahead,
+///   is 12.2 m away, beyond `npc.window_range` (10), so `Interact` is refused silently.
+/// - ZON-102 and ZON-044: a move onto the floor at the same (x, z) is accepted with no
+///   `MoveCorrection`; from there the NPC is 2 m away and answers.
+#[tokio::test]
+async fn zon_050_nqs_002_a_start_saved_under_a_raised_floor_reaches_a_floor_npc_after_a_move_onto_it() {
+    let _timed = Timed::start("zon_050_nqs_002_raised_floor");
+    let floor = 12.0;
+    // An upward-facing floor over x, z = 2 … 30, 12 m above the flat terrain at height 0.
+    let (low, high) = (2.0, 30.0);
+    let face = |vertices| Face {
+        vertices,
+        wall: false,
+        arrival: false,
+    };
+    let content = featured_content("").faces(vec![
+        face([[low, floor, low], [low, floor, high], [high, floor, low]]),
+        face([[high, floor, low], [low, floor, high], [high, floor, high]]),
+    ]);
+    let mut arena = Arena::start(content, &[player("Talker", 8.0, 8.0)]).await;
+    let held = arena.entered[0].position;
+    eprintln!("server character height on entry: {}", held[1]);
+    assert_eq!(held, [8.0, 0.0, 8.0], "the saved point is the arrival");
+    arena.messages(0).await;
+
+    // The NPC as Q-2236 places it `ahead = 2` from a character whose height is the floor's.
+    let server = arena.harness.server();
+    let npc = server
+        .spawn_npc_for_test(WORLD, 1, 1, [8.0, floor, 10.0], 0.0, true)
+        .await
+        .unwrap();
+    arena.tick(1).await;
+    let spawned = arena
+        .messages(0)
+        .await
+        .into_iter()
+        .find_map(|message| match message {
+            ServerMessage::EntitySpawn(spawn) if spawn.id == npc => Some(spawn.position),
+            _ => None,
+        })
+        .unwrap();
+    eprintln!("server NPC height: {}", spawned[1]);
+    assert_eq!(
+        spawned,
+        [8.0, floor, 10.0],
+        "the NPC keeps the position it is given"
+    );
+    assert_eq!(interact_reply(&mut arena, npc).await, Vec::<String>::new());
+
+    let seen = arena.walk(0, [8.0, floor, 8.0], 1, MoveMode::Stop).await;
+    assert!(
+        !seen
+            .iter()
+            .any(|message| matches!(message, ServerMessage::MoveCorrection(_))),
+        "{seen:?}"
+    );
+    arena.tick(1).await;
+    arena.messages(0).await;
+    assert_eq!(interact_reply(&mut arena, npc).await, ["talk"]);
     arena.stop().await;
 }

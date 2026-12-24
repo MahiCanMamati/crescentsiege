@@ -2038,3 +2038,420 @@ fn eng_041_gst_120_the_create_previews_effects_are_read_on_the_pool() {
     );
     drop(pool);
 }
+
+// GST-040A: the login camera stands at `view` (up +Y) and stays there without an opening path; with one it plays the
+// opening from `camera_before_opening`'s pose. Slots, moves and the spot are ignored: no slot is in view.
+#[test]
+fn gst_040a_login_camera_holds_its_view_and_ignores_slots() {
+    let login = |document: &str| {
+        let descriptor = SelectDescriptor {
+            id: "synthetic".into(),
+            data: toml::from_str(&format!("{document}\n{SLOTS}\n{MOVES}\nspot = {{}}")).unwrap(),
+        };
+        SelectCamera::login_with_paths(
+            descriptor,
+            BTreeMap::from([("opening".into(), synthetic_path(180, 150, 0.0))]),
+        )
+    };
+    let view = "view = { eye = [0.25, 0.5, -1.5], at = [-0.25, 1.0, 0.0] }";
+    let mut camera = login(view);
+    let fixed = super::CameraPose {
+        eye: Vec3::new(0.25, 0.5, -1.5),
+        look_at: Vec3::new(-0.25, 1.0, 0.0),
+        up: Vec3::Y,
+    };
+    assert_eq!(camera.pose(), fixed);
+    assert_eq!(camera.in_view(), None);
+    assert!(camera.spot().is_none());
+    assert!(!camera.move_to(1));
+    assert!(!camera.playing());
+    for _ in 0..90 {
+        camera.advance(Duration::from_secs_f64(1.0 / 30.0));
+    }
+    assert_eq!(camera.pose(), fixed, "without an opening path the camera stays");
+
+    let mut camera = login(&format!("{view}\nopening = 'opening'"));
+    assert!(camera.playing());
+    camera.advance(Duration::ZERO);
+    camera.advance(Duration::from_secs(1));
+    let path = synthetic_path(180, 150, 0.0);
+    let (eye, look_at) = path.sample(1.0);
+    assert_eq!(camera.pose().eye, Vec3::from(eye));
+    assert_eq!(camera.pose().look_at, Vec3::from(look_at));
+    let camera = login(&format!(
+        "{view}\nopening = 'opening'\ncamera_before_opening = 'end'"
+    ));
+    assert_eq!(camera.pose().eye, Vec3::from(path.sample(path.duration()).0));
+}
+
+#[cfg(feature = "gpu")]
+const LOGIN_IMAGES_ID: &str = "profile/front/scenes/login_images.toml";
+#[cfg(feature = "gpu")]
+const LOGIN_FIGURES_ID: &str = "profile/front/scenes/login_figures.toml";
+#[cfg(feature = "gpu")]
+const MOON: &str = "textures/login_moon.ktx2";
+#[cfg(feature = "gpu")]
+const LOGIN_ZONE_ID: &str = "profile/front/scenes/login_zone.toml";
+#[cfg(feature = "gpu")]
+const LOGIN_ZONE_PLAIN_ID: &str = "profile/front/scenes/login_zone_plain.toml";
+/// A solid magenta texture that, at scale 16, covers the whole 1024 × 768 grid.
+#[cfg(feature = "gpu")]
+const VEIL: &str = "textures/login_veil.ktx2";
+
+/// A solid opaque `rgba` texture of `width` × `height` texels at `id`.
+#[cfg(feature = "gpu")]
+fn solid_texture(root: &Path, id: &str, width: u32, height: u32, rgba: [u8; 4]) {
+    use cs_formats::texture::{
+        self, AlphaHint, ColorSpace, Metadata, Payload, PixelFormat, Supercompression, TextureInfo,
+        TextureShape, WriteTexture,
+    };
+    let pixels: Vec<u8> = (0..width * height).flat_map(|_| rgba).collect();
+    let bytes = texture::write(&WriteTexture {
+        info: TextureInfo {
+            width,
+            height,
+            shape: TextureShape::D2,
+            payload: Payload::Native(PixelFormat::Rgba8),
+            color_space: ColorSpace::Srgb,
+            color_primaries: 1,
+            premultiplied_alpha: false,
+            metadata: Metadata {
+                alpha: Some(AlphaHint::Opaque),
+                average_rgba: Some(rgba),
+                ..Metadata::default()
+            },
+        },
+        supercompression: Supercompression::None,
+        levels: &[pixels.as_slice()],
+        global_data: &[],
+    })
+    .unwrap();
+    let path = root.join(id);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+/// The select fixture with a moon texture and two login scenes: one of images on a black backdrop, a missing one
+/// among them; one of figures, a missing model and a missing clip among them.
+#[cfg(feature = "gpu")]
+fn login_assets() -> (tempfile::TempDir, Assets, cs_render::RenderOptions) {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    fixture(root);
+    solid_texture(root, MOON, 128, 96, [255, 255, 255, 255]);
+    solid_texture(root, VEIL, 64, 48, [255, 0, 255, 255]);
+    // The fixture's profile names none as its login scene, so they keep every slot, which the login ignores.
+    for (id, images) in [
+        (
+            LOGIN_ZONE_ID,
+            format!("images = [{{ texture = '{VEIL}', at = [0, 0], scale = 16 }}]"),
+        ),
+        (LOGIN_ZONE_PLAIN_ID, String::new()),
+    ] {
+        write(
+            root,
+            id,
+            &format!(
+                "
+            zone = 'zones/synthetic.cszone'
+            time_of_day = 12
+            terrain_fixed_detail = 10
+            texture_filter = 'linear'
+            camera = {{ fov = 0.85, near = 0.1, far = 140 }}
+            view = {{ eye = [15, 5, 19], at = [15, 5, 11] }}
+            {images}
+            {SLOTS}
+        "
+            ),
+        );
+    }
+    write(
+        root,
+        LOGIN_IMAGES_ID,
+        &format!(
+            "
+        backdrop = 0xFF000000
+        view = {{ eye = [0, 1, -4], at = [0, 1, 0] }}
+        images = [
+            {{ texture = '{MOON}', at = [512, 384], scale = 0.5 }},
+            {{ texture = 'textures/missing.ktx2', at = [0, 0] }},
+        ]
+        {SLOTS}
+    "
+        ),
+    );
+    write(
+        root,
+        LOGIN_FIGURES_ID,
+        &format!(
+            "
+        backdrop = 0xFF000000
+        view = {{ eye = [0, 1.2, 4], at = [0, 1, 0] }}
+        lights = [{{ kind = 'directional', direction = [0, -1, -1], diffuse = [1, 1, 1, 1], ambient = [0.5, 0.5, 0.5, 1] }}]
+        figures = [
+            {{ model = 'characters/missing.cschr', clip = 0 }},
+            {{ model = 'characters/hero/hero.cschr', clip = 'missing' }},
+            {{ model = 'characters/hero/hero.cschr', clip = 'walk', position = [0, 0, 0], heading = 0.5 }},
+            {{ model = 'characters/hero/hero.cschr', clip = 0, position = [1, 0, 0] }},
+        ]
+        {SLOTS}
+    "
+        ),
+    );
+    let resolver =
+        Arc::new(cs_pack::load_folder(root, None, &Limits::default(), &supported_formats()).unwrap());
+    let profile = RuntimeProfile::load(&resolver, &[]).unwrap();
+    let registry = Registry::<cs_platform::config::Player>::new(cs_render::settings::config_keys()).unwrap();
+    let config = registry
+        .load_with_env(Default::default(), &Default::default(), &[])
+        .unwrap();
+    let render = RenderSettings::from_config(&config).unwrap();
+    let options = render.render_options(profile.render);
+    let assets = Assets::new(GpuDevice::headless().unwrap(), resolver, profile, &render).unwrap();
+    (folder, assets, options)
+}
+
+#[cfg(feature = "gpu")]
+fn login_scene(
+    assets: &mut Assets,
+    options: cs_render::RenderOptions,
+    id: &str,
+    size: PixelSize,
+) -> SelectScene {
+    let descriptor = SelectDescriptor::load(&assets.profile.profile, id).unwrap();
+    let camera = SelectCamera::login(descriptor, &assets.profile.profile).unwrap();
+    SelectScene::load_login(assets, camera, options, size, SelectVideo::default()).unwrap()
+}
+
+// GST-040A: an image is a screen quad drawn after the clear: its top-left at (x · W ÷ 1024, y · H ÷ 768) and its size
+// (texture width · W ÷ 1024 · scale, texture height · H ÷ 768 · scale), in its texture's colour; at 128 × 96 and at
+// 256 × 192 it covers exactly that rectangle. The image whose texture is missing is skipped.
+#[cfg(feature = "gpu")]
+#[test]
+fn gst_040a_login_scene_draws_its_image_at_two_viewport_sizes() {
+    let (_folder, mut assets, options) = login_assets();
+    let mut scene = login_scene(&mut assets, options, LOGIN_IMAGES_ID, PixelSize::new(128, 96));
+    for (size, expected) in [
+        (PixelSize::new(128, 96), [64, 48, 8, 6]),
+        (PixelSize::new(256, 192), [128, 96, 16, 12]),
+    ] {
+        scene
+            .update(size, &assets, Duration::ZERO, SelectVideo::default())
+            .unwrap();
+        let frame = scene
+            .prepare(size, &assets, Duration::ZERO, SelectVideo::default())
+            .unwrap();
+        let mut output = OffscreenTarget::with_device(&assets.gpu, size, options).unwrap();
+        output
+            .render(cs_render::Color::BLACK, |pass| frame.present(pass))
+            .unwrap();
+        let image = output.read_back().unwrap();
+        let lit: Vec<(u32, u32)> = image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, pixel)| **pixel != [0, 0, 0, 255])
+            .map(|(i, pixel)| {
+                assert_eq!(*pixel, [255, 255, 255, 255], "texture colour only");
+                (i as u32 % size.width, i as u32 / size.width)
+            })
+            .collect();
+        let [left, top, width, height] = expected;
+        assert_eq!(lit.len() as u32, width * height, "{size:?}");
+        assert!(
+            lit.iter()
+                .all(|&(x, y)| (left..left + width).contains(&x) && (top..top + height).contains(&y)),
+            "{size:?}: {lit:?}"
+        );
+    }
+}
+
+// GST-040A: each figure plays its clip, by name or 0-based index, looped from the first frame; a figure whose model or
+// clip is missing is skipped. The figures are drawn under the scene's lights.
+#[cfg(feature = "gpu")]
+#[test]
+fn gst_040a_login_figures_play_their_clips_from_the_first_frame() {
+    let (_folder, mut assets, options) = login_assets();
+    let size = PixelSize::new(96, 96);
+    let mut scene = login_scene(&mut assets, options, LOGIN_FIGURES_ID, size);
+    let clip = |scene: &SelectScene, index| {
+        let figure = scene.figure(index).unwrap();
+        figure.clips().get(figure.main()).unwrap().name.clone()
+    };
+    assert!(
+        scene.figure(2).is_none(),
+        "the missing model and clip are skipped"
+    );
+    assert_eq!(clip(&scene, 0), "walk");
+    let first = scene.figure(1).unwrap();
+    assert_eq!(first.main(), 0);
+    let start = scene.figure(0).unwrap().frame();
+    scene.advance(Duration::from_millis(100)).unwrap();
+    let advanced = scene.figure(0).unwrap().frame();
+    assert!(advanced > start, "{start} -> {advanced}");
+    assert_eq!(clip(&scene, 0), "walk");
+    // Looped: well past its end the clip still plays, and wraps.
+    let mut frames = Vec::new();
+    for _ in 0..300 {
+        scene.advance(Duration::from_secs_f64(1.0 / 30.0)).unwrap();
+        frames.push(scene.figure(0).unwrap().frame());
+    }
+    assert!(frames.windows(2).any(|pair| pair[1] < pair[0]), "the clip wraps");
+    assert_eq!(clip(&scene, 0), "walk");
+
+    scene
+        .update(size, &assets, Duration::ZERO, SelectVideo::default())
+        .unwrap();
+    let frame = scene
+        .prepare(size, &assets, Duration::ZERO, SelectVideo::default())
+        .unwrap();
+    let mut output = OffscreenTarget::with_device(&assets.gpu, size, options).unwrap();
+    output
+        .render(cs_render::Color::BLACK, |pass| frame.present(pass))
+        .unwrap();
+    let image = output.read_back().unwrap();
+    assert!(
+        image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| *pixel != [0, 0, 0, 255]),
+        "the figures are drawn"
+    );
+}
+
+/// GST-040A: in a host with a worker pool, a login figure whose textures are still loading when the scene loads has not
+/// failed to load: it is kept, also over frames while they load. Once they have loaded it stays; once they have failed
+/// it is dropped at the next frame.
+#[cfg(feature = "gpu")]
+#[test]
+fn gst_040a_a_login_figure_still_loading_is_kept() {
+    use std::{sync::RwLock, time::Instant};
+
+    use cs_pack_core::AssetKind;
+    use cs_render::TextureCache;
+
+    use crate::tasks::{PoolConfig, TaskPool};
+
+    for fails in [false, true] {
+        let (_folder, mut assets, options) = login_assets();
+        let pool = TaskPool::start(&PoolConfig::new(2, 65_536, 512).unwrap()).unwrap();
+        assets.tasks = Some(pool.sender());
+        // Every texture reads only once the gate opens, then reads or fails.
+        let gate = Arc::new(RwLock::new(()));
+        let held = gate.write().unwrap();
+        let (source, texture_gate) = (Arc::clone(&assets.resolver), Arc::clone(&gate));
+        assets.textures = TextureCache::new(
+            assets.gpu.clone(),
+            assets.textures.config(),
+            move |id: &cs_pack_core::AssetId| {
+                drop(texture_gate.read());
+                if fails {
+                    return Err(format!("{id} is unreadable"));
+                }
+                crate::assets::read_kind(&source, id, AssetKind::Texture).map_err(|error| error.to_string())
+            },
+        )
+        .unwrap();
+        let mut scene = login_scene(&mut assets, options, LOGIN_FIGURES_ID, PixelSize::new(96, 96));
+        let figures = |scene: &SelectScene| (0..).take_while(|index| scene.figure(*index).is_some()).count();
+        assert_eq!(
+            figures(&scene),
+            2,
+            "fails = {fails}: the loading figures are kept"
+        );
+        assert_eq!(
+            scene.figure(0).unwrap().failed_pieces(),
+            None,
+            "the figure's textures are still loading"
+        );
+        scene.advance(Duration::from_millis(100)).unwrap();
+        assert_eq!(
+            figures(&scene),
+            2,
+            "fails = {fails}: kept over a frame while loading"
+        );
+
+        drop(held);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while scene.figure(0).unwrap().failed_pieces().is_none() {
+            assets.upload_pending().unwrap();
+            assert!(Instant::now() < deadline, "the textures did not finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        scene.advance(Duration::from_millis(100)).unwrap();
+        if fails {
+            assert_eq!(
+                figures(&scene),
+                0,
+                "the figures whose textures failed are dropped"
+            );
+        } else {
+            assert_eq!(figures(&scene), 2, "the figures whose textures loaded stay");
+            scene.figure(0).unwrap().check().unwrap();
+        }
+        drop(pool);
+    }
+}
+
+/// The login scene `id` drawn once at `size`, read back.
+#[cfg(feature = "gpu")]
+fn login_pixels(
+    assets: &mut Assets,
+    options: cs_render::RenderOptions,
+    id: &str,
+    size: PixelSize,
+) -> Vec<[u8; 4]> {
+    let mut scene = login_scene(assets, options, id, size);
+    scene
+        .update(size, assets, Duration::ZERO, SelectVideo::default())
+        .unwrap();
+    let frame = scene
+        .prepare(size, assets, Duration::ZERO, SelectVideo::default())
+        .unwrap();
+    let mut output = OffscreenTarget::with_device(&assets.gpu, size, options).unwrap();
+    output
+        .render(cs_render::Color::BLACK, |pass| frame.present(pass))
+        .unwrap();
+    output.read_back().unwrap().rgba.as_chunks::<4>().0.to_vec()
+}
+
+// GST-040A: in a scene with a zone the images are drawn after the clear and before the sky and any other 3D. A
+// full-screen magenta image lies under all of the zone: where the terrain and fog draw opaque the frame is as without
+// the image, and where the translucent sky draws the image shows through it, tinting it towards magenta, but nowhere
+// is the image drawn over the sky. The same scene without images draws the zone as before.
+#[cfg(feature = "gpu")]
+#[test]
+fn gst_040a_login_zone_scene_draws_its_images_under_the_sky_and_terrain() {
+    let (_folder, mut assets, options) = login_assets();
+    let size = PixelSize::new(64, 48);
+    let plain = login_pixels(&mut assets, options, LOGIN_ZONE_PLAIN_ID, size);
+    let veiled = login_pixels(&mut assets, options, LOGIN_ZONE_ID, size);
+    let (opaque, sky): (Vec<_>, Vec<_>) = plain
+        .iter()
+        .zip(&veiled)
+        .partition(|(plain, _)| plain[3] == u8::MAX);
+    assert!(
+        !opaque.is_empty() && !sky.is_empty(),
+        "the view shows terrain and sky"
+    );
+    for (plain, veiled) in &opaque {
+        assert_eq!(plain, veiled, "the terrain and fog draw over the image");
+    }
+    for (plain, veiled) in &sky {
+        assert_ne!(**veiled, [255, 0, 255, 255], "the sky draws over the image");
+        assert!(
+            veiled[0] >= plain[0] && veiled[1] <= plain[1] && veiled[2] >= plain[2],
+            "{plain:?} -> {veiled:?}"
+        );
+    }
+    let tinted = sky.iter().filter(|(plain, veiled)| plain != veiled).count();
+    assert!(
+        tinted * 2 > sky.len(),
+        "the image shows through the sky: {tinted} of {}",
+        sky.len()
+    );
+}

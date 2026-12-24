@@ -152,6 +152,22 @@ impl ClassicTarget {
         renderer: &mut EnvironmentRenderer,
         environment: &cs_world::environment::Frame<'_>,
         textures: impl FnMut(&str) -> Option<MaterialTexture>,
+        extra: impl FnMut(ScenePass, &mut wgpu::RenderPass<'_>),
+        timer: Option<&mut FrameTimer>,
+    ) -> Result<PreparedScene, RenderError> {
+        self.prepare_environment_over(frame, renderer, environment, textures, |_| {}, extra, timer)
+    }
+
+    /// [`Self::prepare_environment_timed`] with `under_sky` recorded after the clear and before the sky, so that
+    /// what it draws lies under all of the scene's 3D (GST-040A screen images).
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_environment_over(
+        &self,
+        frame: ClassicFrame<'_>,
+        renderer: &mut EnvironmentRenderer,
+        environment: &cs_world::environment::Frame<'_>,
+        textures: impl FnMut(&str) -> Option<MaterialTexture>,
+        mut under_sky: impl FnMut(&mut wgpu::RenderPass<'_>),
         mut extra: impl FnMut(ScenePass, &mut wgpu::RenderPass<'_>),
         timer: Option<&mut FrameTimer>,
     ) -> Result<PreparedScene, RenderError> {
@@ -169,6 +185,9 @@ impl ClassicTarget {
             draws.clear_colour(),
             Some(&draws),
             |stage, pass| {
+                if stage == ScenePass::Sky {
+                    under_sky(pass);
+                }
                 draws.record(stage, pass);
                 extra(stage, pass);
             },

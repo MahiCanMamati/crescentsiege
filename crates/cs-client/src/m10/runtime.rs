@@ -208,6 +208,9 @@ impl FrontRuntime {
         }
         match message {
             ServerMessage::EnterWorld { zone, character, .. } => {
+                // Q-2234 (REF-020A): the capture replay sets its held quests before the character enters; entering
+                // keeps them.
+                let replay_held = std::mem::take(&mut self.nqp.quests.replay_held);
                 self.nqp = State {
                     unknown_scenes: self.nqp.unknown_scenes,
                     helper_zone: Some(*zone),
@@ -221,6 +224,7 @@ impl FrontRuntime {
                     motions: crate::m10::Motions::new(self.content.tables.get("object_motions")),
                     ..State::default()
                 };
+                self.nqp.quests.replay_held = replay_held;
                 self.enter_tips(character.level);
             }
             ServerMessage::ZoneChange { zone, .. } => {

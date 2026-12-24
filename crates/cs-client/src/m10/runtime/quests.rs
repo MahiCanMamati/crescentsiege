@@ -144,6 +144,8 @@ pub(super) struct State {
     tracker_buttons: BTreeMap<NodeId, u32>,
     tracker_minimized: bool,
     seq: u16,
+    /// REF-020A (Q-2234): the capture replay's held quests, whose NQP-050 strip item is left out; empty outside it.
+    pub(super) replay_held: BTreeSet<u32>,
 }
 
 impl State {
@@ -1489,7 +1491,7 @@ impl FrontRuntime {
             .current
             .values()
             .filter_map(|record| {
-                if record.status == QuestStatus::Done {
+                if record.status == QuestStatus::Done || self.nqp.quests.replay_held.contains(&record.quest) {
                     return None;
                 }
                 let quest = self.nqp_quest(record.quest)?;
@@ -1506,6 +1508,13 @@ impl FrontRuntime {
                 })
             })
             .collect()
+    }
+
+    /// REF-020A (Q-2234): the capture replay's held quests (`quests_held`), whose NQP-050 strip item the replay leaves
+    /// out, as the recorded frames show none; their records and everything else about them are unchanged.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn set_replay_held_quests(&mut self, quests: impl IntoIterator<Item = u32>) {
+        self.nqp.quests.replay_held = quests.into_iter().collect();
     }
 
     pub(super) fn refresh_nqp_markers(&mut self) {
@@ -2583,6 +2592,61 @@ tags=[{{when='id = 2',tag=true,shade=true}}]
             assert_eq!(front.nqp.quests.keep_journal_talk, keep_talk, "{cause}");
             assert_eq!(front.nqp.quests.journal, None, "{cause}");
         }
+    }
+
+    /// Q-2234 (REF-020A): in the capture replay a held quest's active record keeps no NQP-050 strip item; another
+    /// quest's notice and the held quest's record are unchanged, and outside the replay (no held quests) it shows.
+    #[test]
+    fn q2234_a_held_quest_keeps_no_strip_item_in_the_replay() {
+        let (mut front, _) = super::super::helper_tests::front(
+            "",
+            "",
+            &[(
+                "quests",
+                "[[row]]\nid=91\ntitle='fixture.title'\nsummary='fixture.goal'\nnotice=true\n\
+                 [[row]]\nid=92\ntitle='fixture.title'\nsummary='fixture.goal'\nnotice=true",
+            )],
+        );
+        let records = [record(91, QuestStatus::Active), record(92, QuestStatus::Active)];
+        assert!(front.nqp.quests.records.list(0, 1, &records));
+        let keys = |front: &FrontRuntime| front.nqp_quest_notices().into_keys().collect::<Vec<_>>();
+        assert_eq!(keys(&front), ["quest.91", "quest.92"], "no held quests");
+        front.set_replay_held_quests([91]);
+        assert_eq!(keys(&front), ["quest.92"], "quest 91 held");
+        assert_eq!(
+            front
+                .nqp
+                .quests
+                .records
+                .current
+                .get(&91)
+                .map(|record| record.status),
+            Some(QuestStatus::Active),
+            "the held quest's record stays"
+        );
+        front.set_replay_held_quests([]);
+        assert_eq!(keys(&front), ["quest.91", "quest.92"]);
+
+        // The session sets them before the character enters, and entering the world keeps them.
+        front.set_replay_held_quests([91]);
+        front.observe_nqp(&crate::session::messages::ServerMessage::EnterWorld {
+            zone: 14,
+            position: [0.0; 3],
+            heading: 0.0,
+            character: Box::new(crate::session::messages::CharState::from(
+                super::super::helper_tests::character(),
+            )),
+            tick: 0,
+            tick_rate: 20,
+            time_of_day: 12.0,
+            entity: 1,
+        });
+        assert!(front.nqp.quests.records.list(0, 1, &records));
+        assert_eq!(
+            keys(&front),
+            ["quest.92"],
+            "quest 91 held across entering the world"
+        );
     }
 
     /// NQP-050 (Q-1775): a quest notice's strip style defaults to the index of `"quest"` in `wkc.strip.styles`

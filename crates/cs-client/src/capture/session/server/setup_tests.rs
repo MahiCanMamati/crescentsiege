@@ -1864,9 +1864,190 @@ fn ref_020a_setup_zone_larger_than_a_profile_file_loads() {
     );
     let local = replay_release(temp.path(), &start, &release).unwrap();
     assert!(local.players.contains_key("friend"));
-    let terrain = local.terrain.as_ref().unwrap();
+    let terrain = local.zone_ground.as_ref().unwrap().terrain();
     assert_eq!(terrain.asset().header.samples_per_side, SIDE);
     assert_eq!(local.ground(6.0, 6.0).unwrap(), [6.0, HEIGHT, 6.0]);
+    local.shutdown().unwrap();
+}
+
+/// Q-2236: the terrain height of [`raised_floor_terrain`].
+const FLOOR_TERRAIN: f32 = 0.5;
+/// Q-2236: the height of [`raised_floor_zone`]'s raised floor, over x and z from 0 to 16.
+const RAISED_FLOOR: f32 = 3.0;
+
+/// Q-2236: the synthetic zone's terrain, flat at [`FLOOR_TERRAIN`] over x from −32 to 96 and z from 0 to 128.
+fn raised_floor_terrain() -> cs_formats::terrain::Terrain {
+    cs_formats::terrain::Terrain {
+        header: cs_formats::terrain::Header {
+            samples_per_side: 33,
+            cell_size: 4.0,
+            origin: [-32.0, 0.0],
+            layer_blend: cs_formats::terrain::LayerBlend::Add,
+            colour_map_double_inset: false,
+        },
+        heights: vec![FLOOR_TERRAIN; 33 * 33],
+        normals: None,
+        cells: vec![
+            cs_formats::terrain::Cell {
+                tiles: [cs_formats::terrain::NO_TILE; 2],
+                orientations: [0; 2],
+                colour_map_cell: false,
+            };
+            32 * 32
+        ],
+        tiles: None,
+        colour_map: None,
+        light_map: None,
+        water: None,
+    }
+}
+
+/// Q-2236: a synthetic two-floor zone: its terrain ([`raised_floor_terrain`]) and, in its one 32 m grid cell, an
+/// upward floor at [`RAISED_FLOOR`] over x and z from 0 to 16.
+fn raised_floor_zone() -> cs_formats::zone::Zone {
+    use cs_formats::zone::{CellType, Face, Grid, GridLists, Header, Zone};
+    let floor = |vertices: [[f32; 3]; 3]| Face {
+        vertices,
+        wall: false,
+        arrival: false,
+    };
+    let y = RAISED_FLOOR;
+    let cell_types = vec![CellType::Normal];
+    let lists = GridLists::from_lists(&cell_types, 1, [vec![0u32, 1]]).unwrap();
+    Zone {
+        header: Header {
+            grid_origin: [0.0, 0.0],
+            sub_cell_size: 32.0,
+            sub_cells_per_cell: 1,
+            cells_x: 1,
+            cells_z: 1,
+            map_min: [0.0, 0.0],
+            map_max: [128.0, 128.0],
+            ray_top: 256.0,
+            terrain: "terrain/synthetic.csterrain".into(),
+        },
+        shapes: Vec::new(),
+        objects: Vec::new(),
+        object_effects: Vec::new(),
+        grid: Grid { cell_types, lists },
+        faces: vec![
+            floor([[0.0, y, 0.0], [0.0, y, 16.0], [16.0, y, 0.0]]),
+            floor([[16.0, y, 0.0], [0.0, y, 16.0], [16.0, y, 16.0]]),
+        ],
+        arrival: None,
+        areas: Vec::new(),
+        sound_sets: Vec::new(),
+        sound_areas: Vec::new(),
+        lights: Vec::new(),
+        flags: Vec::new(),
+        birds: Vec::new(),
+    }
+}
+
+/// Q-2236 (REF-020A, ZON-044): a `ground`, `ahead` or `within` placement stands at the ground height with the start
+/// character's height as the reference height: on the raised floor when the character stands on it, on the terrain
+/// beneath when the character stands there, and on the terrain wherever no surface lies; off the terrain, nowhere.
+#[test]
+fn q2236_placements_stand_on_the_floor_the_character_stands_on() {
+    let profile = cs_profile::Profile::defaults(
+        &cs_profile::engine::profile_schema().unwrap(),
+        &cs_profile::engine::engine_tables().unwrap(),
+    );
+    let terrain = cs_world::terrain::Terrain::new(
+        raised_floor_terrain(),
+        cs_profile::engine::terrain::TerrainSettings::from_profile(&profile),
+    )
+    .unwrap();
+    let ground = ZoneGround::new(terrain, &raised_floor_zone(), &profile).unwrap();
+    let placed = |placement: Placement, origin: [f32; 3]| placement.position(&ground, origin, 0.0);
+    let at = |point: [f32; 2]| Placement {
+        ground: Some(point),
+        ..Default::default()
+    };
+    let ahead = |distance: f32| Placement {
+        ahead: Some(distance),
+        ..Default::default()
+    };
+    let within = |radius: f32| Placement {
+        within: Some(radius),
+        ..Default::default()
+    };
+    // Heading 0 is +z: `ahead = 4` stands at [8, 12], `within = 4` first tries [8, 10]; all three on the floor.
+    for (reference, height) in [(RAISED_FLOOR, RAISED_FLOOR), (FLOOR_TERRAIN, FLOOR_TERRAIN)] {
+        let origin = [8.0, reference, 8.0];
+        assert_eq!(
+            placed(at([12.0, 4.0]), origin),
+            Some([12.0, height, 4.0]),
+            "{reference}"
+        );
+        assert_eq!(
+            placed(ahead(4.0), origin),
+            Some([8.0, height, 12.0]),
+            "{reference}"
+        );
+        assert_eq!(
+            placed(within(4.0), origin),
+            Some([8.0, height, 10.0]),
+            "{reference}"
+        );
+    }
+    // Off any surface: the terrain height, whatever the character's height.
+    let origin = [8.0, RAISED_FLOOR, 8.0];
+    assert_eq!(
+        placed(at([40.0, 40.0]), origin),
+        Some([40.0, FLOOR_TERRAIN, 40.0])
+    );
+    assert_eq!(placed(ahead(20.0), origin), Some([8.0, FLOOR_TERRAIN, 28.0]));
+    // Off the terrain: nowhere.
+    assert_eq!(placed(at([500.0, 4.0]), origin), None);
+}
+
+/// Q-2236 (REF-020A): the replay reads the zone's floors with its terrain, so on a two-floor zone a placed player and
+/// a placed NPC stand on the raised floor the start character stands on.
+#[test]
+fn q2236_replay_places_on_the_raised_floor_of_the_zone() {
+    let temp = tempfile::tempdir().unwrap();
+    let zone = raised_floor_zone().to_bytes().unwrap();
+    let terrain = cs_formats::terrain::write(&raised_floor_terrain()).unwrap();
+    let release = release(
+        &temp.path().join("content"),
+        None,
+        "per_level",
+        &ZONE_SPAWN,
+        &[
+            ("zones/synthetic.cszone", &zone),
+            ("terrain/synthetic.csterrain", &terrain),
+        ],
+    );
+    let start = format!(
+        "[session.start]\n{}\n[[session.start.placements]]\nid = 'friend'\nkind = 'player'\nname = 'Friend'\n\
+         ground = [12, 4]\n",
+        CHARACTER.replace(
+            "position = [5, 0, 5]",
+            &format!("position = [8, {RAISED_FLOOR}, 8]")
+        )
+    );
+    let local = replay_release(temp.path(), &start, &release).unwrap();
+    let stored = local
+        .runtime
+        .block_on(
+            local
+                .server
+                .storage()
+                .load_character(local.players["friend"].character)
+                .unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state.position, [12.0, RAISED_FLOOR, 4.0]);
+    let keeper = Placement {
+        ground: Some([12.0, 4.0]),
+        ..keeper_placement()
+    };
+    for (reference, height) in [(RAISED_FLOOR, RAISED_FLOOR), (FLOOR_TERRAIN, FLOOR_TERRAIN)] {
+        let placed = local.spawn(&keeper, [8.0, reference, 8.0], 0.0).unwrap();
+        assert_eq!(placed.position, [12.0, height, 4.0], "{reference}");
+    }
     local.shutdown().unwrap();
 }
 
@@ -5943,13 +6124,16 @@ fn holding(start: &str, held: &str) -> String {
     )
 }
 
-/// Q-2002 (REF-035): a held quest has no record and the replay's server neither starts nor completes it. With
-/// `first_session` the release's server starts the first-login quest at entry, and without it the seeding marks it
-/// done; held, the stored character has no record of it, the entry neither lists nor updates it, the replay's server
-/// reads it with no automatic offer and no `quest_scripts` row, the replay's client mounts the same copy (`quests` is a
-/// `both` table), and a setup note gives the start's note. The row's other cells are the release's.
+/// Q-2002, Q-2228, Q-2229 (REF-035): the replay's server neither starts nor completes a held quest, and in a start
+/// that is no first session one the start does not list is seeded active at its first step. With `first_session` the
+/// release's server starts the first-login quest at entry, and without it the seeding marks it done; held, the
+/// stored character of a later session has it active at step 1 with no completions and the entry lists it so, while
+/// a first session's has no record of it and the entry lists none (its intro plays and the replay closes it, Q-2136);
+/// the entry never updates it, the replay's server reads it with no automatic offer and no `quest_scripts` row, the
+/// replay's client mounts the same copy (`quests` is a `both` table), and a setup note gives the start's note. The
+/// row's other cells are the release's.
 #[test]
-fn q2002_a_held_quest_gets_no_record_and_the_server_never_starts_it() {
+fn q2002_q2228_q2229_a_held_quest_is_seeded_active_after_a_first_session_and_never_started() {
     let temp = tempfile::tempdir().unwrap();
     let scripts = [
         (
@@ -5988,12 +6172,27 @@ fn q2002_a_held_quest_gets_no_record_and_the_server_never_starts_it() {
             .block_on(local.server.storage().load_character(id).unwrap())
             .unwrap()
             .unwrap();
-        assert!(
-            !character.state.events.quests.contains_key(&INTRO),
+        let later = first_session == "false";
+        assert_eq!(
+            character.state.events.quests.get(&INTRO).map(|record| (
+                record.status,
+                record.step,
+                record.completions
+            )),
+            later.then_some((cs_storage::QuestStatus::Active, 1, 0)),
             "{first_session}"
         );
         let (records, updates) = enter_own_character(&local);
-        assert!(records.iter().all(|record| record.quest != INTRO), "{records:?}");
+        let listed = records
+            .iter()
+            .filter(|record| record.quest == INTRO)
+            .map(|record| (record.status, record.step))
+            .collect::<Vec<_>>();
+        if later {
+            assert_eq!(listed, [(cs_proto::QuestStatus::Active, 1)]);
+        } else {
+            assert!(listed.is_empty(), "{listed:?}");
+        }
         assert!(
             updates.iter().all(|update| update.record.quest != INTRO),
             "{updates:?}"
@@ -6014,6 +6213,36 @@ fn q2002_a_held_quest_gets_no_record_and_the_server_never_starts_it() {
         assert!(local.client_release.is_some());
         local.shutdown().unwrap();
     }
+}
+
+/// Q-2228 (REF-035): a held quest the start lists keeps the listed state; only an unlisted one is seeded active.
+#[test]
+fn q2228_a_listed_held_quest_keeps_its_listed_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let start = holding(
+        &session_start(
+            &format!("quests = [{{ id = {INTRO}, state = 2 }}]\n"),
+            "grade = 3\n",
+        ),
+        &INTRO.to_string(),
+    );
+    let local = replay(temp.path(), &start).unwrap();
+    let (id, _) = local.replay.unwrap();
+    let character = local
+        .runtime
+        .block_on(local.server.storage().load_character(id).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        character
+            .state
+            .events
+            .quests
+            .get(&INTRO)
+            .map(|record| (record.status, record.completions)),
+        Some((cs_storage::QuestStatus::Done, 1))
+    );
+    local.shutdown().unwrap();
 }
 
 /// Q-2002 (REF-035): the seeding of a character past its first session marks done the first-login quests but the

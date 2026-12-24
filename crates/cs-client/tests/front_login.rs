@@ -2774,3 +2774,62 @@ fn gst_052a_q2132_a_list_in_an_offset_group_draws_its_rows_inside_the_list() {
     }
     assert_eq!(driver.panel("servers/server_list").rect, list);
 }
+
+// GST-040A: with `front.login.scene` the login windows are placed and work exactly as without it, and the scene takes
+// no input: the same clicks, text, Tab and Return fill the same entries and log in, and the login window's controls,
+// the world list among them, are placed as without it.
+#[test]
+fn gst_040a_login_windows_work_unchanged_with_a_login_scene() {
+    const INTRO: &str = "profile/front/scenes/intro.toml";
+    let mut outcomes = Vec::new();
+    for scene in [false, true] {
+        let mut source = fixture(false, false);
+        if scene {
+            source = source
+                .with(
+                    "profile/front/front.toml",
+                    format!("login.scene = 'intro'\n{}", data::FRONT),
+                )
+                .with(
+                    INTRO,
+                    "
+                    view = { eye = [0, 1, -4], at = [0, 1, 0] }
+                    images = [{ texture = 'textures/moon.ktx2', at = [0, 0], scale = 4 }]
+                    figures = [{ model = 'characters/figure.cschr', clip = 0 }]
+                    ",
+                );
+        }
+        let mut driver = default_driver(&source, "", "");
+        driver.until(|front| front.screen() == Screen::Login);
+        assert_eq!(driver.front.login_camera().is_some(), scene);
+        let login = driver.id("login");
+        let placed = |driver: &Driver| {
+            let window = driver.front.ui.windows.window(login).unwrap();
+            let nodes: Vec<_> = window
+                .tree
+                .visible_nodes()
+                .map(|(_, node)| (node.control_id.clone(), node.rect))
+                .collect();
+            (window.rect(), nodes)
+        };
+        let before = placed(&driver);
+        driver.click("login", "panel_account/password");
+        driver.click("login", "panel_account/account");
+        driver.type_text(data::ACCOUNT);
+        driver.key(NamedKey::Tab, KeyCode::Tab);
+        driver.type_text(data::PASSWORD);
+        let typed = [
+            driver.panel("panel_account/account").text.clone(),
+            driver.panel("panel_account/password").text.clone(),
+        ];
+        driver.key(NamedKey::Enter, KeyCode::Enter);
+        driver.until(|front| !front.worlds().is_empty());
+        driver.frame();
+        outcomes.push((before, typed, placed(&driver), driver.front.worlds().len()));
+    }
+    assert_eq!(
+        outcomes[1].1,
+        [Some(data::ACCOUNT.to_owned()), Some(data::PASSWORD.to_owned())]
+    );
+    assert_eq!(outcomes[0], outcomes[1]);
+}

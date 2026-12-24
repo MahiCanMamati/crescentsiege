@@ -1,14 +1,17 @@
-//! Character select and creation scenes (GST-080 to GST-089).
+//! Character select and creation scenes (GST-080 to GST-089), and the login scene (GST-040A).
 
 mod camera;
 mod descriptor;
+mod images;
+mod login;
 mod music;
 mod presentation;
 pub(crate) mod render;
 pub(crate) mod slots;
 
 pub use camera::{CameraPose, SelectCamera};
-pub use descriptor::{SelectDescriptor, SelectSlot};
+pub use descriptor::{SceneSound, SelectDescriptor, SelectSlot};
+pub use images::PreparedImages;
 pub use music::FrontMusic;
 pub use render::{SelectScene, SelectVideo};
 pub use slots::{SlotCatalog, SlotModel, SlotReads, SlotSummary, StagedSlot};

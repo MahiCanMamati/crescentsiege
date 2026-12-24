@@ -21,6 +21,10 @@ use super::{
     zone_barrier,
 };
 
+// The default stat reset, in its own file.
+#[path = "gm/reset_checks.rs"]
+mod reset_checks;
+
 /// The log lines of one tracing target, as the server's log file would hold them. The file is
 /// the I/O this replaces; the formatter and the server's events are the real ones.
 #[derive(Clone, Default)]

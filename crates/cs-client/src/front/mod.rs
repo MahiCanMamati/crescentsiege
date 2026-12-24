@@ -1394,6 +1394,10 @@ impl FrontRuntime {
         if self.screen == Screen::Splash {
             self.front_audio.stop_logo(&mut self.audio.mixer, Duration::ZERO);
         }
+        if self.screen == Screen::Login {
+            // GST-040A: leaving the login screen stops its scene's sound; the next screen's music follows its own rule.
+            self.leave_login_scene();
+        }
         if self.screen == Screen::World && screen != Screen::World {
             self.leave_nqp_scenes();
             self.close_arena_screen();

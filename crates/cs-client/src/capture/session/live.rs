@@ -207,11 +207,12 @@ impl<'a> Live<'a> {
         };
         let link = Link::new(port, record);
         link.borrow_mut().pump = pump;
-        // Q-2002 (REF-035): a held quest's record reaching the client fails the run.
+        // Q-2002 (REF-035): a held quest's record reaching the client fails the run, but for the one the start seeds
+        // (Q-2228, Q-2229).
         if let Some(recording) = recording {
             let start = &recording.manifest.session.start;
             let mut link = link.borrow_mut();
-            link.held.hold(&start.quests_held);
+            link.held.hold_start(start);
             // Q-2212, Q-2224 (REF-030): only a first session's client gets the server's entry story scene; the
             // embedded server sends none, and an external server's is held back on the link.
             link.entry_scene = EntryScene::of(
@@ -260,6 +261,8 @@ impl<'a> Live<'a> {
                 .session
                 .start
                 .validate_client(max, |name| front.ui.windows.registered(name))?;
+            // Q-2234 (REF-020A): a held quest's NQP-050 strip item is left out, as the recorded frames show none.
+            front.set_replay_held_quests(recording.manifest.session.start.quests_held.iter().copied());
         }
         front.install_settings_store(store);
         // Q-2157 (REF-030): the client reads its symbol source files (CSC-083) from the realm's settings folder the

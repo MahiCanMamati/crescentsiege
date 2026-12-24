@@ -17,7 +17,6 @@ use cs_server::content::ContentBundle;
 use cs_world::{
     animation::Controller,
     entities::{EntityStore, anim::IdlePin},
-    terrain::Terrain,
 };
 
 use super::{
@@ -26,6 +25,7 @@ use super::{
     fit::{self, Fit, Ranking, Region},
     live::Live,
     model::Recording,
+    setup::ZoneGround,
     start::Start,
 };
 use crate::front::FrontRuntime;
@@ -49,14 +49,14 @@ fn entry_name(index: usize, template: u32, [x, z]: [f32; 2]) -> String {
 }
 
 /// Q-2029: matches each `[[npc_pose]]` entry of `start` to the NPC its `at` names ([`named_npc`], Q-2032), as an
-/// `[[npc_facing]]` entry is matched: a start placement's NPC placed within 0.5 m of it on `terrain` (the start
+/// `[[npc_facing]]` entry is matched: a start placement's NPC placed within 0.5 m of it on `ground` (the start
 /// zone's, where the start places NPCs), else the start zone's spawn row of its template whose fixed point is. An
 /// entry that matches no such NPC, or more than one, or one an earlier entry poses, is a setup error naming the entry.
 /// `None` when the start has no entries.
 pub(super) fn npc_poses(
     content: &ContentBundle,
     start: &Start,
-    terrain: Option<&Terrain>,
+    ground: Option<&ZoneGround>,
 ) -> Result<Option<Rows>> {
     if start.npc_pose.is_empty() {
         return Ok(None);
@@ -66,7 +66,7 @@ pub(super) fn npc_poses(
         .hosted_zones
         .get(&zone)
         .ok_or_else(|| format!("session.start.npc_pose: the replay zone {zone} is not hosted (Q-2029)"))?;
-    let placed = placed_npcs(start, terrain);
+    let placed = placed_npcs(start, ground);
     let mut posed: Vec<Named<'_>> = Vec::new();
     let mut points = Vec::new();
     let mut notes = Vec::new();

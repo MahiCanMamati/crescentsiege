@@ -9,10 +9,9 @@ use std::collections::BTreeMap;
 use cs_engine::assets::Result;
 use cs_formats::zone_server::{Spawn, SpawnArea, SpawnHeading, ZoneServer};
 use cs_server::content::ContentBundle;
-use cs_world::terrain::Terrain;
 
 use super::{
-    setup::{Placement, PlacementKind},
+    setup::{Placement, PlacementKind, ZoneGround},
     start::Start,
 };
 
@@ -69,9 +68,12 @@ impl Named<'_> {
 }
 
 /// Q-2032: the placements of `start` that place a new NPC of kind `npc`, each with the place [x, z] the replay puts it
-/// at on `terrain` (the start zone's) from the start's character, as it seeds it. A placement with no position binds
+/// at on `ground` (the start zone's) from the start's character, as it seeds it. A placement with no position binds
 /// to the zone's own spawn of its template (Q-1731), which its spawn row names; one off the terrain stands nowhere.
-pub(super) fn placed_npcs<'a>(start: &'a Start, terrain: Option<&Terrain>) -> Vec<(&'a Placement, [f32; 2])> {
+pub(super) fn placed_npcs<'a>(
+    start: &'a Start,
+    ground: Option<&ZoneGround>,
+) -> Vec<(&'a Placement, [f32; 2])> {
     let origin = start.character.position;
     let heading = super::start::clockwise_radians(start.character.heading);
     start
@@ -79,14 +81,14 @@ pub(super) fn placed_npcs<'a>(start: &'a Start, terrain: Option<&Terrain>) -> Ve
         .iter()
         .filter(|placement| placement.kind == PlacementKind::Npc && placement.has_position())
         .filter_map(|placement| {
-            let ([x, _, z], _) = super::server::placed_at(placement, terrain?, origin, heading)?;
+            let ([x, _, z], _) = super::server::placed_at(placement, ground?, origin, heading)?;
             Some((placement, [x, z]))
         })
         .collect()
 }
 
 /// Q-2032: whether a start's `[[npc_facing]]` or `[[npc_pose]]` entries may name a placed NPC ([`placed_npcs`]), so
-/// that the setup needs the start zone's terrain to place them.
+/// that the setup needs the start zone's ground to place them.
 pub(super) fn names_placements(start: &Start) -> bool {
     (!start.npc_facing.is_empty() || !start.npc_pose.is_empty())
         && start
@@ -217,7 +219,7 @@ pub(super) fn spawn_row(
 }
 
 /// Q-1993: matches each `[[npc_facing]]` entry of `start` to the NPC its `at` names ([`named_npc`], Q-2032): a start
-/// placement's NPC placed within 0.5 m of it on `terrain` (the start zone's, where the start places NPCs), else the
+/// placement's NPC placed within 0.5 m of it on `ground` (the start zone's, where the start places NPCs), else the
 /// spawn row of the start zone (`character.zone`) whose `template` is the entry's and whose fixed point
 /// (`fixed_point`) is within 0.5 m of its `at` (x and z). An entry that matches no such NPC, or more than one, or one
 /// another entry already faces, is a setup error naming the entry. A row whose heading the release fixes is faced
@@ -227,7 +229,7 @@ pub(super) fn spawn_row(
 pub(super) fn npc_facings(
     content: &ContentBundle,
     start: &Start,
-    terrain: Option<&Terrain>,
+    ground: Option<&ZoneGround>,
 ) -> Result<Option<Facings>> {
     if start.npc_facing.is_empty() {
         return Ok(None);
@@ -237,7 +239,7 @@ pub(super) fn npc_facings(
         .hosted_zones
         .get(&zone)
         .ok_or_else(|| format!("session.start.npc_facing: the replay zone {zone} is not hosted (Q-1993)"))?;
-    let placed = placed_npcs(start, terrain);
+    let placed = placed_npcs(start, ground);
     let mut faced: Vec<Named<'_>> = Vec::new();
     let mut rows: Vec<(usize, f32)> = Vec::new();
     let mut placements = BTreeMap::new();

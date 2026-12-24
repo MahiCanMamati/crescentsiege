@@ -1,4 +1,4 @@
-//! GST-083 to GST-087 camera and spotlight playback.
+//! GST-083 to GST-087 camera and spotlight playback, and the login scene's camera (GST-040A).
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -8,7 +8,7 @@ use glam::{Quat, Vec3};
 
 use super::{
     SelectDescriptor,
-    descriptor::{OpenPer, OpeningPose, SelectSlot},
+    descriptor::{FixedView, OpenPer, OpeningPose, SelectSlot},
 };
 use crate::assets::Result;
 
@@ -26,6 +26,15 @@ impl CameraPose {
             eye: eye.into(),
             look_at: look_at.into(),
             up: path.up.into(),
+        }
+    }
+
+    /// GST-040A `view`: the fixed pose, up +Y.
+    fn fixed(view: FixedView) -> Self {
+        Self {
+            eye: Vec3::from_array(view.eye),
+            look_at: Vec3::from_array(view.at),
+            up: Vec3::Y,
         }
     }
 
@@ -84,6 +93,49 @@ impl SelectCamera {
             })
             .collect::<Result<_>>()?;
         Ok(Self::with_paths(descriptor, paths))
+    }
+
+    /// GST-040A: the login scene's camera. Its slots, moves and spot are ignored: no slot is in view, and only the
+    /// opening path is read. Without an opening path the camera stays at `view`.
+    pub fn login(descriptor: SelectDescriptor, profile: &Profile) -> Result<Self> {
+        let paths = descriptor
+            .data
+            .opening
+            .iter()
+            .map(|id| {
+                let path = profile
+                    .front_data()
+                    .camera_paths
+                    .get(id)
+                    .ok_or_else(|| format!("{}: missing camera path {id}", descriptor.id))?;
+                Ok((id.clone(), path.clone()))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self::login_with_paths(descriptor, paths))
+    }
+
+    pub(super) fn login_with_paths(
+        descriptor: SelectDescriptor,
+        paths: BTreeMap<String, CameraPath>,
+    ) -> Self {
+        let pose = descriptor
+            .data
+            .view
+            .map_or_else(|| CameraPose::facing(None), CameraPose::fixed);
+        let mut camera = Self {
+            descriptor: Arc::new(descriptor),
+            paths: Arc::new(paths),
+            path: None,
+            pose,
+            in_view: None,
+            chosen: None,
+            inner: 0.0,
+        };
+        if let Some(id) = camera.descriptor.data.opening.clone() {
+            let before_end = camera.descriptor.data.camera_before_opening == OpeningPose::End;
+            camera.start_path(&id, true, before_end);
+        }
+        camera
     }
 
     pub(super) fn with_paths(descriptor: SelectDescriptor, paths: BTreeMap<String, CameraPath>) -> Self {

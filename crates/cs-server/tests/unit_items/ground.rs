@@ -8,6 +8,10 @@ use cs_bot::proto::{
 
 use super::*;
 
+// Rule-answer checks of this fixture, in their own file.
+#[path = "ground/owner_checks.rs"]
+mod owner_checks;
+
 const ITEMS: &str = "
 [[row]]
 id = 1001

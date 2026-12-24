@@ -1,4 +1,4 @@
-//! Login panel and login-role exchange (GST-040 to GST-048).
+//! Login panel and login-role exchange (GST-040 to GST-048), and the login scene (GST-040A).
 
 use cs_formats::{layout::NodeKind, strings::format::Value};
 use cs_ui::{
@@ -8,10 +8,16 @@ use cs_ui::{
     windows::{WindowId, WindowManager},
 };
 
+use cs_audio::mixer::{Group, Play, VoiceId, VoiceTarget};
+use cs_engine::front_scene::{SelectCamera, SelectDescriptor};
+
 use super::world_list::clicked;
-use crate::front::{FrontCommand, FrontRuntime, Screen, ScreenAction, messages::*};
+use crate::front::{FrontCommand, FrontRuntime, Screen, ScreenAction, messages::*, roles::FrontContent};
 
 type Credentials = (Credential, Credential);
+
+/// The stream slot of the login scene's sound, apart from the splash sound's and the front-end music's.
+const LOGIN_SOUND_SLOT: u64 = u64::MAX - 2;
 
 #[derive(Default)]
 pub(in crate::front) struct LoginState {
@@ -24,6 +30,37 @@ pub(in crate::front) struct LoginState {
     connect_at: Option<(SessionRole, f64)>,
     retry_at: Option<f64>,
     timed_out: bool,
+    /// GST-040A: the login scene's camera while the login screen is shown with `front.login.scene`.
+    scene: Option<SelectCamera>,
+    /// GST-040A: the login scene's sound, played in place of the front-end music.
+    sound: Option<LoginSound>,
+    /// A login scene that cannot be read is logged once.
+    scene_reported: bool,
+}
+
+/// GST-040A: the login scene's sound, started on the login screen's first frame and started again from its
+/// beginning every `period` seconds.
+struct LoginSound {
+    asset: String,
+    period: f64,
+    /// When the sound last started.
+    started: f64,
+    voice: Option<VoiceId>,
+}
+
+/// GST-040A: the asset of the login scene's sound, from the sound table's row its `sound` names, and its period;
+/// `None` without a login scene, a sound, or a row with an asset.
+pub(in crate::front) fn login_sound(content: &FrontContent) -> Option<(String, f64)> {
+    use cs_formats::table::{Nullable, Str};
+    let sound = SelectDescriptor::for_login(&content.profile).ok()??.sound()?;
+    let table = content.tables.get("sound")?;
+    let ids = table.column::<u32>("id").ok()?;
+    let assets = table.column::<Nullable<Str>>("asset").ok()?;
+    ids.iter()
+        .zip(assets.iter())
+        .find(|(id, _)| *id == sound.sound && *id != 0)
+        .and_then(|(_, asset)| asset)
+        .map(|asset| (asset.to_owned(), sound.restart_every))
 }
 
 struct Attempt {
@@ -32,8 +69,118 @@ struct Attempt {
 }
 
 impl FrontRuntime {
+    /// GST-040A: the login scene's camera while the login screen shows one, which the scene host draws the scene
+    /// from.
+    pub fn login_camera(&self) -> Option<&SelectCamera> {
+        self.login.scene.as_ref()
+    }
+
+    /// GST-040A: reads the login scene `front.login.scene` names, if any; one that cannot be read is logged once and
+    /// the screen is as without it.
+    fn start_login_scene(&mut self) {
+        let profile = &self.content.profile;
+        let camera = SelectDescriptor::for_login(profile)
+            .and_then(|scene| scene.map(|scene| SelectCamera::login(scene, profile)).transpose());
+        self.login.scene = match camera {
+            Ok(camera) => camera,
+            Err(error) => {
+                if !std::mem::replace(&mut self.login.scene_reported, true) {
+                    tracing::warn!(%error, "login scene not shown");
+                }
+                None
+            }
+        };
+        let sound = self
+            .login
+            .scene
+            .as_ref()
+            .and_then(|camera| camera.descriptor().sound());
+        let Some(sound) = sound else {
+            self.login.sound = None;
+            self.start_front_music();
+            return;
+        };
+        // The scene's sound plays in place of the front-end music, which neither plays nor restarts meanwhile.
+        self.front_audio.stop_music(&mut self.audio.mixer);
+        let asset = login_sound(&self.content).map(|(asset, _)| asset);
+        if asset.is_none() && !std::mem::replace(&mut self.login.scene_reported, true) {
+            tracing::warn!(
+                sound = sound.sound,
+                "login scene sound has no sound row with an asset"
+            );
+        }
+        self.login.sound = asset.map(|asset| LoginSound {
+            asset,
+            period: sound.restart_every,
+            started: self.entered,
+            voice: None,
+        });
+        self.play_login_sound();
+    }
+
+    /// Starts the login scene's sound from its beginning, stopping it first if it plays.
+    fn play_login_sound(&mut self) {
+        let Some(sound) = &mut self.login.sound else {
+            return;
+        };
+        if let Some(voice) = sound.voice.take() {
+            self.audio.mixer.stop(voice, std::time::Duration::ZERO);
+        }
+        let mut assets = super::splash::front_streams(
+            &self.content,
+            self.sound_tasks.as_ref().zip(self.assets.as_ref()),
+            self.sound_tasks.as_ref(),
+            &sound.asset,
+        );
+        let mut play = Play::new(
+            0,
+            VoiceTarget::Stream {
+                slot: LOGIN_SOUND_SLOT,
+            },
+            Group::Music,
+        );
+        play.looping = Some(false);
+        let started = assets
+            .stream(&sound.asset, play.loops())
+            .and_then(|stream| self.audio.mixer.play_stream_load(play, stream));
+        match started {
+            Ok(voice) => sound.voice = voice,
+            Err(error) => {
+                if !std::mem::replace(&mut self.login.scene_reported, true) {
+                    tracing::warn!(asset = sound.asset, %error, "could not play the login scene sound");
+                }
+            }
+        }
+    }
+
+    /// GST-040A, once per login-screen frame: the scene's camera follows its opening path, and its sound starts again
+    /// from its beginning each `restart_every` seconds after it started.
+    fn tick_login_scene(&mut self) {
+        if let Some(camera) = &mut self.login.scene {
+            camera.advance(std::time::Duration::from_secs_f32(self.time.dt));
+        }
+        let now = self.time.now;
+        let Some(sound) = &mut self.login.sound else {
+            return;
+        };
+        if now - sound.started < sound.period {
+            return;
+        }
+        // A long frame restarts once, at the last restart time it passed.
+        sound.started += ((now - sound.started) / sound.period).floor() * sound.period;
+        self.play_login_sound();
+    }
+
+    /// GST-040A: leaving the login screen stops the scene's sound and drops its camera.
+    pub(in crate::front) fn leave_login_scene(&mut self) {
+        if let Some(voice) = self.login.sound.take().and_then(|sound| sound.voice) {
+            self.audio.mixer.stop(voice, std::time::Duration::ZERO);
+        }
+        self.login.scene = None;
+    }
+
     pub(in crate::front) fn enter_login(&mut self) {
-        self.start_front_music();
+        self.start_login_scene();
         let nations = self.content.profile.front_data().creation.nation_ids();
         let mut nation = self.default_nation();
         if self
@@ -275,6 +422,7 @@ impl FrontRuntime {
     }
 
     pub(in crate::front) fn tick_login(&mut self) {
+        self.tick_login_scene();
         let timeout = self.content.profile.float("front.login.timeout").unwrap_or(600.0);
         if !self.login.timed_out && timeout > 0.0 && self.time.now - self.entered >= timeout {
             self.login.timed_out = true;
@@ -685,7 +833,154 @@ mod tests {
     use cs_testdata::front::login;
     use cs_world::effects::random::{Pcg32, streams};
 
-    use crate::front::{FrontOptions, FrontRuntime, roles::FrontContent, stub::StubConfig};
+    use std::time::Duration;
+
+    use cs_audio::mixer::VoiceId;
+    use cs_engine::{clock::FrameClock, frame::FrameLoop};
+
+    use crate::front::{FrontOptions, FrontRuntime, Screen, roles::FrontContent, stub::StubConfig};
+
+    const INTRO: &str = "profile/front/scenes/intro.toml";
+    const SOUND_ROW: u32 = 7;
+
+    /// The login fixture with `front` prepended to its front-end values, the scene `intro` holding `scene` if any,
+    /// and a sound table whose row 7 is the fixture's tone.
+    fn scene_front(front: &str, scene: Option<&str>) -> FrontRuntime {
+        use cs_formats::table::{NoResolver, RowInput, TableBuilder};
+        let tables = engine_tables().unwrap();
+        let mut sounds = TableBuilder::new(tables.get("sound").unwrap());
+        sounds.push_row(
+            RowInput::new(())
+                .with("id", SOUND_ROW)
+                .with("asset", "audio/logo.flac")
+                .with("kind", "positional")
+                .with("max_instances", 0u8),
+        );
+        let mut source = login::source(false, false)
+            .unwrap()
+            .with(FRONT_FILE, format!("{front}\n{}", login::FRONT))
+            .with(
+                "tables/sound.cstbl",
+                sounds.finish(&NoResolver).unwrap().bytes().to_vec(),
+            );
+        if let Some(scene) = scene {
+            source.insert(INTRO, scene);
+        }
+        let schema = profile_schema().unwrap();
+        let tables = engine_tables().unwrap();
+        let profile = Profile::load(&source, &schema, &tables).unwrap();
+        let mut options = FrontOptions::default();
+        options.startup.developer = true;
+        FrontRuntime::new(
+            options,
+            Profile::defaults(&schema, &tables),
+            FrontContent::load(profile, &source),
+            Box::new(StubConfig::default().into_port(3, "|").unwrap()),
+        )
+        .unwrap()
+    }
+
+    fn frames() -> FrameLoop {
+        FrameLoop::new(
+            FrameClock::new(Duration::from_millis(100), Some("0.033333333".parse().unwrap())),
+            true,
+        )
+    }
+
+    fn until_login(front: &mut FrontRuntime, frames: &mut FrameLoop) {
+        while front.screen() != Screen::Login {
+            frames.run(front);
+            assert!(front.front_time().now < 5.0, "the login screen never showed");
+        }
+    }
+
+    fn music_playing(front: &FrontRuntime) -> bool {
+        front.front_audio.music_playing(&front.audio.mixer)
+    }
+
+    fn login_voice(front: &FrontRuntime) -> Option<VoiceId> {
+        front.login.sound.as_ref().and_then(|sound| sound.voice)
+    }
+
+    /// GST-040A: the login scene's sound starts on the login screen's first frame in place of `front.music`, and is
+    /// stopped and started again from its beginning every `restart_every` seconds; `front.music` neither plays nor
+    /// restarts meanwhile. Leaving the screen stops it, and the next screen's music follows its own rule.
+    #[test]
+    fn gst_040a_login_sound_restarts_at_its_period_with_the_front_music_silent() {
+        let mut front = scene_front(
+            "login.scene = 'intro'",
+            Some(&format!("sound = {{ sound = {SOUND_ROW}, restart_every = 2.0 }}")),
+        );
+        let mut frames = frames();
+        until_login(&mut front, &mut frames);
+        assert!(front.login_camera().is_some());
+        let entered = front.front_time().now;
+        let first = login_voice(&front).expect("the sound starts on the first frame");
+        assert!(front.audio.mixer.is_playing(first));
+        assert!(!music_playing(&front));
+        let mut starts = vec![(entered, first)];
+        while front.front_time().now < entered + 6.5 {
+            frames.run(&mut front);
+            assert!(!music_playing(&front), "front.music neither plays nor restarts");
+            let voice = login_voice(&front).unwrap();
+            if voice != starts.last().unwrap().1 {
+                assert!(front.audio.mixer.is_playing(voice), "started again");
+                assert!(
+                    !front.audio.mixer.is_playing(starts.last().unwrap().1),
+                    "stopped first"
+                );
+                starts.push((front.front_time().now, voice));
+            }
+        }
+        let times: Vec<f64> = starts.iter().map(|(at, _)| at - entered).collect();
+        assert_eq!(times.len(), 4, "{times:?}");
+        for (n, at) in times.iter().enumerate() {
+            let due = 2.0 * n as f64;
+            assert!((due..due + 0.034).contains(at), "{times:?}");
+        }
+
+        front.request_screen(Screen::CharacterSelect);
+        frames.run(&mut front);
+        assert_eq!(front.screen(), Screen::CharacterSelect);
+        assert!(
+            !front.audio.mixer.is_playing(starts.last().unwrap().1),
+            "leaving stops it"
+        );
+        assert!(front.login_camera().is_none());
+        assert!(
+            music_playing(&front),
+            "character select starts the front-end music (GST-082)"
+        );
+    }
+
+    /// GST-040A: without `front.login.scene` the login screen is as before: no scene, and `front.music` plays
+    /// (GST-040). A login scene without a sound leaves the music as it is too.
+    #[test]
+    fn gst_040a_without_a_login_scene_the_screen_and_music_are_as_before() {
+        for (front_values, scene) in [
+            ("", None),
+            ("login.scene = 'intro'", Some("backdrop = 0xFF000000")),
+        ] {
+            let mut front = scene_front(front_values, scene);
+            let mut frames = frames();
+            until_login(&mut front, &mut frames);
+            assert_eq!(
+                front.login_camera().is_some(),
+                scene.is_some(),
+                "{front_values:?}"
+            );
+            assert!(login_voice(&front).is_none());
+            assert!(music_playing(&front), "{front_values:?}");
+            frames.run(&mut front);
+            assert!(music_playing(&front));
+        }
+        // A login scene the profile lacks is logged and the screen is as without it.
+        let mut front = scene_front("login.scene = 'absent'", None);
+        let mut frames = frames();
+        until_login(&mut front, &mut frames);
+        assert!(front.login_camera().is_none());
+        assert!(music_playing(&front));
+    }
 
     /// The nation whose login layout each of `entries` entries to the login screen shows, on a front end with two
     /// nations, `front.login.random_nation_layout` and presentation seed `seed`.

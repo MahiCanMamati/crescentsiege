@@ -82,14 +82,20 @@ fn number(row: &toml::Value, key: &str) -> f64 {
     row.get(key).and_then(seconds).unwrap_or_default()
 }
 
-/// Reads the splash sound and front-end music at start-up, for a host without the asset manager. A host that
-/// installs the manager and the pool drops these copies: its streams are the manager's entries (Q-1656).
+/// Reads the splash sound, front-end music and login scene sound at start-up, for a host without the asset
+/// manager. A host that installs the manager and the pool drops these copies: its streams are the manager's
+/// entries (Q-1656).
 pub(in crate::front) fn load_front_audio(
     content: &mut FrontContent,
     source: &dyn ProfileSource,
 ) -> Result<(), SourceError> {
     let logo = splash_file(&content.profile).and_then(|doc| doc.get("sound")?.as_str());
-    for id in [logo, audio::front_music(&content.profile)].into_iter().flatten() {
+    // GST-040A: the login scene's sound plays in place of the front-end music.
+    let login = super::login::login_sound(content).map(|(asset, _)| asset);
+    for id in [logo, audio::front_music(&content.profile), login.as_deref()]
+        .into_iter()
+        .flatten()
+    {
         match source.read(id, cs_formats::audio::MAX_FILE_BYTES) {
             Ok(bytes) => {
                 content.front_audio.insert(id.to_owned(), Arc::from(bytes));
@@ -105,7 +111,7 @@ pub(in crate::front) fn load_front_audio(
 /// streamed entry of the manager, charged to `stream` and held by its voice, whose open runs from the F3 that readies
 /// it (ENG-050, ENG-060, ENG-067, Q-1656). Otherwise its bytes were read at start-up: with the pool alone its decoder
 /// is set up and decodes ahead there (ENG-041, ENG-042, AUD-003); without one the mixer decodes it as it renders.
-fn front_streams(
+pub(in crate::front) fn front_streams(
     content: &FrontContent,
     managed: Option<(&TaskSender, &AssetManager)>,
     tasks: Option<&TaskSender>,

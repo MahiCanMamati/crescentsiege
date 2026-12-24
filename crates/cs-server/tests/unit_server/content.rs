@@ -22,6 +22,10 @@ use time::OffsetDateTime;
 
 use super::{Content, REALM, Seed, Timed, World, message, zone_barrier};
 
+// Load-result checks, in their own file.
+#[path = "content/load_checks.rs"]
+mod load_checks;
+
 fn content_config(root: &Path) -> ContentConfig {
     Harness::config(root, REALM).unwrap().content
 }

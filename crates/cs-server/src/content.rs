@@ -3,6 +3,8 @@
 
 pub(crate) mod metres;
 mod playability;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -14,7 +16,7 @@ use std::sync::Arc;
 use cs_formats::admitted::ADMITTED;
 use cs_formats::character::{clips, descriptor, part, plug, skeleton, timeline};
 use cs_formats::strings::player::{NameFilter, NameRule};
-use cs_formats::table::{KeyRef, ReadOptions, RowRef, Table, TableError, Value};
+use cs_formats::table::{KeyRef, ReadOptions, RowRef, Table, Value};
 use cs_formats::walk::{SUFFIX as WALK_SUFFIX, WalkGrid};
 use cs_formats::zone_server::{SUFFIX as ZONE_SERVER_SUFFIX, ZoneServer};
 use cs_formats::{audio, environment, font, layout, mesh, strings, terrain, texture, zone};
@@ -407,6 +409,16 @@ impl ProfileSource for DeferredReferenceSource<'_> {
     }
 }
 
+/// After which failed profile loads [`OpenedRelease::profile_for_validation`] loads the profile again with
+/// reference checks deferred, so the release's other checks run on it. The release is refused either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileRecovery {
+    /// Only when every problem is in a compiled table: start-up, reload and the administrative commands.
+    CompiledTables,
+    /// After any failure, so one run reports every problem: `check-content` (SRV-002, Q-2232).
+    AnyFailure,
+}
+
 pub(crate) struct OpenedRelease {
     manifest: ReleaseManifest,
     hash: BlobHash,
@@ -581,7 +593,12 @@ impl OpenedRelease {
         let mut problems = Vec::new();
         let sets = self.read_event_sets(&mut problems);
         let names = data::events::rule_names(&sets, &mut problems);
-        let profile = self.profile_for_validation(config.script, names, &mut problems);
+        let profile = self.profile_for_validation(
+            config.script,
+            names,
+            ProfileRecovery::CompiledTables,
+            &mut problems,
+        );
         reject_problems(profile, &problems).map(|(items, _)| items.profile().clone())
     }
 
@@ -643,6 +660,7 @@ impl OpenedRelease {
         &self,
         script: ScriptConfig,
         event_rules: data::events::RuleNames,
+        recovery: ProfileRecovery,
         problems: &mut Vec<ContentProblem>,
     ) -> Option<(ItemProfile, Option<ValidatedRules>)> {
         let mut declared = false;
@@ -732,22 +750,36 @@ impl OpenedRelease {
                         .problems
                         .iter()
                         .all(|problem| table_name(&problem.file).is_some());
-                    problems.extend(
-                        err.problems
-                            .into_iter()
-                            .map(|problem| ContentProblem::release(problem.to_string())),
-                    );
-                    only_compiled_tables
+                    let found = err
+                        .problems
+                        .into_iter()
+                        .map(|problem| ContentProblem::release(problem.to_string()))
+                        .collect::<Vec<_>>();
+                    (found, only_compiled_tables)
                 })
             };
             match load_items(profile_source) {
                 Ok(items) => items,
-                // Full validation already recorded the compiled-table errors. Recover the release's
-                // profile with reference checks deferred so the server can collect more asset problems.
-                Err(only_compiled_tables) if only_compiled_tables => {
-                    load_items(&DeferredReferenceSource(profile_source)).ok()?
+                Err((found, only_compiled_tables)) => {
+                    problems.extend(found);
+                    if !(only_compiled_tables || recovery == ProfileRecovery::AnyFailure) {
+                        return None;
+                    }
+                    // Full validation already recorded the errors. Recover the release's profile with
+                    // reference checks deferred so the server can collect the release's other problems. A
+                    // problem that remains is reported once.
+                    match load_items(&DeferredReferenceSource(profile_source)) {
+                        Ok(items) => items,
+                        Err((again, _)) => {
+                            for problem in again {
+                                if !problems.contains(&problem) {
+                                    problems.push(problem);
+                                }
+                            }
+                            return None;
+                        }
+                    }
                 }
-                Err(_) => return None,
             }
         } else {
             if !declared {
@@ -905,7 +937,14 @@ fn validate_opened_release(
         ..ZoneAssets::default()
     };
     let event_rules = data::events::rule_names(&zone_assets.events, problems);
-    let validated_profile = opened.profile_for_validation(config.script, event_rules, problems);
+    // SRV-002 (Q-2232): `check-content` goes on past any profile failure; start-up and reload keep the
+    // compiled-table recovery and refuse the release either way.
+    let recovery = if check_startup.is_some() {
+        ProfileRecovery::AnyFailure
+    } else {
+        ProfileRecovery::CompiledTables
+    };
+    let validated_profile = opened.profile_for_validation(config.script, event_rules, recovery, problems);
     let profile = validated_profile.as_ref().map(|(items, _)| items.profile());
     let collect_string_ids = !zone_assets.events.is_empty()
         || validated_profile
@@ -1465,19 +1504,9 @@ fn open_table(
     let expected = schema.hash();
     let options = ReadOptions {
         max_bytes,
-        expected_schema: (name != "quests").then_some(expected),
+        expected_schema: Some(expected),
     };
     let table = Table::from_vec(bytes, &options).map_err(|err| format!("{id}: {err}"))?;
-    let found = table.schema().hash();
-    if found != expected
-        && !(name == "quests"
-            && data::quests::legacy_schema(schema).is_ok_and(|legacy| found == legacy.hash()))
-    {
-        return Err(format!(
-            "{id}: {}",
-            TableError::SchemaMismatch { expected, found }
-        ));
-    }
     if matches!(name, item_server::SERVICE_RECIPES | item_server::PRODUCTION) {
         cs_profile::engine::npcs::validate_table(id.as_str(), name, &table, |_, _| None)?;
     }

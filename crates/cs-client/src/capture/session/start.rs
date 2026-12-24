@@ -202,10 +202,27 @@ impl Start {
         self.quests_held_notes.as_ref().and_then(toml::Value::as_str)
     }
 
+    /// Q-2228, Q-2229 (REF-035): the status of the record the replay's seeding gives each held quest that has one, at
+    /// its first step: the state the character's `quests` lists for it (none for `none`), or, unlisted, `active` in a
+    /// start that is no first session and no record in a first session.
+    pub fn held_records(&self) -> BTreeMap<u32, cs_storage::QuestStatus> {
+        let later = self.character.first_session != Some(true);
+        self.quests_held
+            .iter()
+            .filter_map(|&id| {
+                let status = match self.character.quests.iter().find(|quest| quest.id == id) {
+                    Some(quest) => quest.state.status(),
+                    None => later.then_some(cs_storage::QuestStatus::Active),
+                };
+                status.map(|status| (id, status))
+            })
+            .collect()
+    }
+
     /// Q-2002 (REF-035): what can be checked without the release: `quests_held` comes with `quests_held_notes`, a
-    /// non-empty string; it lists each quest once; and no held quest is one the character's `quests` gives a state
-    /// other than `none`, as the start would seed the record the session must not have. That the release's `quests`
-    /// table has each held quest is checked when the replay builds its server's copy of the release.
+    /// non-empty string, and it lists each quest once. A held quest the character's `quests` lists keeps that state
+    /// (Q-2228). That the release's `quests` table has each held quest is checked when the replay builds its server's
+    /// copy of the release.
     fn validate_quests_held(&self) -> Result<()> {
         match &self.quests_held_notes {
             Some(toml::Value::String(note)) if !note.trim().is_empty() => {}
@@ -221,19 +238,6 @@ impl Start {
         for &id in &self.quests_held {
             if !seen.insert(id) {
                 return Err(format!("session.start.quests_held lists quest {id} twice (Q-2002)").into());
-            }
-            if let Some(quest) = self
-                .character
-                .quests
-                .iter()
-                .find(|quest| quest.id == id && !quest.state.is_none())
-            {
-                return Err(format!(
-                    "session.start.quests_held holds quest {id}, which character.quests gives state {:?}; a held \
-                     quest has no record (Q-2002)",
-                    quest.state
-                )
-                .into());
             }
         }
         Ok(())
@@ -2919,10 +2923,40 @@ tracker = { quests = [101], minimized = true }
         assert!(parse(&nested).is_err());
     }
 
-    /// Q-2002 (REF-035): `quests_held` needs `quests_held_notes`, a non-empty string; lists each quest once; and holds
-    /// no quest the character's `quests` give a state other than `none`.
+    /// Q-2228, Q-2229 (REF-035): a held quest's seeded record keeps the state the character's `quests` lists (none for
+    /// `none`); unlisted, it is `active` unless the start is a first session.
     #[test]
-    fn q2002_quests_held_needs_its_note_distinct_quests_and_no_seeded_state() {
+    fn q2228_q2229_held_records_follow_the_listing_and_the_session() {
+        use cs_storage::QuestStatus::{Active, Done};
+        let held = "quests_held = [500, 501, 502]\nquests_held_notes = 'a note'\n";
+        let later = parse(&format!("{held}{MACHINE}")).unwrap();
+        assert_eq!(
+            later.held_records(),
+            BTreeMap::from([(500, Active), (501, Done), (502, Active)])
+        );
+        let first = parse(&format!(
+            "{held}{}",
+            MACHINE.replace("[character]\n", "[character]\nfirst_session = true\n")
+        ))
+        .unwrap();
+        assert_eq!(first.character.first_session, Some(true));
+        assert_eq!(first.held_records(), BTreeMap::from([(500, Active), (501, Done)]));
+        let none = MACHINE.replace(
+            r#"{ id = 501, state = "done" }"#,
+            r#"{ id = 501, state = "none" }"#,
+        );
+        assert_ne!(none, MACHINE);
+        let none = parse(&format!("{held}{none}")).unwrap();
+        assert_eq!(
+            none.held_records(),
+            BTreeMap::from([(500, Active), (502, Active)])
+        );
+    }
+
+    /// Q-2002 (REF-035): `quests_held` needs `quests_held_notes`, a non-empty string, and lists each quest once.
+    /// Q-2228: it may hold a quest the character's `quests` gives a state, which keeps that state.
+    #[test]
+    fn q2002_q2228_quests_held_needs_its_note_and_distinct_quests_and_may_hold_a_listed_quest() {
         for (root, refused) in [
             (
                 "quests_held = [502]\n",
@@ -2940,16 +2974,6 @@ tracker = { quests = [101], minimized = true }
                 "quests_held = [502, 503, 502]\nquests_held_notes = 'a note'\n",
                 "session.start.quests_held lists quest 502 twice (Q-2002)",
             ),
-            (
-                "quests_held = [501]\nquests_held_notes = 'a note'\n",
-                "session.start.quests_held holds quest 501, which character.quests gives state \"done\"; a held \
-                 quest has no record (Q-2002)",
-            ),
-            (
-                "quests_held = [502, 500]\nquests_held_notes = 'a note'\n",
-                "session.start.quests_held holds quest 500, which character.quests gives state \"active\"; a held \
-                 quest has no record (Q-2002)",
-            ),
         ] {
             assert_eq!(
                 parse(&format!("{root}{MACHINE}"))
@@ -2963,6 +2987,12 @@ tracker = { quests = [101], minimized = true }
         }
         // A note alone is prose; an empty list needs none.
         assert!(parse(&format!("quests_held_notes = 'a note'\n{MACHINE}")).is_ok());
+        // Q-2228: quests 501 and 500 are ones the character's `quests` gives "done" and "active".
+        for root in ["quests_held = [501]\n", "quests_held = [502, 500]\n"] {
+            let root = format!("{root}quests_held_notes = 'a note'\n");
+            assert!(parse(&format!("{root}{MACHINE}")).is_ok(), "{root}");
+            assert!(session_form(&root, "").is_ok(), "{root}");
+        }
         assert!(parse(&format!("quests_held = []\n{MACHINE}")).is_ok());
         assert!(
             parse(&format!(

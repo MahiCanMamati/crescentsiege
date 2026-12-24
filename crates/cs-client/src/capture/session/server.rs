@@ -46,6 +46,7 @@ use super::{
     model::Recording,
     setup::{
         self, ClanRole, Cloak, Event, Loot, MoveKind, Placement, PlacementKind, SelectedWindow, TimedEvent,
+        ZoneGround,
     },
     start::{Equipment, Id, Inventory, Nation, ServerProfile, Slot, Start, UNSPENT, Zone},
     traffic::{Pump, SYNC_MARK},
@@ -64,7 +65,8 @@ pub(super) struct Embedded {
     replay: Option<(cs_storage::CharId, u16)>,
     /// The replay character's own GM level (Q-1726 `gm`), restored after each scoped GM command.
     gm: GmLevel,
-    terrain: Option<cs_world::terrain::Terrain>,
+    /// The replay zone's ground, where a setup has placements or a party to place (REF-020A, Q-2236).
+    zone_ground: Option<ZoneGround>,
     pub players: BTreeMap<String, PlayerBot>,
     /// REF-020A: the placed party members' IDs, in the setup's placement order, seeded members last.
     party_members: Vec<String>,
@@ -243,22 +245,22 @@ impl Embedded {
         let server = start
             .and_then(|start| start.server.as_ref())
             .filter(|server| !server.values.is_empty());
-        // Q-2032: an entry of either may name an NPC the start places, which stands on the start zone's terrain.
-        let pin_terrain = start
+        // Q-2032: an entry of either may name an NPC the start places, which stands on the start zone's ground.
+        let pin_ground = start
             .filter(|start| super::facing::names_placements(start))
-            .map(|start| terrain(&content, source, zone_id(&content, &start.character.zone)?))
+            .map(|start| zone_ground(&content, source, zone_id(&content, &start.character.zone)?))
             .transpose()?;
         let facings = start
-            .map(|start| super::facing::npc_facings(&content, start, pin_terrain.as_ref()))
+            .map(|start| super::facing::npc_facings(&content, start, pin_ground.as_ref()))
             .transpose()?
             .flatten();
         // Q-2029 (REF-033): each of the start's `[[npc_pose]]` entries names one NPC of the start zone, as a facing
         // does; the pose itself is the client's.
         let poses = start
-            .map(|start| super::pose::npc_poses(&content, start, pin_terrain.as_ref()))
+            .map(|start| super::pose::npc_poses(&content, start, pin_ground.as_ref()))
             .transpose()?
             .flatten();
-        drop(pin_terrain);
+        drop(pin_ground);
         // Q-2032: a faced placement's NPC is spawned at its heading; only faced spawn rows need the copy.
         let faced_placements = facings
             .as_ref()
@@ -357,7 +359,7 @@ impl Embedded {
         for account in accounts {
             storage.create_account(account, &hash)?;
         }
-        let (replay, terrain, seeded, gm) = if let Some((recording, reference)) = replay {
+        let (replay, zone_ground, seeded, gm) = if let Some((recording, reference)) = replay {
             let start = &recording.manifest.session.start;
             let character = seed(
                 &storage,
@@ -386,10 +388,10 @@ impl Embedded {
                 clock.now_unix_secs(),
             )?;
             let zone = character.state.zone;
-            let needs_terrain =
+            let needs_ground =
                 !start.placements.is_empty() || start.party.as_ref().is_some_and(|party| party.size > 1);
-            let terrain = needs_terrain
-                .then(|| terrain(&content, source, zone))
+            let ground = needs_ground
+                .then(|| zone_ground(&content, source, zone))
                 .transpose()?;
             let mut kings = Kings::default();
             if start.character.king == Some(true) || start.king == Some(true) {
@@ -401,7 +403,7 @@ impl Embedded {
                 recording,
                 source,
                 &character,
-                (&hash, terrain.as_ref(), clan.as_ref()),
+                (&hash, ground.as_ref(), clan.as_ref()),
                 (&mut notes, &mut kings),
             )?;
             seed_nations(
@@ -433,7 +435,7 @@ impl Embedded {
                 clock.now_unix_secs(),
                 &mut notes,
             )?;
-            (Some((character.id, zone)), terrain, seeded, gm)
+            (Some((character.id, zone)), ground, seeded, gm)
         } else {
             (None, None, Vec::new(), GmLevel::Player)
         };
@@ -587,7 +589,7 @@ impl Embedded {
             world,
             replay,
             gm,
-            terrain,
+            zone_ground,
             players,
             party_members,
             party_leader,
@@ -695,9 +697,9 @@ impl Embedded {
 
     fn spawn_new(&self, placement: &Placement, origin: [f32; 3], heading: f32) -> Result<Placed> {
         let (position, heading) = self
-            .terrain
+            .zone_ground
             .as_ref()
-            .and_then(|terrain| placed_at(placement, terrain, origin, heading))
+            .and_then(|ground| placed_at(placement, ground, origin, heading))
             .ok_or("placement is outside the replay zone terrain")?;
         // Q-2032 (Q-1993): a placement an `[[npc_facing]]` entry faces stands where it is placed, at the entry's
         // heading.
@@ -879,9 +881,9 @@ impl Embedded {
 
     fn ground(&self, x: f32, z: f32) -> Result<[f32; 3]> {
         let height = self
-            .terrain
+            .zone_ground
             .as_ref()
-            .and_then(|terrain| terrain.height_at([x, z].into()))
+            .and_then(|ground| ground.terrain().height_at([x, z].into()))
             .ok_or_else(|| format!("placement [{x}, {z}] is outside the replay zone terrain"))?;
         Ok([x, height, z])
     }
@@ -1990,17 +1992,18 @@ fn radians(degrees: f32) -> f32 {
     degrees.rem_euclid(360.0).to_radians()
 }
 
-/// REF-020A: where a new npc or monster placement stands on `terrain`, and its heading: its `ground`, `ahead` or
+/// REF-020A: where a new npc or monster placement stands on `ground`, and its heading: its `ground`, `ahead` or
 /// `within` position from the character at `origin` facing `heading` (radians), or along the placement's own
-/// `heading` where it gives one, which it then faces. None off the terrain.
+/// `heading` where it gives one, which it then faces; at ZON-044's ground height with `origin`'s height as the
+/// reference height (Q-2236). None off the terrain.
 pub(super) fn placed_at(
     placement: &Placement,
-    terrain: &cs_world::terrain::Terrain,
+    ground: &ZoneGround,
     origin: [f32; 3],
     heading: f32,
 ) -> Option<([f32; 3], f32)> {
     let heading = placement.heading.map_or(heading, radians);
-    Some((placement.position(terrain, origin, heading)?, heading))
+    Some((placement.position(ground, origin, heading)?, heading))
 }
 
 /// Q-1733: the war of an event in `zone` that names `id`, else the start's war (`started`) where it holds the zone,
@@ -2529,12 +2532,12 @@ fn seed(
         state.standing.points = points;
     }
     seed_stats(content, c, zone, &mut state)?;
+    let listed = |id: &u32| c.quests.iter().any(|quest| quest.id == *id);
     if c.first_session != Some(true) {
         // Q-1726: a character past its first session has had the quests a first login starts. Q-1734: a quest the
         // start lists keeps the listed state, so only the unlisted ones are done; Q-1800: one listed as `none` has no
         // record at all.
-        // Q-2002 (REF-035): a held quest keeps having no record.
-        let listed = |id: &u32| c.quests.iter().any(|quest| quest.id == *id);
+        // Q-2002 (REF-035): a held quest is not one of them (Q-2228 seeds it below).
         for id in first_login_quests(content, &start.quests_held)
             .into_iter()
             .filter(|id| !listed(id))
@@ -2552,6 +2555,25 @@ fn seed(
                 },
             );
         }
+    }
+    // Q-2228 (REF-035): in a start that is no first session, a held quest the start does not list is seeded active at
+    // its first step, started and never complete, as the rig's character has it (so NQP-051's intro sees a record of
+    // it); one the start lists keeps that state. Q-2229: a first-session start seeds no record of it, as the rig's new
+    // character has none; its intro plays and the replay closes it (Q-2136).
+    let seeds_held = c.first_session != Some(true);
+    for &id in start.quests_held.iter().filter(|id| seeds_held && !listed(id)) {
+        state.events.quests.insert(
+            id,
+            cs_storage::QuestRecord {
+                status: cs_storage::QuestStatus::Active,
+                step: 1,
+                variant: 0,
+                counters: [0; 4],
+                completions: 0,
+                started_at: None,
+                completed_at: None,
+            },
+        );
     }
     for quest in c.quests.iter().filter(|quest| !quest.state.is_none()) {
         let status = quest.state.status().ok_or("unknown quest state")?;
@@ -3169,9 +3191,9 @@ fn seed_players(
     recording: &Recording,
     source: &Content,
     player: &cs_storage::Character,
-    (hash, terrain, clan): (
+    (hash, ground, clan): (
         &cs_storage::EncodedPasswordHash,
-        Option<&cs_world::terrain::Terrain>,
+        Option<&ZoneGround>,
         Option<&cs_storage::clans::Clan>,
     ),
     (notes, kings): (&mut Vec<String>, &mut Kings),
@@ -3292,8 +3314,8 @@ fn seed_players(
         })?;
         let mut state = character.state;
         if placement.has_position() {
-            state.position = terrain
-                .and_then(|terrain| placement.position(terrain, player.state.position, player.state.heading))
+            state.position = ground
+                .and_then(|ground| placement.position(ground, player.state.position, player.state.heading))
                 .ok_or_else(|| format!("player {:?} starts outside the terrain", placement.id))?;
             state.heading = placement.heading.map_or(player.state.heading, radians);
         } else {
@@ -3948,7 +3970,8 @@ fn package_asset_limit() -> usize {
     usize::try_from(cs_pack_core::Limits::default().max_asset_size).unwrap_or(usize::MAX)
 }
 
-fn terrain(content: &ContentBundle, source: &Content, id: u16) -> Result<cs_world::terrain::Terrain> {
+/// The replay zone `id`'s ground (REF-020A, Q-2236): its terrain and its zone asset's collision faces.
+fn zone_ground(content: &ContentBundle, source: &Content, id: u16) -> Result<ZoneGround> {
     let zones = content.tables.get("zones").ok_or("release has no zones table")?;
     let row = zones.get(u32::from(id)).ok_or("missing replay zone row")?;
     let Some(Value::Asset(zone)) = row.get("zone") else {
@@ -3957,10 +3980,11 @@ fn terrain(content: &ContentBundle, source: &Content, id: u16) -> Result<cs_worl
     let limit = package_asset_limit();
     let zone = cs_formats::zone::Zone::from_slice(&source.read(zone, limit)?)?;
     let asset = cs_formats::terrain::read(&source.read(&zone.header.terrain, limit)?)?;
-    Ok(cs_world::terrain::Terrain::new(
+    let terrain = cs_world::terrain::Terrain::new(
         asset,
         cs_profile::engine::terrain::TerrainSettings::from_profile(&content.profile),
-    )?)
+    )?;
+    ZoneGround::new(terrain, &zone, &content.profile)
 }
 
 /// Q-1733: a nation's ID, given directly or by its name (its text key, or the text in the profile's default language),

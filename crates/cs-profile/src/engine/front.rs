@@ -31,6 +31,20 @@ pub const DEFAULT_CHARACTER_SLOTS: u8 = 3;
 pub const MAX_CHARACTER_SLOTS: u8 = 16;
 pub const MAX_WORLDS: usize = 64;
 pub const MAX_NOTICES: usize = 3;
+/// GST-040A: the scene descriptor name drawn behind the login screen.
+pub const LOGIN_SCENE: &str = "front.login.scene";
+/// GST-040A: the most `images` and `figures` rows a scene descriptor holds.
+pub const MAX_SCENE_IMAGES: usize = 16;
+pub const MAX_SCENE_FIGURES: usize = 16;
+
+/// GST-040A: the asset ID of the scene descriptor `front.login.scene` names, `profile/front/scenes/<name>.toml`;
+/// `None` when the setting is empty.
+pub fn login_scene(profile: &Profile) -> Option<String> {
+    profile
+        .str(LOGIN_SCENE)
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("{SCENES_PREFIX}{name}.toml"))
+}
 
 pub const CREATE_CHECKS: &[&str] = &[
     "name_empty",
@@ -146,6 +160,12 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
             ValueType::Bool,
             false,
             "Centre the account panel and the world list in the viewport.",
+        ),
+        Entry::binding(
+            LOGIN_SCENE,
+            ValueType::string(64),
+            "",
+            "Scene descriptor drawn behind the login screen; empty for none (GST-040A).",
         ),
         Entry::constant(
             "front.world_list.separator",
@@ -1440,6 +1460,10 @@ fn validate_scene(file: &str, doc: &Doc, slots: u8, paths: &BTreeSet<&str>) -> C
             "shadow",
             "fade_per_second",
             "start_region",
+            "view",
+            "images",
+            "figures",
+            "sound",
         ],
     )?;
 
@@ -1532,9 +1556,6 @@ fn validate_scene(file: &str, doc: &Doc, slots: u8, paths: &BTreeSet<&str>) -> C
             at.at(key).number(at.get(row, key)?, -F32_MAX, F32_MAX)?;
         }
     }
-    if let Some(n) = (0..=max_slot).find(|n| !indices.contains(n)) {
-        return Err(check.at("slots").error(format!("missing character slot {n}")));
-    }
     if let Some(value) = doc.get("first_slot") {
         check.at("first_slot").int(value, 0, max_slot)?;
     }
@@ -1574,7 +1595,90 @@ fn validate_scene(file: &str, doc: &Doc, slots: u8, paths: &BTreeSet<&str>) -> C
         )?;
         check_path(&at.at("path"), at.get(row, "path")?)?;
     }
-    validate_scene_presentation(&check, doc)
+    validate_scene_presentation(&check, doc)?;
+    validate_login_keys(&check, doc)
+}
+
+/// GST-090: the first slot index below `slots` that the scene has no `slots` entry for. Only a scene a nation selects
+/// in (its `select_scene`) must have them all; any other descriptor, such as a login scene (GST-040A), needs none.
+fn missing_slot(file: &str, doc: &Doc, slots: u8) -> Checked {
+    let indices: BTreeSet<i64> = doc
+        .get("slots")
+        .and_then(Field::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|slot| slot.get("index")?.as_integer())
+        .collect();
+    match (0..i64::from(slots)).find(|n| !indices.contains(n)) {
+        Some(n) => Err(Check::root(file)
+            .at("slots")
+            .error(format!("missing character slot {n}"))),
+        None => Ok(()),
+    }
+}
+
+/// GST-040A: the keys that serve the login screen, `view`, `images`, `figures` and `sound`.
+fn validate_login_keys(check: &Check<'_>, doc: &Doc) -> Checked {
+    if let Some(value) = doc.get("view") {
+        let at = check.at("view");
+        let row = at.table(value)?;
+        at.fields(row, &["eye", "at"])?;
+        let eye = at.at("eye").vector::<3>(at.get(row, "eye")?, -F32_MAX, F32_MAX)?;
+        let target = at.at("at").vector::<3>(at.get(row, "at")?, -F32_MAX, F32_MAX)?;
+        // The pose's up is +Y: the view direction may not be vertical (or zero).
+        at.at("at").require(
+            (target[0] as f32 - eye[0] as f32) != 0.0 || (target[2] as f32 - eye[2] as f32) != 0.0,
+            "the view may not look straight up or down",
+        )?;
+    }
+    for (i, value) in rows(check, doc, "images", MAX_SCENE_IMAGES)?.iter().enumerate() {
+        let at = check.at("images").at(i);
+        let row = at.table(value)?;
+        at.fields(row, &["texture", "at", "scale"])?;
+        at.at("texture").asset(at.get(row, "texture")?)?;
+        at.at("at").vector::<2>(at.get(row, "at")?, -F32_MAX, F32_MAX)?;
+        if let Some(value) = row.get("scale") {
+            at.at("scale").number(value, 0.0, F32_MAX)?;
+        }
+    }
+    for (i, value) in rows(check, doc, "figures", MAX_SCENE_FIGURES)?.iter().enumerate() {
+        let at = check.at("figures").at(i);
+        let row = at.table(value)?;
+        at.fields(row, &["model", "clip", "position", "heading"])?;
+        at.at("model").asset(at.get(row, "model")?)?;
+        let clip = at.get(row, "clip")?;
+        let at_clip = at.at("clip");
+        if clip.is_integer() {
+            at_clip.int(clip, 0, i64::from(u16::MAX))?;
+        } else {
+            let name = at_clip.string(clip)?;
+            at_clip.require(
+                !name.is_empty()
+                    && name.len() <= cs_formats::character::clips::MAX_NAME_BYTES
+                    && !name.chars().any(char::is_control),
+                "invalid clip name",
+            )?;
+        }
+        if let Some(value) = row.get("position") {
+            at.at("position").vector::<3>(value, -F32_MAX, F32_MAX)?;
+        }
+        if let Some(value) = row.get("heading") {
+            at.at("heading").number(value, -F32_MAX, F32_MAX)?;
+        }
+    }
+    if let Some(value) = doc.get("sound") {
+        let at = check.at("sound");
+        let row = at.table(value)?;
+        at.fields(row, &["sound", "restart_every"])?;
+        at.at("sound")
+            .int(at.get(row, "sound")?, 0, i64::from(u32::MAX))?;
+        at.at("restart_every").number(
+            at.get(row, "restart_every")?,
+            f64::from(f32::MIN_POSITIVE),
+            F32_MAX,
+        )?;
+    }
+    Ok(())
 }
 
 fn validate_scene_presentation(check: &Check<'_>, doc: &Doc) -> Checked {
@@ -2630,6 +2734,12 @@ impl<'a> References<'a> {
                     )?;
                     scenes.insert(nation, scene);
                 }
+                // GST-090: a scene a nation selects in must have every slot; other descriptors need none.
+                if let Some(Value::Asset(scene)) = row.get("select_scene")
+                    && let Some(doc) = self.profile.structured_file(scene)
+                {
+                    missing_slot(scene, doc, character_slots(self.profile))?;
+                }
             }
         }
         for name in ["nations", "races", "classes", "creation_stats"] {
@@ -3003,7 +3113,7 @@ mod tests {
                 "[login]\n'group_name.{n}' = 'group/{kk}'",
                 "login.group_name.{n}",
             ),
-            (scene, "slots = []", "slots"),
+            (scene, "slots = 1", "slots"),
             (SPLASH_FILE, too_many.as_str(), "groups"),
             (
                 LOADING_FILE,
@@ -3167,16 +3277,36 @@ mod tests {
         assert_eq!(creation.looks(3, 2), None);
     }
 
+    /// A compiled nations table with one nation (name, history and king label `front.fixture.nation`) that selects
+    /// in `scene`.
+    fn nation_selecting_in(scene: &str) -> Vec<u8> {
+        use cs_formats::table::{NoResolver, RowInput, TableBuilder};
+        let tables = engine::engine_tables().unwrap();
+        let mut nations = TableBuilder::new(tables.get("nations").unwrap());
+        nations.push_row(
+            RowInput::new(())
+                .with("id", 1u32)
+                .with("name", "front.fixture.nation")
+                .with("history", "front.fixture.nation")
+                .with("king_label", "front.fixture.nation")
+                .with("select_scene", scene),
+        );
+        nations.finish(&NoResolver).unwrap().bytes().to_vec()
+    }
+
     #[test]
     fn gst_090_scene_requires_every_slot_index() {
         let file = "profile/front/scenes/sample.toml";
         let first =
             "[[slots]]\nindex=0\nposition=[1,2,3]\nheading=0.5\ncreate_heading=0.25\nspot_from=[4,5,6]\n";
         let second = first.replace("index=0", "index=1");
+        let nations = nation_selecting_in(file);
         let source = |scene: String| {
             MemorySource::new()
                 .with(FRONT_FILE, "[characters]\nslots=2")
                 .with(file, scene)
+                .with("strings/en/front.toml", "\"front.fixture.nation\" = 'Nation'\n")
+                .with("tables/nations.cstbl", nations.clone())
         };
         assert!(load(source(format!("{second}{first}"))).is_ok());
         for bad in [
@@ -3189,6 +3319,94 @@ mod tests {
                 error.problems.iter().any(|problem| problem.file == file
                     && problem.key.as_deref().is_some_and(|key| key.starts_with("slots"))),
                 "{error}"
+            );
+        }
+    }
+
+    /// GST-040A, GST-090: `front.login.scene` names a scene descriptor by name; its `view`, `images`, `figures` and
+    /// `sound` are checked. Only a scene a nation selects in needs every slot, whether or not it is the login scene.
+    #[test]
+    fn gst_040a_gst_090_login_scene_keys_are_checked_and_only_a_select_scene_needs_slots() {
+        let file = "profile/front/scenes/intro.toml";
+        let scene = "
+            backdrop = 0xFF000000
+            view = { eye = [0.2, 0.9, -1.6], at = [-0.2, 1.1, 0.1] }
+            images = [{ texture = 'textures/moon.ktx2', at = [100, 50], scale = 1.3 }, { texture = 'textures/b.ktx2', at = [0, 0] }]
+            figures = [{ model = 'characters/a.cschr', clip = 0 }, { model = 'characters/b.cschr', clip = 'idle', position = [1, 0, 2], heading = 0.5 }]
+            sound = { sound = 35, restart_every = 21.66 }
+        ";
+        let front = "login.scene = 'intro'\n[characters]\nslots = 2\n";
+        let profile = load(MemorySource::new().with(FRONT_FILE, front).with(file, scene)).unwrap();
+        assert_eq!(login_scene(&profile).as_deref(), Some(file));
+        let profile = load(MemorySource::new()).unwrap();
+        assert_eq!(profile.str(LOGIN_SCENE), Some(""));
+        assert_eq!(login_scene(&profile), None, "default none");
+
+        // Not named as the login scene and selected in by no nation, the same file needs no slots either.
+        let unnamed = "[characters]\nslots = 2\n";
+        load(MemorySource::new().with(FRONT_FILE, unnamed).with(file, scene)).unwrap();
+
+        for (bad, key) in [
+            ("view = { eye = [0, 2, 0], at = [0, 1, 0] }", "view.at"),
+            ("view = { eye = [0, 2, 0] }", "view.at"),
+            (
+                "view = { eye = [0, 2, 0], at = [1, 1, 0], up = [0, 1, 0] }",
+                "view.up",
+            ),
+            ("images = [{ at = [0, 0] }]", "images.0.texture"),
+            (
+                "images = [{ texture = 'textures/a.ktx2', at = [0] }]",
+                "images.0.at",
+            ),
+            (
+                "images = [{ texture = 'textures/a.ktx2', at = [0, 0], scale = -1 }]",
+                "images.0.scale",
+            ),
+            ("figures = [{ clip = 0 }]", "figures.0.model"),
+            ("figures = [{ model = 'characters/a.cschr' }]", "figures.0.clip"),
+            (
+                "figures = [{ model = 'characters/a.cschr', clip = -1 }]",
+                "figures.0.clip",
+            ),
+            (
+                "figures = [{ model = 'characters/a.cschr', clip = '' }]",
+                "figures.0.clip",
+            ),
+            (
+                "figures = [{ model = 'characters/a.cschr', clip = 0, slot = 1 }]",
+                "figures.0.slot",
+            ),
+            ("sound = { sound = 35, restart_every = 0 }", "sound.restart_every"),
+            ("sound = { sound = -1, restart_every = 2 }", "sound.sound"),
+            ("sound = { restart_every = 2 }", "sound.sound"),
+        ] {
+            let error = load(MemorySource::new().with(FRONT_FILE, front).with(file, bad)).unwrap_err();
+            assert!(
+                error
+                    .problems
+                    .iter()
+                    .any(|problem| problem.file == file && problem.key.as_deref() == Some(key)),
+                "{bad}: {error}"
+            );
+        }
+
+        // A nation that selects in a scene needs its slots, as the login scene or not.
+        let nations = nation_selecting_in(file);
+        for front in [front, unnamed] {
+            let error = load(
+                MemorySource::new()
+                    .with(FRONT_FILE, front)
+                    .with(file, scene)
+                    .with("strings/en/front.toml", "\"front.fixture.nation\" = 'Nation'\n")
+                    .with("tables/nations.cstbl", nations.clone()),
+            )
+            .unwrap_err();
+            assert!(
+                error
+                    .problems
+                    .iter()
+                    .any(|problem| problem.file == file && problem.key.as_deref() == Some("slots")),
+                "{front}: {error}"
             );
         }
     }

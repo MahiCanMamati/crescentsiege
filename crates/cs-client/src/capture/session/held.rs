@@ -1,10 +1,11 @@
 //! Q-2002 (REF-035): a start's `quests_held`, the quests the replay's server neither starts nor completes during the
-//! session, whatever event would; their records stay absent. The replay's server runs on the copy of the release that
+//! session, whatever event would. The replay's server runs on the copy of the release that
 //! holds a start's `[server]` values (Q-1905): there each held quest's row of the `quests` table offers nothing by
 //! itself (`auto_offer` is `none`), and the server-only `quest_scripts` table has no row for it, so no automatic offer
-//! starts it and none of its own scripts runs. The seeding gives it no record either.
+//! starts it and none of its own scripts runs. The seeding gives it the record [`Start::held_records`] names, if any
+//! (Q-2228, Q-2229), and no other.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cs_engine::assets::Result;
 use cs_formats::table::{
@@ -16,7 +17,7 @@ use cs_server::content::ContentBundle;
 use super::start::Start;
 use crate::session::{
     messages::ServerMessage,
-    npc::{QuestRecord, QuestUpdateReason},
+    npc::{QuestRecord, QuestStatus, QuestUpdateReason},
 };
 
 /// The quest table, role `both`.
@@ -186,13 +187,26 @@ fn cause(reason: QuestUpdateReason) -> &'static str {
     }
 }
 
+fn client_status(status: cs_storage::QuestStatus) -> QuestStatus {
+    match status {
+        cs_storage::QuestStatus::Available => QuestStatus::Available,
+        cs_storage::QuestStatus::Active => QuestStatus::Active,
+        cs_storage::QuestStatus::Ready => QuestStatus::Ready,
+        cs_storage::QuestStatus::Done => QuestStatus::Done,
+    }
+}
+
 /// Q-2002 (REF-035): watches the server's messages to the replay's client for a held quest's record: a
-/// `QuestUpdate` of one, or a `QuestList` holding one. The first such record fails the run; the error names the
+/// `QuestUpdate` of one, or a `QuestList` holding one other than the record the start seeds for it at its first step
+/// (Q-2228, Q-2229). The first such record fails the run; the error names the
 /// quest, what made the record (the update's reason, or the list), the session time and the client's last request.
 /// The messages carry no server event or script ID, so the reason is the most specific cause the client sees.
 #[derive(Debug, Default)]
 pub(super) struct HeldWatch {
     quests: BTreeSet<u32>,
+    /// Q-2228, Q-2229: the status of the record the start seeds for a held quest at its first step, which a
+    /// `QuestList` may carry.
+    seeded: BTreeMap<u32, QuestStatus>,
     /// The name of the last message the client sent, and the session time it was sent at.
     last_sent: Option<(String, Option<f64>)>,
     /// The first held record seen.
@@ -203,6 +217,17 @@ impl HeldWatch {
     /// Watches for the records of `quests`.
     pub fn hold(&mut self, quests: &[u32]) {
         self.quests.extend(quests);
+    }
+
+    /// Watches for the records of the start's held quests, but for the one its seeding gives each (Q-2228, Q-2229).
+    pub fn hold_start(&mut self, start: &Start) {
+        self.hold(&start.quests_held);
+        self.seeded.extend(
+            start
+                .held_records()
+                .into_iter()
+                .map(|(quest, status)| (quest, client_status(status))),
+        );
     }
 
     /// Whether any quest is held.
@@ -237,7 +262,10 @@ impl HeldWatch {
                 )
             }
             ServerMessage::QuestList { part, parts, records } => {
-                match records.iter().find(|record| held(record)) {
+                let seeded = |record: &QuestRecord| {
+                    record.step == 1 && self.seeded.get(&record.quest) == Some(&record.status)
+                };
+                match records.iter().find(|record| held(record) && !seeded(record)) {
                     Some(record) => (record, format!("a QuestList (part {part} of {parts})")),
                     None => return,
                 }
@@ -436,6 +464,42 @@ mod tests {
         // The first held record is the one named.
         watch.received(&update(91, QuestUpdateReason::Complete), Some(3.0));
         assert!(watch.check().unwrap_err().to_string().contains("reason set"));
+    }
+
+    /// Q-2228, Q-2229: a `QuestList` may carry the record the start seeds for a held quest (its status at step 1);
+    /// another status or step of it still fails the run, and so does any `QuestUpdate` of it.
+    #[test]
+    fn q2228_held_watch_lets_the_seeded_record_through_a_quest_list() {
+        let list = |quest, status, step| ServerMessage::QuestList {
+            part: 0,
+            parts: 1,
+            records: vec![QuestRecord {
+                status,
+                step,
+                ..record(quest)
+            }],
+        };
+        let seeded = || {
+            let mut watch = HeldWatch::default();
+            watch.hold(&[91, 7]);
+            watch.seeded.insert(91, QuestStatus::Active);
+            watch
+        };
+        let mut watch = seeded();
+        watch.received(&list(91, QuestStatus::Active, 1), Some(2.5));
+        assert!(watch.check().is_ok());
+        for (quest, status, step) in [
+            (91, QuestStatus::Done, 1),
+            (91, QuestStatus::Active, 2),
+            (7, QuestStatus::Active, 1),
+        ] {
+            let mut watch = seeded();
+            watch.received(&list(quest, status, step), Some(2.5));
+            assert!(watch.check().is_err(), "{quest} {status:?} {step}");
+        }
+        let mut watch = seeded();
+        watch.received(&update(91, QuestUpdateReason::Set), Some(3.0));
+        assert!(watch.check().is_err());
     }
 
     /// Q-2002: a `QuestList` holding a held quest's record fails the run too, before the session clock starts and

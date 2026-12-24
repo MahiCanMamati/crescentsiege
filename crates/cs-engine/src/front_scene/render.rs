@@ -1,4 +1,4 @@
-//! Stages select assets and draws the authored backdrop or zone.
+//! Stages select and login scene assets and draws the authored backdrop or zone.
 
 use std::time::Duration;
 
@@ -15,7 +15,9 @@ use cs_world::effects::{EffectCamera, EffectSettings, FlatGround, part::EffectFr
 use glam::Mat3;
 
 use super::{
-    SelectCamera, SelectShadow, SelectZone, SlotSummary, prepare_select,
+    SelectCamera, SelectShadow, SelectZone, SlotSummary,
+    images::{PreparedImages, SceneImages},
+    login, prepare_select,
     slots::{self, SlotActor, SlotModel, SlotReads, StagedSlot},
 };
 use crate::{
@@ -52,6 +54,10 @@ pub struct SelectScene {
     pub(crate) camera: SelectCamera,
     pub(crate) actors: Vec<SlotActor>,
     pub(crate) objects: Vec<Object>,
+    /// GST-040A: the login scene's figures, in `objects` after the slot models (none at character select).
+    pub(crate) figures: usize,
+    /// GST-040A: the login scene's images, drawn after the clear and before any 3D (none at character select).
+    images: SceneImages,
     pub(crate) background: Background,
 }
 
@@ -73,6 +79,64 @@ impl SelectScene {
         video: SelectVideo,
     ) -> Result<Self> {
         let (actors, objects) = slots::load(assets, &camera, summaries)?;
+        Self::stage(
+            assets,
+            camera,
+            actors,
+            objects,
+            0,
+            options,
+            size,
+            video,
+            SceneImages::none(),
+        )
+    }
+
+    /// GST-040A: stages the login scene `camera`'s descriptor names, its zone or backdrop, camera, fog and lights as
+    /// at character select, with its figures and images and no slot models. A figure or image whose assets are
+    /// missing is logged and left out; a figure whose textures stream in on the host's worker pool is kept while they
+    /// load, and logged and left out at the first [`Self::advance`] after they fail. The images draw after the clear,
+    /// under the sky and all other 3D.
+    pub fn load_login(
+        assets: &mut Assets,
+        camera: SelectCamera,
+        options: RenderOptions,
+        size: PixelSize,
+        video: SelectVideo,
+    ) -> Result<Self> {
+        let objects = login::load(assets, &camera)?;
+        let images = SceneImages::load(
+            assets,
+            &camera.descriptor.id,
+            &camera.descriptor.data.images,
+            options,
+        )?;
+        let figures = objects.len();
+        Self::stage(
+            assets,
+            camera,
+            Vec::new(),
+            objects,
+            figures,
+            options,
+            size,
+            video,
+            images,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage(
+        assets: &mut Assets,
+        camera: SelectCamera,
+        actors: Vec<SlotActor>,
+        objects: Vec<Object>,
+        figures: usize,
+        options: RenderOptions,
+        size: PixelSize,
+        video: SelectVideo,
+        images: SceneImages,
+    ) -> Result<Self> {
         let presentation = SelectZone::new(&camera, video.view_distance);
         let background = if let Some(zone) = &camera.descriptor.data.zone {
             let zones = zones_for_release(&assets.resolver, &assets.profile)?
@@ -105,8 +169,26 @@ impl SelectScene {
             camera,
             actors,
             objects,
+            figures,
+            images,
             background,
         })
+    }
+
+    /// GST-040A: the login scene's figures that loaded, in descriptor order.
+    pub fn figure(&self, index: usize) -> Option<&crate::scene::Character> {
+        if index >= self.figures {
+            return None;
+        }
+        match &self.objects.get(self.actors.len() + index)?.preview {
+            Preview::Character(character) => Some(character),
+            Preview::Geometry(_) => None,
+        }
+    }
+
+    /// The index in `objects` of the create preview: after the slot models and figures.
+    fn preview_index(&self) -> usize {
+        self.actors.len() + self.figures
     }
 
     /// The zone the scene stands in, whose sky it draws; `None` for a scene on a backdrop, which draws no sky.
@@ -166,7 +248,7 @@ impl SelectScene {
     /// Placement used to draw a select actor or the current creation preview.
     pub fn model_heading(&self, slot: u8, creating: bool) -> Option<f32> {
         let index = if creating {
-            self.actors.len()
+            self.preview_index()
         } else {
             self.actors.iter().position(|actor| actor.slot == slot)?
         };
@@ -178,7 +260,7 @@ impl SelectScene {
     /// and weapon glows are loaded into the scene's effects: in a hosted scene ([`Self::use_host_pool`]) on the pool,
     /// attached once loaded; otherwise at once.
     pub fn set_create_preview(&mut self, assets: &mut Assets, preview: Option<Object>) -> Result<()> {
-        self.objects.truncate(self.actors.len());
+        self.objects.truncate(self.preview_index());
         if let Some(object) = &preview {
             self.add_effects(assets, object)?;
         }
@@ -304,7 +386,8 @@ impl SelectScene {
 
     /// The preview at the create slot, if the current draft has a drawable race.
     pub fn create_preview_mut(&mut self) -> Option<&mut Object> {
-        self.objects.get_mut(self.actors.len())
+        let index = self.preview_index();
+        self.objects.get_mut(index)
     }
 
     /// Update paths, spot and poses once per shown frame before preparing a draw.
@@ -323,7 +406,10 @@ impl SelectScene {
         for (actor, object) in self.actors.iter_mut().zip(&mut self.objects) {
             actor.update(object, &self.camera, dt)?;
         }
-        Ok(())
+        let figures = self.actors.len()..self.preview_index();
+        self.figures -= login::drop_failed(&self.camera.descriptor.id, &mut self.objects, figures);
+        let figures = self.actors.len()..self.preview_index();
+        login::advance(self.objects.get_mut(figures).unwrap_or_default(), dt)
     }
 
     /// Route the zone's sound areas to the host mixer at the current select camera position.
@@ -397,6 +483,7 @@ impl SelectScene {
                 character.hold_preview();
             }
         }
+        let images = self.images.prepare(&assets.gpu, size);
         match &mut self.background {
             Background::Zone(world) => {
                 if let Some(zone) = &mut world.select {
@@ -424,6 +511,7 @@ impl SelectScene {
                         }),
                         elapsed: Some(elapsed),
                         draw_only: true,
+                        images: Some(&images),
                         ..WorldFrame::default()
                     },
                     SelectShadow {
@@ -442,6 +530,7 @@ impl SelectScene {
                     elapsed,
                     self.camera.descriptor.backdrop(),
                     video,
+                    &images,
                 )
             }
         }
@@ -573,6 +662,7 @@ impl Backdrop {
     /// The backdrop scene's draw (F9, ENG-012): it only prepares draw data. The characters' attached effects, which
     /// the update attaches, rebuild theirs from where the update left them; `elapsed` only drives the texture
     /// animation clocks.
+    #[allow(clippy::too_many_arguments)]
     fn prepare(
         &mut self,
         assets: &Assets,
@@ -581,6 +671,7 @@ impl Backdrop {
         elapsed: Duration,
         clear: cs_render::Color,
         video: SelectVideo,
+        images: &PreparedImages,
     ) -> Result<PreparedScene> {
         let gpu = &assets.gpu;
         if self.target.as_ref().is_none_or(|target| target.size() != size) {
@@ -624,7 +715,13 @@ impl Backdrop {
         self.effects
             .prepare_characters(gpu, false)
             .submit_other(&mut frame)?;
-        Ok(target.prepare(frame, clear, |_, _| {})?)
+        // GST-040A: the first stage's hook runs after the clear and before any of the scene's draws.
+        let first = cs_render::passes::ScenePass::Sky;
+        Ok(target.prepare(frame, clear, |stage, pass| {
+            if stage == first {
+                images.draw(pass);
+            }
+        })?)
     }
 }
 

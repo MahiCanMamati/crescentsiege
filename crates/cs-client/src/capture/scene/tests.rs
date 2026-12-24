@@ -3607,3 +3607,108 @@ fn eng_046_eng_067_a_still_newer_list_cancels_the_pending_slot_loads_and_the_sho
         Some("characters/hero/sword.csplug")
     );
 }
+
+/// GST-040A: a solid white texture for the login scene's image.
+const LOGIN_TEXTURE: &str = "textures/login_moon.ktx2";
+
+fn with_login_texture(root: &std::path::Path) {
+    use cs_formats::texture::{
+        self, AlphaHint, ColorSpace, Metadata, Payload, PixelFormat, Supercompression, TextureInfo,
+        TextureShape, WriteTexture,
+    };
+    let (width, height) = (64, 48);
+    let pixels = vec![255_u8; width as usize * height as usize * 4];
+    let bytes = texture::write(&WriteTexture {
+        info: TextureInfo {
+            width,
+            height,
+            shape: TextureShape::D2,
+            payload: Payload::Native(PixelFormat::Rgba8),
+            color_space: ColorSpace::Srgb,
+            color_primaries: 1,
+            premultiplied_alpha: false,
+            metadata: Metadata {
+                alpha: Some(AlphaHint::Opaque),
+                ..Metadata::default()
+            },
+        },
+        supercompression: Supercompression::None,
+        levels: &[pixels.as_slice()],
+        global_data: &[],
+    })
+    .unwrap();
+    std::fs::write(root.join(LOGIN_TEXTURE), bytes).unwrap();
+}
+
+/// GST-040A: the front's login scene `intro`: a black backdrop, a fixed view of the synthetic hero walking at the
+/// origin, and the white image at the top-left corner at twice its size.
+fn with_login_scene(source: &mut cs_profile::MemorySource) {
+    source.insert(
+        cs_profile::engine::front::FRONT_FILE,
+        format!("login.scene = 'intro'\n{}", fixture::FRONT),
+    );
+    source.insert(
+        "profile/front/scenes/intro.toml",
+        format!(
+            "
+            backdrop = 0xFF000000
+            view = {{ eye = [0, 1, 4], at = [0, 1, 0] }}
+            lights = [{{ kind = 'directional', direction = [0, -1, -1], diffuse = [1, 1, 1, 1], ambient = [0.5, 0.5, 0.5, 1] }}]
+            images = [{{ texture = '{LOGIN_TEXTURE}', at = [0, 0], scale = 2 }}]
+            figures = [{{ model = 'characters/hero/hero.cschr', clip = 'walk' }}]
+            "
+        ),
+    );
+}
+
+// GST-040A: with `front.login.scene` the scene host draws the login scene behind the login screen's windows from the
+// first frame: the image covers (0, 0) to (64 · 128 ÷ 1024 · 2, 48 · 96 ÷ 768 · 2) in its texture's colour and the
+// figure is drawn and plays its clip. Without it the host stages nothing and the frame is the backdrop, as before.
+#[test]
+fn gst_040a_the_login_screen_draws_its_scene_behind_the_windows_and_none_without_one() {
+    let mut session =
+        Session::start_at_world_list(with_login_texture, with_login_scene, None, false, CHARACTERS);
+    assert_eq!(session.front.screen(), Screen::Login);
+    assert!(session.front.login_camera().is_some());
+    session.frame();
+    let scene = session.scene.login.as_ref().expect("the login scene is staged");
+    let start = scene.figure(0).expect("the figure is loaded").frame();
+    let pixels = session.drawn_pixels();
+    let pixel = |x: usize, y: usize| pixels[y * 128 + x];
+    for y in 0..24 {
+        for x in 0..32 {
+            let inside = x < 16 && y < 12;
+            assert_eq!(
+                pixel(x, y),
+                if inside { [255; 4] } else { [0, 0, 0, 255] },
+                "({x}, {y})"
+            );
+        }
+    }
+    let lit = pixels
+        .iter()
+        .enumerate()
+        .filter(|(i, pixel)| (i % 128 >= 32 || i / 128 >= 24) && **pixel != [0, 0, 0, 255])
+        .count();
+    assert!(lit > 0, "the figure is drawn");
+    session.frame();
+    session.frame();
+    let scene = session.scene.login.as_ref().unwrap();
+    assert!(
+        scene.figure(0).unwrap().frame() > start,
+        "the figure's clip advances"
+    );
+
+    let mut session = Session::start_at_world_list(with_login_texture, |_| {}, None, false, CHARACTERS);
+    assert_eq!(session.front.screen(), Screen::Login);
+    session.frame();
+    assert!(session.front.login_camera().is_none());
+    assert!(session.scene.login.is_none(), "no login scene is staged");
+    assert!(
+        session
+            .drawn_pixels()
+            .iter()
+            .all(|pixel| *pixel == [0, 0, 0, 255]),
+        "the frame is the login screen's backdrop 0xFF000000, as before"
+    );
+}
