@@ -2176,6 +2176,7 @@ impl FrontRuntime {
             let target = entities.store.get(id)?;
             Some(entities.attack_distance(target, scene, &rules))
         });
+        let was_auto_running = controls.mover.auto_run;
         let movement_input = if movement_held { None } else { Some(&input) };
         let empty_input = Default::default();
         let result = controls.step(
@@ -2186,6 +2187,8 @@ impl FrontRuntime {
             size,
             gm,
         );
+        let move_menu = controls.mover.mode != cs_world::movement::Mode::Stopped
+            && (result.close_move_windows || (!was_auto_running && controls.mover.auto_run));
         input.mouse.left = left;
         self.input.frame = input;
         self.player.as_mut()?.sync_placement(controls, Some(entities));
@@ -2229,6 +2232,15 @@ impl FrontRuntime {
             self.merchant_movement_question();
         }
         self.update_hud_location();
+        if move_menu
+            && let Some(hud) = &self.hud
+            && let Some(id) = hud.items.npc_windows.npc.menu_window(&hud.item_windows)
+        {
+            self.ui.windows.hide(id);
+            if !result.close_move_windows && !effects.close_move_windows {
+                self.close_hidden_npc_items();
+            }
+        }
         if result.close_move_windows || effects.close_move_windows {
             self.close_social_menu();
             let windows: Vec<_> = self

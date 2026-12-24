@@ -137,7 +137,7 @@ impl Npc {
             .filter(|_| self.menu.as_ref().is_some_and(|menu| menu.npc == npc))
     }
 
-    pub(super) fn menu_window(&self, windows: &Windows) -> Option<WindowId> {
+    pub(crate) fn menu_window(&self, windows: &Windows) -> Option<WindowId> {
         windows.id(&self.menu.as_ref()?.window)
     }
 
