@@ -377,13 +377,25 @@ impl Chat {
                     .flatten(),
                 pass_through: pass_through.iter().filter_map(|name| find(name)).collect(),
                 drag_handles: (!handles.is_empty()).then(|| {
-                    handles
+                    let mut controls: Vec<_> = handles
                         .iter()
                         .filter(|row| {
                             row.views.is_empty() || row.views.iter().any(|&v| usize::from(v) == view)
                         })
                         .filter_map(|row| find(&row.control))
-                        .collect()
+                        .collect();
+                    // The Info caption has no control ID in the 1534 layout.
+                    if role == WindowRole::InfoBox
+                        && let Some(base) = find("base_msgwnd").and_then(|id| tree.node(id))
+                        && let Some(&caption) = base.children().iter().find(|&&id| {
+                            tree.node(id).is_some_and(|node| {
+                                node.control_id.is_empty() && matches!(node.kind, NodeKind::Text(_))
+                            })
+                        })
+                    {
+                        controls.push(caption);
+                    }
+                    controls
                 }),
             };
             ui.set_window_pointer(id, pointer);
