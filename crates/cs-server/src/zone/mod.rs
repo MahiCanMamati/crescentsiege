@@ -1445,8 +1445,17 @@ impl ZoneHandle {
         count: u32,
         source: inventory::ConsumeSource,
     ) -> crate::inventory::ItemOutcome<()> {
-        self.edit_inventory(id, inventory::Edit::TakeNumber { item, count, source }, None)
-            .await
+        self.edit_inventory(
+            id,
+            inventory::Edit::TakeNumber {
+                item,
+                count,
+                source,
+                from: None,
+            },
+            None,
+        )
+        .await
     }
 
     #[allow(dead_code, reason = "internal item mutation API for the request handlers")]

@@ -582,9 +582,10 @@ impl Placement {
     }
 
     /// REF-020A: where the placement stands from the start character at `origin` facing `heading` (radians): its
-    /// `ground`, `ahead` or `within` point, at ZON-044's ground height there with the character's height (`origin`'s
-    /// y) as the reference height, so a placement on a raised floor stands on the floor the character stands on
-    /// (Q-2236). None off the terrain.
+    /// `ground`, `ahead` or `within` point, at ZON-044's ground height there with `origin`'s y as the reference height,
+    /// so a placement on a raised floor stands on the floor the character stands on (Q-2236). That y is the height
+    /// INP-097 gives for the start ([`ZoneGround::start_height`], the height the client places itself at), for every
+    /// kind of placement (Q-2245); none stands below the terrain ([`ZoneGround::height`]). None off the terrain.
     pub fn position(&self, ground: &ZoneGround, [px, py, pz]: [f32; 3], heading: f32) -> Option<[f32; 3]> {
         let ground = |[x, z]: [f32; 2]| ground.height([x, z], py).map(|y| [x, y, z]);
         let offset = |distance, heading: f32| {
@@ -609,12 +610,13 @@ impl Placement {
     }
 }
 
-/// The replay zone's ground for its placements (REF-020A, Q-2236): its terrain (TER-031) and the surfaces of its
-/// collision faces (ZON-043), with the profile's collision settings.
+/// The replay zone's ground for its placements (REF-020A, Q-2236) and their reference height (Q-2245): its terrain
+/// (TER-031) and the surfaces of its collision faces (ZON-043), with the profile's collision and movement settings.
 pub(super) struct ZoneGround {
     terrain: cs_world::terrain::Terrain,
     collision: cs_world::collision::ZoneCollision,
     settings: cs_world::collision::CollisionSettings,
+    movement: cs_world::movement::MovementSettings,
 }
 
 impl ZoneGround {
@@ -628,6 +630,7 @@ impl ZoneGround {
             terrain,
             collision: cs_world::assembly::map_collision(zone),
             settings: cs_world::collision::CollisionSettings::from_profile(profile)?,
+            movement: cs_world::movement::MovementSettings::from_profile(profile),
         })
     }
 
@@ -644,6 +647,48 @@ impl ZoneGround {
         self.collision
             .ground_height(xz, reference_y.max(terrain), &self.settings, |_| Some(terrain))
             .map(|ground| ground.height)
+    }
+
+    /// Q-2245 (REF-020A): the start `[x, y, z]` in zone `zone` at the height INP-097 gives for it, the client's own
+    /// placement rule ([`cs_world::movement::placement_height`]) applied once to the start's given `y`: the reference
+    /// height of the start's placements. Off the terrain, the given `y`.
+    pub fn start_height(&self, zone: u16, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let point = cs_world::movement::Vec2::new(x, z);
+        let y = cs_world::movement::placement_height(&StartWorld(self), &self.movement, zone, point, y)
+            .unwrap_or(y);
+        [x, y, z]
+    }
+}
+
+/// Q-2245: the replay zone's ground as the client's movement world (`ZoneGeometry`) gives INP-097 its terrain and
+/// surfaces: the terrain's height and the zone's collision faces, without placed objects or characters.
+struct StartWorld<'a>(&'a ZoneGround);
+
+impl cs_world::movement::MovementWorld for StartWorld<'_> {
+    fn inside(&self, point: cs_world::movement::Vec2) -> bool {
+        self.0.terrain.is_inside(point)
+    }
+
+    fn terrain_height(&self, point: cs_world::movement::Vec2) -> Option<f32> {
+        self.0.terrain.height_at(point)
+    }
+
+    fn terrain_allows(&self, from: cs_world::movement::Vec2, to: cs_world::movement::Vec2) -> bool {
+        self.0.terrain.allows_move(from, to, true, false)
+    }
+
+    fn surface(&self, point: cs_world::movement::Vec2, reference_y: f32) -> Option<cs_world::collision::Hit> {
+        self.0.collision.nearest_surface(point, reference_y)
+    }
+
+    fn probe(
+        &self,
+        _: cs_world::movement::Vec3,
+        _: cs_world::movement::Vec3,
+        _: f32,
+        _: Option<f32>,
+    ) -> Option<cs_world::collision::Hit> {
+        None
     }
 }
 

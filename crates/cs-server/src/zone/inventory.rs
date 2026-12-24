@@ -59,6 +59,9 @@ pub(crate) enum Edit {
         item: u32,
         count: u32,
         source: ConsumeSource,
+        /// The place taken from first when it holds the item (an item cast's used place,
+        /// SKS-039, Q-2242); then ISV-034's order.
+        from: Option<ItemPlace>,
     },
     Take {
         serial: u64,
@@ -523,12 +526,17 @@ impl Zone {
                 }
                 (places, edit_reason)
             }
-            Edit::TakeNumber { item, count, source } => {
+            Edit::TakeNumber {
+                item,
+                count,
+                source,
+                from,
+            } => {
                 let (kind, reason) = match source {
                     ConsumeSource::Script => (edit_kind, edit_reason),
                     ConsumeSource::Skill => (ItemLogKind::Skill, InventoryReason::Skill),
                 };
-                let (places, taken) = profile.take_number(&before, item, count)?;
+                let (places, taken) = profile.take_number_from(&before, item, count, from)?;
                 audit.extend(
                     taken
                         .into_iter()

@@ -4,6 +4,10 @@ Format and public-interface changes (ARCH-012).
 
 ## Unreleased
 
+- Profile API 3.0: `familiars.entity_name` (enum `record` or `template`, default `record`;
+  `profile/world/companions.toml` `[familiars]`), the name a familiar's `EntitySpawn` carries: the record's name,
+  or with `template` none, so the client shows its template's name. The familiar's window keeps the record's
+  name (FMS-030, FMS-150, Q-2243).
 - Profile API 3.0: the `quests` table's `giver` entries gain `list_order` (u32, nullable) and `text` (string ID,
   nullable). A quest sorts in an NPC's list by the `list_order` of its first giver entry for that NPC that fits the
   character, else by the quest's own (Q-2200); the list's greeting is the first listed quest's first fitting entry's

@@ -232,6 +232,12 @@ impl WorldControls {
         true
     }
 
+    /// The server's tick rate (Hz) the entry gave.
+    #[cfg(feature = "dev")]
+    pub(crate) fn tick_rate(&self) -> u16 {
+        self.reports.tick_rate
+    }
+
     pub(crate) fn zone(&self) -> u16 {
         self.zone
     }

@@ -3992,6 +3992,134 @@ async fn q1903_server_menu_step_opens_the_npc_menu_without_a_selection() {
     );
 }
 
+/// REF-020A, INP-097 (Q-2239): a start at `y = 0` over terrain 12.5 m up. The server enters the character at 0, as
+/// given; the client places itself on the terrain, and the setup puts the server's character at that height with the
+/// client's own stop report before the placements. The NPC placed on the terrain beside the start (about 12.8 m from
+/// the given height, beyond `npc.window_range`, and 2.7 m from the client's) is then within the server's reach, so the
+/// right press talks to it and its menu is shown. The client's height is not noted as a difference from the start's.
+#[tokio::test]
+async fn q2239_a_start_at_y_0_on_raised_ground_talks_to_a_placed_npc() {
+    const GROUND: f32 = 12.5;
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(
+        &content,
+        |files| {
+            fixture_files(files, false);
+            for (path, text) in [
+                (
+                    "tables/npc_templates.toml",
+                    "[[row]]\nid = 7\nkind = 'npc'\nname = 'npc.sage'\nlook = 1\nattackable = false\n",
+                ),
+                (
+                    "tables/npc_combat.toml",
+                    "[[row]]\nid = 7\nhp_max = 50\naggression = 'peaceful'\nmenu = 1\n",
+                ),
+                (
+                    "tables/npc_menus.toml",
+                    "[[row]]\nid = 1\nchoices = [{ control = 'btn_close', action = 'close' }]\n",
+                ),
+                (
+                    "zones/synthetic.cszsrv",
+                    "format = 1\nstart = { position = [12.0, 12.5, 12.0], heading = 0.0 }\n",
+                ),
+            ] {
+                files.insert(path.into(), text.as_bytes().to_vec());
+            }
+            npc_menu_window(files);
+            let raised = cs_formats::terrain::Terrain {
+                header: cs_formats::terrain::Header {
+                    samples_per_side: 33,
+                    cell_size: 4.0,
+                    origin: [-32.0, 0.0],
+                    layer_blend: cs_formats::terrain::LayerBlend::Add,
+                    colour_map_double_inset: false,
+                },
+                heights: vec![GROUND; 33 * 33],
+                normals: None,
+                cells: vec![
+                    cs_formats::terrain::Cell {
+                        tiles: [cs_formats::terrain::NO_TILE; 2],
+                        orientations: [0; 2],
+                        colour_map_cell: false,
+                    };
+                    32 * 32
+                ],
+                tiles: None,
+                colour_map: None,
+                light_map: None,
+                water: None,
+            };
+            files.insert(
+                "terrain/synthetic.csterrain".into(),
+                cs_formats::terrain::write(&raised).unwrap(),
+            );
+        },
+        &BTreeMap::new(),
+    );
+    let root = fixture.path().join("reference");
+    let folder = root.join("hud/raised-start");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("capture.toml"),
+        "kind = 'screenshot'\nviewport = { width = 1024, height = 768 }\n[tolerance]\nchannel = 255\n\
+         within = 1\nmean = 255\nreason = 'The menu is checked through the windows the replay shows'\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("start.toml"),
+        r#"
+[session.start]
+[session.start.character]
+race = 1
+class = 1
+level = 1
+zone = 1
+position = [12, 0, 12]
+heading = 0
+[[session.start.placements]]
+id = "sage"
+kind = "npc"
+template = 7
+ground = [11, 14.5]
+heading = 90
+"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("steps.toml"),
+        "[[step]]\nt = 1.0\naction = 'rclick'\nx = 0\ny = 0\nentity = 'sage'\n\
+         [[step]]\nt = 1.8\naction = 'mark'\nname = 'image'\n",
+    )
+    .unwrap();
+    image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+        .save(folder.join("image.png"))
+        .unwrap();
+    let report = fixture.path().join("report");
+    let output = capture_cli(
+        "--run-captures",
+        &root,
+        &content.join("channels/live.release"),
+        &report,
+        &[],
+    )
+    .await;
+    let summary: serde_json::Value = fs::read(report.join("raised-start/summary.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    assert!(output.status.success(), "{}\n{summary}", describe(&output));
+    let windows = still_windows(&summary);
+    assert!(windows.iter().any(|name| name == "npc_menu"), "{summary}");
+    let notes = summary["setup_notes"].as_array().unwrap();
+    assert!(
+        !notes
+            .iter()
+            .any(|note| note.as_str().unwrap().starts_with("wanted zone")),
+        "{summary}"
+    );
+}
+
 /// REF-030, REF-033 (Q-1931): a `click` step with `menu = "server"` on an npc placement stands for a menu opened by
 /// command, as an `rclick` with it does (Q-1903). The replay adds no selecting click and the click presses nothing, so
 /// it selects nothing; the replay's server sends the NPC's menu as talking to it does. At the still the menu is shown,

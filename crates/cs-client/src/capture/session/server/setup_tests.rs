@@ -1877,6 +1877,11 @@ const RAISED_FLOOR: f32 = 3.0;
 
 /// Q-2236: the synthetic zone's terrain, flat at [`FLOOR_TERRAIN`] over x from −32 to 96 and z from 0 to 128.
 fn raised_floor_terrain() -> cs_formats::terrain::Terrain {
+    raised_floor_terrain_at(FLOOR_TERRAIN)
+}
+
+/// As [`raised_floor_terrain`], flat at `height`.
+fn raised_floor_terrain_at(height: f32) -> cs_formats::terrain::Terrain {
     cs_formats::terrain::Terrain {
         header: cs_formats::terrain::Header {
             samples_per_side: 33,
@@ -1885,7 +1890,7 @@ fn raised_floor_terrain() -> cs_formats::terrain::Terrain {
             layer_blend: cs_formats::terrain::LayerBlend::Add,
             colour_map_double_inset: false,
         },
-        heights: vec![FLOOR_TERRAIN; 33 * 33],
+        heights: vec![height; 33 * 33],
         normals: None,
         cells: vec![
             cs_formats::terrain::Cell {
@@ -1905,13 +1910,17 @@ fn raised_floor_terrain() -> cs_formats::terrain::Terrain {
 /// Q-2236: a synthetic two-floor zone: its terrain ([`raised_floor_terrain`]) and, in its one 32 m grid cell, an
 /// upward floor at [`RAISED_FLOOR`] over x and z from 0 to 16.
 fn raised_floor_zone() -> cs_formats::zone::Zone {
+    raised_floor_zone_at(RAISED_FLOOR)
+}
+
+/// As [`raised_floor_zone`], with its floor at `y`.
+fn raised_floor_zone_at(y: f32) -> cs_formats::zone::Zone {
     use cs_formats::zone::{CellType, Face, Grid, GridLists, Header, Zone};
     let floor = |vertices: [[f32; 3]; 3]| Face {
         vertices,
         wall: false,
         arrival: false,
     };
-    let y = RAISED_FLOOR;
     let cell_types = vec![CellType::Normal];
     let lists = GridLists::from_lists(&cell_types, 1, [vec![0u32, 1]]).unwrap();
     Zone {
@@ -1942,6 +1951,82 @@ fn raised_floor_zone() -> cs_formats::zone::Zone {
         flags: Vec::new(),
         birds: Vec::new(),
     }
+}
+
+/// The synthetic two-floor zone's ground as the client's movement world holds it, its terrain flat at `terrain` and its
+/// floor at `floor`, for the height INP-097 places the client at (Q-2239).
+struct ClientGround {
+    terrain: cs_world::terrain::Terrain,
+    collision: cs_world::collision::ZoneCollision,
+}
+
+impl ClientGround {
+    fn new(terrain: f32, floor: f32) -> Self {
+        let profile = cs_profile::Profile::defaults(
+            &cs_profile::engine::profile_schema().unwrap(),
+            &cs_profile::engine::engine_tables().unwrap(),
+        );
+        Self {
+            terrain: cs_world::terrain::Terrain::new(
+                raised_floor_terrain_at(terrain),
+                cs_profile::engine::terrain::TerrainSettings::from_profile(&profile),
+            )
+            .unwrap(),
+            collision: cs_world::assembly::map_collision(&raised_floor_zone_at(floor)),
+        }
+    }
+
+    /// The height INP-097 places a client sent to `[x, y, z]` in outdoor zone 1 at; None off the terrain.
+    fn placed(&self, [x, y, z]: [f32; 3]) -> Option<f32> {
+        let profile = cs_profile::Profile::defaults(
+            &cs_profile::engine::profile_schema().unwrap(),
+            &cs_profile::engine::engine_tables().unwrap(),
+        );
+        let settings = cs_world::movement::MovementSettings::from_profile(&profile);
+        cs_world::movement::placement_height(self, &settings, 1, cs_world::movement::Vec2::new(x, z), y)
+    }
+}
+
+impl cs_world::movement::MovementWorld for ClientGround {
+    fn inside(&self, point: cs_world::movement::Vec2) -> bool {
+        self.terrain.is_inside(point)
+    }
+    fn terrain_height(&self, point: cs_world::movement::Vec2) -> Option<f32> {
+        self.terrain.height_at(point)
+    }
+    fn terrain_allows(&self, _: cs_world::movement::Vec2, _: cs_world::movement::Vec2) -> bool {
+        true
+    }
+    fn surface(&self, point: cs_world::movement::Vec2, reference_y: f32) -> Option<cs_world::collision::Hit> {
+        self.collision.nearest_surface(point, reference_y)
+    }
+    fn probe(
+        &self,
+        _: cs_world::movement::Vec3,
+        _: cs_world::movement::Vec3,
+        _: f32,
+        _: Option<f32>,
+    ) -> Option<cs_world::collision::Hit> {
+        None
+    }
+}
+
+/// Q-2239 (REF-020A, INP-097): the client places itself once at a start in the synthetic two-floor zone. With `y` = 0
+/// a floor above the terrain loses to the terrain, also one less than a metre up (placed again from the terrain, it
+/// would be taken); a floor below the terrain, nearer to 0, wins. A start on the floor stands on it; off the terrain
+/// the start keeps its height.
+#[test]
+fn q2239_a_start_stands_where_the_client_places_itself() {
+    let high = ClientGround::new(FLOOR_TERRAIN, RAISED_FLOOR);
+    assert_eq!(high.placed([5.0, 0.0, 5.0]), Some(FLOOR_TERRAIN));
+    assert_eq!(high.placed([5.0, RAISED_FLOOR, 5.0]), Some(RAISED_FLOOR));
+    let low_floor = FLOOR_TERRAIN + 0.75;
+    let low = ClientGround::new(FLOOR_TERRAIN, low_floor);
+    assert_eq!(low.placed([5.0, 0.0, 5.0]), Some(FLOOR_TERRAIN));
+    assert_eq!(low.placed([5.0, FLOOR_TERRAIN, 5.0]), Some(low_floor));
+    let below = ClientGround::new(FLOOR_TERRAIN + 12.0, FLOOR_TERRAIN + 10.5);
+    assert_eq!(below.placed([5.0, 0.0, 5.0]), Some(FLOOR_TERRAIN + 10.5));
+    assert_eq!(low.placed([500.0, 7.0, 500.0]), None);
 }
 
 /// Q-2236 (REF-020A, ZON-044): a `ground`, `ahead` or `within` placement stands at the ground height with the start
@@ -2049,6 +2134,194 @@ fn q2236_replay_places_on_the_raised_floor_of_the_zone() {
         assert_eq!(placed.position, [12.0, height, 4.0], "{reference}");
     }
     local.shutdown().unwrap();
+}
+
+/// REF-020A, INP-097 (Q-2239): a start at `y = 0` over ground higher than 0 (the terrain 12 m up, at 12.5, with a
+/// floor 1.5 m below it, both under the start) is stored and entered at its position as given, so the server holds the
+/// character at 0. The client places itself once, on the floor below the terrain, the surface nearer to 0, and the
+/// setup puts the server's character there with the stop report the client's first move report would be, before any
+/// placement: the server takes it without a correction. An `ahead` NPC placed from the client's height (on the terrain,
+/// as Q-2236 places it) is then within the server's 3D reach (`npc.window_range`), so `Interact` gets its reply; from
+/// the given height it is not.
+#[test]
+fn q2239_a_start_at_y_0_on_raised_ground_reaches_a_placed_npc_from_the_client_s_height() {
+    const LIFT: f32 = 12.0;
+    let terrain_height = FLOOR_TERRAIN + LIFT;
+    let floor = terrain_height - 1.5;
+    let temp = tempfile::tempdir().unwrap();
+    let zone = raised_floor_zone_at(floor).to_bytes().unwrap();
+    let terrain = cs_formats::terrain::write(&raised_floor_terrain_at(terrain_height)).unwrap();
+    let release = release(
+        &temp.path().join("content"),
+        None,
+        "per_level",
+        &ZONE_SPAWN,
+        &[
+            ("zones/synthetic.cszone", &zone),
+            ("terrain/synthetic.csterrain", &terrain),
+        ],
+    );
+    // CHARACTER starts at [5, 0, 5], over the floor, facing +z.
+    let start = format!(
+        "[session.start]\n{CHARACTER}\n[[session.start.placements]]\nid = 'keeper'\nkind = 'npc'\ntemplate = 1\n\
+         ahead = 2\n"
+    );
+    let local = replay_release(temp.path(), &start, &release).unwrap();
+    let (character, _) = local.replay.unwrap();
+    let stored = local
+        .runtime
+        .block_on(local.server.storage().load_character(character).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state.position, [5.0, 0.0, 5.0], "the stored start");
+    let (bot, enter, _) = local.runtime.block_on(login_own(&local));
+    assert_eq!(enter.position, [5.0, 0.0, 5.0], "the server's character on entry");
+    let mut own = Own {
+        bot,
+        entity: enter.entity,
+    };
+    // The client half: INP-097 places the client on the floor below the terrain.
+    let placed = ClientGround::new(terrain_height, floor)
+        .placed(enter.position)
+        .unwrap();
+    assert_eq!(placed, floor, "the height the client takes");
+    let shown = [5.0, placed, 5.0];
+    let keeper = Placement {
+        ahead: Some(2.0),
+        ..keeper_placement()
+    };
+    let npc = local.spawn(&keeper, shown, 0.0).unwrap();
+    assert_eq!(npc.position, [5.0, terrain_height, 7.0]);
+    let reply = |message: &ServerMessage| match message {
+        ServerMessage::NpcMenu(menu) if menu.npc == npc.id => Some("menu"),
+        ServerMessage::EntityAction(action) if action.id == npc.id => Some("talk"),
+        ServerMessage::MoveCorrection(_) => Some("correction"),
+        _ => None,
+    };
+    // What the server answers until it is quiet for half a second.
+    let answers = |own: &mut Own| {
+        local.runtime.block_on(async {
+            let mut seen = Vec::new();
+            while let Ok(message) = tokio::time::timeout(Duration::from_millis(500), own.bot.recv()).await {
+                seen.extend(reply(&message.unwrap()));
+            }
+            seen
+        })
+    };
+    // From the given height the NPC is out of reach: the server answers nothing.
+    own.send(cs_proto::ClientMessage::Interact(cs_proto::Interact {
+        target: npc.id,
+    }));
+    assert_eq!(answers(&mut own), Vec::<&str>::new(), "from the given height");
+    // The setup's stop report at the client's height, as the client's controls send it (their first, seq 0).
+    own.send(cs_proto::ClientMessage::MoveInput(cs_proto::MoveInput {
+        seq: 0,
+        tick: enter.tick,
+        position: shown,
+        heading: enter.heading,
+        mode: cs_proto::MoveMode::Stop,
+        speed: Some(0.0),
+    }));
+    assert_eq!(answers(&mut own), Vec::<&str>::new(), "the stop report");
+    own.send(cs_proto::ClientMessage::Interact(cs_proto::Interact {
+        target: npc.id,
+    }));
+    assert_eq!(own.receives(&local, "the NPC's reply to Interact", reply), "talk");
+    local.shutdown().unwrap();
+}
+
+/// Q-2245 (REF-020A): a start at `[5, y, 5]` in the synthetic two-floor zone, its terrain flat at `terrain` and its floor
+/// at `floor` (over x and z from 0 to 16), with a player placement `friend` at `ground = [12, 4]`, on the floor's area.
+/// Returns the height the client places itself at (INP-097 once from `y`), the placed player's stored position, and
+/// where an NPC placement at `ground = [12, 6]` stands when spawned from the client's height, as the setup spawns it.
+fn q2245_start_placements(terrain: f32, floor: f32, y: f32) -> (f32, [f32; 3], [f32; 3]) {
+    let temp = tempfile::tempdir().unwrap();
+    let zone = raised_floor_zone_at(floor).to_bytes().unwrap();
+    let terrain_bytes = cs_formats::terrain::write(&raised_floor_terrain_at(terrain)).unwrap();
+    let release = release(
+        &temp.path().join("content"),
+        None,
+        "per_level",
+        &ZONE_SPAWN,
+        &[
+            ("zones/synthetic.cszone", &zone),
+            ("terrain/synthetic.csterrain", &terrain_bytes),
+        ],
+    );
+    let start = format!(
+        "[session.start]\n{}\n[[session.start.placements]]\nid = 'friend'\nkind = 'player'\nname = 'Friend'\n\
+         ground = [12, 4]\n",
+        CHARACTER.replace("position = [5, 0, 5]", &format!("position = [5, {y}, 5]"))
+    );
+    let local = replay_release(temp.path(), &start, &release).unwrap();
+    let client = ClientGround::new(terrain, floor).placed([5.0, y, 5.0]).unwrap();
+    let ground = local.zone_ground.as_ref().unwrap();
+    assert_eq!(
+        ground.start_height(1, [5.0, y, 5.0]),
+        [5.0, client, 5.0],
+        "INP-097 for the start"
+    );
+    let player = local
+        .runtime
+        .block_on(
+            local
+                .server
+                .storage()
+                .load_character(local.players["friend"].character)
+                .unwrap(),
+        )
+        .unwrap()
+        .unwrap()
+        .state
+        .position;
+    let keeper = Placement {
+        ground: Some([12.0, 6.0]),
+        ..keeper_placement()
+    };
+    let npc = local.spawn(&keeper, [5.0, client, 5.0], 0.0).unwrap().position;
+    local.shutdown().unwrap();
+    (client, player, npc)
+}
+
+/// Q-2245 (REF-020A, INP-097, ZON-044): a start at `y = 0` over a floor less than a metre above the terrain (terrain
+/// 0.5, floor 1.25). INP-097 gives the terrain from 0 (the floor is neither nearer to 0 nor below 1), so the client
+/// stands on the terrain, and the terrain is the reference height of the placements, players as NPCs. ZON-044 from
+/// that reference takes the floor 0.75 m up (within `collision.step_up`, 1 m, and above the terrain), so the placed
+/// player and the placed NPC both stand on it, at the same height.
+#[test]
+fn q2245_a_start_at_y_0_over_a_low_floor_places_from_the_terrain() {
+    let floor = FLOOR_TERRAIN + 0.75;
+    let (client, player, npc) = q2245_start_placements(FLOOR_TERRAIN, floor, 0.0);
+    assert_eq!(client, FLOOR_TERRAIN, "the client stands on the terrain");
+    assert_eq!(player, [12.0, floor, 4.0], "the placed player");
+    assert_eq!(npc, [12.0, floor, 6.0], "the placed NPC");
+}
+
+/// Q-2245 (REF-020A, INP-097): a start on the raised floor (terrain 0.5, floor 3) stands there, and so do its
+/// placements: given at the floor, and given 1.1 m below it (1.9), where INP-097 takes the floor (1.1 m from the given
+/// height, the terrain 1.4 m) while the given height as the reference would not reach it (more than
+/// `collision.step_up` below) and would put the placed player on the terrain.
+#[test]
+fn q2245_a_start_on_a_raised_floor_places_players_on_the_floor() {
+    for y in [RAISED_FLOOR, RAISED_FLOOR - 1.1] {
+        let (client, player, npc) = q2245_start_placements(FLOOR_TERRAIN, RAISED_FLOOR, y);
+        assert_eq!(client, RAISED_FLOOR, "the client stands on the floor from {y}");
+        assert_eq!(player, [12.0, RAISED_FLOOR, 4.0], "the placed player from {y}");
+        assert_eq!(npc, [12.0, RAISED_FLOOR, 6.0], "the placed NPC from {y}");
+    }
+}
+
+/// Q-2245 (REF-020A, INP-097, ZON-044): a start at `y = 0` over a floor below the terrain (terrain 12.5, floor 11).
+/// INP-097 gives the floor below, the surface nearer to 0, so the client stands there; the placements' reference is
+/// that floor, but none stands below the terrain: the placed player and the placed NPC stand on the terrain.
+#[test]
+fn q2245_a_start_over_a_floor_below_the_terrain_places_on_the_terrain() {
+    let terrain = FLOOR_TERRAIN + 12.0;
+    let floor = terrain - 1.5;
+    let (client, player, npc) = q2245_start_placements(terrain, floor, 0.0);
+    assert_eq!(client, floor, "the client stands on the floor below the terrain");
+    assert_eq!(player, [12.0, terrain, 4.0], "the placed player");
+    assert_eq!(npc, [12.0, terrain, 6.0], "the placed NPC");
 }
 
 /// The synthetic items with a durability maximum on the blade (slot 0) and none on the cloak (slot 1).
@@ -2751,6 +3024,97 @@ fn q1735_worn_familiar_gets_the_server_record_with_kind_defaults_or_the_start_va
             .unwrap();
         assert_eq!(error.to_string(), expected, "{case}");
     }
+}
+
+/// Q-1735 (REF-020A, FMS-020): a start that wears familiar item 610 in `familiars.slot` (by the slot's key) with a
+/// `familiar` record, and carries a stack of summon scrolls (item 620, whose `use_skill` 71 is a familiar `summon`
+/// effect), gets the familiar summoned when its client uses a scroll as a hot-key slot does (`ItemUse` of the bag
+/// place): the use is accepted and the server sends the summoned familiar's `CompanionInfo` for the worn item's
+/// serial.
+#[test]
+fn q1735_fms_020_a_summon_item_used_from_the_bag_summons_the_worn_familiar() {
+    let mut files = FAMILIAR.to_vec();
+    files[3] = (
+        "tables/items.toml",
+        "[[row]]\nid = 610\nname = 'item.test_familiar'\nslots = [1]\nfamiliar = 'familiar'\nfamiliar_kind = 1\n\
+         [[row]]\nid = 620\nname = 'item.test_call'\nstack_max = 10\nuse_skill = 71\n\
+         [[row]]\nid = 1001\nname = 'item.synthetic_blade'\ncategory = 'weapon'\nmodel = 1\nslots = [0]\n\
+         [[row]]\nid = 2001\nname = 'item.simple_cloak'\ncategory = 'armour'\nmodel = 2\nslots = [1]\n\
+         [[row]]\nid = 2002\nname = 'item.cloth_mantle'\ncategory = 'armour'\nmodel = 3\nslots = [2]\n",
+    );
+    files.extend([
+        (
+            "tables/skills.toml",
+            "[[row]]\nid = 71\nname = 'test.quest'\naim = 'self'\naffects = 'self'\n",
+        ),
+        (
+            "tables/skill_effects.toml",
+            "[[row]]\nskill = 71\norder = 0\nkind = 'familiar'\nfamiliar_action = 'summon'\n",
+        ),
+    ]);
+    let names = strings::parse_source("en", "npc", b"\"npc.keeper\" = 'Keeper'\n").unwrap();
+    let names = (
+        strings::asset_path("en", "npc").unwrap(),
+        strings::write(&names).unwrap(),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let release = release(
+        &temp.path().join("content"),
+        None,
+        "per_level",
+        &files,
+        &[(&names.0, &names.1)],
+    );
+    let start = format!(
+        "[session.start]\n{CHARACTER}equipment = [['back', 610]]\n\
+         inventory = [{{ slot = 0, item = 620, count = 3 }}]\n\
+         familiar = {{ name = 'Juniper', level = 1, satiety = 100 }}\n"
+    );
+    let local = replay_release(temp.path(), &start, &release).unwrap();
+    let (id, _) = local.replay.unwrap();
+    let character = local
+        .runtime
+        .block_on(local.server.storage().load_character(id).unwrap())
+        .unwrap()
+        .unwrap();
+    let serial_at = |area, index| {
+        character
+            .state
+            .inventory
+            .iter()
+            .find(|entry| entry.place == ItemPlace { area, index })
+            .map(|entry| entry.item.serial)
+            .unwrap()
+    };
+    let (worn, scroll) = (serial_at(0, 1), serial_at(1, 0));
+    let mut own = Own::enter(&local);
+    own.send(cs_proto::ClientMessage::ItemUse(cs_proto::ItemUse {
+        seq: 7,
+        at: cs_proto::Pos { area: 1, index: 0 },
+        serial: scroll,
+        target: None,
+        point: None,
+        status: None,
+    }));
+    let outcome = own.receives(
+        &local,
+        "the use's result and the summon",
+        |message| match message {
+            ServerMessage::ItemResult(result) if result.seq == 7 && result.code != cs_proto::ItemCode::Ok => {
+                Some(Err(format!("item use refused: {:?}", result.code)))
+            }
+            ServerMessage::SkillFailed(failed) if failed.skill == 71 => Some(Err(format!(
+                "summon refused: {:?} {:?}",
+                failed.code, failed.detail
+            ))),
+            ServerMessage::CompanionInfo(info) if info.role == cs_proto::CompanionRole::Familiar => {
+                Some(Ok((info.serial, info.name.to_string())))
+            }
+            _ => None,
+        },
+    );
+    assert_eq!(outcome, Ok((Some(worn), "Juniper".to_owned())));
+    local.shutdown().unwrap();
 }
 
 /// The capture's own character's client in the replay's world, for the tests of placed players' requests.
@@ -6612,4 +6976,95 @@ fn ref_020a_q2210_object_placement_without_a_match_is_a_missing_prerequisite() {
         error.to_string(),
         "object placement \"gate\": the release has no nation \"Nowhere\" (Q-2210)"
     );
+}
+
+/// Q-1871 (REF-030, INP-101): a replay start in the `behind` view keeps it through entry and the frames after it, also
+/// when its steps enter the world from character selection, so the pose is set before the first world frame: the
+/// camera follows the start heading, and the character's remembered `state.camera_view` (the profile's start view,
+/// `orbit`) is neither restored over the pose nor overwritten by it.
+#[test]
+#[cfg(feature = "gpu")]
+fn q1871_behind_pose_keeps_its_view_after_entry_without_saving_it() {
+    use cs_engine::scene::camera::Camera as SceneCamera;
+
+    use crate::world::camera::View;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    // The client draws the zone, so the release carries the synthetic package's models, textures and environment.
+    let drawn: Vec<_> = cs_testdata::build_files()
+        .unwrap()
+        .into_iter()
+        .filter(|(id, _)| {
+            ["characters/", "textures/", "meshes/", "shapes/", "environment/"]
+                .iter()
+                .any(|prefix| id.starts_with(prefix))
+        })
+        .collect();
+    let drawn: Vec<_> = drawn
+        .iter()
+        .map(|(id, bytes)| (id.as_str(), bytes.as_slice()))
+        .collect();
+    let release = release(&root.join("content"), None, "per_level", &[], &drawn);
+    let folder = root.join("hud/setup");
+    fs::create_dir_all(&folder).unwrap();
+    let start = CHARACTER.replace("heading = 0", "heading = 90");
+    fs::write(
+        folder.join("start.toml"),
+        format!(
+            "[session.start]\nscreen = 'character_select'\ncamera = {{ view = 'behind', pitch = 0 }}\n{start}"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        folder.join("steps.toml"),
+        "[[step]]\nt = 0.1\naction = 'key'\nname = 'Enter'\n[[step]]\nt = 1\naction = 'arrive'\nwhat = 'world'\n\
+         [[step]]\nt = 1.5\naction = 'mark'\nname = 'image'\n",
+    )
+    .unwrap();
+    let capture: cs_engine::capture::model::Capture =
+        toml::from_str("kind = 'screenshot'\nviewport = { width = 1024, height = 768 }\n").unwrap();
+    let recording =
+        Recording::read_sidecars(&folder, capture, "setup".into(), Some("image.png".into()), vec![]).unwrap();
+    let source = Content::open(&release).unwrap();
+    let local = Embedded::start(&recording, &source, &release, root).unwrap();
+    let gpu = cs_render::GpuDevice::headless().unwrap();
+    let mut live = super::super::live::Live::open(
+        &recording,
+        source,
+        super::super::Target::Embedded(&local),
+        root,
+        &gpu,
+        false,
+    )
+    .unwrap();
+    live.drive(&recording, None, None).unwrap();
+    for _ in 0..30 {
+        live.step().unwrap();
+    }
+
+    let front = &live.front;
+    let controls = front.world_controls.as_ref().unwrap();
+    assert_eq!(controls.camera.view(), View::Behind);
+    let mut camera = SceneCamera::default();
+    controls.build_camera_view(&front.content.profile, None, &mut camera);
+    let heading = super::super::start::clockwise_radians(90.0);
+    assert!(
+        cs_world::movement::angle_delta(controls.mover.heading, heading).abs() < 0.01,
+        "{}",
+        controls.mover.heading
+    );
+    assert!(
+        cs_world::movement::angle_delta(camera.yaw, heading).abs() < 1e-3,
+        "camera yaw {} for heading {heading}",
+        camera.yaw
+    );
+    assert_eq!(
+        front
+            .current_setting("state.camera_view")
+            .and_then(toml::Value::as_str),
+        Some("orbit")
+    );
+    drop(live);
+    local.shutdown().unwrap();
 }

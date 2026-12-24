@@ -6,7 +6,7 @@ use cs_proto::{
     SkillInterruptedReason as Reason, StatusCancel, entity_state_bits::SITTING,
 };
 use cs_script::Value;
-use cs_storage::CooldownKey;
+use cs_storage::{CooldownKey, ItemPlace};
 
 use crate::{
     data::skills::{Aim, CastSlot, Skill, StatusEnd, StatusState, WeaponHand},
@@ -44,6 +44,10 @@ pub(in crate::zone) struct Input {
     pub(super) power: Option<u8>,
     pub(super) status: Option<u32>,
     pub(super) item: Option<u32>,
+    /// An item cast that consumed nothing at acceptance (`use_consume` 0): its used place, which
+    /// pays the skill's `item` cost first at fire (SKS-039, Q-2242). `None` for an item cast that
+    /// paid `use_consume`, whose skill `item` cost is skipped.
+    pub(super) item_place: Option<ItemPlace>,
     pub(super) extra: Option<ExtraCast>,
     pub(super) familiar: bool,
     pub(super) automatic: bool,
@@ -58,7 +62,13 @@ pub(super) enum ExtraCast {
 }
 
 impl Input {
-    pub(in crate::zone) fn item(skill: u32, item: u32, input: &ItemUse) -> Self {
+    /// The cast of an item use; `item_place` as [`Self::item_place`].
+    pub(in crate::zone) fn item(
+        skill: u32,
+        item: u32,
+        item_place: Option<ItemPlace>,
+        input: &ItemUse,
+    ) -> Self {
         Self {
             skill,
             seq: None,
@@ -67,6 +77,7 @@ impl Input {
             status: input.status,
             power: None,
             item: Some(item),
+            item_place,
             extra: None,
             familiar: false,
             automatic: false,
@@ -84,6 +95,7 @@ impl Input {
             status: None,
             power: None,
             item: None,
+            item_place: None,
             extra: None,
             familiar: false,
             automatic: true,
@@ -193,6 +205,7 @@ impl Zone {
                     power: input.power,
                     status: input.status,
                     item: None,
+                    item_place: None,
                     extra: None,
                     familiar: input.familiar.unwrap_or(false),
                     automatic: false,
@@ -292,6 +305,7 @@ impl Zone {
             power: None,
             status: None,
             item: None,
+            item_place: None,
             extra: None,
             familiar: false,
             automatic: false,
@@ -483,7 +497,7 @@ impl Zone {
         })();
         let result = match plan {
             Ok((check, timing, key, speed)) => self
-                .pay_skill_cost(cast.caster, check.cost)
+                .pay_skill_cost(cast.caster, check.cost, cast.input.item_place)
                 .await
                 .map(|paid| (timing, key, speed, check.target, paid)),
             Err(failure) => Err(failure),
@@ -560,9 +574,15 @@ impl Zone {
         true
     }
 
-    /// Takes the cast's costs; `Ok(true)` when a player's hp or mp changed, whose own vitals
-    /// update the caller sends after `SkillFire` (Q-2184).
-    async fn pay_skill_cost(&mut self, caster: EntityId, cost: checks::Cost) -> Result<bool, Failure> {
+    /// Takes the cast's costs, the item from `from` first (an item cast's used place, Q-2242);
+    /// `Ok(true)` when a player's hp or mp changed, whose own vitals update the caller sends after
+    /// `SkillFire` (Q-2184).
+    async fn pay_skill_cost(
+        &mut self,
+        caster: EntityId,
+        cost: checks::Cost,
+        from: Option<ItemPlace>,
+    ) -> Result<bool, Failure> {
         if let Some(owner) = self.companion_owner(caster)
             && let Some(item) = cost.item.filter(|_| cost.count > 0)
         {
@@ -588,6 +608,7 @@ impl Zone {
                     item,
                     count: u32::from(cost.count),
                     source: inventory::ConsumeSource::Skill,
+                    from,
                 },
             )
             .map_err(|_| SkillCode::NoItem)?;
@@ -855,6 +876,7 @@ impl Zone {
                 power: None,
                 status: None,
                 item: None,
+                item_place: None,
                 extra: None,
                 familiar: false,
                 automatic: false,

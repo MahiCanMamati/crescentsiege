@@ -3225,6 +3225,9 @@ fn seed_players(
             ..Default::default()
         })
         .collect();
+    // Q-2245 (REF-020A): the placements' reference height is the height INP-097 gives for the start, picked once from
+    // its given y, as the client places itself and the NPC placements stand from.
+    let origin = ground.map(|ground| ground.start_height(player.state.zone, player.state.position));
     let mut seeded = Vec::new();
     let mut chiefs = 0u32;
     for (index, placement) in placements.chain(&generated).enumerate() {
@@ -3315,7 +3318,8 @@ fn seed_players(
         let mut state = character.state;
         if placement.has_position() {
             state.position = ground
-                .and_then(|ground| placement.position(ground, player.state.position, player.state.heading))
+                .zip(origin)
+                .and_then(|(ground, origin)| placement.position(ground, origin, player.state.heading))
                 .ok_or_else(|| format!("player {:?} starts outside the terrain", placement.id))?;
             state.heading = placement.heading.map_or(player.state.heading, radians);
         } else {

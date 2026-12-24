@@ -42,6 +42,9 @@ pub(super) struct Inner {
     rules: Rules,
     state: Mutex<State>,
     pending_committed: tokio::sync::Notify,
+    /// The clock of members' last-online times when a test set one (CSS-037, Q-2241).
+    #[cfg(feature = "test-hooks")]
+    test_clock: Mutex<Option<cs_storage::ManualClock>>,
 }
 
 #[derive(Debug, Default)]
@@ -213,6 +216,20 @@ impl Inner {
             .ok_or(cs_storage::EnqueueError::Closed)?
             .world_request(WorldRequest::Clan(Box::new(request)))
     }
+
+    /// UTC seconds of a member's last-online update: the system clock, or a test's clock.
+    fn last_online_now(&self) -> i64 {
+        #[cfg(feature = "test-hooks")]
+        if let Some(clock) = self
+            .test_clock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            return clock.now();
+        }
+        crate::login::now()
+    }
 }
 
 impl api::ClanService {
@@ -233,7 +250,19 @@ impl api::ClanService {
             rules: Rules::new(source)?,
             state: Mutex::default(),
             pending_committed: tokio::sync::Notify::new(),
+            #[cfg(feature = "test-hooks")]
+            test_clock: Mutex::default(),
         })))
+    }
+
+    /// Supply the clock of members' last-online times (entering and leaving the world), so a
+    /// test can put two of them in the same second or in different ones (CSS-037, Q-2241).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn set_clock_for_test(&self, now: i64) -> cs_storage::ManualClock {
+        let clock = cs_storage::ManualClock::new(now);
+        *self.0.test_clock.lock().unwrap_or_else(PoisonError::into_inner) = Some(clock.clone());
+        clock
     }
 
     pub(crate) async fn restore(&self) -> Result<(), String> {
@@ -442,7 +471,7 @@ impl api::ClanService {
     }
 
     fn last_online(&self, state: &mut State, session: &ZoneSession) {
-        let now = crate::login::now();
+        let now = self.0.last_online_now();
         if let Some(member) = state.member_mut(session.char_id) {
             let saved = session.state.borrow();
             member.level = saved.level;
@@ -620,11 +649,13 @@ impl State {
             .get_mut(&id)
     }
 
+    /// CSS-037: a saved record for a member already in memory keeps the in-memory last online,
+    /// level and class when those are later, and at equal times (Q-2241).
     fn insert_member(&mut self, mut member: Member) {
         if let Some(group) = self.clans.get_mut(&member.clan) {
             self.membership.insert(member.character, member.clan);
             if let Some(old) = group.members.get(&member.character)
-                && old.last_online > member.last_online
+                && old.last_online >= member.last_online
             {
                 member.last_online = old.last_online;
                 member.level = old.level;

@@ -24,7 +24,7 @@ use crate::{
     },
     session::{
         m13::{CompanionCommand, Stance},
-        messages::EntityStatus,
+        messages::{EntityStatus, ItemInst},
     },
 };
 
@@ -813,6 +813,36 @@ pub(super) fn status_cells<'a>(
         })
 }
 
+/// FAM-032: the item worn in `familiars.slot` whose serial is the summoned familiar's, if any.
+fn worn_familiar_item<'a>(core: &'a Core, data: &Data<'_>, pet: &Companion) -> Option<&'a ItemInst> {
+    let worn = core
+        .copy
+        .areas(data)
+        .into_iter()
+        .find(|area| area.kind == AreaKind::Worn)?;
+    let slot = u16::try_from(data.profile.int("familiars.slot")?).ok()?;
+    core.copy
+        .slots
+        .get(&(worn.id, slot))
+        .filter(|item| Some(item.serial) == pet.serial)
+}
+
+/// FAM-032 and FAM-033: draws the worn familiar item's icon in `image`'s rect; without a match nothing is drawn.
+fn draw_familiar_item(
+    core: &Core,
+    data: &Data<'_>,
+    pet: &Companion,
+    (tree, image): (&UiTree, Option<NodeId>),
+    window: &str,
+    draw: &mut UiDrawList,
+) {
+    if let Some(item) = worn_familiar_item(core, data, pet)
+        && let Some(rect) = image.and_then(|node| tree.node(node)).map(|node| node.rect)
+    {
+        data.draw_icon(draw, item, window, rect.map(|n| n as f32), false);
+    }
+}
+
 fn icon(list: &mut UiDrawList, asset: &str, rect: cs_formats::layout::Rect, uv: [f32; 4]) {
     list.quads.push(UiQuad {
         texture: UiTexture::Asset(asset.into()),
@@ -913,25 +943,18 @@ impl Familiars {
             {
                 return Some(Err(error));
             }
-            let worn = core
-                .copy
-                .areas(data)
-                .into_iter()
-                .find(|area| area.kind == AreaKind::Worn);
-            if let Some(item) = data
-                .profile
-                .int("familiars.slot")
-                .and_then(|slot| u16::try_from(slot).ok())
-                .and_then(|slot| core.copy.slots.get(&(worn?.id, slot)))
-                .filter(|item| Some(item.serial) == pet.serial)
-                && let Some(rect) = image.and_then(|node| tree.node(node)).map(|node| node.rect)
-            {
-                data.draw_icon(draw, item, state, rect.map(|n| n as f32), false);
-            }
+            draw_familiar_item(core, data, pet, (tree, image), state, draw);
             return Some(Ok(()));
         }
         let window = owns(ITEMS)?;
-        controls.draw_tree(tree, draw);
+        // FAM-033 (Q-2244): `img_familiar` shows the worn familiar item, never the layout's placeholder picture.
+        let image = bindings.control(ITEMS, "img_familiar");
+        if let Err(error) =
+            controls.draw_control_tree(tree, tree.root()?, &image.into_iter().collect::<Vec<_>>(), draw)
+        {
+            return Some(Err(error));
+        }
+        draw_familiar_item(core, data, pet, (tree, image), ITEMS, draw);
         for cell in cells(core, data, bindings, window) {
             if let (Some((at, serial)), Source::Place(place)) = (self.feed, cell.source)
                 && at == place

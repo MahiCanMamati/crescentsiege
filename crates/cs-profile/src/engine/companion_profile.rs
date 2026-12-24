@@ -186,6 +186,12 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
             "Characters allowed in familiar names.",
         ),
         Entry::switch(
+            "familiars.entity_name",
+            ValueType::enumeration(&["record", "template"]),
+            "record",
+            "Name a familiar's entity carries: the record's or its template's.",
+        ),
+        Entry::switch(
             "familiars.loot_fallback",
             ValueType::enumeration(&[
                 "assist",

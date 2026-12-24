@@ -847,3 +847,73 @@ async fn fms_021_022_a_the_next_summon_keeps_the_dismissed_stance() {
     assert_eq!(summon(&mut bot, 4, 1).await.stance, Stance::Protect);
     world.end().await;
 }
+
+/// The names one summon shows: the `EntitySpawn` to its owner, to a player who saw the summon and to one who
+/// enters after it, and the owner's `CompanionInfo` (the familiar window).
+async fn summoned_names(overrides: &[(&str, &str)]) -> ([String; 3], String) {
+    let world = start(overrides).await;
+    let id = owner(&world, "Keeper", GmLevel::Player, holding(vec![worn(720, 600)])).await;
+    record(&world, id, 720, 1, "KeeperPet", |_| {}).await;
+    let before = owner(&world, "Before", GmLevel::Player, holding(Vec::new())).await;
+    let after = owner(&world, "After", GmLevel::Player, holding(Vec::new())).await;
+    let (mut watcher, _, _) = join_entered(&world, "Before", before).await;
+    let (mut bot, entered, _) = join_entered(&world, "Keeper", id).await;
+    bot.skill_cast(skill(1, 1)).unwrap();
+    let companion_spawn = |message: ServerMessage| match message {
+        ServerMessage::EntitySpawn(spawn) if spawn.companion.is_some() => Some(spawn),
+        ServerMessage::SkillFailed(failure) => panic!("the summon was refused: {failure:?}"),
+        _ => None,
+    };
+    let own = message(&mut bot, companion_spawn).await;
+    let info = info(&mut bot).await;
+    let seen = message(&mut watcher, companion_spawn).await;
+    let (_late, _, entry) = join_entered(&world, "After", after).await;
+    let late = entry
+        .entities
+        .into_iter()
+        .find(|spawn| spawn.companion.is_some())
+        .expect("a player entering the zone sees the familiar");
+    for spawn in [&own, &seen, &late] {
+        assert_eq!(
+            (
+                spawn.id,
+                spawn.kind,
+                spawn.template,
+                spawn.companion.as_ref().map(|c| c.owner)
+            ),
+            (info.id, EntityKind::Npc, 1, Some(entered.entity)),
+            "every viewer gets the same companion entity of the kind's template"
+        );
+    }
+    world.end().await;
+    ([own.name, seen.name, late.name], info.name)
+}
+
+/// FMS-030, FMS-150, Q-2243: with `familiars.entity_name` = `template` a familiar's `EntitySpawn` carries no
+/// literal name, to its owner, to a player who sees the summon and to one entering after it, so every client
+/// shows its template's name (MSG-009A); the familiar window (`CompanionInfo`) keeps the record's name. With
+/// the default `record` every spawn carries the record's name.
+#[tokio::test]
+async fn fms_030_fms_150_q_2243_entity_name_record_or_template() {
+    let _timed = Timed::start("fms_030_q_2243");
+    let template = summoned_names(&[(
+        "profile/world/companions.toml",
+        "[familiars]\nentity_name='template'",
+    )])
+    .await;
+    assert_eq!(
+        template,
+        (
+            [String::new(), String::new(), String::new()],
+            "KeeperPet".to_owned()
+        ),
+        "template: the spawns name no one, the window the record"
+    );
+    let record = summoned_names(&[]).await;
+    let pet = "KeeperPet".to_owned();
+    assert_eq!(
+        record,
+        ([pet.clone(), pet.clone(), pet.clone()], pet),
+        "record: every spawn and the window carry the record's name"
+    );
+}

@@ -1982,6 +1982,48 @@ area_2='spare/other'
         assert_eq!(result.missing_required().collect::<Vec<_>>(), ["btn_close"]);
     }
 
+    // FAM-033 (Q-2244): the items page binds an optional `img_familiar` image; without it nothing is missing.
+    #[test]
+    fn q2244_familiar_items_binds_an_optional_img_familiar() {
+        let profile = profile(&[], "");
+        let mut children = String::new();
+        for (id, kind) in [
+            ("area_feed", "area"),
+            ("group_feed_confirm", "window"),
+            ("img_familiar", "image"),
+        ] {
+            children.push_str(&fixture_control(id, kind));
+        }
+        let result = expand(
+            &profile,
+            "familiar_items",
+            1,
+            &fixture(&children),
+            &BTreeMap::new(),
+        );
+        assert_eq!(resolved_path(&result, "img_familiar"), Some(&[2][..]));
+        let binding = result
+            .bindings
+            .iter()
+            .find(|entry| entry.path == "img_familiar")
+            .unwrap();
+        assert_eq!(binding.requirement, Requirement::Optional { rule: "FAM-033" });
+
+        let without = expand(
+            &profile,
+            "familiar_items",
+            1,
+            &fixture(&children.replace("img_familiar", "img_other")),
+            &BTreeMap::new(),
+        );
+        assert!(!without.missing_required().any(|path| path == "img_familiar"));
+        assert!(
+            without
+                .missing_optional()
+                .any(|entry| entry == ("img_familiar", "FAM-033"))
+        );
+    }
+
     #[test]
     fn stance_and_board_work_bindings_follow_profile_data() {
         let profile = profile(&[], "");

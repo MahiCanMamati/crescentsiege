@@ -62,6 +62,8 @@ mod clan_last_online;
 mod clan_refunds;
 #[path = "unit_server/clan_requests.rs"]
 mod clan_requests;
+#[path = "unit_server/clan_roster_tie.rs"]
+mod clan_roster_tie;
 #[path = "unit_server/clans.rs"]
 mod clans;
 #[path = "unit_server/content.rs"]

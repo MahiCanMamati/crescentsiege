@@ -219,6 +219,7 @@ impl Zone {
                     item,
                     count,
                     source: ConsumeSource::Script,
+                    from: None,
                 },
                 format!("took item {item} x{count}"),
             ),

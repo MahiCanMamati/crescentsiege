@@ -170,15 +170,9 @@ impl Mover {
             return false;
         }
         let point = xz(self.position);
-        let sent_y = self.position.y;
-        if let Some(terrain) = world.terrain_height(point) {
-            let surface = if settings.indoor(zone) {
-                world.surface(point, sent_y)
-            } else {
-                world.surface_between(point, sent_y, terrain, sent_y + 1.0)
-            };
-            self.position.y = surface.map_or(terrain, |hit| terrain.max(hit.point.y));
-            self.target_height = self.position.y;
+        if let Some(height) = placement_height(world, settings, zone, point, self.position.y) {
+            self.position.y = height;
+            self.target_height = height;
         } else if !terrain_loaded && world.inside(point) {
             return false;
         }
@@ -608,6 +602,34 @@ impl Blocked {
             Self::Other(refusal) => refusal,
         }
     }
+}
+
+/// INP-097: the height a placement at `point` in zone `zone`, sent at height `sent_y`, stands at, picked once (Q-2239).
+/// T is the terrain's height and S the collision surface at `point` nearest to `sent_y + 1`, above or below the
+/// terrain. Outdoors it is S when S is nearer to `sent_y` than T is, or when S lies above T and below `sent_y + 1`;
+/// otherwise T. Indoors it is the higher of the two. Without a surface it is T. None where `world` has no terrain at
+/// `point`, where the sent height is kept.
+pub fn placement_height(
+    world: &(impl MovementWorld + ?Sized),
+    settings: &MovementSettings,
+    zone: u16,
+    point: Vec2,
+    sent_y: f32,
+) -> Option<f32> {
+    let terrain = world.terrain_height(point)?;
+    let Some(surface) = world.surface(point, sent_y + 1.0).map(|hit| hit.point.y) else {
+        return Some(terrain);
+    };
+    let height = if settings.indoor(zone) {
+        terrain.max(surface)
+    } else if (surface - sent_y).abs() < (terrain - sent_y).abs()
+        || (surface > terrain && surface < sent_y + 1.0)
+    {
+        surface
+    } else {
+        terrain
+    };
+    Some(height)
 }
 
 pub fn facing(heading: f32) -> Vec3 {

@@ -20,6 +20,7 @@ max_per_character = 0
 name_max = 16
 name_chars = "ascii"
 unique_names = true
+entity_name = "record"
 
 [companions]
 spawn_offset = 2.0

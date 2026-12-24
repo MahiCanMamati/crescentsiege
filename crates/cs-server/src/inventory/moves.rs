@@ -28,7 +28,7 @@ impl InventoryProfile {
     }
 
     fn holds(&self, places: &Places, number: u32, count: u32, familiar: bool) -> bool {
-        self.payable_items(places, number, familiar)
+        self.payable_items(places, number, familiar, None)
             .map(|(_, item)| u64::from(item.count))
             .sum::<u64>()
             >= u64::from(count)
@@ -48,13 +48,27 @@ impl InventoryProfile {
     }
 
     /// Plan skill and script consumption in bag order, then worn-slot order.
+    #[cfg(test)]
     pub(crate) fn take_number(
         &self,
         before: &Places,
         number: u32,
         count: u32,
     ) -> ItemOutcome<(Places, Vec<ItemInstance>)> {
-        self.plan_take(before, number, count, false)
+        self.take_number_from(before, number, count, None)
+    }
+
+    /// As [`Self::take_number`], taking first from `used` when it is one of ISV-034's carried
+    /// places: an item cast's used place pays its skill's `item` cost first (SKS-039, Q-2242).
+    /// The places counted are the same, so [`Self::has`] answers for both.
+    pub(crate) fn take_number_from(
+        &self,
+        before: &Places,
+        number: u32,
+        count: u32,
+        used: Option<ItemPlace>,
+    ) -> ItemOutcome<(Places, Vec<ItemInstance>)> {
+        self.plan_take(before, number, count, false, used)
     }
 
     /// SKS-088: plan a familiar cast's consumption from the familiar places first, then as [`Self::take_number`].
@@ -64,7 +78,7 @@ impl InventoryProfile {
         number: u32,
         count: u32,
     ) -> ItemOutcome<(Places, Vec<ItemInstance>)> {
-        self.plan_take(before, number, count, true)
+        self.plan_take(before, number, count, true, None)
     }
 
     fn plan_take(
@@ -73,13 +87,14 @@ impl InventoryProfile {
         number: u32,
         mut count: u32,
         familiar: bool,
+        used: Option<ItemPlace>,
     ) -> ItemOutcome<(Places, Vec<ItemInstance>)> {
         if !self.holds(before, number, count, familiar) {
             return Err(ItemError::Refused(ItemCode::Unavailable));
         }
         let mut planned = before.clone();
         let mut removed = Vec::new();
-        for (place, item) in self.payable_items(before, number, familiar) {
+        for (place, item) in self.payable_items(before, number, familiar, used) {
             if count == 0 {
                 break;
             }
@@ -94,16 +109,24 @@ impl InventoryProfile {
     }
 
     /// The places holding `number` that pay for it, in order: with `familiar`, the familiar places
-    /// (SKS-088, FMS-090) first, then ISV-034's carried places.
+    /// (SKS-088, FMS-090) first, then ISV-034's carried places, `used` among them first (Q-2242).
     fn payable_items<'a>(
         &'a self,
         places: &'a Places,
         number: u32,
         familiar: bool,
+        used: Option<ItemPlace>,
     ) -> impl Iterator<Item = (ItemPlace, &'a ItemInstance)> {
         let companion = self.companion_area().filter(|_| familiar);
         self.existing_places(companion, places, true)
-            .chain(self.carried_places(places))
+            .chain(
+                self.carried_places(places)
+                    .filter(move |&(place, _)| Some(place) == used),
+            )
+            .chain(
+                self.carried_places(places)
+                    .filter(move |&(place, _)| Some(place) != used),
+            )
             .filter(move |(_, item)| item.item == number)
     }
 
@@ -321,7 +344,7 @@ impl InventoryProfile {
         if before.get(&to).is_some_and(|item| item.item == number) {
             return Ok((before.clone(), None));
         }
-        if let Some((from, item)) = self.payable_items(before, number, false).next() {
+        if let Some((from, item)) = self.payable_items(before, number, false, None).next() {
             let request = MoveRequest {
                 from,
                 to,

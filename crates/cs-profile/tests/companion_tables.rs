@@ -402,6 +402,45 @@ fn fms_150_profile_splits_shared_and_server_values() {
     }
 }
 
+// FMS-030, FMS-150, Q-2243: `familiars.entity_name` defaults to `record`, takes `template`, and refuses anything
+// else as a key error in the server's companion file.
+#[test]
+fn fms_030_fms_150_q_2243_familiars_entity_name_is_record_or_template() {
+    let schema = profile_schema().unwrap();
+    let tables = engine_tables().unwrap();
+    let world_file = "profile/world/companions.toml";
+    let load = |world_text: &str| {
+        let source = MemorySource::new()
+            .with(
+                cs_profile::MANIFEST_ID,
+                "name='companions'\nversion='1.0.0'\nprofile_api='3.0'\n[parts]\nvalues=['companions_world']",
+            )
+            .with(world_file, world_text);
+        Profile::load(&source, &schema, &tables)
+    };
+    let defaults = Profile::defaults(&schema, &tables);
+    assert_eq!(defaults.str("familiars.entity_name"), Some("record"));
+    assert_eq!(
+        load("[guards]\nmax=1").unwrap().str("familiars.entity_name"),
+        Some("record")
+    );
+    for value in ["record", "template"] {
+        let profile = load(&format!("[familiars]\nentity_name='{value}'")).unwrap();
+        assert_eq!(profile.str("familiars.entity_name"), Some(value));
+    }
+    for invalid in [
+        "[familiars]\nentity_name='kind'",
+        "[familiars]\nentity_name=''",
+        "[familiars]\nentity_name=1",
+    ] {
+        let error = load(invalid).unwrap_err().to_string();
+        assert!(
+            error.contains(world_file) && error.contains("familiars.entity_name"),
+            "{invalid}: {error}"
+        );
+    }
+}
+
 // ISV-081: every scalar column kind, flags and lists convert to condition values; read rows give the same.
 #[test]
 fn isv_081_condition_values_convert_from_table_columns() {

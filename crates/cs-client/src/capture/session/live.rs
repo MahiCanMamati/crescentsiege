@@ -803,12 +803,10 @@ impl<'a> Live<'a> {
         let position = own.motion.displayed.position.to_array();
         let heading = own.motion.displayed.heading;
         let angle = clockwise_radians(character.heading);
-        if player.zone != zone
-            || position
-                .into_iter()
-                .zip(character.position)
-                .any(|(a, b)| (a - b).abs() > 0.05)
-        {
+        // Q-2239: the client takes its height by INP-097 from the start's, so only x and z are the start's.
+        let [x, _, z] = position;
+        let [wanted_x, _, wanted_z] = character.position;
+        if player.zone != zone || (x - wanted_x).abs() > 0.05 || (z - wanted_z).abs() > 0.05 {
             self.notes.push(format!(
                 "wanted zone {zone} position {:?}, reached zone {} position {:?}",
                 character.position, player.zone, position
@@ -821,6 +819,10 @@ impl<'a> Live<'a> {
                 (-heading.to_degrees()).rem_euclid(360.0)
             ));
         }
+        // Q-2239 (REF-020A): after a GM zone move the turn to the start heading reported the client's height already.
+        if matches!(self.target, Target::Embedded(_)) && !released {
+            self.report_start_height(character.position[1])?;
+        }
         if let Some(Camera::Pose(pose)) = &start.camera {
             let controls = self
                 .front
@@ -829,6 +831,9 @@ impl<'a> Live<'a> {
                 .ok_or("camera setup needs world controls")?;
             let height = controls.body.height;
             pose.apply(&mut controls.camera, &self.front.content.profile, heading, height);
+            // Q-1871 (REF-030, INP-101): the pose sets the view the start is in, so the remembered view is not
+            // restored over it. It is not the player's change either, so it is not saved.
+            controls.view_loaded = true;
         }
         self.notes.extend(
             self.front.setup_replay_hotkeys(
@@ -1325,6 +1330,34 @@ impl<'a> Live<'a> {
              open, WAR-022); reached by the GM move `{line}` before the first step (Q-1888)"
         ));
         Ok(())
+    }
+
+    /// Q-2239 (REF-020A): the embedded server entered the character at the start's position as given (`given` its
+    /// height), and the client placed itself once by INP-097. Before any placement or step, the setup puts the server's
+    /// character at the height the client took with the stop report the client's first move report would be: its own
+    /// controls report where it stands, and the server takes it at its next tick, which the setup waits for: a GM level
+    /// the setup restores later (a scoped GM command) drops the reports the server has not taken yet. Nothing is sent
+    /// when the client kept the given height.
+    fn report_start_height(&mut self, given: f32) -> Result<()> {
+        let now = self.front.time.now;
+        let controls = self
+            .front
+            .world_controls
+            .as_mut()
+            .ok_or("the start height report needs world controls")?;
+        if controls.mover.position.y == given {
+            return Ok(());
+        }
+        let tick = Duration::from_secs_f64(1.0 / f64::from(controls.tick_rate().max(1)));
+        let mut messages = Vec::new();
+        controls.stop_with_report(now, &mut messages);
+        for message in messages {
+            self.front
+                .send_world(message)
+                .map_err(|error| format!("the start height report: {error}"))?;
+        }
+        // Two tick periods take in the server's next tick wherever its clock stands.
+        self.link.borrow_mut().run_server(tick * 2)
     }
 
     /// REF-033 (Q-1924): after the GM zone move ([`Self::reach_start_zone`]), which keeps the heading the character had

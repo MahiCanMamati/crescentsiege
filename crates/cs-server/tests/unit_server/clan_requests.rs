@@ -196,16 +196,16 @@ async fn css_050_a_notice_of_exactly_notice_max_bytes_is_kept() {
 /// A harness on a database file beside the test, so a test can make the server's clan writes
 /// fail with a trigger or hold them back with a lock (a temporary file is local I/O, which
 /// TST-007 allows). Players are seeded as [`Social::launch`] seeds them.
-struct OnFile {
-    world: World,
-    ids: Vec<CharId>,
+pub(super) struct OnFile {
+    pub(super) world: World,
+    pub(super) ids: Vec<CharId>,
     names: Vec<&'static str>,
     db: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
 
 impl OnFile {
-    async fn launch(
+    pub(super) async fn launch(
         content: Content,
         players: &[super::clans::Player],
         prepare: impl FnOnce(&SqliteStorage, &[CharId]),
@@ -273,7 +273,7 @@ impl OnFile {
         }
     }
 
-    async fn enter(&self, index: usize) -> (Bot, cs_bot::proto::EnterWorld) {
+    pub(super) async fn enter(&self, index: usize) -> (Bot, cs_bot::proto::EnterWorld) {
         let (mut bot, _) = self.world.world_session(self.names[index]).await;
         let entered = bot.select_character(self.ids[index].0).await.unwrap();
         bot.zone_ready(entered.zone).await.unwrap();
@@ -288,7 +288,7 @@ impl OnFile {
             .unwrap();
     }
 
-    async fn result(&self, bot: &mut Bot, action: SocialAction, code: SocialCode) {
+    pub(super) async fn result(&self, bot: &mut Bot, action: SocialAction, code: SocialCode) {
         let result = message_ticked(&self.world, bot, |message| match message {
             ServerMessage::SocialResult(result) if result.action == action => Some(result),
             _ => None,
@@ -297,7 +297,7 @@ impl OnFile {
         assert_eq!(result.code, code, "{result:?}");
     }
 
-    fn clans(&self) -> cs_server::clans::api::ClanService {
+    pub(super) fn clans(&self) -> cs_server::clans::api::ClanService {
         self.world.server().clans(WORLD).unwrap()
     }
 }
@@ -511,7 +511,7 @@ permissions=['alliance']
 
 /// Holds the database's write lock while `probe` runs, so every write started meanwhile stays
 /// pending; releases it after.
-async fn holding<T>(f: &OnFile, probe: impl AsyncFnOnce() -> T) -> T {
+pub(super) async fn holding<T>(f: &OnFile, probe: impl AsyncFnOnce() -> T) -> T {
     let lock = rusqlite::Connection::open(&f.db).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     let value = probe().await;
@@ -520,7 +520,7 @@ async fn holding<T>(f: &OnFile, probe: impl AsyncFnOnce() -> T) -> T {
 }
 
 /// Ticks until character `index` is held by a pending clan write.
-async fn held(f: &OnFile, index: usize) {
+pub(super) async fn held(f: &OnFile, index: usize) {
     let api = f.clans();
     timeout(WATCHDOG, async {
         while !api.retained_for_test(f.ids[index]).contains(&"busy characters") {

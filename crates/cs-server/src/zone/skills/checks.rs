@@ -661,7 +661,8 @@ impl Zone {
             } else {
                 0
             },
-            item: if input.item.is_some() || player.is_none() {
+            // SKS-039 (Q-2242): an item cast that paid its `use_consume` skips the `item` cost.
+            item: if (input.item.is_some() && input.item_place.is_none()) || player.is_none() {
                 None
             } else if override_item.is_some() {
                 override_item

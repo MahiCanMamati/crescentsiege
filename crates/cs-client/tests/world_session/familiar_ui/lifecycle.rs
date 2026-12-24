@@ -1097,6 +1097,96 @@ fn t_fam_11_replacement_clears_values_and_missing_feed_prompt_returns_food() {
     );
 }
 
+const PLACEHOLDER: &str = "ui/fixture-placeholder.ktx2";
+
+/// `item_source` whose items page layout also has `img_familiar`, carrying a placeholder picture of its own.
+fn placeholder_source() -> cs_profile::MemorySource {
+    let mut source = item_source(false);
+    source.insert(PLACEHOLDER, fixture::solid_texture());
+    let path = "ui/test-familiar_items.cslayout";
+    let layout = String::from_utf8(source.read(path, 65536).unwrap()).unwrap();
+    source.insert(
+        path,
+        format!("{layout}[[root.children]]\nid='img_familiar'\nrect=[174,22,228,42]\nkind='image'\ntexture='{PLACEHOLDER}'\n"),
+    );
+    source
+}
+
+fn drawn(front: &mut FrontRuntime, asset: &str) -> bool {
+    draw(front)
+        .quads
+        .iter()
+        .any(|quad| quad.texture.asset_id() == Some(asset))
+}
+
+// FAM-033 (Q-2244): the items page's `img_familiar` shows the worn familiar item's icon by FAM-032's rule; the layout's
+// own picture there is never drawn.
+#[test]
+fn q2244_items_page_img_familiar_shows_the_worn_familiar_item() {
+    let source = placeholder_source();
+    let script = WorldScript::new(OWN).at(0, inventory([(BAG, item(42, 612, 1)), (WORN, item(44, 614, 1))]));
+    let script = replies(script, 90, [worn_info(PET, Some(44), Some(5678))]);
+    let (mut front, mut clock, _log) = movement_session_from(script, &source, |_| {});
+    deliver(&mut front, &mut clock, 90);
+    tap(&mut front, &mut clock, KeyCode::KeyF);
+    click(&mut front, &mut clock, "familiar", "btn_items");
+    assert!(window(&front, ITEMS).visible());
+    assert!(icon_at(&mut front, ITEMS, "img_familiar", CHARM_ICON));
+    assert!(icon_at(&mut front, ITEMS, "area_bag_0", FOOD_ICON));
+    assert!(
+        !drawn(&mut front, PLACEHOLDER),
+        "the layout's picture is only a placeholder"
+    );
+}
+
+// FAM-033 (Q-2244): an unmatched serial clears `img_familiar`, and the placeholder picture still stays undrawn.
+#[test]
+fn q2244_items_page_img_familiar_clears_without_a_matching_worn_item() {
+    let source = placeholder_source();
+    let script = WorldScript::new(OWN).at(0, inventory([(BAG, item(42, 612, 1)), (WORN, item(44, 614, 1))]));
+    let script = replies(script, 90, [worn_info(PET, Some(99), Some(5678))]);
+    let script = replies(script, 91, [worn_info(PET + 1, Some(44), None)]);
+    let script = replies(script, 92, [worn_info(PET + 1, None, None)]);
+    let (mut front, mut clock, _log) = movement_session_from(script, &source, |_| {});
+    deliver(&mut front, &mut clock, 90);
+    tap(&mut front, &mut clock, KeyCode::KeyF);
+    click(&mut front, &mut clock, "familiar", "btn_items");
+    assert!(window(&front, ITEMS).visible());
+    assert!(
+        !icon_at(&mut front, ITEMS, "img_familiar", CHARM_ICON),
+        "the worn serial differs"
+    );
+    assert!(!drawn(&mut front, PLACEHOLDER));
+    deliver(&mut front, &mut clock, 91);
+    assert!(
+        icon_at(&mut front, ITEMS, "img_familiar", CHARM_ICON),
+        "the replacement matches"
+    );
+    deliver(&mut front, &mut clock, 92);
+    assert!(
+        !icon_at(&mut front, ITEMS, "img_familiar", CHARM_ICON),
+        "a familiar without a serial"
+    );
+    assert!(!drawn(&mut front, CHARM_ICON));
+    assert!(!drawn(&mut front, PLACEHOLDER));
+}
+
+// FAM-033 (Q-2244): `img_familiar` is optional; an items page layout without it still draws its cells.
+#[test]
+fn q2244_items_page_without_img_familiar_still_draws_its_cells() {
+    let source = item_source(false);
+    let script = WorldScript::new(OWN).at(0, inventory([(BAG, item(42, 612, 1)), (WORN, item(44, 614, 1))]));
+    let script = replies(script, 90, [worn_info(PET, Some(44), Some(5678))]);
+    let (mut front, mut clock, _log) = movement_session_from(script, &source, |_| {});
+    deliver(&mut front, &mut clock, 90);
+    tap(&mut front, &mut clock, KeyCode::KeyF);
+    click(&mut front, &mut clock, "familiar", "btn_items");
+    assert!(window(&front, ITEMS).visible());
+    assert!(window(&front, ITEMS).tree.find(["img_familiar"]).is_none());
+    assert!(icon_at(&mut front, ITEMS, "area_bag_0", FOOD_ICON));
+    assert!(!drawn(&mut front, CHARM_ICON), "nowhere to show the worn item");
+}
+
 #[test]
 fn t_fam_06_vitals_animation_status_cancellation_and_health_crossings() {
     const VITALS: &str = "familiar_vitals";

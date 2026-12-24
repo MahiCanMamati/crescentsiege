@@ -448,11 +448,12 @@ impl Npc {
             id: self.id,
             kind: self.entity_kind(),
             template: self.template,
-            // MSG-009A: template NPCs and monsters carry no literal name; the client shows the template's.
+            // MSG-009A: template NPCs and monsters carry no literal name; the client shows the template's. A
+            // companion carries its entity name (FMS-030, Q-2243).
             name: self
                 .companion
                 .as_ref()
-                .map_or_else(String::new, |c| c.name.clone()),
+                .map_or_else(String::new, |c| c.entity_name.clone()),
             position: self.position,
             heading: self.heading,
             nation: self.nation,

@@ -98,7 +98,9 @@ fn close(a: f32, b: f32) {
 fn t_inp_097_placement_ground_and_target_height() {
     let (mut settings, mut mover, step) = setup();
     let sent = Vec3::new(2.0, 4.70, 3.0);
-    let cases: [(Ground<'_>, bool, f32); 8] = [
+    // Q-2239: outdoors a surface nearer to the sent height than the terrain wins wherever it lies (above the sent
+    // height + 1 or below the terrain), and a farther one only between the terrain and the sent height + 1.
+    let cases: [(Ground<'_>, bool, f32); 14] = [
         (
             Ground {
                 height: |_| 4.7412,
@@ -109,10 +111,51 @@ fn t_inp_097_placement_ground_and_target_height() {
         ),
         (flat(), false, 0.0),
         (placement_surface(sent.y + 0.5), false, sent.y + 0.5),
-        (placement_surface(sent.y + 1.0), false, 0.0),
-        (placement_surface(sent.y + 1.5), false, 0.0),
+        (placement_surface(sent.y + 1.0), false, sent.y + 1.0),
+        (placement_surface(sent.y + 1.5), false, sent.y + 1.5),
         (placement_surface(sent.y + 1.5), true, sent.y + 1.5),
         (placement_surface(-0.25), true, 0.0),
+        (
+            Ground {
+                height: |_| 4.0,
+                ..placement_surface(sent.y + 1.5)
+            },
+            false,
+            4.0,
+        ),
+        (
+            Ground {
+                height: |_| 4.0,
+                ..placement_surface(sent.y + 0.8)
+            },
+            false,
+            sent.y + 0.8,
+        ),
+        (
+            Ground {
+                height: |_| 4.0,
+                ..placement_surface(3.0)
+            },
+            false,
+            4.0,
+        ),
+        (
+            Ground {
+                height: |_| 6.0,
+                ..placement_surface(5.0)
+            },
+            false,
+            5.0,
+        ),
+        (
+            Ground {
+                height: |_| 6.0,
+                ..placement_surface(5.0)
+            },
+            true,
+            6.0,
+        ),
+        (placement_surface(-0.25), false, 0.0),
         (
             Ground {
                 edge: Some(2.0),
@@ -149,6 +192,74 @@ fn placement_surface(y: f32) -> Ground<'static> {
             normal: Vec3::Y,
         }),
         ..flat()
+    }
+}
+
+/// A zone collision over x and z from 0 to 4 holding one upward floor at each of `heights`.
+fn floors(heights: &[f32]) -> crate::collision::ZoneCollision {
+    use crate::collision::{CellKind, Face, Grid, MainCell, ZoneCollision};
+    ZoneCollision {
+        grid: Grid {
+            origin: Vec2::ZERO,
+            sub_cell_size: 4.0,
+            sub_cells_per_cell: 1,
+            cells_x: 1,
+            cells_z: 1,
+        },
+        ray_top: 100.0,
+        cells: vec![MainCell {
+            kind: CellKind::Normal,
+            face_lists: vec![(0..heights.len() as u32).collect()],
+            arrival_face_lists: vec![],
+        }],
+        faces: heights
+            .iter()
+            .map(|&y| Face {
+                vertices: [
+                    Vec3::new(0.0, y, 0.0),
+                    Vec3::new(0.0, y, 4.0),
+                    Vec3::new(4.0, y, 0.0),
+                ],
+                flags: 0,
+            })
+            .collect(),
+        arrival_faces: None,
+    }
+}
+
+/// INP-097 (Q-2239): the surface is the one nearest to the sent height + 1, above or below the terrain. With no height
+/// sent (0), terrain at 12.64 and floors at 12.70 and 11.19, the floor below the terrain is nearer to 0 than the
+/// terrain and wins outdoors; with only the floor above, the terrain wins; indoors the higher of the terrain and that
+/// surface wins. Floors at 4.30 and 5.25 under a sent 4.70 pick 5.25, the one nearest to 5.70, not 4.30.
+#[test]
+fn t_inp_097_placement_takes_the_surface_nearest_the_sent_height_plus_one() {
+    let (mut settings, _, step) = setup();
+    let profile = Profile::defaults(&profile_schema().unwrap(), &engine_tables().unwrap());
+    let world = |heights: &[f32], terrain: fn(Vec2) -> f32| ZoneWorld {
+        collision: floors(heights),
+        settings: crate::collision::CollisionSettings::from_profile(&profile).unwrap(),
+        terrain,
+    };
+    let point = Vec2::ONE;
+    // The floors, the terrain, the sent height, and the outdoor and indoor heights.
+    type Case = (&'static [f32], fn(Vec2) -> f32, f32, f32, f32);
+    let cases: [Case; 3] = [
+        (&[12.70, 11.19], |_| 12.64, 0.0, 11.19, 12.64),
+        (&[12.70], |_| 12.64, 0.0, 12.64, 12.70),
+        (&[4.30, 5.25], |_| 0.0, 4.70, 5.25, 5.25),
+    ];
+    for (heights, terrain, sent, outdoor, indoor) in cases {
+        let world = world(heights, terrain);
+        settings.indoor_zones = vec![];
+        close(
+            placement_height(&world, &settings, step.zone, point, sent).unwrap(),
+            outdoor,
+        );
+        settings.indoor_zones = vec![u32::from(step.zone)];
+        close(
+            placement_height(&world, &settings, step.zone, point, sent).unwrap(),
+            indoor,
+        );
     }
 }
 

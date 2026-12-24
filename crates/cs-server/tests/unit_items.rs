@@ -41,6 +41,8 @@ mod gm_commands;
 mod ground;
 #[path = "unit_items/inventory.rs"]
 mod inventory;
+#[path = "unit_items/item_cast_cost.rs"]
+mod item_cast_cost;
 #[path = "unit_items/messages.rs"]
 mod messages;
 #[path = "unit_items/services.rs"]

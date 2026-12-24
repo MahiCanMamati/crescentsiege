@@ -385,6 +385,7 @@ impl Zone {
                     item,
                     count: effect.target_item_count.into(),
                     source: ConsumeSource::Skill,
+                    from: None,
                 },
             )
             .map_err(|_| SkillCode::NoItem)?;

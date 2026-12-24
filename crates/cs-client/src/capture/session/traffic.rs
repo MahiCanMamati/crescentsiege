@@ -219,6 +219,25 @@ impl Link {
         self.deliver(pump.as_ref()).map(drop)
     }
 
+    /// Runs the embedded server on by `duration` outside the client's steps, as a wait does ([`Self::idle`]): it takes
+    /// what the client sent and settles at each tick, so a tick due within `duration` has run; what it sends is kept
+    /// for the client. On real time: a sleep of that length.
+    pub fn run_server(&mut self, duration: Duration) -> Result<()> {
+        let Some(pump) = self.pump.clone() else {
+            std::thread::sleep(duration);
+            return Ok(());
+        };
+        self.flush_outbound()?;
+        pump.settle()?;
+        let end = pump.now() + duration;
+        while pump.now() < end {
+            pump.stall()?;
+        }
+        pump.settle()?;
+        self.follow(pump.as_ref())?;
+        self.deliver(pump.as_ref()).map(drop)
+    }
+
     /// Q-2028 (NET-031): the client's network thread runs its virtual clock on to the server's, wherever the server's
     /// clock has got to, so the client's keep-alive pings and its own timeouts count the same virtual time as the
     /// server's read-idle, queue-full and login deadlines. Sent at this boundary, a ping reaches the server before its

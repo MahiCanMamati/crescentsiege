@@ -60,7 +60,11 @@ impl Owner {
 pub(super) struct Companion {
     pub(super) kind: u16,
     pub(super) role: CompanionRole,
+    /// The record's name (familiars), empty for a guard: its window, rules and GM lines use it.
     pub(super) name: String,
+    /// The name its `EntitySpawn` carries (FMS-030, MSG-009A): `name`, or empty with `familiars.entity_name` =
+    /// `template`, so that the client shows its template's name (Q-2243).
+    pub(super) entity_name: String,
     pub(super) stance: Stance,
     pub(super) stats: Stats,
     serial: Option<u64>,
@@ -337,6 +341,13 @@ impl Zone {
         // MSG-009A (Q-964): only a named familiar carries a name; a guard's is empty, and the client shows its
         // template's name. The server never sends a string ID there.
         let name = record.as_ref().map_or_else(String::new, |r| r.name.clone());
+        // FMS-030 (Q-2243): with `familiars.entity_name` = `template` the entity carries no literal name, so the
+        // client shows its template's; the familiar's own messages keep the record's name.
+        let entity_name = if config.entity_name_template {
+            String::new()
+        } else {
+            name.clone()
+        };
         let level = record.as_ref().map_or(definition.template.level, |r| r.level);
         let previous_stance = record.as_ref().and_then(|r| r.stance.as_deref()).and_then(stance);
         let stance = previous_stance
@@ -363,6 +374,7 @@ impl Zone {
             kind: kind_id,
             role: kind.role,
             name: name.clone(),
+            entity_name,
             stance,
             stats: stats.clone(),
             serial,
@@ -1156,6 +1168,7 @@ impl Companion {
             kind: 1,
             role: CompanionRole::Familiar,
             name: name.to_owned(),
+            entity_name: name.to_owned(),
             stance: Stance::Assist,
             stats: data::Stats {
                 hp: 100,

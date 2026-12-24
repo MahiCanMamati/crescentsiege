@@ -363,9 +363,12 @@ impl Zone {
                     return Ok(None);
                 }
                 let count = use_plan.count;
+                // SKS-039 (Q-2242): an item that consumes nothing itself pays its skill's `item`
+                // cost at fire, from this place first.
+                let used = (count == 0).then_some(at);
                 skill = use_plan
                     .skill
-                    .map(|skill| crate::zone::skills::Input::item(skill, item.item, request));
+                    .map(|skill| crate::zone::skills::Input::item(skill, item.item, used, request));
                 let mut places = before.clone();
                 if count > 0 {
                     audit.push(remove_item(

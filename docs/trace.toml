@@ -9394,8 +9394,14 @@ tested = [
 
 [id."INP-097"]
 file = "27-input-camera.md"
-implemented = ["crates/cs-world/src/movement/mod.rs::Mover::ground_placement", "crates/cs-client/src/world/controls.rs::ground_placement", "crates/cs-client/src/world/controls.rs::place"]
-tested = ["cs-world::movement::tests::t_inp_097_placement_ground_and_target_height", "cs-world::movement::tests::t_inp_097_stacked_surfaces_are_filtered_before_selecting_the_nearest", "cs-client::world::controls::tests::t_inp_097_first_step_with_geometry_grounds_before_report_and_camera"]
+implemented = ["crates/cs-world/src/movement/mod.rs::Mover::ground_placement", "crates/cs-world/src/movement/mod.rs::placement_height", "crates/cs-client/src/world/controls.rs::ground_placement", "crates/cs-client/src/world/controls.rs::place"]
+tested = [
+    "cs-world::movement::tests::t_inp_097_placement_ground_and_target_height",
+    "cs-world::movement::tests::t_inp_097_placement_takes_the_surface_nearest_the_sent_height_plus_one", # Q-2239
+    "cs-world::movement::tests::t_inp_097_stacked_surfaces_are_filtered_before_selecting_the_nearest",
+    "cs-client::world::controls::tests::t_inp_097_first_step_with_geometry_grounds_before_report_and_camera",
+    "cs-client::capture::session::server::setup_tests::q2239_a_start_stands_where_the_client_places_itself", # Q-2239
+]
 
 [id."INP-098"]
 file = "27-input-camera.md"
@@ -16761,8 +16767,16 @@ file = "2I-familiars.md"
 implemented = [
     "crates/cs-client/src/m13/familiars/views.rs::cells",
     "crates/cs-client/src/m13/familiars/runtime.rs::move_item",
+    "crates/cs-client/src/m13/familiars/views.rs::draw_familiar_item", # Q-2244
+    "crates/cs-profile/src/engine/ui_bindings/companion.rs::familiars_authored", # Q-2244
 ]
-tested = ["cs-client/tests/world_session/familiar_ui/lifecycle.rs::t_fam_04_pages_item_moves_food_and_skills"]
+tested = [
+    "cs-client/tests/world_session/familiar_ui/lifecycle.rs::t_fam_04_pages_item_moves_food_and_skills",
+    "cs-client/tests/world_session/familiar_ui/lifecycle.rs::q2244_items_page_img_familiar_shows_the_worn_familiar_item", # Q-2244
+    "cs-client/tests/world_session/familiar_ui/lifecycle.rs::q2244_items_page_img_familiar_clears_without_a_matching_worn_item", # Q-2244
+    "cs-client/tests/world_session/familiar_ui/lifecycle.rs::q2244_items_page_without_img_familiar_still_draws_its_cells", # Q-2244
+    "cs-profile::engine::ui_bindings::tests::q2244_familiar_items_binds_an_optional_img_familiar", # Q-2244
+]
 
 [id."FAM-034"]
 file = "2I-familiars.md"
@@ -20048,12 +20062,12 @@ tested = ["cs-server/tests/world/items.rs::t_isv_05_and_msg_004_destroy_use_cool
 [id."ISV-033"]
 file = "46-items-server.md"
 implemented = ["crates/cs-server/src/zone/inventory/requests.rs::check_item_use", "crates/cs-server/src/zone/skills/casting.rs", "crates/cs-server/src/zone/names.rs"]
-tested = ["cs-server/tests/world/items.rs::t_isv_05_and_msg_004_destroy_use_cooldown_and_dead_requests", "cs-proto/tests/item_messages.rs::t_msg_11_15_item_use_checks_optional_aim_and_preserves_status", "cs-server/tests/unit_server/social_services/item_use.rs::isv_033_css_141_an_item_that_opens_a_name_change_starts_its_cooldown", "cs-server/tests/unit_server/social_services/item_use.rs::isv_033_a_use_that_consumes_nothing_answers_ok_and_keeps_the_place"]
+tested = ["cs-server/tests/world/items.rs::t_isv_05_and_msg_004_destroy_use_cooldown_and_dead_requests", "cs-proto/tests/item_messages.rs::t_msg_11_15_item_use_checks_optional_aim_and_preserves_status", "cs-server/tests/unit_server/social_services/item_use.rs::isv_033_css_141_an_item_that_opens_a_name_change_starts_its_cooldown", "cs-server/tests/unit_server/social_services/item_use.rs::isv_033_a_use_that_consumes_nothing_answers_ok_and_keeps_the_place", "cs-server/tests/unit_items/item_cast_cost.rs::sks_039_isv_033_q_2242_an_instant_potion_pays_its_skill_item_cost", "cs-server/tests/unit_items/item_cast_cost.rs::sks_039_isv_033_q_2242_the_last_potion_empties_its_place_and_a_missing_cost_is_no_item"]
 
 [id."ISV-034"]
 file = "46-items-server.md"
-implemented = ["crates/cs-server/src/inventory/mod.rs", "crates/cs-server/src/zone/skills/casting.rs", "crates/cs-server/src/zone/skills/effects.rs"]
-tested = ["cs-server/tests/world/items.rs::t_isv_04_and_05_event_grants_and_atomic_consumption", "cs-server/tests/unit_items/inventory.rs::isv_034_036_script_grants_takes_and_consumption_by_item_number"]
+implemented = ["crates/cs-server/src/inventory/mod.rs", "crates/cs-server/src/zone/skills/casting.rs", "crates/cs-server/src/zone/skills/effects.rs", "crates/cs-server/src/inventory/moves.rs::take_number_from"]
+tested = ["cs-server/tests/world/items.rs::t_isv_04_and_05_event_grants_and_atomic_consumption", "cs-server/tests/unit_items/inventory.rs::isv_034_036_script_grants_takes_and_consumption_by_item_number", "cs-server/tests/unit_items/item_cast_cost.rs::sks_039_isv_034_q_2242_the_used_place_pays_first"]
 
 [id."ISV-035"]
 file = "46-items-server.md"
@@ -20509,6 +20523,8 @@ implemented = [
     "crates/cs-server/src/zone/skills/casting.rs::item",
     "crates/cs-server/src/zone/inventory/requests.rs",
     "crates/cs-server/src/zone/skills/casting.rs::skill_failed",
+    "crates/cs-server/src/zone/skills/checks.rs::skill_cost",
+    "crates/cs-server/src/zone/skills/casting.rs::pay_skill_cost",
     "crates/cs-client/src/world/pick.rs::automatic_skill_attack",
     "crates/cs-profile/src/engine/skill_server.rs::register_profile",
 ]
@@ -20522,6 +20538,12 @@ tested = [
     "cs-server/tests/unit_world/skills/casting.rs::sks_039_q_1293_a_refused_manual_cast_keeps_auto_attack_on",
     "cs-server/tests/unit_world/skills/casting.rs::sks_039_the_automatic_interval_divides_by_the_attack_speed",
     "cs-server/tests/unit_world/skills/checks.rs::sks_031_sks_039_a_forms_own_hands_pass_the_weapon_check_but_start_no_auto_attack",
+    "cs-server/tests/unit_items/item_cast_cost.rs::sks_039_isv_033_q_2242_an_instant_potion_pays_its_skill_item_cost",
+    "cs-server/tests/unit_items/item_cast_cost.rs::sks_039_q_2242_a_cast_scroll_is_taken_at_fire_and_kept_when_interrupted",
+    "cs-server/tests/unit_items/item_cast_cost.rs::sks_039_isv_033_q_2242_the_last_potion_empties_its_place_and_a_missing_cost_is_no_item",
+    "cs-server/tests/unit_items/item_cast_cost.rs::sks_039_q_2242_use_consume_above_zero_pays_once_and_skips_the_skill_cost",
+    "cs-server/tests/unit_items/item_cast_cost.rs::sks_039_isv_034_q_2242_the_used_place_pays_first",
+    "cs-server/tests/unit_items/item_cast_cost.rs::sks_039_q_2242_a_scroll_gone_before_fire_fails_with_no_item",
 ]
 
 [id."SKS-040"]
@@ -21283,8 +21305,8 @@ tested = ["cs-server::t_css_04_transfer_interval_members_and_offline_removal", "
 
 [id."CSS-037"]
 file = "49-clans-social-server.md"
-implemented = ["crates/cs-server/src/clans/requests.rs::plan", "crates/cs-server/src/clans/mod.rs"]
-tested = ["cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::t_css_04_member_list_transfer_and_offline_removal", "cs-server/tests/unit_server/clan_last_online.rs::css_037_left_member_shows_its_character_level_and_class_and_stores_last_online"]
+implemented = ["crates/cs-server/src/clans/requests.rs::plan", "crates/cs-server/src/clans/mod.rs::insert_member", "crates/cs-server/src/clans/mod.rs"]
+tested = ["cs-server::t_css_04_transfer_interval_members_and_offline_removal", "cs-server::t_css_04_member_list_transfer_and_offline_removal", "cs-server/tests/unit_server/clan_last_online.rs::css_037_left_member_shows_its_character_level_and_class_and_stores_last_online", "cs-server/tests/unit_server/clan_roster_tie.rs::css_037_q2241_same_second_tie_keeps_the_departure_record", "cs-server/tests/unit_server/clan_roster_tie.rs::css_037_q2241_later_departure_keeps_the_departure_record"]
 
 [id."CSS-040"]
 file = "49-clans-social-server.md"
@@ -22147,8 +22169,8 @@ tested = ["cs-server::t_fms_03_and_11_replacement_transfer_and_dismissal_reasons
 
 [id."FMS-030"]
 file = "4C-familiars-server.md"
-implemented = ["crates/cs-server/src/zone/npc/mod.rs::spawn_companion_npc", "crates/cs-server/src/zone/familiars/mod.rs::spawn_companion", "crates/cs-server/src/zone/familiars/progress.rs::companion_died"]
-tested = ["cs-server::t_fms_04_running_follow_teleport_monster_search_retaliation_and_no_rewards", "cs-server::t_fms_03_and_11_replacement_transfer_and_dismissal_reasons", "cs-server::t_fms_03_06_07_09_familiar_lifecycle_food_places_and_cast_cooldown", "cs-server/tests/unit_items/familiars/lifecycle.rs::fms_021_030_summon_placement_heading_vitals_stance_and_entity", "cs-server/tests/unit_items/familiars/combat.rs::fms_030_031_032_running_follow_teleport_retaliation_and_no_rewards"]
+implemented = ["crates/cs-server/src/zone/npc/mod.rs::spawn_companion_npc", "crates/cs-server/src/zone/familiars/mod.rs::spawn_companion", "crates/cs-server/src/zone/familiars/progress.rs::companion_died", "crates/cs-server/src/zone/npc/mod.rs::spawn"]
+tested = ["cs-server::t_fms_04_running_follow_teleport_monster_search_retaliation_and_no_rewards", "cs-server::t_fms_03_and_11_replacement_transfer_and_dismissal_reasons", "cs-server::t_fms_03_06_07_09_familiar_lifecycle_food_places_and_cast_cooldown", "cs-server/tests/unit_items/familiars/lifecycle.rs::fms_021_030_summon_placement_heading_vitals_stance_and_entity", "cs-server/tests/unit_items/familiars/combat.rs::fms_030_031_032_running_follow_teleport_retaliation_and_no_rewards", "cs-server/tests/unit_items/familiars/lifecycle.rs::fms_030_fms_150_q_2243_entity_name_record_or_template", "cs-profile/tests/companion_tables.rs::fms_030_fms_150_q_2243_familiars_entity_name_is_record_or_template"]
 
 [id."FMS-031"]
 file = "4C-familiars-server.md"
@@ -22347,8 +22369,8 @@ tested = ["cs-profile::c7_rules_are_registered_with_the_spec_argument_order", "c
 
 [id."FMS-150"]
 file = "4C-familiars-server.md"
-implemented = ["crates/cs-profile/src/engine/familiar_profile.rs", "crates/cs-server/src/zone/familiars/data.rs::load"]
-tested = ["cs-profile/tests/companion_tables.rs::fms_150_profile_splits_shared_and_server_values"]
+implemented = ["crates/cs-profile/src/engine/familiar_profile.rs", "crates/cs-server/src/zone/familiars/data.rs::load", "crates/cs-profile/src/engine/companion_profile.rs::register_profile"]
+tested = ["cs-profile/tests/companion_tables.rs::fms_150_profile_splits_shared_and_server_values", "cs-profile/tests/companion_tables.rs::fms_030_fms_150_q_2243_familiars_entity_name_is_record_or_template", "cs-server/tests/unit_items/familiars/lifecycle.rs::fms_030_fms_150_q_2243_entity_name_record_or_template"]
 
 [file."4D-merchants-mall-server.md"]
 side = "server"
@@ -23691,6 +23713,7 @@ implemented = [
     "crates/cs-client/src/capture/session/mod.rs",
     "crates/cs-client/src/capture/session/model.rs::start_fields",
     "crates/cs-client/src/capture/session/live.rs::replay_viewport", # REF-017: a setup replays at its own viewport
+    "crates/cs-client/src/capture/session/live.rs::report_start_height", # Q-2239: the server's character at the client's height
     "crates/cs-client/src/capture/session/input.rs::press_point", # the step's pixel within the replay's viewport
     "crates/cs-client/src/capture/session/server.rs::seed_storage",
     "crates/cs-client/src/capture/session/server.rs::seed_social",
@@ -23876,6 +23899,7 @@ implemented = [
     "crates/cs-client/src/capture/session/live.rs::pointed", # Q-2210: a step entity naming an object placement acts on its object
     "crates/cs-client/src/world/pick.rs::object_shape_point", # Q-2210: where CS draws the object's shape, nearest shape first
     "crates/cs-client/src/capture/session/setup.rs::ZoneGround::height", # Q-2236: ZON-044's ground height with the character's height as the reference
+    "crates/cs-client/src/capture/session/setup.rs::ZoneGround::start_height", # Q-2245: the placements' reference height, INP-097's for the start
     "crates/cs-client/src/capture/session/server.rs::zone_ground", # Q-2236: the replay zone's terrain and collision faces
 ]
 tested = [
@@ -23972,6 +23996,12 @@ tested = [
     "cs-client::capture::session::server::setup_tests::ref_020a_setup_zone_larger_than_a_profile_file_loads",
     "cs-client::capture::session::server::setup_tests::q2236_placements_stand_on_the_floor_the_character_stands_on", # Q-2236
     "cs-client::capture::session::server::setup_tests::q2236_replay_places_on_the_raised_floor_of_the_zone", # Q-2236
+    "cs-client::capture::session::server::setup_tests::q2239_a_start_at_y_0_on_raised_ground_reaches_a_placed_npc_from_the_client_s_height", # Q-2239
+    "cs-client::capture::session::server::setup_tests::q2239_a_start_stands_where_the_client_places_itself", # Q-2239
+    "cs-client/tests/net_session/reference.rs::q2239_a_start_at_y_0_on_raised_ground_talks_to_a_placed_npc", # Q-2239
+    "cs-client::capture::session::server::setup_tests::q2245_a_start_at_y_0_over_a_low_floor_places_from_the_terrain", # Q-2245
+    "cs-client::capture::session::server::setup_tests::q2245_a_start_on_a_raised_floor_places_players_on_the_floor", # Q-2245
+    "cs-client::capture::session::server::setup_tests::q2245_a_start_over_a_floor_below_the_terrain_places_on_the_terrain", # Q-2245
     "cs-client::capture::session::server::setup_tests::q1733_start_war_opens_before_entry",
     "cs-client::capture::session::server::setup_tests::q1733_start_in_a_war_zone_needs_a_defined_war",
     "cs-client::capture::session::server::setup_tests::q1738_gm_start_in_a_war_zone_needs_no_war",
@@ -24004,6 +24034,7 @@ tested = [
     "cs-server/tests/unit_world/npc.rs::ref_020a_a_held_npc_does_not_think",
     "cs-client::capture::session::start::tests::q1735_reads_strip_items_and_the_familiar_record",
     "cs-client::capture::session::server::setup_tests::q1735_worn_familiar_gets_the_server_record_with_kind_defaults_or_the_start_values",
+    "cs-client::capture::session::server::setup_tests::q1735_fms_020_a_summon_item_used_from_the_bag_summons_the_worn_familiar", # Q-1735
     "cs-client/tests/net_session/reference.rs::q1735_start_strip_items_reach_the_client_at_entry",
     "cs-client::capture::session::start::tests::q1793_q1794_reads_strip_style_tracker_and_window_order", # Q-1793, Q-1794
     "cs-client::capture::session::start::tests::q1793_q1794_client_fields_are_checked_against_the_release", # Q-1793, Q-1794
@@ -24148,6 +24179,7 @@ implemented = [
     "crates/cs-client/src/capture/session/mod.rs::Recorder", # Q-1847
     "crates/cs-client/src/capture/session/start.rs::CameraPose", # Q-1871: the session camera's view
     "crates/cs-client/src/world/camera.rs::set_replay_view", # Q-1871
+    "crates/cs-client/src/capture/session/live.rs::setup", # Q-1871: the pose's view is the one loaded, so the remembered view is not restored over it
     "crates/cs-client/src/capture/session/start.rs::read_cloud_offset", # Q-1880: four finite numbers
     "crates/cs-client/src/capture/session/start.rs::start_clouds", # Q-1880: the stated cloud_offset, else [0, 0, 0, 0] with a setup note
     "crates/cs-client/src/capture/session/live.rs::start_clouds", # Q-1880: none for a run without a recording
@@ -24270,6 +24302,7 @@ tested = [
     "cs-client::capture::session::start::tests::camera_apply::q1871_distance_sets_the_zoom_that_gives_it", # Q-1871
     "cs-client::capture::session::start::tests::camera_apply::q1871_pitch_is_clamped_to_the_views_range", # Q-1871
     "cs-client::capture::session::start::tests::camera_apply::q1871_orbit_pose_is_unchanged", # Q-1871
+    "cs-client::capture::session::server::setup_tests::q1871_behind_pose_keeps_its_view_after_entry_without_saving_it", # Q-1871
     "cs-server::server::replay::tests::q1934_readiness_after_seeding_readies_only_met_auto_ready_steps", # Q-1934
     "cs-server::server::replay::tests::q1937_readiness_after_seeding_counts_seeded_kills", # Q-1937
     "cs-server::server::replay::tests::q1937_readiness_after_seeding_leaves_kill_steps_without_auto_ready", # Q-1937

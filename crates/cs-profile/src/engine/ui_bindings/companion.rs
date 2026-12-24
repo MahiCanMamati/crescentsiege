@@ -128,6 +128,8 @@ fn familiars_authored<T: Tree>(
         "familiar_items" => {
             bindings.run("area_place_", 32, None);
             bindings.run("area_bag_", u16::MAX, Some("txt_count_"));
+            // FAM-033 (Q-2244): the worn familiar item's icon, as on the state page.
+            bindings.optional("img_familiar", Kind::Image, "FAM-033");
         }
         "familiar_skills" => bindings.run("area_skill_", 32, None),
         "familiar_bar" => {

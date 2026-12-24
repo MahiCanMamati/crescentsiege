@@ -226,6 +226,8 @@ pub(in crate::zone) struct Settings {
     pub(super) name_max: usize,
     pub(super) name_ascii: bool,
     pub(super) unique_names: bool,
+    /// `familiars.entity_name` = `template`: a familiar's `EntitySpawn` carries its template's name (FMS-030, Q-2243).
+    pub(super) entity_name_template: bool,
     pub(super) spawn_offset: f32,
     pub(super) formation_offset: [f32; 2],
     pub(in crate::zone) leash: f64,
@@ -306,6 +308,7 @@ impl Settings {
             name_max: int("familiars.name_max") as usize,
             name_ascii: profile.str("familiars.name_chars") == Some("ascii"),
             unique_names: flag("familiars.unique_names"),
+            entity_name_template: profile.str("familiars.entity_name") == Some("template"),
             spawn_offset: float("companions.spawn_offset") as f32,
             formation_offset,
             leash: float("companions.leash"),
