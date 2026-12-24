@@ -171,6 +171,8 @@ fn base() -> Content {
             "tables/stats.toml",
             "[[row]]\nid = 31\nkey = 'free_skill_points'\n",
         )
+        // The names of the creation tables below (GST-110).
+        .file("strings/en/class.toml", "'class.one' = 'One'\n")
         .file("tables/classes.toml", "[[row]]\nid = 1\nname = 'class.one'\n")
         .file(
             "tables/skill_pages.toml",

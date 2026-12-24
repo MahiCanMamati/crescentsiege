@@ -871,6 +871,55 @@ async fn zon_103_q2174_moves_wait_while_a_warp_write_is_pending_and_a_failed_war
     }
 }
 
+/// CSS-110: a mail send from a sender whose committed warp waits for its item write (a warping
+/// sender) is answered `busy` at once and sends nothing; after the warp it is checked as usual.
+#[tokio::test]
+async fn css_110_a_warping_sender_is_answered_busy() {
+    let _timed = Timed::start("css_110_warping_busy");
+    let world = services_world("[warp]\nprice_mode='shown'", STAT_SUCCESS).await;
+    let id = world.player(Seed::new("Warper").at(4.0, 4.0)).await;
+    let (mut bot, _, _) = world.join("Warper", id).await;
+    let server = world.server();
+    assert_eq!(
+        server.test_item_transfers(WORLD, 1, id, Some(true)).await,
+        Some((false, false))
+    );
+    bot.object_use(proto::ObjectUse { event_id: 3 }).unwrap();
+    timeout(WATCHDOG, async {
+        while server.test_item_transfers(WORLD, 1, id, None).await != Some((true, false)) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the warp's write did not become pending");
+    let letter = proto::MailSend {
+        to: "Nobody".to_owned(),
+        subject: "Hello".to_owned(),
+        text: String::new(),
+        money: 0,
+        item: None,
+        postage: 0,
+    };
+    bot.mail_send(letter.clone()).unwrap();
+    let busy = message(&mut bot, |message| match message {
+        ServerMessage::SocialResult(result) if result.action == proto::SocialAction::MailSend => Some(result),
+        _ => None,
+    })
+    .await;
+    assert_eq!(busy.code, proto::SocialCode::Busy, "{busy:?}");
+    assert_eq!(
+        server.test_item_transfers(WORLD, 1, id, Some(false)).await,
+        Some((true, false))
+    );
+    let warped = message(&mut bot, |message| match message {
+        ServerMessage::WarpResult(result) => Some(result),
+        _ => None,
+    })
+    .await;
+    assert_eq!(warped.code, WarpCode::Ok, "{warped:?}");
+    world.end().await;
+}
+
 /// NQS-130: the GM world commands at their minimum levels (`quests` and `party` at 1; `quest`,
 /// `questcount`, `bind`, `var`, `worldvar`, `clock`, `partykick`, `partydisband` and `event` at
 /// 2; `schedule` at 3), `partydisband` answering `PartyDisbanded { gm }` and a schedule's notice

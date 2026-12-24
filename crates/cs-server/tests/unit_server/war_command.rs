@@ -18,6 +18,8 @@ fn commander_content(wars: &str) -> Content {
     Content::new()
         .part("war", wars)
         .file("tables/clan_duties.toml", DUTIES)
+        // The names of the creation tables below (GST-110).
+        .file("strings/en/nation.toml", "'nation.one' = 'One'\n")
         .file("tables/nations.toml", "[[row]]\nid = 1\nname = 'nation.one'\n")
 }
 

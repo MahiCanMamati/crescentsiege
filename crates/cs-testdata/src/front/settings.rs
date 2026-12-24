@@ -113,7 +113,7 @@ pub fn source(rows: usize, rebinding: bool, confirm: bool) -> Result<MemorySourc
         .with("strings/en/settings.toml", STRINGS)
         .with(
             "strings/en/front.toml",
-            "\"front.login.options\" = 'Open preferences?'",
+            format!("{}\n\"front.login.options\" = 'Open preferences?'", super::login::STRINGS),
         )
         .with(
             "profile/controls/controls.toml",

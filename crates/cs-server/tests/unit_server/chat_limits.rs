@@ -160,6 +160,11 @@ async fn wld_040_q_2206_a_loading_member_holds_32_party_lines_and_drops_the_33rd
             "profile/world/quests_party.toml",
             "[party]\ninvite_interval=0.0\nchat_scope='world'",
         )
+        // The names of the creation tables below (GST-110).
+        .file(
+            "strings/en/nation.toml",
+            "'nation.one' = 'One'\n'nation.two' = 'Two'\n",
+        )
         .file(
             "tables/nations.toml",
             "[[row]]\nid=1\nname='nation.one'\n[[row]]\nid=2\nname='nation.two'",

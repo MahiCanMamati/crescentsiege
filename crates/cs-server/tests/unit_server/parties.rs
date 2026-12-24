@@ -51,6 +51,11 @@ fn party_content(both: &str, world: &str) -> Content {
         .file("profile/level.toml", "max=20")
         .file("profile/quests_party.toml", both)
         .file("profile/world/quests_party.toml", world)
+        // The names of the creation tables below (GST-110).
+        .file(
+            "strings/en/nation.toml",
+            "'nation.one' = 'One'\n'nation.two' = 'Two'\n",
+        )
         .file(
             "tables/nations.toml",
             "[[row]]\nid=1\nname='nation.one'\n[[row]]\nid=2\nname='nation.two'",

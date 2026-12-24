@@ -632,6 +632,23 @@ start = [{ nation = 1, zone = 2, position = [11.5, 14.5] }, { nation = 2, zone =
 "#,
         )),
         extra_files: BTreeMap::from([
+            // The names of the creation tables below (GST-110).
+            (
+                "strings/en/nation.toml",
+                "'nation.one' = 'One'\n'nation.two' = 'Two'\n'nation.three' = 'Three'",
+            ),
+            (
+                "strings/en/race.toml",
+                "'race.one' = 'One'\n'race.two' = 'Two'\n'race.three' = 'Three'",
+            ),
+            (
+                "strings/en/class.toml",
+                "'class.one' = 'One'\n'class.two' = 'Two'",
+            ),
+            (
+                "strings/en/stat.toml",
+                "'stat.power' = 'Power'\n'stat.focus' = 'Focus'",
+            ),
             (
                 "tables/nations.toml",
                 r#"

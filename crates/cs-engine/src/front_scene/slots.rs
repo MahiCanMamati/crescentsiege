@@ -65,11 +65,62 @@ pub(crate) struct SlotActor {
     state: State,
 }
 
+/// The clip table indices of the scene's `clips`; `None` for a name the clip table lacks (GST-093, Q-2250).
 #[derive(Debug)]
 struct ClipIds {
-    waiting: usize,
-    in_view: usize,
-    chosen: usize,
+    waiting: Option<usize>,
+    in_view: Option<usize>,
+    chosen: Option<usize>,
+}
+
+impl ClipIds {
+    /// Looks the scene's clip names up with `index_of`, logging each missing one once per race and clip
+    /// ([`warn_missing_clip`]).
+    fn resolve(
+        names: &super::descriptor::Clips,
+        race: u32,
+        character: &str,
+        scene: &str,
+        index_of: impl Fn(&str) -> Option<usize>,
+    ) -> Self {
+        let clip = |name: &str| {
+            let index = index_of(name);
+            if index.is_none() {
+                warn_missing_clip(race, name, character, scene);
+            }
+            index
+        };
+        Self {
+            waiting: clip(&names.waiting),
+            in_view: clip(&names.in_view),
+            chosen: clip(&names.chosen),
+        }
+    }
+}
+
+fn warned_clips() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<(u32, String)>> {
+    static WARNED: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<(u32, String)>>> =
+        std::sync::OnceLock::new();
+    WARNED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// GST-093 (Q-2250): logs that `race`'s select character lacks the scene clip `clip`, once per race and clip for the
+/// process. Returns whether this call logged it.
+fn warn_missing_clip(race: u32, clip: &str, character: &str, scene: &str) -> bool {
+    let first = warned_clips().insert((race, clip.to_owned()));
+    if first {
+        tracing::warn!(
+            race,
+            clip,
+            %character,
+            %scene,
+            "the select character has no such clip; it keeps its current clip or bind pose"
+        );
+    }
+    first
 }
 
 impl SlotActor {
@@ -96,18 +147,28 @@ impl SlotActor {
         }
     }
 
-    fn start(&self, character: &mut Character, chosen_blend: f32, initial: bool) -> Result<()> {
-        let (index, options) = self.playback(chosen_blend, initial);
-        character.start_scene_clip(index, options)
+    /// Whether the handover waits for this actor's `chosen` clip (GST-140): not when its clip table lacks it
+    /// (Q-2250).
+    pub(super) fn has_chosen_clip(&self) -> bool {
+        self.clips.chosen.is_some()
     }
 
-    fn playback(&self, chosen_blend: f32, initial: bool) -> (usize, StartOptions) {
+    /// Starts the clip of the actor's state; without one the character keeps the clip it plays, or its bind pose
+    /// (Q-2250).
+    fn start(&self, character: &mut Character, chosen_blend: f32, initial: bool) -> Result<()> {
+        match self.playback(chosen_blend, initial) {
+            Some((index, options)) => character.start_scene_clip(index, options),
+            None => Ok(()),
+        }
+    }
+
+    fn playback(&self, chosen_blend: f32, initial: bool) -> Option<(usize, StartOptions)> {
         let index = match self.state {
             State::Waiting => self.clips.waiting,
             State::InView => self.clips.in_view,
             State::Chosen => self.clips.chosen,
-        };
-        (
+        }?;
+        Some((
             index,
             StartOptions {
                 force: true,
@@ -119,7 +180,7 @@ impl SlotActor {
                 once_and_hold: self.state == State::Chosen,
                 ..StartOptions::default()
             },
-        )
+        ))
     }
 
     pub(super) fn update(&mut self, object: &mut Object, camera: &SelectCamera, dt: Duration) -> Result<()> {
@@ -142,6 +203,7 @@ impl SlotActor {
 #[derive(Debug, Clone)]
 pub struct SlotModel {
     place: SelectSlot,
+    race: u32,
     character: AssetId,
     look: u32,
     appearance: Appearance,
@@ -248,6 +310,7 @@ pub(super) fn models(
         if let Some((id, look)) = character.zip(creation.looks(summary.race, summary.class)) {
             models.push(SlotModel {
                 place: *slot,
+                race: summary.race,
                 character: id.parse()?,
                 look,
                 appearance: summary.appearance(),
@@ -305,6 +368,7 @@ fn dress(
 fn place(
     camera: &SelectCamera,
     id: &AssetId,
+    race: u32,
     place: &SelectSlot,
     created: bool,
     state: Option<State>,
@@ -312,20 +376,16 @@ fn place(
 ) -> Result<(SlotActor, Object)> {
     // GST-091 step 4 (Q-1588): LOD 0 whatever the distance; frustum culling still applies.
     character.set_lod_rule(crate::scene::character::LodRule::Slot);
-    let names = &camera.descriptor.data.clips;
-    let clip = |name: &str| {
-        character
-            .clips()
-            .index_of(name)
-            .ok_or_else(|| format!("{}: {id} has no clip {name:?}", camera.descriptor.id))
-    };
+    let clips = ClipIds::resolve(
+        &camera.descriptor.data.clips,
+        race,
+        id.as_str(),
+        &camera.descriptor.id,
+        |name| character.clips().index_of(name),
+    );
     let actor = SlotActor {
         slot: place.index,
-        clips: ClipIds {
-            waiting: clip(&names.waiting)?,
-            in_view: clip(&names.in_view)?,
-            chosen: clip(&names.chosen)?,
-        },
+        clips,
         state: state.unwrap_or_else(|| SlotActor::initial_state(place.index, camera, created)),
     };
     actor.start(&mut character, camera.descriptor.data.chosen_blend, true)?;
@@ -372,6 +432,7 @@ pub(super) fn load(
             let (actor, object) = place(
                 camera,
                 &model.character,
+                model.race,
                 &model.place,
                 model.created,
                 None,
@@ -421,6 +482,7 @@ pub(super) fn build(
     place(
         camera,
         &model.character,
+        model.race,
         &model.place,
         model.created,
         state,
@@ -549,13 +611,15 @@ mod tests {
         let mut actor = SlotActor {
             slot: 0,
             clips: ClipIds {
-                waiting: 3,
-                in_view: 7,
-                chosen: 9,
+                waiting: Some(3),
+                in_view: Some(7),
+                chosen: Some(9),
             },
             state: SlotActor::initial_state(0, &camera, false),
         };
-        let (index, options) = actor.playback(camera.descriptor().data.chosen_blend, true);
+        let (index, options) = actor
+            .playback(camera.descriptor().data.chosen_blend, true)
+            .unwrap();
         assert_eq!(index, 3);
         assert!(!options.once_and_hold);
         assert_eq!(SlotActor::active_state(1, &camera), State::Waiting);
@@ -563,7 +627,9 @@ mod tests {
 
         assert!(camera.finish_path());
         actor.state = SlotActor::active_state(actor.slot, &camera);
-        let (index, options) = actor.playback(camera.descriptor().data.chosen_blend, false);
+        let (index, options) = actor
+            .playback(camera.descriptor().data.chosen_blend, false)
+            .unwrap();
         assert_eq!(index, 7);
         assert_eq!(options.blend_time, None);
         assert!(!options.once_and_hold);
@@ -571,11 +637,70 @@ mod tests {
 
         assert!(camera.choose());
         actor.state = SlotActor::active_state(actor.slot, &camera);
-        let (index, options) = actor.playback(camera.descriptor().data.chosen_blend, false);
+        let (index, options) = actor
+            .playback(camera.descriptor().data.chosen_blend, false)
+            .unwrap();
         assert_eq!(index, 9);
         assert_eq!(options.blend_time, Some(0.75));
         assert!(options.once_and_hold);
         assert_eq!(SlotActor::active_state(1, &camera), State::Waiting);
+        assert!(actor.has_chosen_clip());
+    }
+
+    /// GST-093, GST-140 (Q-2250): a scene clip the select character's clip table lacks is logged once per race and
+    /// clip; in that state the character starts nothing, so it keeps the clip it plays (or its bind pose), and the
+    /// handover does not wait for a `chosen` clip it lacks.
+    #[test]
+    fn gst_093_q2250_a_missing_select_clip_is_logged_once_and_starts_nothing() {
+        let mut camera =
+            motion("opening = 'opening'\n[clips]\nwaiting = 'idle'\nin_view = 'idle'\nchosen = 'bow'");
+        let names = &camera.descriptor().data.clips;
+        let index_of = |name: &str| (name == "rest").then_some(2);
+        let (race, other) = (93_001, 93_002);
+        let clips = ClipIds::resolve(names, race, "characters/sample.cschr", "synthetic", index_of);
+        assert_eq!((clips.waiting, clips.in_view, clips.chosen), (None, None, None));
+        // `idle` (two roles) and `bow` were logged for this race by the resolve, so neither logs again; another
+        // race logs its own.
+        assert!(!warn_missing_clip(
+            race,
+            "idle",
+            "characters/sample.cschr",
+            "synthetic"
+        ));
+        assert!(!warn_missing_clip(
+            race,
+            "bow",
+            "characters/sample.cschr",
+            "synthetic"
+        ));
+        assert!(warn_missing_clip(
+            other,
+            "idle",
+            "characters/sample.cschr",
+            "synthetic"
+        ));
+        assert!(warned_clips().contains(&(race, "idle".to_owned())));
+        assert!(!warned_clips().contains(&(race, "rest".to_owned())));
+
+        let mut actor = SlotActor {
+            slot: 0,
+            clips: ClipIds {
+                waiting: Some(2),
+                in_view: None,
+                chosen: None,
+            },
+            state: SlotActor::initial_state(0, &camera, false),
+        };
+        assert_eq!(actor.playback(0.6, true).map(|(index, _)| index), Some(2));
+        assert!(camera.finish_path());
+        actor.state = SlotActor::active_state(actor.slot, &camera);
+        assert_eq!(actor.state, State::InView);
+        assert!(actor.playback(0.6, false).is_none(), "keeps the waiting clip");
+        assert!(camera.choose());
+        actor.state = SlotActor::active_state(actor.slot, &camera);
+        assert_eq!(actor.state, State::Chosen);
+        assert!(actor.playback(0.6, false).is_none());
+        assert!(!actor.has_chosen_clip(), "the handover does not wait");
     }
 
     #[test]

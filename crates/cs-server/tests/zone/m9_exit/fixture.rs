@@ -387,6 +387,11 @@ players='all'",
             ("tables/skills.toml", skill_rows.as_str()),
             ("tables/skill_effects.toml", effect_rows.as_str()),
             ("tables/forms.toml", "[[row]]\nid = 1"),
+            // The names of the creation tables below (GST-110).
+            (
+                "strings/en/exit.toml",
+                "'exit.class.first' = 'First'\n'exit.class.second' = 'Second'\n",
+            ),
             (
                 "tables/classes.toml",
                 "[[row]]\nid = 1\nname = 'exit.class.first'\n[[row]]\nid = 2\nname = 'exit.class.second'",

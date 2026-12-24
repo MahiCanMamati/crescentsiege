@@ -242,6 +242,11 @@ players='all'",
         if wave_b.is_some() {
             extra_files.extend([
                 ("profile/respawn.toml", "protect_time = 1.0"),
+                // The names of the creation tables below (GST-110).
+                (
+                    "strings/en/nation.toml",
+                    "'nation.one' = 'One'\n'nation.two' = 'Two'\n",
+                ),
                 (
                     "tables/nations.toml",
                     "[[row]]\nid = 1\nname = 'nation.one'\n[[row]]\nid = 2\nname = 'nation.two'",

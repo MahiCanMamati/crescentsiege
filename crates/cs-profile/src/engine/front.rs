@@ -1832,6 +1832,8 @@ pub struct LoadedData {
     pub creation: CreationTables,
     pub cursors: super::cursors::CursorMap,
     pub helper: super::helper::Helper,
+    /// Warnings the reference checks found that do not stop the load (GST-093, Q-2250), handed to the profile's.
+    pub(crate) warnings: Vec<crate::LoadWarning>,
 }
 
 pub(crate) fn is_document(id: &str) -> bool {
@@ -2109,7 +2111,7 @@ pub(crate) fn validate_files(
             Err(problem) => problems.push(*problem),
         }
         if problems.is_empty()
-            && let Err(problem) = validate_references(profile, source, &data.creation)
+            && let Err(problem) = validate_references(profile, source, &data.creation, &mut data.warnings)
         {
             problems.push(*problem);
         }
@@ -2533,8 +2535,16 @@ pub fn validate_table(name: &str, table: &Table) -> Checked {
     Ok(())
 }
 
-fn validate_references(profile: &Profile, source: &dyn ProfileSource, creation: &CreationTables) -> Checked {
-    References::new(profile, source, creation).validate()
+fn validate_references(
+    profile: &Profile,
+    source: &dyn ProfileSource,
+    creation: &CreationTables,
+    warnings: &mut Vec<crate::LoadWarning>,
+) -> Checked {
+    let mut references = References::new(profile, source, creation);
+    let result = references.validate();
+    warnings.append(&mut references.warnings);
+    result
 }
 
 struct References<'a> {
@@ -2542,8 +2552,12 @@ struct References<'a> {
     source: &'a dyn ProfileSource,
     creation: &'a CreationTables,
     assets: Option<BTreeSet<String>>,
+    /// The compiled string namespaces of the default language.
     strings: Option<cs_formats::strings::Catalog>,
+    /// The same with loose sources (STR-003) for the namespaces that have no compiled one (GST-110, Q-2250).
+    loose_strings: Option<cs_formats::strings::Catalog>,
     tables: BTreeMap<&'static str, Option<Table>>,
+    warnings: Vec<crate::LoadWarning>,
 }
 
 impl<'a> References<'a> {
@@ -2554,11 +2568,13 @@ impl<'a> References<'a> {
             creation,
             assets: None,
             strings: None,
+            loose_strings: None,
             tables: BTreeMap::new(),
+            warnings: Vec::new(),
         }
     }
 
-    fn validate(mut self) -> Checked {
+    fn validate(&mut self) -> Checked {
         use super::{audio, controls};
         let root = |key, default_file, file_key| {
             let file = match self.profile.origin(key) {
@@ -2726,19 +2742,18 @@ impl<'a> References<'a> {
         let mut scenes = BTreeMap::new();
         if let Some(nations) = self.creation.table("nations") {
             for row in nations.rows() {
-                if let (Some(nation), Some(Value::Str(scene))) = (row_key(row), row.get("select_scene")) {
-                    let at = Check::root("tables/nations.cstbl").at(nation).at("select_scene");
-                    at.require(
-                        scene.starts_with(SCENES_PREFIX) && self.profile.structured_file(scene).is_some(),
-                        "unknown select scene",
-                    )?;
-                    scenes.insert(nation, scene);
-                }
-                // GST-090: a scene a nation selects in must have every slot; other descriptors need none.
-                if let Some(Value::Asset(scene)) = row.get("select_scene")
-                    && let Some(doc) = self.profile.structured_file(scene)
-                {
-                    missing_slot(scene, doc, character_slots(self.profile))?;
+                if let (Some(nation), Some(Value::Asset(scene))) = (row_key(row), row.get("select_scene")) {
+                    // GST-080 (Q-2250): only a scene outside the scene folder is refused. One the profile lacks is
+                    // logged at run time and treated as no scene, so it has no slots or clips to check.
+                    Check::root("tables/nations.cstbl")
+                        .at(nation)
+                        .at("select_scene")
+                        .require(scene.starts_with(SCENES_PREFIX), "unknown select scene")?;
+                    // GST-090: a scene a nation selects in must have every slot; other descriptors need none.
+                    if let Some(doc) = self.profile.structured_file(scene) {
+                        missing_slot(scene, doc, character_slots(self.profile))?;
+                        scenes.insert(nation, scene);
+                    }
                 }
             }
         }
@@ -2748,9 +2763,9 @@ impl<'a> References<'a> {
                 for row in table.rows() {
                     for col in table.schema().columns() {
                         if matches!(col.ty, ColumnType::Scalar(ScalarType::Text))
-                            && let Some(Value::Str(id)) = row.get(&col.name)
+                            && let Some(Value::Text(id)) = row.get(&col.name)
                         {
-                            self.text(&Check::root(&file).at(row.key()).at(&col.name), id)?;
+                            self.text_with_loose(&Check::root(&file).at(row.key()).at(&col.name), id)?;
                         }
                     }
                 }
@@ -2768,7 +2783,7 @@ impl<'a> References<'a> {
         }
         if let Some(races) = self.creation.table("races") {
             for row in races.rows() {
-                let Some(Value::Str(character)) = row.get("select_character") else {
+                let Some(Value::Asset(character)) = row.get("select_character") else {
                     continue;
                 };
                 let at = Check::root("tables/races.cstbl")
@@ -2776,7 +2791,7 @@ impl<'a> References<'a> {
                     .at("select_character");
                 self.asset(&at, character, "character")?;
                 if let Some(scene) = row_uint(row, "nation").and_then(|nation| scenes.get(&nation)) {
-                    self.clips(&at, character, scene)?;
+                    self.clips(&at, &row.key().to_string(), character, scene)?;
                 }
             }
         }
@@ -2804,7 +2819,9 @@ impl<'a> References<'a> {
         Ok(())
     }
 
-    fn clips(&mut self, at: &Check<'_>, character: &str, scene: &str) -> Checked {
+    /// GST-093 (Q-2250): a clip of `scene` that the clip table of `race`'s select `character` lacks is a warning,
+    /// once per race and clip; the character's descriptor and clip table must still read.
+    fn clips(&mut self, at: &Check<'_>, race: &str, character: &str, scene: &str) -> Checked {
         use cs_formats::character::{clips, descriptor};
         let bytes = self
             .source
@@ -2821,15 +2838,19 @@ impl<'a> References<'a> {
             .profile
             .structured_file(scene)
             .and_then(|doc| doc.get("clips"));
+        let mut warned = BTreeSet::new();
         for role in ["waiting", "in_view", "chosen"] {
             let name = configured
                 .and_then(|doc| doc.get(role))
                 .and_then(Field::as_str)
                 .unwrap_or(role);
-            Check::root(scene).at("clips").at(role).require(
-                clips.by_name(name).is_some(),
-                &format!("{character} has no clip {name:?}"),
-            )?;
+            if clips.by_name(name).is_none() && warned.insert(name) {
+                self.warnings.push(crate::LoadWarning::at(
+                    scene,
+                    format!("clips.{role}"),
+                    &format!("race {race}'s select character {character} has no clip {name:?}"),
+                ));
+            }
         }
         Ok(())
     }
@@ -2864,28 +2885,27 @@ impl<'a> References<'a> {
     }
 
     fn text(&mut self, at: &Check<'_>, id: &str) -> Checked {
+        self.string_defined(at, id, false)
+    }
+
+    /// GST-110 (Q-2250): a text column's string ID may also come from a loose source.
+    fn text_with_loose(&mut self, at: &Check<'_>, id: &str) -> Checked {
+        self.string_defined(at, id, true)
+    }
+
+    fn string_defined(&mut self, at: &Check<'_>, id: &str, loose: bool) -> Checked {
         at.require(ids::is_valid_string_id(id), "invalid string ID")?;
         let language = super::fonts::default_language(self.profile).to_ascii_lowercase();
-        if self.strings.is_none() {
-            let prefix = format!("strings/{language}/");
-            let files = self
-                .source
-                .list(&prefix)
-                .map_err(|error| at.error(error.to_string()))?;
-            let mut catalog =
-                cs_formats::strings::Catalog::new(&language).map_err(|error| at.error(error.to_string()))?;
-            for file in files.iter().filter(|file| file.ends_with(".csstr")) {
-                let bytes = self
-                    .source
-                    .read(file, cs_formats::strings::MAX_FILE_BYTES)
-                    .map_err(|e| at.error(e.to_string()))?;
-                catalog.insert(file, bytes).map_err(|e| at.error(e.to_string()))?;
-            }
-            self.strings = Some(catalog);
+        let slot = if loose {
+            &mut self.loose_strings
+        } else {
+            &mut self.strings
+        };
+        if slot.is_none() {
+            *slot = Some(string_catalog(self.source, &language, loose).map_err(|error| at.error(error))?);
         }
         at.require(
-            self.strings
-                .as_ref()
+            slot.as_ref()
                 .and_then(|catalog| catalog.get(&language, id))
                 .is_some(),
             &format!("unknown string ID {id:?}"),
@@ -2919,6 +2939,47 @@ impl<'a> References<'a> {
             &format!("unknown {name} ID {id}"),
         )
     }
+}
+
+/// The string catalog of `language`: its compiled namespaces, and with `loose` its loose sources
+/// (`strings/<lang>/<namespace>.toml`, STR-003) for each namespace that has no compiled one, as the items and skills
+/// string checks read them (a compiled namespace wins).
+fn string_catalog(
+    source: &dyn ProfileSource,
+    language: &str,
+    loose: bool,
+) -> Result<cs_formats::strings::Catalog, String> {
+    use cs_formats::strings;
+    let prefix = format!("strings/{language}/");
+    let files = source.list(&prefix).map_err(|error| error.to_string())?;
+    let mut catalog = strings::Catalog::new(language).map_err(|error| error.to_string())?;
+    for file in &files {
+        let name = file.strip_prefix(&prefix).unwrap_or(file);
+        if file.ends_with(".csstr") {
+            let bytes = source
+                .read(file, strings::MAX_FILE_BYTES)
+                .map_err(|error| error.to_string())?;
+            catalog.insert(file, bytes).map_err(|error| error.to_string())?;
+        } else if loose
+            && !name.contains('/')
+            && let Some(namespace) = name.strip_suffix(".toml")
+        {
+            let compiled = strings::asset_path(language, namespace).map_err(|error| error.to_string())?;
+            if files.contains(&compiled) {
+                continue;
+            }
+            let bytes = source
+                .read(file, strings::MAX_FILE_BYTES)
+                .map_err(|error| error.to_string())?;
+            let table = strings::parse_source(language, namespace, &bytes)
+                .map_err(|error| format!("{file}: {error}"))?;
+            let bytes = strings::write(&table).map_err(|error| error.to_string())?;
+            catalog
+                .insert(&compiled, bytes)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(catalog)
 }
 
 #[cfg(test)]
@@ -3305,7 +3366,7 @@ mod tests {
             MemorySource::new()
                 .with(FRONT_FILE, "[characters]\nslots=2")
                 .with(file, scene)
-                .with("strings/en/front.toml", "\"front.fixture.nation\" = 'Nation'\n")
+                .with("strings/en/front.csstr", fixture_strings())
                 .with("tables/nations.cstbl", nations.clone())
         };
         assert!(load(source(format!("{second}{first}"))).is_ok());
@@ -3397,7 +3458,7 @@ mod tests {
                 MemorySource::new()
                     .with(FRONT_FILE, front)
                     .with(file, scene)
-                    .with("strings/en/front.toml", "\"front.fixture.nation\" = 'Nation'\n")
+                    .with("strings/en/front.csstr", fixture_strings())
                     .with("tables/nations.cstbl", nations.clone()),
             )
             .unwrap_err();
@@ -3409,6 +3470,289 @@ mod tests {
                 "{front}: {error}"
             );
         }
+    }
+
+    /// Compiled `front` strings for the creation fixtures: `front.fixture.nation` and `front.fixture.known`.
+    fn fixture_strings() -> Vec<u8> {
+        let strings = cs_formats::strings::parse_source(
+            "en",
+            "front",
+            b"'front.fixture.nation'='Nation'\n'front.fixture.known'='Known'",
+        )
+        .unwrap();
+        cs_formats::strings::write(&strings).unwrap()
+    }
+
+    const ONE_SLOT: &str =
+        "[[slots]]\nindex=0\nposition=[1,2,3]\nheading=0.5\ncreate_heading=0.25\nspot_from=[4,5,6]\n";
+
+    /// GST-080, GST-110 (Q-2250): a nation's `select_scene` is an asset under `profile/front/scenes/`; one outside
+    /// that folder is refused at load. One the profile lacks is not refused: the client logs it and treats it as no
+    /// scene, so it has no slots or clips to check.
+    #[test]
+    fn gst_080_q2250_only_a_select_scene_outside_the_scene_folder_is_refused() {
+        let file = "profile/front/scenes/sample.toml";
+        let camera = "profile/front/camera/sample.toml";
+        let source = |scene: &str| {
+            MemorySource::new()
+                .with(FRONT_FILE, "[characters]\nslots=1")
+                .with(file, ONE_SLOT)
+                .with(
+                    camera,
+                    "format=1\nkeys_per_second=2\neye=[[0,0,0]]\nlook_at=[[0,0,1]]",
+                )
+                .with("strings/en/front.csstr", fixture_strings())
+                .with("tables/nations.cstbl", nation_selecting_in(scene))
+        };
+        for scene in [file, "profile/front/scenes/absent.toml"] {
+            let profile = load(source(scene)).unwrap();
+            assert_eq!(profile.front_data().creation.nation_ids(), [1], "{scene}");
+            assert!(profile.warnings().is_empty(), "{scene}: {:?}", profile.warnings());
+        }
+        let error = load(source(camera)).unwrap_err();
+        assert!(
+            error
+                .problems
+                .iter()
+                .any(|problem| problem.file == "tables/nations.cstbl"
+                    && problem.key.as_deref() == Some("1.select_scene")
+                    && problem.to_string().contains("unknown select scene")),
+            "{error}"
+        );
+    }
+
+    /// GST-110, STR-002: every `text` column of `nations`, `races`, `classes` and `creation_stats` names a string ID
+    /// of the default language; an unknown one is refused at its row and column.
+    #[test]
+    fn gst_110_creation_text_columns_name_known_string_ids() {
+        use cs_formats::table::{NoResolver, RowInput, TableBuilder};
+        fn row(table: &str, bad: Option<(&str, &str)>) -> RowInput<()> {
+            let text = |column: &str| match bad {
+                Some((name, id)) if name == column => id.to_owned(),
+                _ => "front.fixture.known".to_owned(),
+            };
+            let row = RowInput::new(()).with("id", 1u32);
+            match table {
+                "nations" => row
+                    .with("name", text("name"))
+                    .with("history", text("history"))
+                    .with("create_text", text("create_text"))
+                    .with("king_label", text("king_label")),
+                "races" => row
+                    .with("nation", 1u32)
+                    .with("name", text("name"))
+                    .with("help", text("help"))
+                    .with("default_class", 1u32)
+                    .with("looks", 0u32),
+                "classes" => row
+                    .with("name", text("name"))
+                    .with("help", text("help"))
+                    .with("favoured", Vec::<u16>::new()),
+                _ => row
+                    .with("name", text("name"))
+                    .with("help", text("help"))
+                    .with("ui_key", "power")
+                    .with("order", 0u8),
+            }
+        }
+        let tables = engine::engine_tables().unwrap();
+        for table in ["nations", "races", "classes", "creation_stats"] {
+            let schema = tables.get(table).unwrap();
+            let file = crate::compiled_table_id(table);
+            let source = |row| {
+                let mut builder = TableBuilder::new(schema);
+                assert!(builder.push_row(row));
+                MemorySource::new()
+                    .with(file.clone(), builder.finish(&NoResolver).unwrap().bytes())
+                    .with("strings/en/front.csstr", fixture_strings())
+            };
+            load(source(row(table, None))).unwrap();
+            let columns: Vec<_> = schema
+                .columns()
+                .iter()
+                .filter(|col| matches!(col.ty, ColumnType::Scalar(ScalarType::Text)))
+                .map(|col| col.name.clone())
+                .collect();
+            assert!(columns.len() >= 2, "{table}");
+            for column in columns {
+                let error = load(source(row(table, Some((&column, "front.fixture.unknown"))))).unwrap_err();
+                assert!(
+                    error.problems.iter().any(|problem| problem.file == file
+                        && problem.key.as_deref() == Some(format!("1.{column}").as_str())
+                        && problem
+                            .to_string()
+                            .contains("unknown string ID \"front.fixture.unknown\"")),
+                    "{table}.{column}: {error}"
+                );
+            }
+        }
+    }
+
+    /// GST-091, GST-093 (Q-2250): a race's `select_character` must be a known character asset whose descriptor and
+    /// clip table read. In the scene its nation selects in, a clip of the scene's `clips` (default `waiting`,
+    /// `in_view` and `chosen`) that its clip table lacks is a load warning, once per race and clip, not a refusal.
+    #[test]
+    fn gst_091_gst_093_q2250_missing_select_clips_warn_and_unknown_select_characters_are_refused() {
+        use cs_formats::character::{
+            clips::{Clip, ClipTable},
+            descriptor::Character,
+        };
+        use cs_formats::table::{NoResolver, RowInput, TableBuilder};
+        let scene_file = "profile/front/scenes/sample.toml";
+        let character = "characters/sample.cschr";
+        let clips_file = "characters/sample.csclips";
+        let tables = engine::engine_tables().unwrap();
+        let races = |character: &str| {
+            let mut races = TableBuilder::new(tables.get("races").unwrap());
+            assert!(
+                races.push_row(
+                    RowInput::new(())
+                        .with("id", 4u32)
+                        .with("nation", 1u32)
+                        .with("name", "front.fixture.known")
+                        .with("default_class", 1u32)
+                        .with("looks", 0u32)
+                        .with("select_character", character)
+                )
+            );
+            races.finish(&NoResolver).unwrap().bytes().to_vec()
+        };
+        let source = |selected: &str, scene: &str, names: &[&str]| {
+            let clips = names
+                .iter()
+                .zip(0u8..)
+                .map(|(name, i)| Clip::new(*name, f32::from(i) * 10.0, f32::from(i) * 10.0 + 5.0))
+                .collect();
+            MemorySource::new()
+                .with(FRONT_FILE, "[characters]\nslots=1")
+                .with(scene_file, format!("{ONE_SLOT}{scene}"))
+                .with("strings/en/front.csstr", fixture_strings())
+                .with("tables/nations.cstbl", nation_selecting_in(selected))
+                .with("tables/races.cstbl", races(character))
+                .with(
+                    character,
+                    Character::new("characters/sample.csskel", "characters/sample.cstime", clips_file)
+                        .to_toml(),
+                )
+                .with(clips_file, ClipTable::new(clips).unwrap().to_toml())
+        };
+        let warnings = |selected: &str, scene: &str, names: &[&str]| -> Vec<String> {
+            load(source(selected, scene, names))
+                .unwrap()
+                .warnings()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        let named = "[clips]\nwaiting='idle'\nin_view='idle'\nchosen='bow'\n";
+        assert_eq!(
+            warnings(scene_file, "", &["waiting", "in_view", "chosen"]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            warnings(scene_file, named, &["idle", "bow"]),
+            Vec::<String>::new()
+        );
+        let missing = |role: &str, clip: &str| {
+            format!("{scene_file} clips.{role}: race 4's select character {character} has no clip \"{clip}\"")
+        };
+        assert_eq!(
+            warnings(scene_file, "", &["waiting", "in_view"]),
+            [missing("chosen", "chosen")]
+        );
+        assert_eq!(
+            warnings(scene_file, "", &[]),
+            [
+                missing("waiting", "waiting"),
+                missing("in_view", "in_view"),
+                missing("chosen", "chosen")
+            ]
+        );
+        // `idle` serves two roles and is warned about once.
+        assert_eq!(
+            warnings(scene_file, named, &["waiting", "in_view", "bow"]),
+            [missing("waiting", "idle")]
+        );
+        assert_eq!(
+            warnings(scene_file, named, &["other"]),
+            [missing("waiting", "idle"), missing("chosen", "bow")]
+        );
+        // A nation whose scene file is absent has no scene, so no clips are checked.
+        assert_eq!(
+            warnings("profile/front/scenes/absent.toml", "", &[]),
+            Vec::<String>::new()
+        );
+
+        // The select character itself must be a known asset.
+        let error = load(
+            source(scene_file, "", &["waiting", "in_view", "chosen"])
+                .with("tables/races.cstbl", races("characters/absent.cschr")),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .problems
+                .iter()
+                .any(|problem| problem.file == "tables/races.cstbl"
+                    && problem.key.as_deref() == Some("4.select_character")
+                    && problem.to_string().contains("unknown character asset")),
+            "{error}"
+        );
+        // And its clip table must read.
+        let error =
+            load(source(scene_file, "", &["waiting"]).with(clips_file, "[[clip]]\nname = 1")).unwrap_err();
+        assert!(
+            error
+                .problems
+                .iter()
+                .any(|problem| problem.file == "tables/races.cstbl"
+                    && problem.key.as_deref() == Some("4.select_character")),
+            "{error}"
+        );
+    }
+
+    /// GST-110, STR-003 (Q-2250): a text column's string ID may come from a loose source
+    /// `strings/<lang>/<namespace>.toml`, as the client's catalog reads them; a compiled namespace wins over the loose
+    /// file of the same namespace, and an ID defined in neither is refused.
+    #[test]
+    fn gst_110_q2250_text_columns_read_loose_sources_and_a_compiled_namespace_wins() {
+        use cs_formats::table::{NoResolver, RowInput, TableBuilder};
+        let tables = engine::engine_tables().unwrap();
+        let nations = |name: &str| {
+            let mut nations = TableBuilder::new(tables.get("nations").unwrap());
+            assert!(nations.push_row(RowInput::new(()).with("id", 1u32).with("name", name)));
+            nations.finish(&NoResolver).unwrap().bytes().to_vec()
+        };
+        let loose = "'front.fixture.loose' = 'Loose'\n";
+        let source = |name: &str| {
+            MemorySource::new()
+                .with("tables/nations.cstbl", nations(name))
+                .with("strings/en/front.toml", loose)
+                .with("strings/en/realm.toml", "'realm.fixture.loose' = 'Loose realm'\n")
+        };
+        let refused = |source: MemorySource, id: &str| {
+            let error = load(source).unwrap_err();
+            assert!(
+                error
+                    .problems
+                    .iter()
+                    .any(|problem| problem.file == "tables/nations.cstbl"
+                        && problem.key.as_deref() == Some("1.name")
+                        && problem
+                            .to_string()
+                            .contains(&format!("unknown string ID \"{id}\""))),
+                "{id}: {error}"
+            );
+        };
+        // Loose sources only.
+        load(source("front.fixture.loose")).unwrap();
+        load(source("realm.fixture.loose")).unwrap();
+        refused(source("front.fixture.unknown"), "front.fixture.unknown");
+        // A compiled `front` namespace replaces the loose `front` file, but not the loose `realm` one.
+        let compiled = |id: &str| source(id).with("strings/en/front.csstr", fixture_strings());
+        load(compiled("front.fixture.known")).unwrap();
+        load(compiled("realm.fixture.loose")).unwrap();
+        refused(compiled("front.fixture.loose"), "front.fixture.loose");
     }
 
     #[test]

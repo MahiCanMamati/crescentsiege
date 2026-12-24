@@ -504,7 +504,7 @@ async fn run(mut config: ServerConfig, tls: BotTls) -> Vec<Vec<S>> {
 
 #[tokio::test]
 async fn t_war_14_scripted_war_replays_identically() {
-    let release = fixture::synthetic();
+    let release = fixture::named_synthetic();
     // The scenario accepts an already configured content release, like the packaged exit harness.
     let (_first, _, config, tls) = super::fixture(&release);
     let first = run(config, tls).await;

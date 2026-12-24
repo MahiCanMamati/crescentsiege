@@ -222,10 +222,11 @@ impl Driver {
                 WINDOWS.replace("[exit_menu]\nlayout = \"ui/exit-fixture.cslayout\"\n", ""),
             );
         }
-        let strings = cs_formats::strings::parse_source(
-            "en",
-            "front",
-            br#"
+        // The compiled namespace replaces the login fixture's loose one, so it keeps those strings too (STR-003).
+        let front_strings = format!(
+            "{}{}",
+            fixture::STRINGS,
+            r#"
 "front.loading.version" = "Version {version}"
 "front.start" = "Starting"
 "front.effects" = "Effects {percent}"
@@ -233,9 +234,9 @@ impl Driver {
 "front.logout.countdown" = "Leaving in {seconds}"
 "front.test_message" = "Message for {name}, again {name}"
 "front.detail" = "Fixture detail"
-"#,
-        )
-        .unwrap();
+"#
+        );
+        let strings = cs_formats::strings::parse_source("en", "front", front_strings.as_bytes()).unwrap();
         source.insert(
             "strings/en/front.csstr",
             cs_formats::strings::write(&strings).unwrap(),

@@ -150,6 +150,12 @@ mods = [{modifiers}]
                 "tables/classes.toml",
                 "[[row]]\nid = 1\nname = 'class.test'\ncreate_slot = 1\nfavoured = [2, 1]",
             ),
+            // The class's and creation stats' names (GST-110).
+            ("strings/en/class.toml", "'class.test' = 'Test class'"),
+            (
+                "strings/en/stat.toml",
+                "'stat.strength' = 'Strength'\n'stat.focus' = 'Focus'",
+            ),
             (
                 "tables/creation_stats.toml",
                 "[[row]]\nid = 1\nname = 'stat.strength'\nui_key = 'strength'\norder = 1\n[[row]]\nid = 2\nname = 'stat.focus'\nui_key = 'focus'\norder = 2",

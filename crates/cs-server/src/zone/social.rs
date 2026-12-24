@@ -116,9 +116,22 @@ impl Zone {
         let Ok(entity) = self.entity(character) else {
             return;
         };
-        let Some(player) = self.residents.get(&entity).filter(|p| !p.frozen && !p.warping) else {
+        let Some(player) = self.residents.get(&entity) else {
             return;
         };
+        if player.frozen || player.warping {
+            // CSS-110: a frozen or warping mail sender is answered `busy` (as `mail_player` would);
+            // the other social requests of a resident in either state are dropped.
+            if matches!(
+                request,
+                Request::MailRead(_) | Request::MailSend(_) | Request::MailTake(_) | Request::MailDelete(_)
+            ) {
+                player
+                    .session
+                    .send_clan(result(request.action(), SocialCode::Busy, Vec::new()));
+            }
+            return;
+        }
         let owner = player.session.clone();
         let now = self.time.instant();
         let mut limits = owner.social_limits.lock().unwrap_or_else(PoisonError::into_inner);

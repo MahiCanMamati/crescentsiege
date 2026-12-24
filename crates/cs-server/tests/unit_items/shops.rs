@@ -651,6 +651,8 @@ async fn isv_023_currency_purchase_pays_no_tax_share_and_logs_money_0_while_mone
         &[
             ("profile/profile.toml", &manifest),
             ("profile/war.toml", "[ruler]\ntax_max = 20\ntax_default = 20\n"),
+            // The names of the creation tables below (GST-110).
+            ("strings/en/nation.toml", "'nation.one' = 'One'\n"),
             ("tables/nations.toml", "[[row]]\nid = 1\nname = 'nation.one'\n"),
             ("tables/zones.toml", &zones),
             ("tables/shop_items.toml", &listings),

@@ -107,6 +107,12 @@ fn build(scripted: bool) -> BuiltRelease {
             ("tables/npc_combat.toml", combat.as_str()),
             ("tables/shops.toml", "[[row]]\nid = 1\n[[row]]\nid = 2"),
             ("tables/shop_items.toml", SPLIT_LISTINGS),
+            // The names of the creation tables below (GST-110).
+            (
+                "strings/en/class.toml",
+                "'class.first' = 'First'\n'class.second' = 'Second'\n",
+            ),
+            ("strings/en/stats.toml", "'stats.strength' = 'Strength'\n"),
             (
                 "tables/classes.toml",
                 "[[row]]\nid = 1\nname = 'class.first'\n[[row]]\nid = 2\nname = 'class.second'",

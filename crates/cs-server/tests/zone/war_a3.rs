@@ -41,6 +41,7 @@ notices={{commanders="war.appointed",no_commanders="war.no_commanders",commander
         extra_files: BTreeMap::from([
             ("tables/clan_duties.toml", DUTIES),
             ("tables/nations.toml", "[[row]]\nid=1\nname='nation.one'"),
+            ("strings/en/nation.toml", "'nation.one' = 'One'"),
         ]),
         ..Default::default()
     })
@@ -191,6 +192,7 @@ notices={commanders="war.appointed",commander_killed="war.commander_killed"}
         extra_files: BTreeMap::from([
             ("tables/clan_duties.toml", DUTIES),
             ("tables/nations.toml", "[[row]]\nid=1\nname='nation.one'"),
+            ("strings/en/nation.toml", "'nation.one' = 'One'"),
         ]),
         ..Default::default()
     });

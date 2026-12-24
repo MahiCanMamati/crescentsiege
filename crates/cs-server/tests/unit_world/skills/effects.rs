@@ -1118,6 +1118,11 @@ nation = 2
         ArenaExtras {
             files: &[
                 ("tables/forms.toml", forms),
+                // The names of the creation tables below (GST-110).
+                (
+                    "strings/en/class.toml",
+                    "'class.one' = 'One'\n'class.two' = 'Two'\n",
+                ),
                 (
                     "tables/classes.toml",
                     "[[row]]\nid = 1\nname = 'class.one'\n[[row]]\nid = 2\nname = 'class.two'",

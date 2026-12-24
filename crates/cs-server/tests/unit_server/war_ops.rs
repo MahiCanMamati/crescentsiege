@@ -47,6 +47,8 @@ async fn war_115_every_war_command_at_and_below_its_level() {
             "tables/war_objectives.csv",
             "id,war,index,kind,zone,nation,points\n1,7,3,monument,2,0,4\n",
         )
+        // The names of the creation tables below (GST-110).
+        .file("strings/en/nation.toml", "'nation.one' = 'One'\n")
         .file("tables/nations.toml", "[[row]]\nid = 1\nname = 'nation.one'\n");
     let world = World::start_restartable(content, |config| config.limits.rate_gm_burst = 64).await;
     let levels = [
@@ -258,5 +260,110 @@ async fn war_115_open_for_0_minutes_has_no_end_and_list_counts_the_players_in_th
         "{}",
         list.text
     );
+    world.end().await;
+}
+
+/// WAR-115: `war counts` answers one `WarCounts` for each zone of the war, in zone order, and
+/// then its result.
+#[tokio::test]
+async fn war_115_war_counts_answers_one_count_per_zone_of_a_two_zone_war() {
+    let _timed = Timed::start("war_115_counts_zones");
+    let wars = "[[war]]\nid = 7\nname = \"war.example\"\nkind = \"event\"\nzones = [1, 2]\nnations = [1]\nmax_minutes = 5\n";
+    let world = World::start(war_content(wars)).await;
+    let admin_id = world.player(admin("Admin")).await;
+    let (mut gm, _, _) = world.join("Admin", admin_id).await;
+    assert!(gm_reply(&mut gm, "war open 7 10").await.ok);
+    gm.gm_command("war counts 7").unwrap();
+    let mut zones = Vec::new();
+    let result = loop {
+        match next(&mut gm, |m| matches!(m, S::WarCounts(_) | S::GmResult(_))).await {
+            S::WarCounts(counts) => zones.push((counts.war, counts.zone)),
+            S::GmResult(result) => break result,
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(zones, [(7, 1), (7, 2)]);
+    assert_eq!((result.ok, result.text.as_str()), (true, "war 7 counts"));
+    world.end().await;
+}
+
+/// GM-002 / WAR-115: a report longer than one `GmResult` (`text` is `string<1024>`, specs/32)
+/// arrives as numbered pages `[i/n]`, each within 1,024 bytes, that together hold every row
+/// once, whole and in order.
+#[tokio::test]
+async fn war_115_a_long_war_list_arrives_as_numbered_pages_of_whole_rows() {
+    let _timed = Timed::start("war_115_list_pages");
+    let wars: String = (1..=32)
+        .map(|id| format!("[[war]]\nid = {id}\nname = \"war.page.{id:02}.with.a.longer.name\"\nkind = \"event\"\nzones = [2]\nnations = [1]\n\n"))
+        .collect();
+    let world = World::start(war_content(&wars)).await;
+    let admin_id = world.player(admin("Admin")).await;
+    let (mut gm, _, _) = world.join("Admin", admin_id).await;
+    let first = gm_reply(&mut gm, "war list").await;
+    let (head, _) = first.text.split_once('\n').unwrap_or_else(|| panic!("{first:?}"));
+    let total: usize = head
+        .strip_prefix("[1/")
+        .and_then(|rest| rest.strip_suffix(']'))
+        .and_then(|total| total.parse().ok())
+        .unwrap_or_else(|| panic!("{head}"));
+    assert!(total >= 2, "{head}");
+    let mut pages = vec![first];
+    while pages.len() < total {
+        let S::GmResult(page) = next(&mut gm, |m| matches!(m, S::GmResult(_))).await else {
+            unreachable!()
+        };
+        pages.push(page);
+    }
+    let mut rows = Vec::new();
+    for (index, page) in pages.iter().enumerate() {
+        assert!(page.ok && page.text.len() <= 1024, "{page:?}");
+        let body = page
+            .text
+            .strip_prefix(&format!("[{}/{total}]\n", index + 1))
+            .unwrap_or_else(|| panic!("{page:?}"));
+        rows.extend(body.lines().map(str::to_owned));
+    }
+    assert_eq!(rows.len(), 33, "{rows:?}");
+    assert_eq!(rows[0], format!("Wars in world {WORLD}"));
+    for (row, id) in rows[1..].iter().zip(1..) {
+        assert!(
+            row.starts_with(&format!(
+                "{id} war.page.{id:02}.with.a.longer.name Event Closed zones=[2] "
+            )),
+            "{row}"
+        );
+        assert!(row.ends_with(" last_winner=None"), "{row}");
+    }
+    world.end().await;
+}
+
+/// WAR-115 `war objective <war> <index> <nation>` and WAR-051: each change of owner is kept for
+/// the next one, so setting the monument to no nation and then back to its first owner sends
+/// both changes to the players in the war's zones.
+#[tokio::test]
+async fn war_115_051_an_objective_owner_set_twice_sends_both_changes() {
+    let _timed = Timed::start("war_115_objective_twice");
+    let wars = "[[war]]\nid = 7\nname = \"war.example\"\nkind = \"event\"\nzones = [2]\nnations = [1]\nmax_minutes = 5\n";
+    let world = World::start(war_content(wars)).await;
+    let admin_id = world.player(admin("Admin")).await;
+    let inside = world.player(in_zone("Inside", 2, 24.0, 24.0)).await;
+    let (mut gm, _, _) = world.join("Admin", admin_id).await;
+    assert!(gm_reply(&mut gm, "war open 7 10").await.ok);
+    // WAR-022: a war zone is entered while its war is open.
+    let (mut inside_bot, _, entry) = world.join("Inside", inside).await;
+    assert_eq!(entry.entered.zone, 2);
+    for owner in [0, 1] {
+        let result = gm_reply(&mut gm, &format!("war objective 7 3 {owner}")).await;
+        assert!(result.ok, "{owner}: {result:?}");
+        let S::WarObjectiveChange(change) =
+            next(&mut inside_bot, |m| matches!(m, S::WarObjectiveChange(_))).await
+        else {
+            unreachable!()
+        };
+        assert_eq!((change.war, change.index, change.owner), (7, 3, owner));
+        // WAR-021: the objective's crossings follow its owner (none for no nation).
+        let crossings = stored(&world, 7).await.progress.crossings;
+        assert_eq!(crossings.get(&3), (owner != 0).then_some(&owner), "{crossings:?}");
+    }
     world.end().await;
 }

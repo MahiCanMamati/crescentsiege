@@ -161,6 +161,11 @@ fn release() -> Release {
         .file("profile/rules/skills.luau", RULES)
         .file("profile/rules/regen.luau", NO_REGEN)
         .file("tables/stats.toml", "[[row]]\nid=31\nkey='free_skill_points'")
+        // The names of the creation tables below (GST-110).
+        .file(
+            "strings/en/class.toml",
+            "'class.base' = 'Base'\n'class.promoted' = 'Promoted'\n",
+        )
         .file(
             "tables/classes.toml",
             &format!("[[row]]\nid={BASE}\nname='class.base'\n[[row]]\nid={PROMOTED}\nname='class.promoted'"),

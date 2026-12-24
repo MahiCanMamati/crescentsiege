@@ -43,6 +43,11 @@ async fn ses_012_a_class_without_create_slot_or_of_another_nation_is_refused() {
              [[row]]\nid = 3\nname = 'class.three'\nfavoured = [1]\n\
              [[row]]\nid = 4\nnation = 2\nname = 'class.four'\ncreate_slot = 3\nfavoured = [1]\n",
         )
+        // The names of the classes above (GST-110).
+        .file(
+            "strings/en/class.toml",
+            "'class.one' = 'One'\n'class.two' = 'Two'\n'class.three' = 'Three'\n'class.four' = 'Four'\n",
+        )
         .file(
             "tables/creation.toml",
             "[[row]]\nid = 1\nrace = 1\nclass = 1\nbase = [5, 8]\npoints = 3\nright_hand = 0\n\
@@ -79,10 +84,17 @@ async fn ses_012_a_class_without_create_slot_or_of_another_nation_is_refused() {
 #[tokio::test]
 async fn ses_012_a_nation_the_nations_table_lacks_is_refused_for_the_default_race() {
     let _timed = Timed::start("ses_012_default_race_nation");
-    let content = Content::new().part("characters", "slots = 2\n").file(
-        "tables/nations.toml",
-        "[[row]]\nid = 2\nname = 'nation.two'\n[[row]]\nid = 3\nname = 'nation.three'\n",
-    );
+    let content = Content::new()
+        .part("characters", "slots = 2\n")
+        // The names of the creation tables below (GST-110).
+        .file(
+            "strings/en/nation.toml",
+            "'nation.two' = 'Two'\n'nation.three' = 'Three'\n",
+        )
+        .file(
+            "tables/nations.toml",
+            "[[row]]\nid = 2\nname = 'nation.two'\n[[row]]\nid = 3\nname = 'nation.three'\n",
+        );
     let world = World::start(content).await;
     world.account("Owner", GmLevel::Player).await;
     let (mut bot, _) = world.world_session("Owner").await;

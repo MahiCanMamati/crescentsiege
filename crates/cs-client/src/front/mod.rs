@@ -3844,6 +3844,10 @@ mod tests {
                 "tables/nations.cstbl",
                 nations.finish(&NoResolver).unwrap().bytes().to_vec(),
             )
+            .with(
+                "strings/en/front.toml",
+                "'front.fixture.nation' = 'Nation'\n'front.fixture.king' = 'King'\n",
+            )
             .with("profile/ui/windows.toml", "[loading]\n[loading_winner]\n")
             .with(
                 "profile/front/loading.toml",

@@ -248,6 +248,10 @@ fn t_sks_01_release_loads_typed_tables_and_all_effect_kinds() {
                 "[[row]]\nfrom=1\nto=2\nlevel=9\nmoney=50\noffered=false\npages_reset=true",
             ),
             ("tables/classes.csv", "id,name\n1,class.one\n2,class.two\n"),
+            (
+                "strings/en/class.toml",
+                "'class.one' = 'One'\n'class.two' = 'Two'",
+            ),
             ("tables/forms.csv", "id,scale,grow_from,grow_rate\n2,2,1,3\n"),
             (
                 "tables/effects.toml",

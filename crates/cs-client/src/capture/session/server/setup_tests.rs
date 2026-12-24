@@ -103,6 +103,19 @@ fn release_roles(
                 files.insert(path.into(), text.as_bytes().to_vec());
             }
             for (path, text) in extra {
+                // A loose string source is packed as its compiled namespace (STR-003, STR-005).
+                if let Some((language, namespace)) = path
+                    .strip_prefix("strings/")
+                    .and_then(|rest| rest.strip_suffix(".toml"))
+                    .and_then(|rest| rest.split_once('/'))
+                {
+                    let table = strings::parse_source(language, namespace, text.as_bytes()).unwrap();
+                    files.insert(
+                        strings::asset_path(language, namespace).unwrap(),
+                        strings::write(&table).unwrap(),
+                    );
+                    continue;
+                }
                 files.insert((*path).into(), text.as_bytes().to_vec());
             }
             for (path, bytes) in assets {
@@ -1727,8 +1740,7 @@ fn q1733_warmap_flags_use_the_start_war() {
 /// Nations 1 and 2 of a synthetic release; their names are in the default language's strings ([`nation_names`]).
 const NATIONS: [(&str, &str); 1] = [(
     "tables/nations.toml",
-    "[[row]]\nid = 1\nname = 'nation.hill'\nselect_scene = 'profile/level.toml'\n\
-     [[row]]\nid = 2\nname = 'nation.sea_harbor'\nselect_scene = 'profile/level.toml'\n",
+    "[[row]]\nid = 1\nname = 'nation.hill'\n[[row]]\nid = 2\nname = 'nation.sea_harbor'\n",
 )];
 
 /// The English names of [`NATIONS`], as a compiled strings asset.
@@ -5744,6 +5756,14 @@ const BASE_STATS_FILES: &[(&str, &str)] = &[
         "[[row]]\nid = 1\nname = 'class.first'\ncreate_slot = 1\n\
          [[row]]\nid = 2\nname = 'class.second'\ncreate_slot = 2\n\
          [[row]]\nid = 3\nname = 'class.second_master'\nline = 2\n",
+    ),
+    (
+        "strings/en/class.toml",
+        "'class.first' = 'First'\n'class.second' = 'Second'\n'class.second_master' = 'Second master'\n",
+    ),
+    (
+        "strings/en/stat.toml",
+        "'stat.strength' = 'Strength'\n'stat.stamina' = 'Stamina'\n'stat.focus' = 'Focus'\n",
     ),
     (
         "tables/creation_stats.toml",

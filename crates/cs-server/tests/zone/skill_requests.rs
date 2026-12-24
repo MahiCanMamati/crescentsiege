@@ -136,8 +136,10 @@ fn release() -> BuiltRelease {
     use std::fmt::Write as _;
 
     let mut class_rows = String::new();
+    let mut class_names = String::new();
     for id in (1..=11).chain(20..=23) {
         writeln!(class_rows, "[[row]]\nid={id}\nname='class.test_{id}'").unwrap();
+        writeln!(class_names, "'class.test_{id}' = 'Class {id}'").unwrap();
     }
     // The ninth reachable destination is deliberately the first input row.
     let mut classes = String::new();
@@ -166,6 +168,7 @@ fn release() -> BuiltRelease {
             ("tables/stats.toml", "[[row]]\nid=31\nkey='free_skill_points'"),
             ("tables/skill_pages.toml", PAGES),
             ("tables/classes.toml", class_rows.as_str()),
+            ("strings/en/class.toml", class_names.as_str()),
             ("tables/class_changes.toml", classes.as_str()),
             (
                 "tables/skills.toml",

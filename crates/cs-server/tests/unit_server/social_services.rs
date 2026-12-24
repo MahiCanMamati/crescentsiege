@@ -1808,3 +1808,92 @@ mod item_use;
 
 #[path = "social_services/stat_points.rs"]
 mod stat_points;
+
+/// CSS-101: a receiver's block list counts against senders below GM level 2 only: with a helper
+/// (level 1) and a game master (level 2) both on Alice's block list, the helper's whisper fails
+/// and the game master's reaches her.
+#[tokio::test]
+async fn css_101_a_block_list_entry_holds_a_helper_and_lets_a_level_two_gm_through() {
+    let _timed = Timed::start("css_101_block_list_gm");
+    let f = Social::launch(
+        social("[friends]\ninterval=0\n"),
+        &[("Alice", 1, 1), ("Helen", 1, 1), ("Gary", 1, 1)],
+        |db, _| {
+            seed_gm(db, "Helen", GmLevel::Helper);
+            seed_gm(db, "Gary", GmLevel::GameMaster);
+        },
+    )
+    .await;
+    let (mut a, _) = f.enter(0).await;
+    let (mut h, _) = f.enter(1).await;
+    let (g, _) = f.enter(2).await;
+    ready(&f, &mut a).await;
+    ready(&f, &mut h).await;
+
+    for name in ["Helen", "Gary"] {
+        a.block_add(BlockAdd { name: name.into() }).unwrap();
+        f.result(&mut a, Action::BlockAdd, Code::Ok).await;
+    }
+    whisper(&h, "Alice", "from a helper");
+    whisper_failure(&f, &mut h).await;
+    whisper(&g, "Alice", "from a game master");
+    hears(&f, &mut a, "from a game master").await;
+    f.world.harness.shutdown().await.unwrap();
+}
+
+/// CSS-105 with `whisper.block_persist`: a `WhisperBlock` change sent while the previous one is
+/// still being stored is stored after it, so the last one sent wins: on, then off at once,
+/// leaves the preference stored off and whispers reaching the player.
+#[tokio::test]
+async fn css_105_a_whisper_block_change_behind_a_pending_one_is_stored_last() {
+    let _timed = Timed::start("css_105_pending_preference");
+    let f = Social::launch(
+        social("[friends]\ninterval=0\n[whisper]\nblock_persist=true\n"),
+        &[("Alice", 1, 1), ("Bobby", 1, 1)],
+        |_, _| {},
+    )
+    .await;
+    let (mut a, _) = f.enter(0).await;
+    let (mut b, _) = f.enter(1).await;
+    ready(&f, &mut a).await;
+
+    a.whisper_block(true).unwrap();
+    a.whisper_block(false).unwrap();
+    // A refused BlockAdd travels behind both on Alice's social stream.
+    a.block_add(BlockAdd {
+        name: "Nobody".into(),
+    })
+    .unwrap();
+    f.result(&mut a, Action::BlockAdd, Code::NotFound).await;
+    let stored = || async {
+        match f
+            .storage()
+            .world_request(WorldRequest::Social(Box::new(
+                db_social::Request::WhisperPreference(f.ids[0]),
+            )))
+            .unwrap()
+            .await
+            .unwrap()
+        {
+            WorldResponse::Social(db_social::Response::WhisperPreference(blocked)) => blocked,
+            other => panic!("{other:?}"),
+        }
+    };
+    // The second write starts once the first is stored: until then a whisper is still refused
+    // `blocked`; once it is, the whisper reaches Alice.
+    timeout(WATCHDOG, async {
+        for probe in 0.. {
+            let text = format!("probe {probe}");
+            whisper(&b, "Alice", &text);
+            tokio::select! {
+                () = hears(&f, &mut a, &text) => break,
+                reason = whisper_failure(&f, &mut b) => assert_eq!(reason, ChatFailReason::Blocked),
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the later preference (off) never applied");
+    assert!(!stored().await);
+    f.world.harness.shutdown().await.unwrap();
+}

@@ -110,6 +110,10 @@ fn release_with_zone<'a>(
         "second",
         "third",
         "npc_title",
+        // The names of the class tables some tests add (GST-110).
+        "class_1",
+        "class_2",
+        "class_3",
     ]
     .map(|key| format!("test.{key}='{key}'"))
     .join("\n");

@@ -355,7 +355,7 @@ impl Profile {
                 crate::engine::item_server::validate_compiled_shop_entries(&profile, source, &mut problems);
                 crate::engine::companion_tables::validate_compiled(&profile, source, &mut problems);
                 crate::engine::npcs::validate_compiled_references(&profile, source, &mut problems);
-                let mut warnings = Vec::new();
+                let mut warnings = std::mem::take(&mut profile.front_data.warnings);
                 crate::engine::c6::validate_compiled_references(
                     &profile,
                     source,

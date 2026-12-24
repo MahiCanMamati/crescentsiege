@@ -1213,6 +1213,8 @@ async fn t_sks_11_zone_transfer_and_logout_save_skill_state() {
 
     let release = death_release(ReleaseOverrides {
         extra_files: BTreeMap::from([
+            // The names of the creation tables below (GST-110).
+            ("strings/en/class.toml", "'class.one' = 'One'\n"),
             ("tables/classes.csv", "id,name\n1,class.one\n"),
             ("profile/respawn.toml", "sources = ['table', 'start']\n"),
             (

@@ -78,6 +78,14 @@ spot_from = [-2, 1, 0]
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, body).unwrap();
     }
+    // The names of the nation, class and race above (GST-110).
+    let strings = content.join("strings/en/front.toml");
+    let mut text = fs::read_to_string(&strings).unwrap_or_default();
+    text.push_str(
+        "\n\"front.fixture.nation\" = \"Nation\"\n\"front.fixture.class\" = \"Class\"\n\"front.fixture.race\" = \"Race\"\n",
+    );
+    fs::create_dir_all(strings.parent().unwrap()).unwrap();
+    fs::write(strings, text).unwrap();
 
     let resolver = cs_pack::load_folder(
         &content,

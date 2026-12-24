@@ -90,3 +90,41 @@ async fn sks_058_stun_and_silence_statuses_set_and_clear_their_state_bits() {
     }
     arena.stop().await;
 }
+
+/// SKS-100 `unstatus [key] [name]`: a lone word that is no status key is the name, so
+/// `unstatus <name>` ends every status on that character; a key that names no status before a
+/// name answers `unknown status` and ends nothing.
+#[tokio::test]
+async fn sks_100_unstatus_with_only_a_name_ends_all_and_an_unknown_key_is_refused() {
+    let _timed = Timed::start("sks_100_unstatus_name");
+    let content = Content::new().file("tables/statuses.toml", "[[row]]\nid = 1\nkey = 'marked'\n");
+    let mut arena = Arena::start(
+        content,
+        &[player("Warden", 10.0, 4.0).gm(), player("Ally", 11.0, 4.0)],
+    )
+    .await;
+    arena.gm(0, "status marked 30 Ally").await;
+    arena
+        .wait(1, |message| match message {
+            ServerMessage::StatusUpdate(update) if !update.set.is_empty() => Some(()),
+            _ => None,
+        })
+        .await;
+    arena.bots[0].gm_command("unstatus unmarked Ally").unwrap();
+    let refused = arena
+        .wait(0, |message| match message {
+            ServerMessage::GmResult(result) => Some(result),
+            _ => None,
+        })
+        .await;
+    assert_eq!((refused.ok, refused.text.as_str()), (false, "unknown status"));
+    arena.gm(0, "unstatus Ally").await;
+    let removed = arena
+        .wait(1, |message| match message {
+            ServerMessage::StatusUpdate(update) if !update.removed.is_empty() => Some(update.removed),
+            _ => None,
+        })
+        .await;
+    assert_eq!(removed.len(), 1);
+    arena.stop().await;
+}

@@ -2375,12 +2375,19 @@ fn q1880_replay_cloud_offsets_at_t0_do_not_depend_on_the_setup_time() {
 /// The front fixture's select scene, with three slots and clips the synthetic hero has.
 const SELECT_SCENE: &str = "profile/front/scenes/fixture.toml";
 
-/// Race 1 of the synthetic package, shown in the select scene by the synthetic hero with looks row 1.
+/// Race 1 of the synthetic package, shown in the select scene by the synthetic hero with looks row 1. The names of
+/// races 1 and 2 are defined (GST-110), for the fixtures that add race 2.
 fn with_select_race(root: &std::path::Path) {
     std::fs::write(
         root.join("tables/races.toml"),
         "[[row]]\nid = 1\nnation = 1\nname = 'race.one'\ndefault_class = 1\nlooks = 1\n\
          select_character = 'characters/hero/hero.cschr'\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("strings/en")).unwrap();
+    std::fs::write(
+        root.join("strings/en/race.toml"),
+        "'race.one' = 'Race one'\n'race.two' = 'Race two'\n",
     )
     .unwrap();
 }
@@ -3343,12 +3350,18 @@ fn eng_067_with_the_pool_the_character_select_context_waits_for_the_select_scene
 fn eng_067_gst_091_a_slot_model_that_fails_leaves_its_slot_empty_and_the_scene_still_shows() {
     let (mut session, release) = pooled_select_held(
         |root| {
+            // Race 2's select character passes the load-time checks (a character asset whose clips the scene's
+            // names are in, Q-2250), but its skeleton is missing, so its slot model fails on the worker.
+            let hero = std::fs::read(root.join("characters/hero/hero.cschr")).unwrap();
+            let mut broken = cs_formats::character::descriptor::parse(&hero).unwrap();
+            broken.skeleton = "characters/hero/missing.csskel".into();
+            std::fs::write(root.join("characters/hero/broken.cschr"), broken.to_toml()).unwrap();
             std::fs::write(
                 root.join("tables/races.toml"),
                 "[[row]]\nid = 1\nnation = 1\nname = 'race.one'\ndefault_class = 1\nlooks = 1\n\
              select_character = 'characters/hero/hero.cschr'\n\
              [[row]]\nid = 2\nnation = 1\nname = 'race.two'\ndefault_class = 1\nlooks = 1\n\
-             select_character = 'characters/hero/missing.cschr'\n",
+             select_character = 'characters/hero/broken.cschr'\n",
             )
             .unwrap();
         },

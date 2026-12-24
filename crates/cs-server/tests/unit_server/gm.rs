@@ -1648,3 +1648,157 @@ async fn gm_010_gm_003_q_1700_ban_unban_and_reasons_are_audited() {
         unbans[0]
     );
 }
+
+/// GM-002 `shutdown <seconds>` (SRV-003's graceful shutdown): the request answers once and keeps
+/// the caller's session, which still runs commands while the countdown waits; a second request
+/// answers that a shutdown is already in progress.
+#[tokio::test]
+async fn gm_002_a_shutdown_request_keeps_the_callers_session_and_a_second_one_is_in_progress() {
+    let _timed = Timed::start("gm_002_shutdown_session");
+    let world = World::start(Content::new()).await;
+    let director = world
+        .player(Seed::new("Director").gm(GmLevel::Administrator))
+        .await;
+    let (mut bot, _, _) = world.join("Director", director).await;
+
+    assert_eq!(gm(&mut bot, "shutdown 600").await, "shutdown scheduled in 600s");
+    assert!(gm(&mut bot, "where").await.starts_with("Director: zone "));
+    let again = gm_reply(&mut bot, "shutdown 5").await;
+    assert!(
+        !again.ok && again.text.starts_with("shutdown already in progress ("),
+        "{again:?}"
+    );
+}
+
+/// GM-002 (Q-1350): with `hud.coords.z_sign = -1`, `where` shows z as the HUD does: a character
+/// at z 4 reads `-4.000`.
+#[tokio::test]
+async fn gm_002_q_1350_where_shows_z_mirrored_by_the_hud_sign() {
+    let _timed = Timed::start("gm_002_where_mirrored_z");
+    let world = World::start(Content::new().part("hud", "[coords]\nz_sign = -1\n")).await;
+    let keeper = world.player(Seed::new("Keeper").gm(GmLevel::GameMaster)).await;
+    let mapper = world.player(Seed::new("Mapper").at(6.0, 4.0)).await;
+    let (mut bot, _, _) = world.join("Keeper", keeper).await;
+    let (_mapper_bot, _, _) = world.join("Mapper", mapper).await;
+    let at = gm(&mut bot, "where Mapper").await;
+    assert!(
+        at.starts_with("Mapper: zone 1 at (6.000, ") && at.ends_with(", -4.000)"),
+        "{at}"
+    );
+}
+
+/// GM-002 / ISV-110 `itemlog <serial>`: a serial of this world (its id in the top 16 bits,
+/// ISV-013) reads the log; serial 0 and a serial of another world name no item here and answer
+/// `ok = false`.
+#[tokio::test]
+async fn gm_002_isv_110_itemlog_takes_only_a_serial_of_this_world() {
+    let _timed = Timed::start("gm_002_itemlog_serial");
+    // The item log is read from the realm's file database.
+    let work = tempfile::tempdir().unwrap();
+    let world = World::start_on_file(Content::new(), |_| (), &work.path().join("realm.sqlite")).await;
+    let keeper = world.player(Seed::new("Keeper").gm(GmLevel::GameMaster)).await;
+    let (mut bot, _, _) = world.join("Keeper", keeper).await;
+    let ours = (u64::from(WORLD) << 48) | 5;
+    let read = gm(&mut bot, &format!("itemlog {ours}")).await;
+    assert_eq!(read, format!("item log for serial {ours}\nno log rows"));
+    for serial in [0, (u64::from(WORLD + 1) << 48) | 5] {
+        let refused = gm_reply(&mut bot, &format!("itemlog {serial}")).await;
+        assert_eq!(
+            (refused.ok, refused.text.as_str()),
+            (false, "invalid item serial for this world"),
+            "{serial}"
+        );
+    }
+    world.end().await;
+}
+
+/// GM-002 `goto <name>`: the caller moves to the character's position and keeps its own heading,
+/// not the character's.
+#[tokio::test]
+async fn gm_002_goto_a_character_keeps_the_callers_heading() {
+    use cs_bot::proto::{MoveInput, MoveMode};
+    let _timed = Timed::start("gm_002_goto_heading");
+    let world = World::start(Content::new()).await;
+    let keeper = world.player(Seed::new("Keeper").gm(GmLevel::GameMaster)).await;
+    let turner = world.player(Seed::new("Turner").at(8.0, 4.0)).await;
+    let enter = async |name: &str, id: CharId| {
+        let (mut bot, _) = world.world_session(name).await;
+        let entered = bot.select_character(id.0).await.unwrap();
+        bot.zone_ready(entered.zone).await.unwrap();
+        (bot, entered)
+    };
+    let (mut bot, keeper_entry) = enter("Keeper", keeper).await;
+    let (mut turner_bot, turner_entry) = enter("Turner", turner).await;
+    let (keeper_entity, turner_entity) = (keeper_entry.entity, turner_entry.entity);
+    // The character turns where it stands.
+    turner_bot
+        .move_input(MoveInput {
+            seq: 1,
+            tick: u32::MAX,
+            position: turner_entry.position,
+            heading: 1.5,
+            mode: MoveMode::Walk,
+            speed: None,
+        })
+        .unwrap();
+    zone_barrier(&mut turner_bot, turner_entity).await;
+    world.tick_zone(WORLD, 1, 3).await.unwrap();
+    zone_barrier(&mut turner_bot, turner_entity).await;
+    zone_barrier(&mut bot, keeper_entity).await;
+    bot.gm_command("goto Turner").unwrap();
+    let teleport = message(&mut bot, |message| match message {
+        ServerMessage::Teleport(teleport) => Some(teleport),
+        _ => None,
+    })
+    .await;
+    assert_eq!(teleport.position[0], 8.0);
+    assert_eq!(teleport.heading, keeper_entry.heading);
+    assert_ne!(teleport.heading, 1.5);
+    world.end().await;
+}
+
+/// GM-002 / NQS-130 `quests <name>` of a character loading its next zone answers one `GmResult`
+/// (the command never waits on a zone the character has not reached), and once the character
+/// is in the zone the list names it.
+#[tokio::test]
+async fn nqs_130_quests_of_a_character_loading_a_zone_answers_once() {
+    let _timed = Timed::start("nqs_130_quests_loading");
+    let world = World::start(Content::new()).await;
+    let keeper = world
+        .player(Seed::new("Keeper").gm(GmLevel::GameMaster).at(8.0, 4.0))
+        .await;
+    let traveller = world.player(Seed::new("Traveller").gm(GmLevel::GameMaster)).await;
+    let (mut keeper_bot, _, _) = world.join("Keeper", keeper).await;
+    let (mut traveller_bot, _, _) = world.join("Traveller", traveller).await;
+
+    traveller_bot.gm_command("zone 2").unwrap();
+    let change = message(&mut traveller_bot, |message| match message {
+        ServerMessage::ZoneChange(change) => Some(change),
+        _ => None,
+    })
+    .await;
+    assert_eq!(change.zone, 2);
+    // Whatever it says, it answers (a loading character's zone does not hold it yet).
+    let loading = gm_reply(&mut keeper_bot, "quests Traveller").await;
+    assert!(
+        loading.ok == loading.text.starts_with("Traveller's quests"),
+        "{loading:?}"
+    );
+    traveller_bot.zone_ready(2).await.unwrap();
+    let listed = gm(&mut keeper_bot, "quests Traveller").await;
+    assert!(listed.starts_with("Traveller's quests"), "{listed}");
+    world.end().await;
+}
+
+/// GM-002 `kick <name>` naming the caller itself: the command still answers its `GmResult`
+/// (GM-001), and then the caller is disconnected `kicked`.
+#[tokio::test]
+async fn gm_002_kicking_oneself_answers_then_disconnects_kicked() {
+    let _timed = Timed::start("gm_002_kick_self");
+    let world = World::start(Content::new()).await;
+    let keeper = world.player(Seed::new("Keeper").gm(GmLevel::GameMaster)).await;
+    let (mut bot, _, _) = world.join("Keeper", keeper).await;
+    assert_eq!(gm(&mut bot, "kick Keeper").await, "kicked Keeper");
+    assert_eq!(closed(&mut bot).await, cs_bot::proto::DisconnectReason::Kicked);
+    world.end().await;
+}

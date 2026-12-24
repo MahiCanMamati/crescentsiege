@@ -134,8 +134,10 @@ fn release_with(extra: &[(&str, &str)]) -> Release {
     use std::fmt::Write as _;
 
     let mut class_rows = String::new();
+    let mut class_names = String::new();
     for id in (1..=11).chain(20..=23) {
         writeln!(class_rows, "[[row]]\nid={id}\nname='class.test_{id}'").unwrap();
+        writeln!(class_names, "'class.test_{id}' = 'Test class {id}'").unwrap();
     }
     // The ninth reachable destination is deliberately the first input row.
     let mut classes = String::new();
@@ -162,6 +164,8 @@ fn release_with(extra: &[(&str, &str)]) -> Release {
         .file("profile/rules/regen.luau", NO_REGEN)
         .file("tables/stats.toml", "[[row]]\nid=31\nkey='free_skill_points'")
         .file("tables/skill_pages.toml", PAGES)
+        // The names of the creation tables below (GST-110).
+        .file("strings/en/class.toml", &class_names)
         .file("tables/classes.toml", &class_rows)
         .file("tables/class_changes.toml", &classes)
         .file(

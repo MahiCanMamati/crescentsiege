@@ -9,6 +9,13 @@ use super::*;
 async fn nqs_091_without_a_rule_statreset_sets_the_creation_rows_bases() {
     let _timed = Timed::start("nqs_091_default_reset");
     let content = Content::new()
+        // The names of the creation tables below (GST-110).
+        .file("strings/en/race.toml", "'race.one' = 'One'\n")
+        .file("strings/en/class.toml", "'class.one' = 'One'\n")
+        .file(
+            "strings/en/stat.toml",
+            "'stat.power' = 'Power'\n'stat.grace' = 'Grace'\n",
+        )
         .file(
             "tables/races.toml",
             "[[row]]\nid = 1\nnation = 1\nname = 'race.one'\ndefault_class = 1\nlooks = 0\n",

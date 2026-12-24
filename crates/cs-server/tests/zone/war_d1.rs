@@ -31,6 +31,7 @@ towns = [[1], [2]]
                 "id,war,index,kind,zone,nation,points\n1,7,3,monument,2,0,4\n",
             ),
             ("tables/nations.toml", "[[row]]\nid=1\nname='nation.one'"),
+            ("strings/en/nation.toml", "'nation.one' = 'One'"),
         ]),
         ..Default::default()
     });

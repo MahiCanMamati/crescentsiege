@@ -2176,3 +2176,317 @@ async fn war_054_only_a_closed_gates_block_refuses_and_only_a_move_across_it() {
     assert!(!corrected(&seen), "{seen:?}");
     world.end().await;
 }
+
+/// WAR-021, WAR-050, WAR-051: a captured monument opens the `objective:<index>` crossings for
+/// the capturing nation (the stored `crossings` names it), and its `on_destroy = count` counts no
+/// keeper and no loss; a keeper with `on_destroy = count` counts the killer's keeper and the
+/// owner's loss and opens no crossing.
+#[tokio::test]
+async fn war_021_050_051_a_monument_capture_opens_its_crossing_and_a_count_keeper_does_not() {
+    let _timed = Timed::start("war_021_050_051_crossings");
+    let content = objective_content().file(
+        "tables/war_objectives.csv",
+        "id,war,index,kind,zone,link,nation,points,name,on_destroy,notice\n\
+         1,7,1,keeper,1,100,2,0,war.keeper,count,war.test.keeper\n\
+         2,7,2,monument,1,200,2,4,war.monument,count,war.test.monument\n\
+         3,7,3,flag,1,500,2,2,war.flag,none,\n\
+         4,7,4,keeper,1,999,2,0,war.reserve,count,\n",
+    );
+    let world = World::start(content).await;
+    let admin = fighter(&world, "Admin", 1, 2, 0, GmLevel::Administrator).await;
+    let hunter = fighter(&world, "Hunter", 1, 1, 0, GmLevel::Player).await;
+    let (mut gm, gm_entity, _) = world.join("Admin", admin).await;
+    let (opened, _) = gm_seen(&mut gm, gm_entity, "war open 7").await;
+    assert!(opened.ok, "{opened:?}");
+    let (mut player, player_entity, entry) = world.join("Hunter", hunter).await;
+    let npcs: BTreeMap<u32, EntityId> = entry
+        .entities
+        .iter()
+        .filter(|spawn| spawn.kind != p::EntityKind::Player)
+        .map(|spawn| (spawn.template, spawn.id))
+        .collect();
+
+    let keeper = npcs[&1];
+    player.attack_start(keeper).unwrap();
+    tick_until(
+        &world,
+        &mut player,
+        player_entity,
+        |m| matches!(m, S::Death(death) if death.id == keeper),
+    )
+    .await;
+    world.war_tick().await.unwrap();
+    next(&mut gm, |m| is_notice(m, "war.test.keeper")).await;
+    let row = stored(&world, 7).await;
+    assert_eq!(row.owners.get(&1), Some(&0));
+    assert_eq!((row.progress.keepers[&1], row.progress.losses[&2]), (1, 1));
+    assert!(row.progress.crossings.is_empty(), "{:?}", row.progress.crossings);
+
+    let monument = npcs[&2];
+    player.attack_start(monument).unwrap();
+    stepped(
+        async || {
+            world.tick(1).await.unwrap();
+            world.war_tick().await.unwrap();
+            zone_barrier(&mut player, player_entity).await
+        },
+        |seen| {
+            seen.iter()
+                .any(|m| matches!(m, S::WarObjectiveChange(change) if change.index == 2 && change.owner == 1))
+        },
+    )
+    .await;
+    next(&mut gm, |m| is_notice(m, "war.test.monument")).await;
+    let row = stored(&world, 7).await;
+    assert_eq!(row.owners.get(&2), Some(&1));
+    assert_eq!(
+        row.progress.crossings.get(&2),
+        Some(&1),
+        "{:?}",
+        row.progress.crossings
+    );
+    assert_eq!(row.progress.crossings.len(), 1, "{:?}", row.progress.crossings);
+    assert_eq!(
+        (row.progress.keepers.get(&1), row.progress.losses.get(&2)),
+        (Some(&1), Some(&1))
+    );
+    world.end().await;
+}
+
+/// WAR-050, WAR-051: only a monument takes its objective owner's nation when it spawns; a keeper
+/// keeps its template's nation (2 here) whatever nation its objective row names (1 here).
+#[tokio::test]
+async fn war_050_051_a_keeper_spawns_with_its_template_nation_not_its_objective_owner() {
+    let _timed = Timed::start("war_050_051_keeper_nation");
+    let content = objective_content().file(
+        "tables/war_objectives.csv",
+        "id,war,index,kind,zone,link,nation,points,name,on_destroy,notice\n\
+         1,7,1,keeper,1,100,1,0,war.keeper,count,war.test.keeper\n\
+         2,7,2,monument,1,200,1,4,war.monument,none,war.test.monument\n",
+    );
+    let world = World::start(content).await;
+    let admin = fighter(&world, "Admin", 1, 2, 0, GmLevel::Administrator).await;
+    let hunter = fighter(&world, "Hunter", 1, 1, 0, GmLevel::Player).await;
+    let (mut gm, gm_entity, _) = world.join("Admin", admin).await;
+    let (opened, _) = gm_seen(&mut gm, gm_entity, "war open 7").await;
+    assert!(opened.ok, "{opened:?}");
+    let (_player, _, entry) = world.join("Hunter", hunter).await;
+    let nations: BTreeMap<u32, u8> = entry
+        .entities
+        .iter()
+        .filter(|spawn| spawn.kind != p::EntityKind::Player)
+        .map(|spawn| (spawn.template, spawn.nation))
+        .collect();
+    assert_eq!(
+        (nations.get(&1), nations.get(&2)),
+        (Some(&2), Some(&1)),
+        "{nations:?}"
+    );
+    world.end().await;
+}
+
+/// WAR-051 (WLD-084): a monument whose top damager left the world before another player made the
+/// kill is still captured, for the top damager's stored nation, and its notice names that character.
+#[tokio::test]
+async fn war_051_a_monument_whose_top_damager_left_is_captured_for_its_stored_nation() {
+    let _timed = Timed::start("war_051_offline_top");
+    let rules = OBJECTIVE_RULES.replace(
+        "damage = function() return {hp = 100,",
+        "damage = function(attacker) return {hp = if attacker.name == \"Heavy\" then 60 else 45,",
+    );
+    let world = World::start(objective_content().rules(&rules)).await;
+    let admin = fighter(&world, "Admin", 1, 2, 0, GmLevel::Administrator).await;
+    let heavy = fighter(&world, "Heavy", 1, 1, 0, GmLevel::Player).await;
+    let light = fighter(&world, "Light", 1, 1, 0, GmLevel::Player).await;
+    let (mut gm, gm_entity, _) = world.join("Admin", admin).await;
+    let (opened, _) = gm_seen(&mut gm, gm_entity, "war open 7").await;
+    assert!(opened.ok, "{opened:?}");
+    let (mut first, first_entity, entry) = world.join("Heavy", heavy).await;
+    let monument = entry
+        .entities
+        .iter()
+        .find(|spawn| spawn.template == 2)
+        .map(|spawn| spawn.id)
+        .unwrap();
+    first.attack_start(monument).unwrap();
+    stepped(
+        async || {
+            world.tick(1).await.unwrap();
+            world.war_tick().await.unwrap();
+            zone_barrier(&mut first, first_entity).await
+        },
+        |seen| {
+            seen.iter().any(
+                |m| matches!(m, S::AttackResult(hit) if hit.target == monument && hit.damage == 60 && hit.target_hp_pct > 0),
+            )
+        },
+    )
+    .await;
+    first.attack_stop().unwrap();
+    zone_barrier(&mut first, first_entity).await;
+    assert!(matches!(
+        first.logout().await.unwrap(),
+        cs_bot::LeaveAnswer::Disconnected(_)
+    ));
+    let (mut second, second_entity, _) = world.join("Light", light).await;
+    second.attack_start(monument).unwrap();
+    stepped(
+        async || {
+            world.tick(1).await.unwrap();
+            world.war_tick().await.unwrap();
+            zone_barrier(&mut second, second_entity).await
+        },
+        |seen| {
+            seen.iter()
+                .any(|m| matches!(m, S::Death(death) if death.id == monument))
+        },
+    )
+    .await;
+    world.war_tick().await.unwrap();
+    let S::Notice(notice) = next(&mut gm, |m| is_notice(m, "war.test.monument")).await else {
+        unreachable!()
+    };
+    assert_eq!(notice.args, objective_notice("Heavy", "@war.monument"));
+    assert_eq!(stored(&world, 7).await.owners.get(&2), Some(&1));
+    drop((gm, second));
+    world.end().await;
+}
+
+/// WAR-052: a flag switch sets the owner of the `flag` objective row that links it (its zone and
+/// link), not of another kind of row with the same link number; a player entering after the
+/// capture sees the flag closed.
+#[tokio::test]
+async fn war_052_a_flag_capture_sets_its_own_flag_row_and_stays_closed() {
+    let _timed = Timed::start("war_052_flag_row");
+    let content = objective_content().file(
+        "tables/war_objectives.csv",
+        "id,war,index,kind,zone,link,nation,points,name,on_destroy,notice\n\
+         1,7,1,keeper,1,100,2,0,war.keeper,count,war.test.keeper\n\
+         2,7,2,monument,1,200,2,4,war.monument,none,war.test.monument\n\
+         3,7,3,keeper,1,500,2,0,war.reserve,count,\n\
+         4,7,4,flag,1,500,2,2,war.flag,none,\n",
+    );
+    let world = World::start(content).await;
+    let admin = fighter(&world, "Admin", 1, 2, 0, GmLevel::Administrator).await;
+    let hunter = fighter(&world, "Hunter", 1, 1, 0, GmLevel::Player).await;
+    let later = fighter(&world, "Later", 1, 1, 0, GmLevel::Player).await;
+    let (mut gm, gm_entity, _) = world.join("Admin", admin).await;
+    let (opened, _) = gm_seen(&mut gm, gm_entity, "war open 7").await;
+    assert!(opened.ok, "{opened:?}");
+    let (mut player, player_entity, entry) = world.join("Hunter", hunter).await;
+    let flag = entry
+        .entities
+        .iter()
+        .find(|spawn| spawn.template == 5)
+        .map(|spawn| spawn.id)
+        .unwrap();
+    player.interact(flag).unwrap();
+    zone_barrier(&mut player, player_entity).await;
+    world.war_tick().await.unwrap();
+    let S::WarObjectiveChange(change) = next(&mut player, |m| matches!(m, S::WarObjectiveChange(_))).await
+    else {
+        unreachable!()
+    };
+    assert_eq!((change.index, change.owner), (4, 1));
+    world.tick(2).await.unwrap();
+    let row = stored(&world, 7).await;
+    assert_eq!((row.owners.get(&4), row.owners.get(&3)), (Some(&1), Some(&2)));
+    let (_later, _, entry) = world.join("Later", later).await;
+    let seen = entry
+        .entities
+        .iter()
+        .find(|spawn| spawn.template == 5)
+        .map(|spawn| spawn.state & p::entity_state_bits::OPEN != 0);
+    assert_eq!(
+        seen,
+        Some(false),
+        "the captured flag shows open to a later entrant"
+    );
+    drop((gm, player));
+    world.end().await;
+}
+
+/// WAR-050 with `victory = keepers`: destroying the last standing enemy keeper (owned by the
+/// other nation) wins the war for the killer's nation.
+#[tokio::test]
+async fn war_050_destroying_the_last_enemy_keeper_wins_by_keepers() {
+    let _timed = Timed::start("war_050_keeper_victory");
+    let content = objective_content().file(
+        "tables/war_objectives.csv",
+        "id,war,index,kind,zone,link,nation,points,name,on_destroy,notice\n\
+         1,7,1,keeper,1,100,2,0,war.keeper,count,war.test.keeper\n\
+         2,7,2,monument,1,200,2,4,war.monument,none,war.test.monument\n",
+    );
+    let world = World::start(content).await;
+    let admin = fighter(&world, "Admin", 1, 2, 0, GmLevel::Administrator).await;
+    let hunter = fighter(&world, "Hunter", 1, 1, 0, GmLevel::Player).await;
+    let (mut gm, gm_entity, _) = world.join("Admin", admin).await;
+    let (opened, _) = gm_seen(&mut gm, gm_entity, "war open 7").await;
+    assert!(opened.ok, "{opened:?}");
+    let (mut player, player_entity, entry) = world.join("Hunter", hunter).await;
+    let keeper = entry
+        .entities
+        .iter()
+        .find(|spawn| spawn.template == 1)
+        .map(|spawn| spawn.id)
+        .unwrap();
+    player.attack_start(keeper).unwrap();
+    tick_until(
+        &world,
+        &mut player,
+        player_entity,
+        |m| matches!(m, S::Death(death) if death.id == keeper),
+    )
+    .await;
+    world.war_tick().await.unwrap();
+    next(&mut gm, |m| is_notice(m, "war.test.victory")).await;
+    assert_eq!(stored(&world, 7).await.winner, Some(1));
+    drop((gm, player));
+    world.end().await;
+}
+
+/// WAR-051 with `victory = captures` (`captures_needed = 1`): capturing a monument whose
+/// `on_destroy = capture` counts the capture for the killer's nation and wins the war at once,
+/// while an enemy keeper still stands.
+#[tokio::test]
+async fn war_051_a_capture_monument_wins_by_captures_while_a_keeper_stands() {
+    let _timed = Timed::start("war_051_capture_victory");
+    let content = objective_content().file(
+        "tables/war_objectives.csv",
+        "id,war,index,kind,zone,link,nation,points,name,on_destroy,notice\n\
+         1,7,1,keeper,1,100,2,0,war.keeper,count,war.test.keeper\n\
+         2,7,2,monument,1,200,2,4,war.monument,capture,war.test.monument\n",
+    );
+    let world = World::start(content).await;
+    let admin = fighter(&world, "Admin", 1, 2, 0, GmLevel::Administrator).await;
+    let hunter = fighter(&world, "Hunter", 1, 1, 0, GmLevel::Player).await;
+    let (mut gm, gm_entity, _) = world.join("Admin", admin).await;
+    let (opened, _) = gm_seen(&mut gm, gm_entity, "war open 7").await;
+    assert!(opened.ok, "{opened:?}");
+    let (mut player, player_entity, entry) = world.join("Hunter", hunter).await;
+    let monument = entry
+        .entities
+        .iter()
+        .find(|spawn| spawn.template == 2)
+        .map(|spawn| spawn.id)
+        .unwrap();
+    player.attack_start(monument).unwrap();
+    stepped(
+        async || {
+            world.tick(1).await.unwrap();
+            world.war_tick().await.unwrap();
+            zone_barrier(&mut player, player_entity).await
+        },
+        |seen| {
+            seen.iter()
+                .any(|m| matches!(m, S::Death(death) if death.id == monument))
+        },
+    )
+    .await;
+    world.war_tick().await.unwrap();
+    next(&mut gm, |m| is_notice(m, "war.test.victory")).await;
+    let row = stored(&world, 7).await;
+    assert_eq!((row.winner, row.captures.get(&1)), (Some(1), Some(&1)));
+    drop((gm, player));
+    world.end().await;
+}

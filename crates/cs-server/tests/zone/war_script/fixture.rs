@@ -40,7 +40,23 @@ partition = "nation"
 sets_clan_ranking = true
 "#;
 
+/// The war's release, without the nations' names: the client's war fixture compiles its own war strings.
+#[allow(dead_code, reason = "the server's tests use the named release")]
 pub(super) fn synthetic() -> BuiltRelease {
+    synthetic_with(&[])
+}
+
+/// [`synthetic`] with the nations' names as a string source, which the server's release builder compiles.
+#[allow(dead_code, reason = "the client's war fixture compiles its own war strings")]
+pub(super) fn named_synthetic() -> BuiltRelease {
+    // The names of the creation tables below (GST-110).
+    synthetic_with(&[(
+        "strings/en/war14.toml",
+        "'war14.amber' = 'Amber'\n'war14.birch' = 'Birch'\n",
+    )])
+}
+
+fn synthetic_with(files: &[(&'static str, &'static str)]) -> BuiltRelease {
     let zones = zone_rows().replacen("id = 1", "id = 1\nhome_nation = 1", 1)
         + r#"
 [[row]]
@@ -126,7 +142,10 @@ block = [4.25, 3.75, 5.5, 4.25]
             ("zones/synthetic.cszsrv", HOME_FILE),
             ("zones/synthetic-second.cszsrv", &arena),
             ("zones/war14-home.cszsrv", HOME_FILE),
-        ]),
+        ])
+        .into_iter()
+        .chain(files.iter().copied())
+        .collect(),
         ..Default::default()
     })
 }

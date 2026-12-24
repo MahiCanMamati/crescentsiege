@@ -81,6 +81,23 @@ pub fn fixture_content() -> Content {
             "part_slots = ['hands', 'upper', 'face', 'lower', 'feet']\n\
              plug_slots = ['right_hand', 'back', 'mantle']\n",
         )
+        // The names of the creation tables below (GST-110).
+        .file(
+            "strings/en/nation.toml",
+            "'nation.one' = 'One'\n'nation.two' = 'Two'\n'nation.three' = 'Three'\n",
+        )
+        .file(
+            "strings/en/race.toml",
+            "'race.one' = 'One'\n'race.two' = 'Two'\n'race.three' = 'Three'\n",
+        )
+        .file(
+            "strings/en/class.toml",
+            "'class.one' = 'One'\n'class.two' = 'Two'\n",
+        )
+        .file(
+            "strings/en/stat.toml",
+            "'stat.power' = 'Power'\n'stat.focus' = 'Focus'\n",
+        )
         .file(
             "tables/nations.toml",
             "[[row]]\nid = 1\nname = 'nation.one'\n[[row]]\nid = 2\nname = 'nation.two'\n\

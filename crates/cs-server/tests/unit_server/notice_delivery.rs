@@ -145,3 +145,95 @@ async fn css_102_friend_status_reaches_a_waiting_follower() {
     assert!(!status.online && !status.party && !status.removed, "{status:?}");
     f.world.harness.shutdown().await.unwrap();
 }
+
+/// CSS-102: a listed friend's `FriendStatus` follows its party: none while it stays out of one,
+/// `party = true` when it joins one and `party = false` when it leaves.
+#[tokio::test]
+async fn css_102_friend_status_follows_a_friend_joining_and_leaving_a_party() {
+    let _timed = Timed::start("css_102_friend_party");
+    let content = Content::new()
+        .file(
+            "profile/profile.toml",
+            "name = 'synthetic'\nversion = '1.0.0'\nprofile_api = '3.0'\n\
+             [parts]\nvalues = ['looks', 'level', 'quests_party', 'social']\n",
+        )
+        .file("profile/level.toml", "max=20")
+        .file("profile/social.toml", "[friends]\ninterval=0\n")
+        .file("profile/quests_party.toml", "[party]\nmax_size=4")
+        .file("profile/world/quests_party.toml", "[party]\ninvite_interval=0.0");
+    let f = Social::launch(
+        content,
+        &[("Alice", 1, 1), ("Bobby", 1, 1), ("Carol", 1, 1)],
+        |_, _| {},
+    )
+    .await;
+    let (mut alice, entered) = f.enter(0).await;
+    alice.friend_add(FriendAdd { name: "Bobby".into() }).unwrap();
+    let added = f
+        .receive(&mut alice, |message| match message {
+            ServerMessage::SocialResult(result) if result.action == SocialAction::FriendAdd => {
+                Some(result.code)
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(added, SocialCode::Ok);
+    let (mut bobby, _) = f.enter(1).await;
+    let status = friend_status(&mut alice, "Bobby").await;
+    assert!(status.online && !status.party, "{status:?}");
+    let (carol, _) = f.enter(2).await;
+    // Ticks with Bobby still out of a party announce no party.
+    let seen = f.drain(&mut alice, entered.entity, 3).await;
+    assert!(
+        !seen
+            .iter()
+            .any(|message| matches!(message, ServerMessage::FriendStatus(status) if status.party)),
+        "{seen:?}"
+    );
+
+    accepted(&carol, &mut bobby, f.ids[2], "Bobby").await;
+    let joined = f
+        .receive(&mut alice, |message| match message {
+            ServerMessage::FriendStatus(status) if status.name == "Bobby" => Some(status),
+            _ => None,
+        })
+        .await;
+    assert!(joined.online && joined.party, "{joined:?}");
+    bobby.party_leave().unwrap();
+    let left = f
+        .receive(&mut alice, |message| match message {
+            ServerMessage::FriendStatus(status) if status.name == "Bobby" => Some(status),
+            _ => None,
+        })
+        .await;
+    assert!(left.online && !left.party, "{left:?}");
+    f.world.harness.shutdown().await.unwrap();
+}
+
+/// NQS-130 / GM-002 `party [name]`: the report names the party's leader, not its first other
+/// member, and lists every member.
+#[tokio::test]
+async fn nqs_130_party_command_names_the_leader() {
+    let _timed = Timed::start("nqs_130_party_leader");
+    let world = World::start(party_content()).await;
+    let names = ["Chief", "First"];
+    let mut ids = Vec::new();
+    for name in names {
+        ids.push(world.player(Seed::new(name).gm(GmLevel::Helper)).await);
+    }
+    let (chief, _, _) = world.join("Chief", ids[0]).await;
+    let (mut first, _, _) = world.join("First", ids[1]).await;
+    accepted(&chief, &mut first, ids[0], "First").await;
+    member_notice(&mut first, ids[1]).await;
+    // The joiner is listed after the leader; the report names the leader whichever member asks.
+    let report = gm(&mut first, "party").await;
+    assert!(
+        report.starts_with("Party ") && report.contains(" leader Chief, "),
+        "{report}"
+    );
+    assert!(
+        report.ends_with("members Chief, First") || report.ends_with("members First, Chief"),
+        "{report}"
+    );
+    world.end().await;
+}

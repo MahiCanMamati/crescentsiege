@@ -892,6 +892,70 @@ fn t_gst_088_only_in_view_slot_characters_cast_shadows() {
     assert!(image.rgba.as_chunks::<4>().0.contains(&[32, 64, 128, 255]));
 }
 
+/// GST-093, GST-140 (Q-2250): a chosen character whose clip table lacks the `chosen` clip keeps its current clip, and
+/// the handover has no clip to wait for: the chosen clip counts as ended at once.
+#[cfg(feature = "gpu")]
+#[test]
+fn gst_093_gst_140_q2250_a_chosen_character_without_the_chosen_clip_does_not_hold_the_handover() {
+    let folder = tempfile::tempdir().unwrap();
+    fixture(folder.path());
+    let scene_text = fs::read_to_string(folder.path().join(SCENE_ID)).unwrap();
+    assert_eq!(scene_text.matches("chosen = 'attack'").count(), 1);
+    write(
+        folder.path(),
+        SCENE_ID,
+        &scene_text.replace("chosen = 'attack'", "chosen = 'absent'"),
+    );
+    let resolver = Arc::new(
+        cs_pack::load_folder(folder.path(), None, &Limits::default(), &supported_formats()).unwrap(),
+    );
+    let profile = RuntimeProfile::load(&resolver, &[]).unwrap();
+    let descriptor = SelectDescriptor::for_nation(&profile.profile, 1)
+        .unwrap()
+        .unwrap();
+    let camera = SelectCamera::new(descriptor, &profile.profile).unwrap();
+    let registry = Registry::<cs_platform::config::Player>::new(cs_render::settings::config_keys()).unwrap();
+    let config = registry
+        .load_with_env(Default::default(), &Default::default(), &[])
+        .unwrap();
+    let render = RenderSettings::from_config(&config).unwrap();
+    let options = render.render_options(profile.render);
+    let size = PixelSize::new(64, 48);
+    let gpu = GpuDevice::headless().unwrap();
+    let mut assets = Assets::new(gpu, resolver, profile, &render).unwrap();
+    let summaries = [SlotSummary {
+        slot: 0,
+        race: 1,
+        class: 1,
+        appearance: &[7, 7],
+        equipment: &[],
+        created: false,
+    }];
+    let mut scene = SelectScene::load(
+        &mut assets,
+        camera,
+        &summaries,
+        options,
+        size,
+        SelectVideo::default(),
+    )
+    .unwrap();
+    let clip = |scene: &SelectScene| {
+        let model = scene.character(0).unwrap();
+        model.clips().get(model.main()).unwrap().name.clone()
+    };
+    assert!(scene.finish_path());
+    scene.advance(Duration::ZERO).unwrap();
+    assert_eq!(clip(&scene), "walk");
+    assert!(!scene.chosen_clip_ended(), "nothing is chosen yet");
+
+    assert!(scene.choose());
+    assert!(scene.chosen_clip_ended());
+    scene.advance(Duration::from_millis(300)).unwrap();
+    assert_eq!(clip(&scene), "walk");
+    assert!(scene.chosen_clip_ended());
+}
+
 /// The capture assets' board bundle, whose mesh part draws [`BOARDS_MESH`].
 #[cfg(feature = "gpu")]
 const BOARDS: &str = "fx/boards.cseffect";

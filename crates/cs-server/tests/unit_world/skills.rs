@@ -271,6 +271,11 @@ return {{
         if wave_b.is_some() {
             content = content
                 .file("profile/respawn.toml", "protect_time = 1.0")
+                // The names of the creation tables below (GST-110).
+                .file(
+                    "strings/en/nation.toml",
+                    "'nation.one' = 'One'\n'nation.two' = 'Two'\n",
+                )
                 .file(
                     "tables/nations.toml",
                     "[[row]]\nid = 1\nname = 'nation.one'\n[[row]]\nid = 2\nname = 'nation.two'",

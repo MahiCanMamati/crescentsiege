@@ -96,6 +96,12 @@ fn add_release_files(files: &mut BTreeMap<String, Vec<u8>>) {
     files.remove("profile/logout.toml");
     files.extend(shared::synthetic());
     files.insert("profile/wkc.toml".into(), include_bytes!("wkc.toml").to_vec());
+    // The nations' names (GST-110) and the war's strings, compiled as the release carries them.
+    let strings = cs_formats::strings::parse_source("en", "war14", STRINGS.as_bytes()).unwrap();
+    files.insert(
+        cs_formats::strings::asset_path("en", "war14").unwrap(),
+        cs_formats::strings::write(&strings).unwrap(),
+    );
 
     let zones = files.get_mut("tables/zones.toml").unwrap();
     let rows = String::from_utf8(std::mem::take(zones)).unwrap();

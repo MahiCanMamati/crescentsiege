@@ -258,6 +258,11 @@ async fn t_nqs_09_invitation_checks_formation_and_reservations() {
                 "[party]\ninvite_interval=0.0\ncross_nation=false\nsame_zone=true",
             ),
             ("profile/rules/party_checks.luau", CHECK_RULES),
+            // The names of the creation tables below (GST-110).
+            (
+                "strings/en/nation.toml",
+                "'nation.one' = 'One'\n'nation.two' = 'Two'\n",
+            ),
             (
                 "tables/nations.toml",
                 "[[row]]\nid=1\nname='nation.one'\n[[row]]\nid=2\nname='nation.two'",
@@ -970,6 +975,11 @@ entry_lifetime=0
                 "[board]\nmessage_max=64\npage_size=10\nlevel_bands=[[2,4],[5,7]]",
             ),
             ("profile/world/quests_party.toml", rules),
+            // The names of the creation tables below (GST-110).
+            (
+                "strings/en/nation.toml",
+                "'nation.one' = 'One'\n'nation.two' = 'Two'\n",
+            ),
             (
                 "tables/nations.toml",
                 "[[row]]\nid=1\nname='nation.one'\n[[row]]\nid=2\nname='nation.two'",

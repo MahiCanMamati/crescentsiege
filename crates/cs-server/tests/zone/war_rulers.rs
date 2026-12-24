@@ -101,6 +101,11 @@ position=[5,0,4]
         zone_rows: Some(crate::zone_rows().replace("id = 1", "id = 1\nhome_nation = 1\ntax_nation = 1")),
         extra_files: BTreeMap::from([
             ("profile/profile.toml", manifest),
+            // The names of the creation tables below (GST-110).
+            (
+                "strings/en/nation.toml",
+                "'nation.one' = 'One'\n'nation.two' = 'Two'\n'nation.three' = 'Three'\n",
+            ),
             (
                 "tables/nations.toml",
                 "[[row]]\nid=1\nname='nation.one'\n[[row]]\nid=2\nname='nation.two'\n[[row]]\nid=3\nname='nation.three'",

@@ -229,10 +229,19 @@ impl SelectScene {
         self.camera.clear_choice();
     }
 
+    /// Whether the chosen character's `chosen` clip has ended (GST-140). A character whose clip table lacks the clip
+    /// has none to wait for (GST-093, Q-2250).
     pub fn chosen_clip_ended(&self) -> bool {
         let Some(slot) = self.camera.chosen() else {
             return false;
         };
+        if self
+            .actors
+            .iter()
+            .any(|actor| actor.slot == slot && !actor.has_chosen_clip())
+        {
+            return true;
+        }
         self.character(slot)
             .is_none_or(|character| character.scene_clip_ended())
     }

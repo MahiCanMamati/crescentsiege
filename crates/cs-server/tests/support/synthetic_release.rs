@@ -145,6 +145,23 @@ pub fn build(extra_files: &[(&str, &str)]) -> SyntheticRelease {
         ) {
             role = Role::Client;
         }
+        if let Some(path) = rel
+            .strip_prefix("strings/")
+            .and_then(|path| path.strip_suffix(".toml"))
+        {
+            // A release carries compiled strings, as `cs-pack build` writes them (STR-004).
+            // A bad fixture names itself: each step fails with the asset ID.
+            let (language, namespace) = path.split_once('/').expect(rel);
+            let table = cs_formats::strings::parse_source(language, namespace, raw).expect(rel);
+            let bytes = cs_formats::strings::write(&table).expect(rel);
+            assets.push((
+                format!("strings/{path}.csstr").parse().expect(rel),
+                kind,
+                role,
+                bytes,
+            ));
+            continue;
+        }
         if kind != AssetKind::Table {
             assets.push((source_id, kind, role, raw.clone()));
             continue;

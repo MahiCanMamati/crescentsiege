@@ -150,6 +150,8 @@ server = "zones/duel.cszsrv"
             ("profile/rules/exit.luau", RULES),
             ("profile/rules/regen.luau", NO_REGEN),
             ("tables/nation_homes.toml", homes.as_str()),
+            // The names of the creation tables below (GST-110).
+            ("strings/en/exit.toml", "'exit.one' = 'One'\n'exit.two' = 'Two'\n"),
             (
                 "tables/nations.toml",
                 "[[row]]\nid=1\nname='exit.one'\n[[row]]\nid=2\nname='exit.two'",

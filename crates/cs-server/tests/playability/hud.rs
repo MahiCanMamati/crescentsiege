@@ -383,7 +383,7 @@ fn t_tst_041_hud_setting_gated_bindings_are_checked_only_when_selected() {
     );
 }
 
-const PLAYERS: [(&str, &str); 3] = [
+const PLAYERS: [(&str, &str); 5] = [
     (
         "tables/nations.toml",
         "[[row]]\nid = 1\nname = 'nation.one'\n[[row]]\nid = 2\nname = 'nation.two'\n",
@@ -396,6 +396,15 @@ const PLAYERS: [(&str, &str); 3] = [
         "tables/skill_trees.toml",
         "[[row]]\nid = 1\nlabel = 'tree.one'\nclasses = [1]\nbutton = 0\n\
          [[row]]\nid = 2\nlabel = 'tree.two'\nclasses = [2]\nbutton = 1\n",
+    ),
+    // The nations' and classes' names (GST-110).
+    (
+        "strings/en/nation.toml",
+        "'nation.one' = 'One'\n'nation.two' = 'Two'\n",
+    ),
+    (
+        "strings/en/class.toml",
+        "'class.one' = 'One'\n'class.two' = 'Two'\n'class.three' = 'Three'\n",
     ),
 ];
 
