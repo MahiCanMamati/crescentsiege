@@ -16,7 +16,8 @@ fn class_source(warning: bool) -> MemorySource {
     let mut source = source("", &[], false, false, true);
     let read = |id| String::from_utf8(source.read(id, 32768).unwrap()).unwrap();
     let registry = read(layout::registry::ASSET_ID)
-        + "[class_change]\nlayout='ui/class-change.cslayout'\nplace='centre_on_show'\n"
+        // As a release gives it: no placement, so the window centres itself (SKC-080).
+        + "[class_change]\nlayout='ui/class-change.cslayout'\n"
         + "[status]\nlayout='ui/class-status.cslayout'\n"
         + "[status_page]\nlayout='ui/class-status-page.cslayout'\n";
     let skills = r#"
@@ -56,6 +57,19 @@ ids={message='class_message',accept='confirm_change'}
     source.insert("strings/en/skills.toml", strings);
     source.insert(cs_profile::engine::controls::BINDINGS_FILE, bindings);
     source.insert("ui/class-change.cslayout", layout::write(&class_layout).unwrap());
+    // The classes table is a creation table the profile keeps, as a release gives it (SKC-080).
+    let schema = engine_tables().unwrap();
+    let mut classes = TableBuilder::new(schema.get("classes").unwrap());
+    for (id, name) in [
+        (1_u32, "skills.fixture.base_class"),
+        (2, "skills.fixture.new_class"),
+    ] {
+        assert!(classes.push_row(RowInput::new(()).with("id", id).with("name", name)));
+    }
+    source.insert(
+        "tables/classes.cstbl",
+        classes.finish(&NoResolver).unwrap().bytes().to_vec(),
+    );
     source.insert(
         "ui/class-status.cslayout",
         layout_bytes([("tab_stats".into(), [5, 10, 90, 35], BUTTON)]),
@@ -83,18 +97,6 @@ ids={message='class_message',accept='confirm_change'}
 fn start_class(script: WorldScript, warning: bool) -> (FrontRuntime, FrameLoop, Recording) {
     movement_session_from(script, &class_source(warning), |content| {
         skill_tables(content, "class_change");
-        table(
-            content,
-            "classes",
-            [
-                RowInput::new(())
-                    .with("id", 1_u32)
-                    .with("name", "skills.fixture.base_class"),
-                RowInput::new(())
-                    .with("id", 2_u32)
-                    .with("name", "skills.fixture.new_class"),
-            ],
-        );
     })
 }
 
@@ -116,6 +118,27 @@ fn class_visible(front: &FrontRuntime, control: &str) -> bool {
         .unwrap()
         .skill_control(&front.ui.windows, Window::ClassChange, control);
     binding.is_some_and(|node| tree(front, CLASS).is_visible(node))
+}
+
+/// SKC-080: the class window opens centred on the viewport.
+fn assert_centred(front: &FrontRuntime) {
+    let id = front.ui.windows.named_window(CLASS).unwrap();
+    let [left, top, right, bottom] = front.ui.windows.window(id).unwrap().rect();
+    let [width, height] = front
+        .ui
+        .windows
+        .viewport()
+        .map(|side| i32::try_from(side).unwrap());
+    assert!(
+        (left + right - width).abs() <= 1,
+        "{:?} in {width}",
+        [left, right]
+    );
+    assert!(
+        (top + bottom - height).abs() <= 1,
+        "{:?} in {height}",
+        [top, bottom]
+    );
 }
 
 fn class_requests(recording: &Recording) -> Vec<ClientMessage> {
@@ -161,6 +184,7 @@ fn t_skc_09_class_offers_buttons_and_results() {
     click(&mut front, &mut clock, "npc_menu", "choice");
     clock.run(&mut front);
     assert!(shown(&front, CLASS));
+    assert_centred(&front);
     assert_eq!(text(&front, CLASS, "class_message"), "Class offer");
     assert_eq!(text(&front, CLASS, "warning"), "Changing class is {permanent}");
     assert_eq!(text(&front, CLASS, "info"), "Pathfinder");

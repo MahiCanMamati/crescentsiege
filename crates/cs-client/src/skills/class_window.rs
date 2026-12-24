@@ -67,6 +67,8 @@ impl ClassWindow {
         if !ui.show(id, false) {
             ui.focus(id);
         }
+        // SKC-080: the window opens centred; it stays movable until it closes.
+        crate::front::screens::create::centre_window(ui, id);
     }
 
     pub(crate) fn input(

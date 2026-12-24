@@ -417,6 +417,8 @@ pub struct FrontRuntime {
     #[cfg(feature = "dev")]
     pub(crate) capture_window_refusal: Option<(String, &'static str)>,
     pub(crate) capture_create_slide_end: Option<u32>,
+    /// GM-015: whether `GmResult` answers show in the chat window; the capture runner turns it off.
+    pub(crate) show_gm_replies: bool,
     /// The frame's outbox, handed over at F8 (ENG-094).
     outbox: outbox::Outbox,
     /// Between F1 and F10 of a frame: messages produced then wait for F8 (ENG-094).
@@ -635,6 +637,7 @@ impl FrontRuntime {
             #[cfg(feature = "dev")]
             capture_window_refusal: None,
             capture_create_slide_end: None,
+            show_gm_replies: true,
             commands: Vec::new(),
             outbox,
             frame_open: false,
@@ -2018,6 +2021,19 @@ impl FrontRuntime {
                 }
                 self.draw_tips(list);
                 self.draw_scene_fade(list);
+            } else if self.create_screen_open() {
+                // GST-114A: the create window, then its model over `preview_area`, then message boxes and the cursor.
+                let preview = self.create_screen_quad();
+                self.ui.draw_with_overlay(
+                    &mut self.controls,
+                    list,
+                    |controls, tree, list| {
+                        if let Some(tree) = tree {
+                            cs_ui::UiBehaviour::draw_tree(controls, tree, list);
+                        }
+                    },
+                    |_, list| list.quads.extend(preview),
+                );
             } else {
                 self.ui.draw(&mut self.controls, list);
             }
@@ -2027,6 +2043,14 @@ impl FrontRuntime {
 }
 
 pub(crate) type PlacementWorld<'a> = (u32, &'a dyn cs_world::movement::MovementWorld);
+
+impl FrontRuntime {
+    /// GM-015 (Q-2266): whether answers to GM commands show in the chat window. On by default; the capture runner
+    /// turns it off, so its own commands and a replay's typed ones show nothing.
+    pub fn set_gm_replies_shown(&mut self, shown: bool) {
+        self.show_gm_replies = shown;
+    }
+}
 
 impl FrontRuntime {
     pub(crate) fn step_with_placement_world(

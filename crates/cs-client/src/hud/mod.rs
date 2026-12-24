@@ -1315,6 +1315,13 @@ impl Hud {
         self.plates.colour_mark(scene, entity, own, name)
     }
 
+    /// GM-015 (Q-2266): show a `GmResult` in the chat window.
+    pub(crate) fn gm_reply(&mut self, ui: &WindowManager, ok: bool, text: &str) {
+        for line in self.chat.gm_reply(ok, text) {
+            self.record_chat_line(ui, ChatRoute::Chat, line);
+        }
+    }
+
     pub(crate) fn war_chat(&mut self, ui: &WindowManager, line: Line) {
         self.record_chat_line(ui, ChatRoute::Chat, line.clone());
         self.chat.post_line(ChatRoute::Chat, line);

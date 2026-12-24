@@ -1624,6 +1624,59 @@ async fn q_1529_npcless_class_offer_stands_in_for_the_npc_check() {
     session.server.shutdown().await.unwrap();
 }
 
+/// SKS-024 (Q-2269): an event's `open { window = "class_change" }` run from an NPC's talk sends
+/// an NPC-less offer (`npc` 0), whatever that NPC's talk and menu are, and the offer stands in for
+/// the NPC check. A request naming that NPC, which offers no class change itself, is refused.
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+async fn q_2269_an_event_run_from_an_npc_sends_an_npcless_class_offer() {
+    let events = format!("{NPCLESS_CLASS}[[event]]\nid=1\ndo=[{{op='open',window='class_change',arg=0}}]\n");
+    let release = release_with_files(
+        &events,
+        "return { class_change_offer = function(c) return {kind = 'offer', classes = {2}} end }",
+        "",
+        [
+            (
+                "tables/classes.toml",
+                "[[row]]\nid=1\nname='test.class_1'\n[[row]]\nid=2\nname='test.class_2'",
+            ),
+            (
+                "tables/class_changes.toml",
+                "[[row]]\nfrom=1\nto=2\nlevel=1\nmoney=0\noffered=true\npages_reset=false",
+            ),
+        ],
+    );
+    let mut session = Session::enter(&release, true, true).await;
+    let npc = session.npcs[&1];
+    session.talk(1);
+    let offer = session
+        .receive(|message| matches!(message, ServerMessage::ClassChangeOffer(_)))
+        .await;
+    assert_eq!(
+        offer,
+        ServerMessage::ClassChangeOffer(ClassChangeOffer {
+            npc: 0,
+            code: ClassChangeOfferCode::Offer,
+            classes: vec![2],
+        })
+    );
+    assert_eq!(
+        session.class_change(npc, 2).await,
+        ClassChangeResult {
+            code: ClassChangeResultCode::NotAllowed,
+            class: 1,
+        }
+    );
+    assert_eq!(
+        session.class_change(0, 2).await,
+        ClassChangeResult {
+            code: ClassChangeResultCode::Ok,
+            class: 2,
+        }
+    );
+    session.server.shutdown().await.unwrap();
+}
+
 /// NQS-121: a run's `log` keeps `script_log` rows for `events.log_days` (its minimum, 1) days and
 /// drops older ones.
 #[tokio::test]

@@ -1,4 +1,4 @@
-//! Character creation overlay (GST-110 to GST-123).
+//! Character creation overlay (GST-110 to GST-123), or its own screen (GST-114A).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,7 +11,8 @@ use cs_engine::{
     capture::model::{ClipRef, Play},
     front_scene::{SelectScene, SelectSlot},
     scene::{
-        Character, Object, Placement, Preview,
+        Character, Object, Placement, Preview, SceneRenderer, View,
+        camera::Camera,
         character::{AnimationSource, CharacterAction, OutfitReader, OutfitReads, PoseRequest},
     },
 };
@@ -21,6 +22,7 @@ use cs_formats::{
     strings::player::NameRule,
     table::{KeyRef, RowRef, Value},
 };
+use cs_platform::window::PixelSize;
 use cs_profile::{
     Profile, ProfileValue, SourceError, TableOpenError,
     engine::{
@@ -29,6 +31,7 @@ use cs_profile::{
         looks,
     },
 };
+use cs_render::RenderOptions;
 use cs_ui::{
     NodeId, UiEvent, UiFrame, controls::ControlState, input::CursorPosition, tree::UiTree, windows::WindowId,
 };
@@ -36,7 +39,8 @@ use cs_ui::{
 use cs_world::{
     animation::{Action, ActionBindings, CharacterKind},
     items::{ItemCatalog, SlotRole, outfit::Outfit},
-    looks::{Appearance, LookSource, LooksError, LooksTable},
+    looks::{Appearance, LookDimensions, LookSource, LooksError, LooksTable},
+    movement::Vec3,
 };
 
 use cs_pack_core::{AssetId, Resolver};
@@ -50,6 +54,21 @@ use crate::front::{
 
 const CREATE: &str = "character_create";
 
+/// GST-114A: the draw-list key of the create screen's model texture in `preview_area`. This is outside the asset ID
+/// syntax.
+pub const PREVIEW_TEXTURE: &str = "@create-preview";
+
+/// GST-114A: the turn, in degrees a second, while the cursor is inside `preview_area` (one turn in 9 s), and back.
+pub const PREVIEW_TURN_SPEED: f32 = 40.0;
+
+/// GST-114A: where the create screen draws its model, and the angle it is turned to (degrees in IWN-023's `turn`
+/// sense).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CreateArea {
+    pub rect: cs_formats::layout::Rect,
+    pub angle: f32,
+}
+
 pub(in crate::front) struct CreateDraft {
     slot: u8,
     race: Option<u16>,
@@ -62,6 +81,14 @@ pub(in crate::front) struct CreateDraft {
     cursor: Option<CursorPosition>,
     preview_revision: u64,
     controls_dirty: bool,
+    /// GST-114A: create is its own screen (`front.create.form = "screen"`).
+    screen: bool,
+    /// GST-114A: the preview's `turn` (degrees), and how far it has turned from it towards the viewer's left, in
+    /// [0, 360).
+    turn: f32,
+    turned: f32,
+    /// GST-114A: the text `description` keeps: the nation's `create_text`, then the last text hovered.
+    help: Option<String>,
 }
 
 #[derive(Default)]
@@ -74,6 +101,8 @@ struct CreateUi {
     name: Option<NodeId>,
     description: Option<NodeId>,
     points: Option<NodeId>,
+    /// GST-114A: the area the create screen draws its model in.
+    preview_area: Option<NodeId>,
     slide: Slide,
 }
 
@@ -107,6 +136,20 @@ impl FrontRuntime {
         if let Some(window) = window.and_then(|id| self.ui.windows.window_mut(id)) {
             window.tree.focus_entry(ui.name);
         }
+        let profile = &self.content.profile;
+        let screen = front::create_screen(profile);
+        let turn =
+            front::CreatePreviewSettings::from_profile(profile).map_or(-18.0, |settings| settings.turn);
+        let help = table_text(
+            &profile.front_data().creation,
+            "nations",
+            self.cursor_nation(),
+            "create_text",
+        )
+        .map(str::to_owned);
+        if screen && let Some(window) = window {
+            centre_window(&mut self.ui.windows, window);
+        }
         self.create = Some(CreateDraft {
             slot: self.select_slot,
             race: None,
@@ -119,6 +162,10 @@ impl FrontRuntime {
             cursor: None,
             preview_revision: 0,
             controls_dirty: true,
+            screen,
+            turn,
+            turned: 0.0,
+            help,
         });
         self.sync_create(0.0, false);
     }
@@ -203,6 +250,7 @@ impl FrontRuntime {
             name: resolve("name"),
             description: resolve("description"),
             points: resolve("points"),
+            preview_area: resolve(front::PREVIEW_AREA),
             ..CreateUi::default()
         };
         for (role, action) in [
@@ -474,10 +522,54 @@ impl FrontRuntime {
     }
 
     fn close_create(&mut self) {
+        let screen = self.create.as_ref().is_some_and(|draft| draft.screen);
         self.close_window(CREATE);
         self.create = None;
+        if screen {
+            // GST-114A: back to character select on `first_slot`, whichever slot was being filled, with no camera move.
+            self.cut_to_first_slot();
+        }
         self.show_select_bar();
         self.refresh_select_labels();
+    }
+
+    /// GST-114A: whether create is open as its own screen, whose frame draws no scene.
+    pub fn create_screen_open(&self) -> bool {
+        self.create.as_ref().is_some_and(|draft| draft.screen)
+    }
+
+    /// GST-114A: the create screen's `preview_area` and the angle its model is turned to, once a race is chosen
+    /// (nothing is drawn before); `None` in the overlay form, or while the area is not bound or hidden.
+    pub fn create_screen_preview(&self) -> Option<CreateArea> {
+        let draft = self.create.as_ref().filter(|draft| draft.screen)?;
+        draft.race?;
+        let tree = &self
+            .ui
+            .windows
+            .window(draft.ui.window?)
+            .filter(|window| window.visible())?
+            .tree;
+        let area = draft.ui.preview_area.filter(|&id| tree.is_visible(id))?;
+        Some(CreateArea {
+            rect: tree.node(area)?.rect,
+            angle: draft.angle(),
+        })
+    }
+
+    /// GST-114A: the create screen's model quad over `preview_area`, drawn after the window and before message boxes
+    /// and the cursor.
+    pub(in crate::front) fn create_screen_quad(&self) -> Option<cs_ui::draw::UiQuad> {
+        let area = self.create_screen_preview()?;
+        Some(cs_ui::draw::UiQuad {
+            texture: cs_ui::draw::UiTexture::MappedAsset {
+                id: PREVIEW_TEXTURE.into(),
+                angle: 0.0,
+            },
+            rect: area.rect.map(|value| value as f32),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            colour: u32::MAX,
+            filter: cs_ui::draw::UiFilter::Point,
+        })
     }
 
     pub(super) fn tick_create(&mut self) {
@@ -489,6 +581,10 @@ impl FrontRuntime {
         let nation = self.cursor_nation();
         let Some(draft) = &mut self.create else { return };
         let Some(window_id) = draft.ui.window else { return };
+        if draft.screen {
+            // GST-114A: centred (LAY-041 `centre`), also after the viewport changes; there is no slide-in.
+            centre_window(&mut self.ui.windows, window_id);
+        }
         let focused = self.ui.windows.focused_target() == Some(window_id) && self.boxes.is_empty();
         let Some(window) = self.ui.windows.window_mut(window_id) else {
             return;
@@ -496,10 +592,25 @@ impl FrontRuntime {
         let tree = &mut window.tree;
         let profile = &self.content.profile;
         let tables = &profile.front_data().creation;
-        draft
-            .ui
-            .slide
-            .place(tree, viewport, dt, advance, self.capture_create_slide_end);
+        if draft.screen {
+            if advance {
+                let inside = draft.cursor.is_some_and(|cursor| {
+                    draft
+                        .ui
+                        .preview_area
+                        .filter(|&id| tree.is_visible(id))
+                        .and_then(|id| tree.node(id))
+                        .is_some_and(|node| node.hit_test(cursor))
+                });
+                draft.turned = preview_turned(draft.turned, inside, dt);
+            }
+            draft.hold_help(tables, tree);
+        } else {
+            draft
+                .ui
+                .slide
+                .place(tree, viewport, dt, advance, self.capture_create_slide_end);
+        }
         if focused && tree.focused_entry().is_none() {
             tree.focus_entry(draft.ui.name);
         }
@@ -623,11 +734,21 @@ impl CreateDraft {
             radio(tree, race.node, self.race == Some(race.id));
         }
         for class in &self.ui.classes {
-            let allowed = self.race.is_none() || class.id.is_some_and(|id| self.class_allowed(tables, id));
+            // GST-114A: before a race is chosen every slot of the create screen shows `class_disabled`.
+            let allowed = (!self.screen && self.race.is_none())
+                || class.id.is_some_and(|id| self.class_allowed(tables, id));
             show(tree, class.node, allowed);
             show(tree, class.disabled, !allowed);
             radio(tree, class.node, class.id.is_some() && class.id == self.class);
         }
+        // GST-114A: before a race is chosen the create screen's stat values and points show 0.
+        let unset = || {
+            if self.screen && self.race.is_none() {
+                "0".to_owned()
+            } else {
+                String::new()
+            }
+        };
         for (index, stat) in self.ui.stats.iter().enumerate() {
             let favoured =
                 matches!(&favoured, Some(Value::List(ids)) if ids.contains(&Value::UInt(u64::from(stat.id))));
@@ -638,7 +759,7 @@ impl CreateDraft {
                 stat.value,
                 row.as_ref()
                     .and_then(|row| row.base.get(index))
-                    .map_or_else(String::new, |base| {
+                    .map_or_else(unset, |base| {
                         (i64::from(*base) + i64::from(self.spent(stat.id))).to_string()
                     }),
             );
@@ -646,10 +767,49 @@ impl CreateDraft {
         set_text(
             tree,
             self.ui.points,
-            row.as_ref().map_or_else(String::new, |row| {
+            row.as_ref().map_or_else(unset, |row| {
                 row.points.saturating_sub(self.total_spent()).to_string()
             }),
         );
+    }
+
+    /// GST-114A: the angle the create screen's model is turned to, degrees in IWN-023's `turn` sense: `turn`, less
+    /// what it has turned towards the viewer's left.
+    fn angle(&self) -> f32 {
+        self.turn - self.turned
+    }
+
+    /// GST-114A: `description` keeps the last text hovered (a race button, a class button or a `stat_area`, in
+    /// GST-118's order where they overlap): leaving changes nothing, and a class slot showing `class_disabled` gives
+    /// no text. A hovered control whose row has no help shows nothing.
+    fn hold_help(&mut self, tables: &CreationTables, tree: &UiTree) {
+        let Some(cursor) = self.cursor else { return };
+        let hits = |id: Option<NodeId>| {
+            id.is_some_and(|id| tree.is_visible(id))
+                && id
+                    .and_then(|id| tree.node(id))
+                    .is_some_and(|node| node.hit_test(cursor))
+        };
+        let hovered = if let Some(race) = self.ui.races.iter().find(|race| hits(race.node)) {
+            Some(table_text(tables, "races", u32::from(race.id), "help"))
+        } else if let Some(id) = self
+            .ui
+            .classes
+            .iter()
+            .find(|class| class.id.is_some() && hits(class.node))
+            .and_then(|class| class.id)
+        {
+            Some(table_text(tables, "classes", u32::from(id), "help"))
+        } else {
+            self.ui
+                .stats
+                .iter()
+                .find(|stat| hits(stat.area))
+                .map(|stat| table_text(tables, "creation_stats", u32::from(stat.id), "help"))
+        };
+        if let Some(help) = hovered {
+            self.help = help.map(str::to_owned);
+        }
     }
 
     fn race_shown(&self, id: u16) -> bool {
@@ -729,11 +889,11 @@ impl CreateDraft {
         }
     }
 
-    fn description<'a>(&self, tables: &'a CreationTables, tree: &UiTree, nation: u32) -> Option<&'a str> {
-        let text = |table, id, col| match table_row(tables, table, id)?.get(col)? {
-            Value::Text(id) => Some(id),
-            _ => None,
-        };
+    fn description<'a>(&'a self, tables: &'a CreationTables, tree: &UiTree, nation: u32) -> Option<&'a str> {
+        if self.screen {
+            return self.help.as_deref();
+        }
+        let text = |table, id, col| table_text(tables, table, id, col);
         if let Some(cursor) = self.cursor {
             let visible = |id: Option<NodeId>| id.is_some_and(|id| tree.is_visible(id));
             let contains = |id: Option<NodeId>| {
@@ -764,6 +924,49 @@ impl CreateDraft {
 
 fn table_row<'a>(tables: &'a CreationTables, table: &str, id: u32) -> Option<RowRef<'a>> {
     tables.table(table)?.get(id)
+}
+
+/// A text column's string ID, if the row has one.
+fn table_text<'a>(tables: &'a CreationTables, table: &str, id: u32, column: &str) -> Option<&'a str> {
+    match table_row(tables, table, id)?.get(column)? {
+        Value::Text(id) => Some(id),
+        _ => None,
+    }
+}
+
+/// GST-114A: the turn from `turn` after `dt` seconds: towards the viewer's left at [`PREVIEW_TURN_SPEED`] while the
+/// cursor is `inside` the area, wrapping at 360°, and otherwise back at the same speed until it is at `turn` again.
+fn preview_turned(turned: f32, inside: bool, dt: f32) -> f32 {
+    let step = PREVIEW_TURN_SPEED * dt.max(0.0);
+    if inside {
+        (turned + step).rem_euclid(360.0)
+    } else {
+        (turned - step).max(0.0)
+    }
+}
+
+/// GST-114A: places window `id` centred in the viewport by LAY-041's `centre`, its layout's root w × h at
+/// ((W − w) ÷ 2, (H − h) ÷ 2), whatever its registry rule.
+/// Centres a window on the viewport at its layout size.
+pub(crate) fn centre_window(windows: &mut cs_ui::windows::WindowManager, id: WindowId) {
+    let Some(window) = windows.window(id) else { return };
+    let Some(layout) = window.layout_asset().and_then(|asset| windows.layout(asset)) else {
+        return;
+    };
+    let scale = windows.scale();
+    let [x, y, _, _] = cs_ui::placement::place_root(
+        &cs_formats::layout::registry::Placement::Centre { offset: [0, 0] },
+        scale.rect(layout.root.rect),
+        windows.viewport(),
+        scale,
+        None,
+        false,
+    );
+    let [left, top, _, _] = window.rect();
+    let offset = [x.saturating_sub(left), y.saturating_sub(top)];
+    if offset != [0, 0] {
+        windows.offset_window(id, offset);
+    }
 }
 
 fn number(row: RowRef<'_>, field: &str) -> Option<u32> {
@@ -1045,6 +1248,8 @@ pub struct CreatePreview {
     /// streamed textures or plug meshes fail; `None` for a model loaded in place.
     built: Option<Box<Built>>,
     log: LoadLog,
+    /// GST-114A: the create screen's renderer for the model in `preview_area`, made at its first draw.
+    area: Option<SceneRenderer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1072,6 +1277,8 @@ struct PreviewDressing {
     descriptor: descriptor::Character,
     skeleton: Skeleton,
     equipment: Vec<(u8, u32)>,
+    /// The dressed model's height and radius at uniform scale 1 (CHR-004), which frame the create screen's model.
+    dimensions: LookDimensions,
 }
 
 /// A race or class's model to show (GST-120): the look and creation row it is dressed by, and the create slot.
@@ -1238,6 +1445,62 @@ impl CreatePreview {
             }
         }
         Ok(())
+    }
+
+    /// GST-114A: the create screen's model drawn for `preview_area` (IWN-023's rule, with `front.create.preview` in
+    /// place of `iwn.preview`): an orthographic view of the area's size whose height is F = h × `fit` + `margin`, looking
+    /// at F ÷ 2 above the model's origin, pitched down by `pitch`, the model turned by the front's angle, lit by the one
+    /// point light and `ambient`. It draws the select scene's GST-120 actor, which the scene keeps updating (it is
+    /// not drawn), at the origin for this draw only; nothing advances in the draw. `None` while the front draws none
+    /// (the overlay form, no race chosen) or no model is built.
+    pub fn prepare_area(
+        &mut self,
+        front: &FrontRuntime,
+        scene: &mut SelectScene,
+        assets: &Assets,
+        options: RenderOptions,
+        ambient: [f32; 3],
+    ) -> Result<Option<cs_render::wgpu::TextureView>> {
+        let Some(area) = front.create_screen_preview() else {
+            return Ok(None);
+        };
+        let [left, top, right, bottom] = area.rect;
+        let size = PixelSize {
+            width: right.saturating_sub(left).max(0) as u32,
+            height: bottom.saturating_sub(top).max(0) as u32,
+        };
+        if size.is_empty() {
+            return Ok(None);
+        }
+        let (Some(dressing), Some(object)) = (&self.dressing, scene.create_preview_mut()) else {
+            return Ok(None);
+        };
+        let settings = front::CreatePreviewSettings::from_profile(&front.content.profile)
+            .ok_or("missing front.create.preview")?;
+        let camera = create_camera(dressing.dimensions, settings);
+        let view = View::area_model(
+            &camera,
+            size,
+            Duration::from_secs_f32(front.front_time().dt.max(0.0)),
+            ambient,
+            settings.light,
+            settings.filter,
+        );
+        if let Preview::Character(character) = &mut object.preview {
+            character.hold_preview();
+        }
+        let renderer = match &mut self.area {
+            Some(renderer) => renderer,
+            None => self.area.insert(SceneRenderer::new(&assets.gpu, options)?),
+        };
+        let placement = object.placement;
+        object.placement = Placement {
+            heading: area.angle.to_radians(),
+            ..Placement::default()
+        };
+        let prepared = renderer.prepare_lit(size, assets, std::slice::from_mut(object), &view);
+        object.placement = placement;
+        Ok(Some(prepared?.into_texture()))
     }
 
     /// Shows `model` at the create slot for `key` with `appearance`, or none.
@@ -1486,15 +1749,17 @@ impl PreviewCatalog {
             return Ok(None);
         };
         let animation = reader.animation(&descriptor)?;
-        let dressing = PreviewDressing {
+        let mut dressing = PreviewDressing {
             look,
             descriptor,
             skeleton: animation.skeleton().clone(),
             equipment,
+            dimensions: LookDimensions::defaults(&reader.profile().profile),
         };
         let Some(outfit) = self.outfit(&dressing, appearance) else {
             return Ok(None);
         };
+        dressing.dimensions = outfit.dimensions;
         let reads = reader.outfit(&dressing.descriptor, &outfit);
         Ok(Some(ReadModel {
             id,
@@ -1582,15 +1847,17 @@ impl PreviewCatalog {
             return Ok(None);
         };
         let animation = AnimationSource::load(&assets.resolver, &assets.profile, &descriptor)?;
-        let dressing = PreviewDressing {
+        let mut dressing = PreviewDressing {
             look,
             descriptor,
             skeleton: animation.skeleton().clone(),
             equipment,
+            dimensions: LookDimensions::defaults(&assets.profile.profile),
         };
         let Some(outfit) = self.outfit(&dressing, appearance) else {
             return Ok(None);
         };
+        dressing.dimensions = outfit.dimensions;
         let mut character =
             Character::load_outfit(assets, &id, dressing.descriptor.clone(), animation, outfit)?;
         let pose = self.pose(&mut character)?;
@@ -1683,6 +1950,24 @@ impl PreviewCatalog {
     }
 }
 
+/// GST-114A: IWN-023's orthographic framing with `front.create.preview`: the fitted height F = h × `fit` + `margin`,
+/// the camera looking at F ÷ 2 above the model's origin from in front of it, pitched down by `pitch`.
+fn create_camera(dimensions: LookDimensions, settings: front::CreatePreviewSettings) -> Camera {
+    let height = dimensions.height * settings.fit + settings.margin;
+    let target = Vec3::Y * (height * 0.5);
+    // The eye distance only sets depth. Leave room for the actor on both sides of the pivot.
+    let distance = target.y + dimensions.radius + 1.0;
+    Camera {
+        target,
+        distance,
+        far: 2.0 * distance,
+        yaw: std::f32::consts::PI,
+        pitch: -settings.pitch.to_radians(),
+        orthographic_height: Some(height),
+        ..Camera::default()
+    }
+}
+
 fn starting_equipment(profile: &Profile, items: &ItemCatalog, row: Option<&CreationRow>) -> Vec<(u8, u32)> {
     let Some(row) = row else { return Vec::new() };
     let order = profile.list(looks::PART_SLOTS).unwrap_or_default();
@@ -1706,6 +1991,54 @@ fn starting_equipment(profile: &Profile, items: &ItemCatalog, row: Option<&Creat
             items.resolve(item).map(|_| (slot.id, item))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::*;
+
+    // GST-114A: IWN-023's framing with `front.create.preview`'s defaults: F = h + 0.2 m, looking at F ÷ 2 from in
+    // front of the model, pitched down by 11.31°.
+    #[test]
+    fn gst_114a_the_preview_frames_the_model_height_plus_its_margin() {
+        let profile = cs_profile::Profile::defaults(
+            &cs_profile::engine::profile_schema().unwrap(),
+            &cs_profile::engine::engine_tables().unwrap(),
+        );
+        let settings = front::CreatePreviewSettings::from_profile(&profile).unwrap();
+        assert_eq!(
+            [settings.fit, settings.margin, settings.pitch, settings.turn],
+            [1.0, 0.2, 11.31, -18.0]
+        );
+        let dimensions = LookDimensions {
+            scale: [1.0; 3],
+            radius: 0.5,
+            height: 1.8,
+        };
+        let camera = create_camera(dimensions, settings);
+        assert!((camera.orthographic_height.unwrap() - 2.0).abs() < 1e-6);
+        assert!((camera.target.y - 1.0).abs() < 1e-6);
+        assert_eq!([camera.target.x, camera.target.z], [0.0, 0.0]);
+        assert_eq!(camera.yaw, std::f32::consts::PI);
+        assert!((camera.pitch + 11.31_f32.to_radians()).abs() < 1e-6);
+        let fitted = front::CreatePreviewSettings {
+            fit: 1.5,
+            margin: 0.0,
+            ..settings
+        };
+        assert!((create_camera(dimensions, fitted).orthographic_height.unwrap() - 2.7).abs() < 1e-6);
+    }
+
+    // GST-114A: 40° a second while inside, wrapping at 360°; back at the same speed outside, stopping at `turn`.
+    #[test]
+    fn gst_114a_the_turn_wraps_and_returns_to_turn() {
+        assert!((preview_turned(0.0, true, 0.5) - 20.0).abs() < 1e-6);
+        assert!((preview_turned(350.0, true, 0.5) - 10.0).abs() < 1e-4);
+        assert!((preview_turned(30.0, false, 0.5) - 10.0).abs() < 1e-6);
+        assert_eq!(preview_turned(10.0, false, 0.5), 0.0);
+        assert_eq!(preview_turned(0.0, false, 1.0), 0.0);
+        assert_eq!(PREVIEW_TURN_SPEED * 9.0, 360.0);
+    }
 }
 
 #[cfg(test)]

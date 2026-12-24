@@ -259,7 +259,9 @@ impl FrontRuntime {
             return self.rename_key(key);
         }
         if self.create.is_some() {
-            return (*key == NamedKey::Escape).then_some(ScreenAction::CreateCancel);
+            // GST-114A: on the create screen only `cancel` leaves; Escape does nothing.
+            return (*key == NamedKey::Escape && !self.create_screen_open())
+                .then_some(ScreenAction::CreateCancel);
         }
         match key {
             NamedKey::Escape if self.path_playing() => Some(ScreenAction::SelectSkipPath),
@@ -385,6 +387,26 @@ impl FrontRuntime {
             self.refresh_select_labels();
         }
         true
+    }
+
+    /// GST-114A: leaving the create screen puts `first_slot` in view (slot 0 without a select scene), with no camera
+    /// move: a move path to it, if any, ends at once.
+    pub(super) fn cut_to_first_slot(&mut self) {
+        let slot = self
+            .select_camera()
+            .and_then(|camera| camera.descriptor().first_slot())
+            .unwrap_or_default();
+        if let Some(camera) = &mut self.select.camera
+            && camera.move_to(slot)
+        {
+            camera.finish_path();
+        }
+        self.select_slot = self
+            .select_camera()
+            .and_then(SelectCamera::in_view)
+            .unwrap_or(slot);
+        self.select.create_after_move = false;
+        self.sync_select_camera();
     }
 
     fn step_slot(&mut self, right: bool) -> bool {

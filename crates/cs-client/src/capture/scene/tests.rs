@@ -3725,3 +3725,225 @@ fn gst_040a_the_login_screen_draws_its_scene_behind_the_windows_and_none_without
         "the frame is the login screen's backdrop 0xFF000000, as before"
     );
 }
+
+/// GST-114A: the front's profile with create as its own screen: a 100 × 80 `character_create` window whose `model`
+/// area is `preview_area`, race 1 of nation 1 in look 1 (the synthetic package's character) with class 1 and a creation
+/// row for the pair.
+fn create_screen(source: &mut cs_profile::MemorySource) {
+    use cs_formats::{
+        layout::{self, Layout, LayoutNode, NodeKind},
+        table::{NoResolver, RowInput, TableBuilder},
+    };
+    let node = |id: &str, rect, kind| LayoutNode {
+        id: id.to_owned(),
+        rect,
+        kind,
+        drag: None,
+        role: 0,
+        tooltip: None,
+        sounds: Default::default(),
+        resident: Default::default(),
+        hidden: false,
+        children: Vec::new(),
+    };
+    let button = |id: &str, rect| {
+        node(
+            id,
+            rect,
+            NodeKind::Button {
+                mode: Default::default(),
+                hit: None,
+            },
+        )
+    };
+    let window = |id: &str, rect, children| LayoutNode {
+        children,
+        ..node(id, rect, NodeKind::Window { styles: vec![] })
+    };
+    let layout = Layout {
+        format: layout::FORMAT_VERSION,
+        design_size: [1024, 768],
+        root: window(
+            "root",
+            [0, 0, 100, 80],
+            vec![
+                node(
+                    "model",
+                    CREATE_MODEL,
+                    NodeKind::Area {
+                        area_kind: layout::AreaKind::Number(0),
+                    },
+                ),
+                window(
+                    "races",
+                    [62, 0, 100, 80],
+                    vec![
+                        button("race_1", [64, 2, 98, 20]),
+                        button("cancel", [64, 60, 98, 78]),
+                    ],
+                ),
+            ],
+        ),
+    };
+    source.insert("ui/create-screen.cslayout", layout::write(&layout).unwrap());
+    source.insert(
+        "profile/ui/windows.toml",
+        "[exit_menu]\n[character_create]\nlayout = 'ui/create-screen.cslayout'\nplace = 'full_viewport'\n",
+    );
+    source.insert(
+        "profile/ui/screens.toml",
+        "[character_create]\npreview_area = 'model'\n",
+    );
+    source.insert(
+        cs_profile::engine::front::FRONT_FILE,
+        format!("{}\n[create]\nform = 'screen'\n", fixture::FRONT),
+    );
+    let tables = engine_tables().unwrap();
+    let mut table = |name: &str, row: RowInput<()>| {
+        let mut builder = TableBuilder::new(tables.get(name).unwrap());
+        assert!(builder.push_row(row));
+        source.insert(
+            format!("tables/{name}.cstbl"),
+            builder.finish(&NoResolver).unwrap().bytes().to_vec(),
+        );
+    };
+    // The front's own looks row; the scene dresses the model by the package's.
+    table(
+        "looks",
+        RowInput::new(())
+            .with("id", 1_u32)
+            .with("character", "looks/1.cschr"),
+    );
+    table(
+        "races",
+        RowInput::new(())
+            .with("id", 1_u16)
+            .with("nation", 1_u8)
+            .with("name", "front.fixture.first")
+            .with("default_class", 1_u16)
+            .with("looks", 1_u32),
+    );
+    table(
+        "classes",
+        RowInput::new(())
+            .with("id", 1_u16)
+            .with("name", "front.fixture.first")
+            .with("create_slot", 1_u8),
+    );
+    table(
+        "creation",
+        RowInput::new(())
+            .with("id", 1_u32)
+            .with("race", 1_u16)
+            .with("class", 1_u16)
+            .with("base", Vec::<i32>::new())
+            .with("points", 0_u16)
+            .with("right_hand", 0_u32)
+            .with("left_hand", 0_u32)
+            .with("parts", Vec::<u32>::new()),
+    );
+}
+
+/// GST-114A: the create layout's `preview_area`, before the window is centred.
+const CREATE_MODEL: cs_formats::layout::Rect = [10, 10, 60, 70];
+
+impl Session {
+    /// The frame `App::render` draws, with the front's UI and its dynamic textures: its pixels as RGBA, and whether the
+    /// host prepared a scene behind the UI.
+    fn drawn_frame(&mut self) -> (Vec<[u8; 4]>, bool) {
+        let (gpu, options, size) = (self.scene.gpu.clone(), self.scene.options, self.scene.size);
+        let mut draw = cs_ui::draw::UiDrawList::default();
+        self.front.draw_ui(&mut draw);
+        self.scene.prepare_dynamic_ui(&self.front, &mut draw).unwrap();
+        let mut ui = cs_render::ui::UiRenderer::new(&gpu, options).unwrap();
+        let scene = &self.scene;
+        let prepared = ui
+            .prepare_with_textures(size, &draw, |id| {
+                scene.dynamic_ui_view(id).unwrap_or(UiTextureView::Pending)
+            })
+            .unwrap();
+        let scene = self
+            .scene
+            .prepare_with_categories(&self.front, false, &prepared)
+            .unwrap();
+        let drew_scene = scene.is_some();
+        let mut output = cs_render::OffscreenTarget::with_device(&gpu, size, options).unwrap();
+        output
+            .render_with_ui(
+                options.color_pipeline.decode_clear(cs_render::Color::BLACK),
+                |pass| {
+                    if let Some(scene) = scene {
+                        scene.present(pass);
+                    }
+                },
+                &prepared,
+            )
+            .unwrap();
+        (
+            output.read_back().unwrap().rgba.as_chunks::<4>().0.to_vec(),
+            drew_scene,
+        )
+    }
+}
+
+// GST-114A, GST-120, IWN-023: the create screen draws no scene: the frame is black but for the window, whose
+// `preview_area` shows nothing before a race is chosen and then the chosen race's model, drawn into the area alone.
+#[test]
+fn gst_114a_the_create_screen_draws_the_chosen_race_in_its_preview_area_and_no_scene() {
+    let mut session = Session::start_at_select(|_| {}, create_screen, None, false, "");
+    session.until("selection loaded", |front, _| front.state().ui_input_enabled);
+    session
+        .front
+        .resize_ui([128, 96], cs_ui::placement::UiScale::default());
+    session.frame();
+    let (_, drew_scene) = session.drawn_frame();
+    assert!(drew_scene, "character select draws its scene");
+    session.front.queue_action(ScreenAction::SelectCreate);
+    session.until("create", |front, _| front.create_screen_open());
+    session.frame();
+    // The 100 × 80 window centred in 128 × 96: its area at (14, 8) + the layout's.
+    let [l, t, r, b] = CREATE_MODEL;
+    let area = [l + 14, t + 8, r + 14, b + 8];
+    let inside = |index: usize| {
+        let (x, y) = ((index % 128) as i32, (index / 128) as i32);
+        (area[0]..area[2]).contains(&x) && (area[1]..area[3]).contains(&y)
+    };
+    let black = [0, 0, 0, 255];
+    let (pixels, drew_scene) = session.drawn_frame();
+    assert!(!drew_scene, "the create screen draws no scene");
+    assert!(
+        pixels.iter().all(|pixel| *pixel == black),
+        "nothing before a race is chosen"
+    );
+
+    session
+        .front
+        .queue_action(ScreenAction::CreateChooseRace { race: 1 });
+    session.frame();
+    session.frame();
+    assert!(session.front.create_screen_preview().is_some());
+    let (pixels, drew_scene) = session.drawn_frame();
+    assert!(!drew_scene);
+    let drawn: Vec<_> = pixels
+        .iter()
+        .enumerate()
+        .filter(|(_, pixel)| **pixel != black)
+        .map(|(index, _)| index)
+        .collect();
+    assert!(
+        drawn.len() > 50,
+        "the model fills part of its area: {} pixels",
+        drawn.len()
+    );
+    assert!(
+        drawn.iter().all(|&index| inside(index)),
+        "nothing outside the area: {:?}",
+        drawn.iter().find(|&&index| !inside(index))
+    );
+
+    session.front.queue_action(ScreenAction::CreateCancel);
+    session.frame();
+    assert!(!session.front.create_screen_open());
+    let (_, drew_scene) = session.drawn_frame();
+    assert!(drew_scene, "back at character select the scene draws again");
+}

@@ -46,6 +46,75 @@ pub fn login_scene(profile: &Profile) -> Option<String> {
         .map(|name| format!("{SCENES_PREFIX}{name}.toml"))
 }
 
+/// GST-114A: `overlay` (GST-114) or `screen`, character creation as its own screen.
+pub const CREATE_FORM: &str = "front.create.form";
+/// GST-114A: the create screen's model framing, in place of `iwn.preview` (IWN-023).
+pub const CREATE_PREVIEW: &str = "front.create.preview";
+/// GST-114A: the create screen's role for the area its model is drawn in.
+pub const PREVIEW_AREA: &str = "preview_area";
+
+/// GST-114A: whether character creation is its own screen (`front.create.form = "screen"`).
+pub fn create_screen(profile: &Profile) -> bool {
+    profile.str(CREATE_FORM) == Some("screen")
+}
+
+/// GST-114A: the create screen's model framing, drawn by IWN-023's rule with these values in place of
+/// `iwn.preview`'s: the fitted height is F = h × `fit` + `margin` (metres, h the model height), viewed down by
+/// `pitch` degrees, turned by `turn` degrees in IWN-023's sense, and lit by `light`.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+pub struct CreatePreviewSettings {
+    pub fit: f32,
+    pub margin: f32,
+    pub pitch: f32,
+    pub turn: f32,
+    #[serde(default)]
+    pub filter: super::items_ui::PreviewFilter,
+    pub light: super::merchant_profile::PreviewLight,
+}
+
+impl CreatePreviewSettings {
+    pub fn from_profile(profile: &Profile) -> Option<Self> {
+        super::profile_fields::read(profile, CREATE_PREVIEW)
+    }
+}
+
+fn create_preview_type() -> ValueType {
+    let positive = ValueType::float(f64::from(f32::from_bits(1)), f32::MAX.into());
+    let degrees = ValueType::float(f32::MIN.into(), f32::MAX.into());
+    super::profile_fields::record(
+        &[
+            ("fit", positive),
+            ("margin", ValueType::float(0.0, f32::MAX.into())),
+            ("pitch", degrees.clone()),
+            ("turn", degrees),
+            ("light", super::merchant_profile::preview_light_type()),
+        ],
+        &[(
+            "filter",
+            ValueType::enumeration(&super::items_ui::PreviewFilter::NAMES),
+        )],
+    )
+}
+
+fn create_preview_default() -> ProfileValue {
+    ProfileValue::Record(BTreeMap::from([
+        ("fit".into(), 1.0.into()),
+        ("margin".into(), 0.2.into()),
+        ("pitch".into(), 11.31.into()),
+        ("turn".into(), (-18.0).into()),
+        ("filter".into(), "point".into()),
+        (
+            "light".into(),
+            ProfileValue::Record(BTreeMap::from([
+                ("position".into(), vec![0.0, 2.0, 10.0].into()),
+                ("colour".into(), 0xFFDC_FFDC_i64.into()),
+                ("attenuation".into(), 0.5.into()),
+                ("range".into(), 100.0.into()),
+            ])),
+        ),
+    ]))
+}
+
 pub const CREATE_CHECKS: &[&str] = &[
     "name_empty",
     "name_length",
@@ -286,6 +355,18 @@ pub fn register_profile(schema: &mut ProfileSchema) -> Result<(), RegisterError>
             argb(),
             0xffff_ff00u32,
             "Creation help text colour.",
+        ),
+        Entry::switch(
+            CREATE_FORM,
+            ValueType::enumeration(&["overlay", "screen"]),
+            "overlay",
+            "Character creation over the selection scene or as its own screen (GST-114A).",
+        ),
+        Entry::constant(
+            CREATE_PREVIEW,
+            create_preview_type(),
+            create_preview_default(),
+            "Framing and light of the create screen's model (GST-114A).",
         ),
         Entry::constant(
             "front.create.checks",
@@ -861,6 +942,8 @@ const SCREEN_ROLES: &[(&str, &[(&str, &str)])] = &[
             ("hair_prev", "classes/hair_prev"),
             ("hair_next", "classes/hair_next"),
             ("name", "name/name"),
+            // GST-114A: no default path; the screen form refuses a profile that does not map it.
+            (PREVIEW_AREA, ""),
         ],
     ),
     (
@@ -969,11 +1052,15 @@ pub fn screen_role_mark(window: &str, role: &str) -> RoleMark {
 
 /// MAP-198A, GST-104A (Q-2132): whether the profile leaves a screen role unused, so that a path that does not resolve
 /// is not reported (GST-012) whatever its mark: with `front.select.select_or_create` true, Enter and a press in
-/// `start_region` start or create, and the select bar's `start` is not required. No other role is affected.
+/// `start_region` start or create, and the select bar's `start` is not required.
+///
+/// GST-114A: `preview_area` is used only by the create screen (`front.create.form = "screen"`).
 pub fn screen_role_unused(profile: &Profile, window: &str, role: &str) -> bool {
-    window == "character_select"
-        && role == "start"
-        && profile.bool("front.select.select_or_create") == Some(true)
+    match (window, role) {
+        ("character_select", "start") => profile.bool("front.select.select_or_create") == Some(true),
+        ("character_create", PREVIEW_AREA) => !create_screen(profile),
+        _ => false,
+    }
 }
 
 type RoleArgs<'a> = BTreeMap<&'a str, &'a str>;
@@ -1123,6 +1210,21 @@ fn validate_screens(document: &Doc, loading: Option<&Doc>) -> Checked {
         })?;
     }
     Ok(())
+}
+
+/// GST-114A: the create screen draws its model in `preview_area`, which has no default path, so a profile that turns
+/// the form on maps it to a control path in `profile/ui/screens.toml`.
+fn validate_create_screen(profile: &Profile) -> Checked {
+    if !create_screen(profile) {
+        return Ok(());
+    }
+    Check::root(SCREENS_FILE)
+        .at("character_create")
+        .at(PREVIEW_AREA)
+        .require(
+            screen_path(profile, "character_create", PREVIEW_AREA).is_some_and(|path| !path.is_empty()),
+            "front.create.form = \"screen\" needs a preview_area control path (GST-114A)",
+        )
 }
 
 /// The login roles a list-control world list has no place for (GST-052A): the group names and marks of GST-052 and
@@ -2003,6 +2105,7 @@ pub(crate) fn validate_files(
         check(validate_screens(doc, document(LOADING_FILE)));
     }
     check(validate_world_list_form(profile, source, &data.windows));
+    check(validate_create_screen(profile));
     if let Some(doc) = document(MESSAGES_FILE) {
         check(validate_messages(doc));
     }
@@ -4035,5 +4138,102 @@ mod tests {
         let rows = "{window='demo',war=65535},".repeat(16);
         assert!(load_variants(&format!("variants=[{rows}]")).is_ok());
         assert!(load_variants(&format!("variants=[{rows}{{window='demo'}}]")).is_err());
+    }
+
+    // GST-114A: `front.create.form` defaults to `overlay`; `front.create.preview` has its own defaults (fit 1, margin
+    // 0.2, pitch 11.31, turn -18, IWN-023's light and filter) and reads a profile's own values.
+    #[test]
+    fn gst_114a_create_form_and_preview_defaults_and_values() {
+        let profile = load(MemorySource::new()).unwrap();
+        assert_eq!(profile.str(CREATE_FORM), Some("overlay"));
+        assert!(!create_screen(&profile));
+        let light = super::super::merchant_profile::PreviewLight {
+            position: [0.0, 2.0, 10.0],
+            colour: 0xFFDC_FFDC,
+            attenuation: 0.5,
+            range: 100.0,
+        };
+        assert_eq!(
+            CreatePreviewSettings::from_profile(&profile),
+            Some(CreatePreviewSettings {
+                fit: 1.0,
+                margin: 0.2,
+                pitch: 11.31,
+                turn: -18.0,
+                filter: super::super::items_ui::PreviewFilter::Point,
+                light,
+            })
+        );
+        let screens = "[character_create]\npreview_area = 'model'\n";
+        let profile = load(
+            MemorySource::new()
+                .with(
+                    FRONT_FILE,
+                    "[create]\nform = 'screen'\npreview = { fit = 1.5, margin = 0, pitch = 5, turn = 30, \
+                     light = { position = [1, 2, 3], colour = 0xFF102030, attenuation = 1, range = 9 } }\n",
+                )
+                .with(SCREENS_FILE, screens),
+        )
+        .unwrap();
+        assert!(create_screen(&profile));
+        let settings = CreatePreviewSettings::from_profile(&profile).unwrap();
+        assert_eq!(
+            [settings.fit, settings.margin, settings.pitch, settings.turn],
+            [1.5, 0.0, 5.0, 30.0]
+        );
+        assert_eq!(settings.light.colour, 0xFF10_2030);
+        for preview in [
+            "{ fit = 1, margin = -0.1, pitch = 1, turn = 1, light = { position = [0, 0, 0], colour = 0, attenuation = 1, range = 1 } }",
+            "{ fit = 0, margin = 0, pitch = 1, turn = 1, light = { position = [0, 0, 0], colour = 0, attenuation = 1, range = 1 } }",
+            "{ fit = 1, margin = 0, pitch = 1, turn = 1 }",
+        ] {
+            assert!(
+                load(MemorySource::new().with(FRONT_FILE, format!("[create]\npreview = {preview}\n")))
+                    .is_err(),
+                "{preview}"
+            );
+        }
+        assert!(load(MemorySource::new().with(FRONT_FILE, "[create]\nform = 'window'\n")).is_err());
+    }
+
+    // GST-114A: `preview_area` is required in the screen form: a profile turning it on without mapping the role is
+    // refused with the screens file and role named; the overlay form leaves the role unused.
+    #[test]
+    fn gst_114a_the_screen_form_requires_a_preview_area_path() {
+        let error = load(MemorySource::new().with(FRONT_FILE, "[create]\nform = 'screen'\n")).unwrap_err();
+        assert!(
+            error.problems.iter().any(|problem| problem.file == SCREENS_FILE
+                && problem.key.as_deref() == Some("character_create.preview_area")),
+            "{error}"
+        );
+        let error = load(
+            MemorySource::new()
+                .with(FRONT_FILE, "[create]\nform = 'screen'\n")
+                .with(SCREENS_FILE, "[character_create]\npreview_area = ''\n"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("preview_area"), "{error}");
+        let overlay = load(MemorySource::new()).unwrap();
+        assert!(screen_role_unused(&overlay, "character_create", PREVIEW_AREA));
+        assert!(!screen_role_unused(&overlay, "character_create", "cancel"));
+        assert_eq!(
+            screen_path(&overlay, "character_create", PREVIEW_AREA).as_deref(),
+            Some("")
+        );
+        let screen = load(
+            MemorySource::new()
+                .with(FRONT_FILE, "[create]\nform = 'screen'\n")
+                .with(SCREENS_FILE, "[character_create]\npreview_area = 'races/model'\n"),
+        )
+        .unwrap();
+        assert!(!screen_role_unused(&screen, "character_create", PREVIEW_AREA));
+        assert_eq!(
+            screen_role_mark("character_create", PREVIEW_AREA),
+            RoleMark::Required
+        );
+        assert_eq!(
+            screen_path(&screen, "character_create", PREVIEW_AREA).as_deref(),
+            Some("races/model")
+        );
     }
 }

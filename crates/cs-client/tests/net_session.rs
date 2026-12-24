@@ -8,11 +8,17 @@ use cs_client::front::{
 };
 
 #[cfg(feature = "dev-plaintext")]
+#[path = "net_session/class_change.rs"]
+mod class_change;
+#[cfg(feature = "dev-plaintext")]
 #[path = "net_session/exit.rs"]
 mod exit;
 #[cfg(feature = "dev-plaintext")]
 #[path = "net_session/fixture.rs"]
 mod fixture;
+#[cfg(feature = "dev-plaintext")]
+#[path = "net_session/gm_replies.rs"]
+mod gm_replies;
 #[cfg(feature = "dev-plaintext")]
 #[path = "net_session/harness.rs"]
 mod harness;

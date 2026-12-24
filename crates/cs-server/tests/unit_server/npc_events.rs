@@ -1591,14 +1591,14 @@ async fn nqs_022_open_npc_windows_for_the_run_npc() {
         })
         .await;
     assert_eq!(menu, (talk.npcs[&13], 1));
-    // NPC 14's event opens `class_change` (SKS-024's offer), `quest_map` (`QuestMapOpen` with
-    // location `arg`) and `warp_list` (warp group `arg`).
+    // NPC 14's event opens `class_change` (SKS-024's offer, NPC-less also from an NPC's run:
+    // Q-2269), `quest_map` (`QuestMapOpen` with location `arg`) and `warp_list` (warp group `arg`).
     talk.talk(14);
     let seen = talk.no_dialogue().await;
     let npc = talk.npcs[&14];
     assert!(
         seen.iter()
-            .any(|message| matches!(message, ServerMessage::ClassChangeOffer(offer) if offer.npc == npc)),
+            .any(|message| matches!(message, ServerMessage::ClassChangeOffer(offer) if offer.npc == 0)),
         "{seen:?}"
     );
     assert!(

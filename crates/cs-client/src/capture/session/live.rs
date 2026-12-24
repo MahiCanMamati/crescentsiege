@@ -248,6 +248,8 @@ impl<'a> Live<'a> {
         };
         options.startup.developer = true;
         let mut front = FrontRuntime::new(options, profile, Ok(content), Box::new(Port(link.clone())))?;
+        // GM-015: the runner's own GM commands and a replay's typed ones show no answer.
+        front.set_gm_replies_shown(false);
         if let Some(recording) = recording {
             // Q-1793, Q-1794: the client-side start fields are checked against the release before the replay logs in.
             let max = front

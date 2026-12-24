@@ -104,6 +104,8 @@ scalar_settings!(HudSettings, register_scalars, {
     floating_fade: f32 = 0.3, "hud.floating.fade", constant(nonnegative()), "Floating number fade time, in seconds.";
     blocks_hide_chat: bool = true, "blocks.hide_chat", switch(V::Bool), "Hide chat from blocked senders.";
     chat_gm_colour: u32 = 0xffcd9bffu32, "hud.chat.gm_colour", constant(colour()), "Colour override for GM chat.";
+    chat_gm_reply_colour: u32 = 0xffff_ff00u32, "hud.chat.gm_reply_colour", constant(colour()), "Colour of a GM command's answer in the chat window (GM-015).";
+    chat_gm_refused_colour: u32 = 0xffff_8080u32, "hud.chat.gm_refused_colour", constant(colour()), "Colour of a refused GM command's answer in the chat window (GM-015).";
     chat_filter_lowercase: bool = false, "hud.chat.filter_lowercase", switch(V::Bool), "Lowercase chat lines that match the word filter.";
     chat_filter_on_arrival: bool = false, "hud.chat.filter_on_arrival", switch(V::Bool), "Apply channel visibility when a line arrives.";
     chat_reset_on_zone: bool = false, "hud.chat.reset_on_zone", switch(V::Bool), "Select the first sending channel on a zone change that reloads the world.";

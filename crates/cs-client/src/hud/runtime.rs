@@ -142,6 +142,14 @@ impl FrontRuntime {
                 hud.schedule_entry_banner(self.time.now);
             }
         }
+        // GM-015 (Q-2266): every answer to a GM command shows in the chat window, except while the capture runner
+        // drives the client (its own commands and a replay's typed ones stay hidden).
+        if let ServerMessage::GmResult { ok, text } = message
+            && self.show_gm_replies
+            && let Some(hud) = &mut self.hud
+        {
+            hud.gm_reply(&self.ui.windows, *ok, text);
+        }
         let own_entity = self.world_entities.as_ref().and_then(|world| world.store.own());
         if let Some(hud) = &mut self.hud {
             hud.item_info.observe(message, own_entity);

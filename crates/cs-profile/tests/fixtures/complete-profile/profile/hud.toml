@@ -37,6 +37,8 @@ chat.filter_lowercase = false
 chat.follow = [{ control = "scroll", to = "text0", edge = "top", offset = 2 }, { control = "btn_up", to = "scroll", edge = "top", keep_height = true }]
 chat.garble_enemy = false
 chat.gm_colour = 0xffcd9bff
+chat.gm_reply_colour = 0xffffff00
+chat.gm_refused_colour = 0xffff8080
 chat.history = 0
 chat.hit = ["chat_frame", "chat_frame", "view_button", "view_button"]
 chat.label_control = "channel_caption"

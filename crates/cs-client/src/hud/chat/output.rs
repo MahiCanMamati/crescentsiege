@@ -15,6 +15,8 @@ use super::super::Line;
 #[derive(Debug)]
 struct Message {
     channel: Option<usize>,
+    /// GM-015: a line of no channel that tabs and filters never hide.
+    fixed: bool,
     sender: Option<String>,
     line: Line,
     at: f64,
@@ -59,12 +61,21 @@ impl Output {
         self.serial = self.serial.wrapping_add(1);
         self.messages.push_back(Message {
             channel,
+            fixed: false,
             sender,
             line,
             at,
             serial: self.serial,
             rows: Vec::new(),
         });
+    }
+
+    /// GM-015: a line of no channel and no sender that tabs and filters never hide.
+    pub fn push_fixed(&mut self, line: Line, at: f64, limit: usize) {
+        self.push(None, None, line, at, limit);
+        if let Some(message) = self.messages.back_mut() {
+            message.fixed = true;
+        }
     }
 
     pub fn follow(&mut self) {
@@ -126,7 +137,7 @@ impl Output {
         let count = (bottom.saturating_sub(top).max(0) as f32 / cell).floor() as usize;
         let mut rows = Vec::new();
         for message in &mut self.messages {
-            if !visible(message.channel) {
+            if !message.fixed && !visible(message.channel) {
                 continue;
             }
             let opacity = fade.map_or(1.0, |(age, fade)| {
@@ -143,7 +154,9 @@ impl Output {
                 continue;
             }
             if message.rows.is_empty() {
-                message.rows = wrap(&message.line.text, metrics, &font, scale, width, 2);
+                // HUD-106 caps a chat line at two rows; a GM answer line takes every row its text needs (Q-2270).
+                let max_rows = if message.fixed { usize::MAX } else { 2 };
+                message.rows = wrap(&message.line.text, metrics, &font, scale, width, max_rows);
             }
             let [a, r, g, b] = message.line.colour.to_be_bytes();
             let colour = u32::from_be_bytes([(f64::from(a) * opacity).round() as u8, r, g, b]);
@@ -398,6 +411,72 @@ mod tests {
 
         fn resize(&mut self, width: i32) {
             self.tree.node_mut(self.text).unwrap().rect = [0, 0, width, 30];
+        }
+    }
+
+    // GM-015 (Q-2266): a GM answer's lines belong to no channel, so a filter or tab that hides every channel's lines
+    // (and the channel-less system lines) still shows them, in order.
+    #[test]
+    fn t_gm_03_answer_lines_show_with_every_channel_and_tab_filtered_out() {
+        let mut fixture = Fixture::new();
+        fixture
+            .output
+            .push(Some(0), Some("Rowan".into()), line("say line"), 0.0, 50);
+        fixture.output.push(None, None, line("system line"), 0.0, 50);
+        fixture.output.push_fixed(line("answer one"), 0.0, 50);
+        fixture.output.push_fixed(line("answer two"), 0.0, 50);
+        fixture.output.render(
+            &mut fixture.tree,
+            fixture.text,
+            Some(fixture.slider),
+            &mut Cells,
+            0.0,
+            None,
+            |_| false,
+            None,
+            0.0,
+        );
+        let ControlState::Text(state) = &fixture.tree.node(fixture.text).unwrap().control else {
+            panic!("text output")
+        };
+        let rows: Vec<_> = state
+            .rows
+            .iter()
+            .flatten()
+            .map(|(text, _)| text.clone())
+            .collect();
+        assert_eq!(rows, ["answer one", "answer two"]);
+    }
+
+    // GM-015 (Q-2270): a GM answer line is not cut at chat's two rows; it takes every row its text needs, and the
+    // view scrolls through them. An ordinary line of the same text keeps two.
+    #[test]
+    fn t_gm_03_an_answer_line_takes_every_row_it_needs_and_scrolls() {
+        let mut ui = Fixture::new();
+        let long = "one two three four five six seven eight";
+        ui.output.push_fixed(line(long), 0.0, 50);
+        // The newest rows show; scrolling from the top reaches every row, which together hold the whole text.
+        let newest = ui.render(None, 0.0);
+        let last = ui.value();
+        assert!(last >= 2, "{last}");
+        let rows: Vec<_> = (0..=last)
+            .map(|position| ui.render(Some(position), 0.0).last().cloned().unwrap())
+            .collect();
+        assert_eq!(
+            rows.join(" ").split_whitespace().collect::<Vec<_>>().join(" "),
+            long
+        );
+        assert_eq!(newest, rows[rows.len() - 3..]);
+
+        let mut chat = Fixture::new();
+        chat.push(long);
+        assert_eq!(chat.render(None, 0.0), ["one two", "three four"]);
+    }
+
+    fn line(text: &str) -> Line {
+        Line {
+            text: text.into(),
+            colour: 0xffff_ffff,
         }
     }
 

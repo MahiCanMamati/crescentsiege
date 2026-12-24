@@ -42,6 +42,8 @@ const FOREIGN: u16 = 30;
 const GUARD: u16 = 90;
 const FOCUS: u16 = 11;
 const CRAFT: u16 = 21;
+/// GST-114A: the layout's `preview_area` control.
+const MODEL: Rect = [600, 300, 760, 600];
 
 fn fixture(settings: &str) -> MemorySource {
     let mut source = cs_testdata::front::login::source(true, false).unwrap();
@@ -328,6 +330,14 @@ fn create_layout() -> Layout {
                     ],
                 ),
                 group("classes", [790, 25, 1010, 285], classes),
+                // GST-114A: the create screen's model area, bound only by a profile that maps `preview_area`.
+                node(
+                    "model",
+                    MODEL,
+                    NodeKind::Area {
+                        area_kind: layout::AreaKind::Number(0),
+                    },
+                ),
                 group(
                     "name",
                     [390, 660, 625, 730],
@@ -1719,4 +1729,310 @@ fn gst_011_q2047_create_keeps_its_hover_from_its_box_to_the_end() {
         driver.edge(ButtonState::Released, arrow);
         assert_eq!(visual(&driver), ButtonVisual::Hover, "release {click}");
     }
+}
+
+// GST-114A: create as its own screen. The fixture with `front.create.form = "screen"`, `preview_area` mapped to the
+// layout's `model` area, and a select scene whose `first_slot` is 0 with a move path from slot 1 back to it.
+const SCREEN_MOVE: &str = "profile/front/camera/screen-move.toml";
+
+fn screen_source() -> MemorySource {
+    let mut scene = format!(
+        "first_slot = 0\ncreate_order = [0, 1, 2]\nmoves = [{{ from = 1, to = 0, path = '{SCREEN_MOVE}' }}]\n"
+    );
+    for index in 0..3 {
+        scene.push_str(&format!(
+            "[[slots]]\nindex = {index}\nposition = [{}, 0, 0]\nheading = 0\ncreate_heading = 0\nspot_from = [0, 1, 0]\n",
+            index * 2
+        ));
+    }
+    let tables = engine_tables().unwrap();
+    let mut nations = TableBuilder::new(tables.get("nations").unwrap());
+    for id in 1_u8..=2 {
+        assert!(
+            nations.push_row(
+                RowInput::new(())
+                    .with("id", id)
+                    .with("name", "ui.nation")
+                    .with("create_text", "ui.nation")
+                    .with("select_scene", "profile/front/scenes/fixture.toml"),
+            )
+        );
+    }
+    fixture("[create]\nform = 'screen'")
+        .with(
+            "tables/nations.cstbl",
+            nations.finish(&NoResolver).unwrap().bytes(),
+        )
+        .with(
+            "profile/ui/screens.toml",
+            "[character_create]\n'race_button.{race}' = 'races/species_{race}'\npreview_area = 'model'\n",
+        )
+        .with("profile/front/scenes/fixture.toml", scene)
+        .with("ui/message.cslayout", layout::write(&message_layout()).unwrap())
+        .with(
+            SCREEN_MOVE,
+            "format = 1\nkeys_per_second = 2\neye = [[2, 1, 3], [1, 1, 3], [0, 1, 3]]\nlook_at = [[2, 1, 0], [1, 1, 0], [0, 1, 0]]",
+        )
+}
+
+/// A message box whose backing image draws, so that its quads show where it is drawn.
+fn message_layout() -> Layout {
+    Layout {
+        format: layout::FORMAT_VERSION,
+        design_size: [1024, 768],
+        root: group(
+            "root",
+            [0, 0, 200, 90],
+            vec![
+                node(
+                    "back",
+                    [0, 0, 200, 90],
+                    NodeKind::Image {
+                        texture: Some("ui/box.png".into()),
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                        animated: false,
+                        fps: 0.0,
+                    },
+                ),
+                node("message", [5, 5, 195, 40], NodeKind::Text(text())),
+                button("ok", [70, 45, 130, 75]),
+                button("yes", [5, 45, 65, 75]),
+                button("no", [135, 45, 195, 75]),
+            ],
+        ),
+    }
+}
+
+fn screen_driver() -> Driver {
+    let stub = cs_testdata::front::login::stub("", "[answers.create]\nresult = 'ok'\ndelay = 0.1");
+    Driver::with_source(&screen_source(), &stub, 30.0)
+}
+
+impl Driver {
+    fn angle(&self) -> f32 {
+        self.front.create_screen_preview().unwrap().angle
+    }
+
+    fn model_centre(&self) -> CursorPosition {
+        self.centre("model")
+    }
+
+    fn drawn(&mut self) -> cs_ui::draw::UiDrawList {
+        let mut list = cs_ui::draw::UiDrawList::default();
+        self.front.draw_ui(&mut list);
+        list
+    }
+}
+
+fn preview_quad(list: &cs_ui::draw::UiDrawList) -> Option<usize> {
+    list.quads
+        .iter()
+        .position(|quad| quad.texture.asset_id() == Some(cs_client::front::screens::create::PREVIEW_TEXTURE))
+}
+
+#[test]
+fn gst_114a_the_create_screen_is_centred_with_no_slide_and_draws_its_model_after_the_window() {
+    let mut driver = screen_driver();
+    driver
+        .front
+        .resize_ui([1280, 960], cs_ui::placement::UiScale::default());
+    driver.act(ScreenAction::SelectCreate);
+    // LAY-041 `centre`: the 1024 × 768 root at ((1280 − 1024) ÷ 2, (960 − 768) ÷ 2), every group at its layout place
+    // from the first frame (no slide-in, GST-116).
+    let window = driver.front.ui.windows.named_window(CREATE).unwrap();
+    assert_eq!(
+        driver.front.ui.windows.window(window).unwrap().rect()[..2],
+        [128, 96]
+    );
+    assert_eq!(driver.node("races").rect, [148, 116, 388, 361]);
+    assert_eq!(driver.node("classes").rect[..2], [918, 121]);
+    assert_eq!(driver.node("name").rect[..2], [518, 756]);
+    assert_eq!(driver.node("model").rect, [728, 396, 888, 696]);
+    assert!(driver.front.create_screen_open());
+    // Nothing is drawn before a race is chosen.
+    assert_eq!(preview_quad(&driver.drawn()), None);
+    driver.click("races/species_7");
+    let list = driver.drawn();
+    let index = preview_quad(&list).unwrap();
+    assert_eq!(list.quads[index].rect, [728.0, 396.0, 888.0, 696.0]);
+    assert!(index > 0, "the window draws first");
+    assert_eq!(index, list.quads.len() - 1, "no box and no cursor follow");
+    // A box posted draws over the model.
+    driver.post_name_empty();
+    let list = driver.drawn();
+    let index = preview_quad(&list).unwrap();
+    assert!(
+        list.quads[index + 1..]
+            .iter()
+            .any(|quad| quad.texture.asset_id() == Some("ui/box.png")),
+        "{:?}",
+        &list.quads[index..]
+    );
+    // The viewport changes: the window is centred again.
+    driver
+        .front
+        .resize_ui([1024, 768], cs_ui::placement::UiScale::default());
+    driver.frame();
+    assert_eq!(
+        driver.front.ui.windows.window(window).unwrap().rect()[..2],
+        [0, 0]
+    );
+    assert_eq!(driver.node("races").rect, [20, 20, 260, 265]);
+}
+
+#[test]
+fn gst_114a_the_overlay_form_has_no_preview_area_and_slides_in() {
+    let mut driver = Driver::new("", "ok", 30.0);
+    driver.act(ScreenAction::SelectCreate);
+    driver.click("races/species_7");
+    assert!(!driver.front.create_screen_open());
+    assert!(driver.front.create_screen_preview().is_none());
+    assert_eq!(preview_quad(&driver.drawn()), None);
+    assert!(driver.node("races").rect[0] < 20, "the overlay still slides in");
+}
+
+#[test]
+fn gst_114a_before_a_race_every_class_slot_is_disabled_and_the_numbers_show_zero() {
+    let mut driver = screen_driver();
+    for open in 0..2 {
+        driver.act(ScreenAction::SelectCreate);
+        for slot in 1..=3 {
+            assert!(!driver.visible(&format!("classes/class_{slot}")), "{open} {slot}");
+            assert!(
+                driver.visible(&format!("classes/class_{slot}_off")),
+                "{open} {slot}"
+            );
+        }
+        for key in ["guard", "craft", "focus"] {
+            assert_eq!(driver.text(&format!("classes/stat_{key}")), "0", "{open} {key}");
+        }
+        assert_eq!(driver.text("classes/points"), "0");
+        driver.click("races/species_7");
+        assert!(driver.visible("classes/class_1"));
+        assert!(!driver.visible("classes/class_1_off"));
+        assert!(driver.visible("classes/class_3_off"));
+        assert_eq!(driver.text("classes/stat_focus"), "50");
+        assert_eq!(driver.text("classes/points"), "2");
+        driver.act(ScreenAction::CreateSpendPoint { stat: FOCUS });
+        assert_eq!(driver.text("classes/stat_focus"), "51");
+        driver.click("races/cancel");
+        assert!(!driver.window_shown(CREATE));
+    }
+}
+
+#[test]
+fn gst_114a_description_keeps_the_last_text_hovered() {
+    let mut driver = screen_driver();
+    driver.act(ScreenAction::SelectCreate);
+    let away = CursorPosition { x: 500.0, y: 300.0 };
+    assert_eq!(driver.text("races/description"), "Welcome");
+    // A class slot showing `class_disabled` gives no text.
+    driver.hover("classes/class_3_off");
+    assert_eq!(driver.text("races/description"), "Welcome");
+    driver.hover("races/species_7");
+    assert_eq!(driver.text("races/description"), "Choose a race");
+    driver.point(away);
+    assert_eq!(driver.text("races/description"), "Choose a race");
+    driver.click("races/species_7");
+    driver.hover("classes/class_1");
+    assert_eq!(driver.text("races/description"), "Special class");
+    driver.point(away);
+    assert_eq!(driver.text("races/description"), "Special class");
+    driver.hover("classes/stat_guard_area");
+    assert_eq!(driver.text("races/description"), "Focus help");
+    driver.point(away);
+    assert_eq!(driver.text("races/description"), "Focus help");
+    driver.hover("classes/class_3_off");
+    assert_eq!(driver.text("races/description"), "Focus help");
+    assert_eq!(driver.message_colour(), 0xffff_ff00);
+}
+
+#[test]
+fn gst_114a_the_model_turns_left_inside_the_area_and_back_outside() {
+    let close = |angle: f32, expected: f32| (angle - expected).abs() < 0.05;
+    let mut driver = screen_driver();
+    driver.act(ScreenAction::SelectCreate);
+    assert!(driver.front.create_screen_preview().is_none());
+    driver.click("races/species_7");
+    assert_eq!(driver.angle(), -18.0);
+    let inside = driver.model_centre();
+    let away = CursorPosition { x: 500.0, y: 300.0 };
+    // 40° a second towards the viewer's left (the angle decreasing), at 30 frames a second.
+    driver.point(inside);
+    assert!(close(driver.angle(), -18.0 - 40.0 / 30.0), "{}", driver.angle());
+    for _ in 1..30 {
+        driver.frame();
+    }
+    assert!(close(driver.angle(), -58.0), "{}", driver.angle());
+    // Changing class or race does not reset it.
+    driver.act(ScreenAction::CreateChooseClass { class: SPECIAL });
+    driver.act(ScreenAction::CreateChooseRace { race: 8 });
+    assert!(close(driver.angle(), -58.0 - 80.0 / 30.0), "{}", driver.angle());
+    // Outside, it turns back at the same speed until it is at `turn`, and stays there.
+    driver.point(away);
+    for _ in 1..16 {
+        driver.frame();
+    }
+    assert!(
+        close(driver.angle(), -18.0 - 40.0 * 16.0 / 30.0),
+        "{}",
+        driver.angle()
+    );
+    for _ in 0..30 {
+        driver.frame();
+    }
+    assert_eq!(driver.angle(), -18.0);
+    // The angle wraps at 360°: after 9.5 s inside, the way back is half a second.
+    driver.point(inside);
+    for _ in 1..285 {
+        driver.frame();
+    }
+    assert!(close(driver.angle(), -38.0), "{}", driver.angle());
+    driver.point(away);
+    for _ in 1..15 {
+        driver.frame();
+    }
+    assert!(close(driver.angle(), -18.0), "{}", driver.angle());
+    driver.frame();
+    assert_eq!(driver.angle(), -18.0);
+}
+
+#[test]
+fn gst_114a_only_cancel_leaves_and_both_ways_back_go_to_the_first_slot() {
+    let first_slot = |driver: &Driver| {
+        let camera = driver.front.select_camera().unwrap();
+        assert_eq!(driver.front.active_slot(), 0);
+        assert_eq!(camera.in_view(), Some(0));
+        // No camera move: the move path from slot 1 has ended at once.
+        assert!(!camera.playing());
+        assert_eq!(camera.pose().eye.to_array(), [0.0, 1.0, 3.0]);
+    };
+    let mut driver = screen_driver();
+    assert!(driver.front.dispatch(ScreenAction::SelectMove { slot: 1 }));
+    driver.act(ScreenAction::SelectCreate);
+    assert!(driver.window_shown(CREATE));
+    driver.key(NamedKey::Escape, KeyCode::Escape);
+    assert!(driver.window_shown(CREATE), "Escape does nothing");
+    assert!(!driver.window_shown(SELECT));
+    driver.click("races/cancel");
+    assert!(!driver.window_shown(CREATE));
+    assert!(driver.window_shown(SELECT));
+    first_slot(&driver);
+
+    // A successful create in slot 1 goes back to slot 0 too.
+    assert!(driver.front.dispatch(ScreenAction::SelectMove { slot: 1 }));
+    driver.act(ScreenAction::SelectCreate);
+    driver.act(ScreenAction::CreateSet {
+        race: 7,
+        class: SPECIAL,
+        face: 0,
+        hair: 0,
+        points: vec![StatPoints { id: GUARD, points: 2 }],
+        name: "Scribe".into(),
+    });
+    driver.act(ScreenAction::CreateSubmit);
+    driver.until(|front| front.state().ui_input_enabled);
+    assert!(!driver.window_shown(CREATE));
+    assert_eq!(driver.front.state().slots[1].as_ref().unwrap().name, "Scribe");
+    first_slot(&driver);
 }

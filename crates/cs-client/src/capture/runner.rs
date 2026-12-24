@@ -895,6 +895,8 @@ impl Setup<'_> {
         options.startup.developer = true;
         let mut runtime = FrontRuntime::new(options, self.profile.clone(), Ok(content), Box::new(stub))?;
         runtime.capture_create_slide_end = self.create_slide_end;
+        // GM-015: answers to the runner's own GM commands stay hidden.
+        runtime.set_gm_replies_shown(false);
         if let Some(route) = self.route {
             let store = runtime.settings_store();
             store.login_ok(1)?;

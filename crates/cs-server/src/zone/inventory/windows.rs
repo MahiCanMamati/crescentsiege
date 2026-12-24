@@ -771,10 +771,9 @@ impl Zone {
                     self.open_menu(entity, npc, menu);
                 }
             }
-            Script::ClassChange => {
-                self.open_event_session(entity, npc);
-                self.send_script_class_offer(entity, npc);
-            }
+            // SKS-024 (Q-2269): an event's class-change offer is NPC-less also when the event runs from an NPC's
+            // dialogue or quest; the script grants it, whatever that NPC's talk and menu are.
+            Script::ClassChange => self.send_npcless_class_offer(entity),
             Script::WarpList => {
                 self.offer_warps(entity, crate::zone::warp::Source::Npc(npc, arg));
             }

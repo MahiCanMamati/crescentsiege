@@ -10449,6 +10449,31 @@ tested = [
     "cs-client/tests/front_select.rs::t_gst_10_create_moves_to_first_free_slot_before_opening",
 ]
 
+[id."GST-114A"]
+file = "28-game-states.md"
+implemented = [
+    "crates/cs-profile/src/engine/front.rs::CreatePreviewSettings", # front.create.form and front.create.preview
+    "crates/cs-profile/src/engine/front.rs::validate_create_screen", # preview_area is required in the screen form
+    "crates/cs-client/src/front/screens/create.rs",
+    "crates/cs-client/src/front/screens/create.rs::prepare_area", # the model in preview_area by IWN-023's rule
+    "crates/cs-client/src/front/screens/select.rs::cut_to_first_slot",
+    "crates/cs-client/src/front/mod.rs::draw_ui_with_loading_textures",
+    "crates/cs-client/src/capture/scene.rs::prepare_dynamic_ui",
+]
+tested = [
+    "cs-profile::engine::front::tests::gst_114a_create_form_and_preview_defaults_and_values",
+    "cs-profile::engine::front::tests::gst_114a_the_screen_form_requires_a_preview_area_path",
+    "cs-client::front::screens::create::screen_tests::gst_114a_the_preview_frames_the_model_height_plus_its_margin",
+    "cs-client::front::screens::create::screen_tests::gst_114a_the_turn_wraps_and_returns_to_turn",
+    "cs-client::capture::scene::tests::gst_114a_the_create_screen_draws_the_chosen_race_in_its_preview_area_and_no_scene",
+    "cs-client/tests/front_create.rs::gst_114a_the_create_screen_is_centred_with_no_slide_and_draws_its_model_after_the_window",
+    "cs-client/tests/front_create.rs::gst_114a_the_overlay_form_has_no_preview_area_and_slides_in",
+    "cs-client/tests/front_create.rs::gst_114a_before_a_race_every_class_slot_is_disabled_and_the_numbers_show_zero",
+    "cs-client/tests/front_create.rs::gst_114a_description_keeps_the_last_text_hovered",
+    "cs-client/tests/front_create.rs::gst_114a_the_model_turns_left_inside_the_area_and_back_outside",
+    "cs-client/tests/front_create.rs::gst_114a_only_cancel_leaves_and_both_ways_back_go_to_the_first_slot",
+]
+
 [id."GST-115"]
 file = "28-game-states.md"
 implemented = [
@@ -14408,9 +14433,11 @@ source = "auto"
 
 [id."SKC-080"]
 file = "2D-skills.md"
-implemented = ["crates/cs-client/src/skills/class_window.rs"]
+# Q-2269: the offered class's name comes from the profile's classes table, and the window opens centred.
+implemented = ["crates/cs-client/src/skills/class_window.rs", "crates/cs-client/src/skills/class_window/runtime.rs::open_class_window"]
 tested = [
     "cs-client/tests/world_session/class_window.rs::t_skc_09_class_offers_buttons_and_results",
+    "cs-client/tests/net_session/class_change.rs::skc_080_q_2269_the_first_job_change_completes_from_the_quest_hand_in",
 ]
 source = "auto"
 
@@ -20494,8 +20521,8 @@ tested = ["cs-server::t_sks_02_skill_requests_over_tls", "cs-server::t_sks_13_sh
 # Q-1529 (spec 80864b5): an event's NPC-less class-change offer (npc 0 = none) stands in for the NPC check until the next offer, a zone change, logout or 300 s; the other checks are unchanged, inclusion being in that offer.
 [id."SKS-024"]
 file = "47-skills-server.md"
-implemented = ["crates/cs-server/src/zone/skills/requests.rs::class_offer", "crates/cs-server/src/zone/skills/requests.rs::send_offer", "crates/cs-server/src/zone/skills/requests.rs::NpclessOffer", "crates/cs-server/src/zone/skills/requests.rs::checked_class_change", "crates/cs-server/src/zone/skills/requests.rs::install_class"]
-tested = ["cs-server::t_sks_02_skill_requests_over_tls", "cs-server/tests/zone/dialogues.rs::q_1529_npcless_class_offer_stands_in_for_the_npc_check", "cs-server/tests/unit_world/skills/requests.rs::sks_021_024_025_points_resets_and_class_changes", "cs-server/tests/unit_world/skills/requests.rs::sks_024_cha_005_an_npc_class_change_survives_a_drop_and_relog"]
+implemented = ["crates/cs-server/src/zone/inventory/windows.rs::open_script_window", "crates/cs-server/src/zone/skills/requests.rs::class_offer", "crates/cs-server/src/zone/skills/requests.rs::send_offer", "crates/cs-server/src/zone/skills/requests.rs::NpclessOffer", "crates/cs-server/src/zone/skills/requests.rs::checked_class_change", "crates/cs-server/src/zone/skills/requests.rs::install_class"]
+tested = ["cs-server::t_sks_02_skill_requests_over_tls", "cs-server/tests/zone/dialogues.rs::q_1529_npcless_class_offer_stands_in_for_the_npc_check", "cs-server/tests/zone/dialogues.rs::q_2269_an_event_run_from_an_npc_sends_an_npcless_class_offer", "cs-client/tests/net_session/class_change.rs::skc_080_q_2269_the_first_job_change_completes_from_the_quest_hand_in", "cs-server/tests/unit_world/skills/requests.rs::sks_021_024_025_points_resets_and_class_changes", "cs-server/tests/unit_world/skills/requests.rs::sks_024_cha_005_an_npc_class_change_survives_a_drop_and_relog"]
 
 [id."SKS-025"]
 file = "47-skills-server.md"
@@ -25107,3 +25134,76 @@ tested = [
     "cs-launcher::game_settings::tests::lch_045_an_invalid_file_reads_as_defaults_and_a_change_keeps_it_as_bad",
     "cs-launcher::game_settings::tests::lch_045_device_lists_offer_the_monitors_modes_and_msaa_levels",
 ]
+
+[id."GM-014"]
+file = "44-gm-commands.md"
+# Q-2255: the long-report rule, formerly read under GM-002/GM-003.
+implemented = ["crates/cs-server/src/gm/mod.rs::reply_report"]
+tested = ["cs-server/tests/unit_server/war_ops.rs::war_115_a_long_war_list_arrives_as_numbered_pages_of_whole_rows"]
+
+[id."GM-015"]
+file = "44-gm-commands.md"
+# Q-2266: the client shows every GmResult in the chat window, a line per non-empty line, in the answer or refusal
+# colour, on no channel, so tabs and filters never hide it. The capture runner turns answers off. Q-2270: an answer
+# line is not cut at chat's two rows.
+implemented = ["crates/cs-client/src/hud/runtime.rs::observe_hud", "crates/cs-client/src/hud/chat/output.rs::render", "crates/cs-client/src/hud/mod.rs::gm_reply", "crates/cs-client/src/hud/chat/mod.rs::gm_reply", "crates/cs-client/src/hud/chat/output.rs::push_fixed", "crates/cs-client/src/front/mod.rs::set_gm_replies_shown", "crates/cs-client/src/capture/session/live.rs", "crates/cs-client/src/capture/runner.rs"]
+tested = [
+    "cs-client/tests/net_session/gm_replies.rs::t_gm_03_answers_show_in_the_chat_window",
+    "cs-client::hud::chat::tests::t_gm_03_answers_post_each_line_in_its_colour_past_filters",
+    "cs-client::hud::chat::output::tests::t_gm_03_answer_lines_show_with_every_channel_and_tab_filtered_out",
+    "cs-client::hud::chat::output::tests::t_gm_03_an_answer_line_takes_every_row_it_needs_and_scrolls",
+]
+
+[id."GST-050A"]
+file = "28-game-states.md"
+# Queued on the issues for the older front ends (Q-2258 to Q-2264).
+status = "todo"
+implemented = []
+
+[id."GST-052B"]
+file = "28-game-states.md"
+# Queued on the issues for the older front ends (Q-2258 to Q-2264).
+status = "todo"
+implemented = []
+
+[id."GST-054A"]
+file = "28-game-states.md"
+# Queued on the issues for the older front ends (Q-2258 to Q-2264).
+status = "todo"
+implemented = []
+
+[id."GST-071A"]
+file = "28-game-states.md"
+# Queued on the issues for the older front ends (Q-2258 to Q-2264).
+status = "todo"
+implemented = []
+
+[id."GST-080A"]
+file = "28-game-states.md"
+# Queued on the issues for the older front ends (Q-2258 to Q-2264).
+status = "todo"
+implemented = []
+
+[id."GST-080B"]
+file = "28-game-states.md"
+# Queued on the issues for the older front ends (Q-2258 to Q-2264).
+status = "todo"
+implemented = []
+
+[id."GST-091A"]
+file = "28-game-states.md"
+# Queued on the issues for the older front ends (Q-2258 to Q-2264).
+status = "todo"
+implemented = []
+
+[id."GST-092A"]
+file = "28-game-states.md"
+# Queued on the issues for the older front ends (Q-2258 to Q-2264).
+status = "todo"
+implemented = []
+
+[id."GST-100A"]
+file = "28-game-states.md"
+# Queued on the issues for the older front ends (Q-2258 to Q-2264).
+status = "todo"
+implemented = []

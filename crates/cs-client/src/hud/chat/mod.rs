@@ -275,6 +275,32 @@ impl Chat {
         self.route(None, route, None, line);
     }
 
+    /// GM-015 (Q-2266): a GM command's answer, one chat line per non-empty line of `text`, in order, with no sender
+    /// and no channel, so tabs and filters never hide it; no word filter, alias, garbling or balloon. Returns the
+    /// lines posted.
+    pub(super) fn gm_reply(&mut self, ok: bool, text: &str) -> Vec<Line> {
+        let colour = if ok {
+            self.settings.chat_gm_reply_colour
+        } else {
+            self.settings.chat_gm_refused_colour
+        };
+        let lines: Vec<Line> = text
+            .split('\n')
+            .map(|row| row.trim_end_matches('\r'))
+            .filter(|row| !row.is_empty())
+            .map(|row| Line {
+                text: row.to_owned(),
+                colour,
+            })
+            .collect();
+        if let Some(out) = self.outputs.first_mut() {
+            for line in &lines {
+                out.push_fixed(line.clone(), self.now, self.settings.chat_scrollback as usize);
+            }
+        }
+        lines
+    }
+
     pub(crate) fn filter_text(&self, value: &str) -> String {
         self.filter.apply(value, self.settings.chat_filter_lowercase)
     }
@@ -789,6 +815,32 @@ mod tests {
             running: None,
             party_invite_shown: false,
         }
+    }
+
+    // GM-015 (Q-2266): each non-empty line of a GM answer is one chat line, in order, with no sender, in the answer
+    // or refusal colour; hidden channels with filtering on arrival don't drop it.
+    #[test]
+    fn t_gm_03_answers_post_each_line_in_its_colour_past_filters() {
+        let mut chat = Chat::new(&fixture(
+            "chat.filter_on_arrival=true\nchat.gm_reply_colour=0xff112233\nchat.gm_refused_colour=0xff445566",
+        ));
+        chat.shown.fill(false);
+        let posted = chat.gm_reply(true, "[1/2]\nzone 1 at 12, 12\n\nrow two\r\n");
+        chat.gm_reply(false, "unknown command");
+        let lines: Vec<_> = chat
+            .lines(false)
+            .map(|line| (line.text.as_str(), line.colour))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("[1/2]", 0xff11_2233),
+                ("zone 1 at 12, 12", 0xff11_2233),
+                ("row two", 0xff11_2233),
+                ("unknown command", 0xff44_5566),
+            ]
+        );
+        assert_eq!(posted.len(), 3);
     }
 
     #[test]

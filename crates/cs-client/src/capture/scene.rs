@@ -34,7 +34,11 @@ use toml::Value;
 use crate::front::{
     FrontRuntime, Screen,
     messages::CharacterSummary,
-    screens::{create::CreatePreview, select::slots::SlotModels, world::PlaceholderWorld},
+    screens::{
+        create::{CreatePreview, PREVIEW_TEXTURE as CREATE_TEXTURE},
+        select::slots::SlotModels,
+        world::PlaceholderWorld,
+    },
 };
 
 use super::content::Content;
@@ -92,6 +96,8 @@ pub struct Scene {
     item_character: Option<cs_render::wgpu::TextureView>,
     symbol_textures: GpuTextures,
     symbol_character: Option<cs_render::wgpu::TextureView>,
+    /// GST-114A: the create screen's model in `preview_area`, this frame.
+    create_character: Option<cs_render::wgpu::TextureView>,
     screen: Screen,
     view: Camera,
     world_input: Option<CaptureWorld>,
@@ -171,6 +177,7 @@ impl Scene {
             item_character: None,
             symbol_textures: Default::default(),
             symbol_character: None,
+            create_character: None,
             screen: Screen::Startup,
             view: Camera::default(),
             world_input: None,
@@ -1095,7 +1102,7 @@ impl Scene {
     }
 
     pub fn is_dynamic_ui_texture(id: &str) -> bool {
-        symbols::preview::dynamic(id) || matches!(id, CLOAK_TEXTURE | ITEM_TEXTURE)
+        symbols::preview::dynamic(id) || matches!(id, CLOAK_TEXTURE | ITEM_TEXTURE | CREATE_TEXTURE)
     }
 
     pub fn prepare_dynamic_ui(
@@ -1134,6 +1141,13 @@ impl Scene {
         } else {
             None
         };
+        // GST-114A: the create screen's model, drawn from the select scene's actor into its area.
+        self.create_character = match (&mut self.select, &self.assets) {
+            (Some(scene), Some(assets)) if self.screen == Screen::CharacterSelect => self
+                .create_preview
+                .prepare_area(front, scene, assets, self.options, ambient)?,
+            _ => None,
+        };
         draw.quads.retain(|quad| self.keeps_ui_quad(quad));
         Ok(())
     }
@@ -1145,6 +1159,7 @@ impl Scene {
             Some(symbols::CHARACTER_TEXTURE) => self.symbol_character.is_some(),
             Some(CLOAK_TEXTURE) => self.cloak_character.is_some(),
             Some(ITEM_TEXTURE) => self.item_character.is_some(),
+            Some(CREATE_TEXTURE) => self.create_character.is_some(),
             _ => true,
         }
     }
@@ -1154,6 +1169,8 @@ impl Scene {
     pub fn dynamic_ui_view(&self, id: &str) -> Option<UiTextureView> {
         let model = if id == ITEM_TEXTURE {
             &self.item_character
+        } else if id == CREATE_TEXTURE {
+            &self.create_character
         } else if id == CLOAK_TEXTURE {
             &self.cloak_character
         } else if id == symbols::CHARACTER_TEXTURE {
@@ -1241,8 +1258,9 @@ impl Scene {
                 _ => Ok(None),
             };
         }
-        if front.loading_context() == LoadingContext::SelectBlack {
-            // ENG-067 (Q-2154): the select scene loading behind the character-select context is not drawn.
+        if front.loading_context() == LoadingContext::SelectBlack || front.create_screen_open() {
+            // ENG-067 (Q-2154): the select scene loading behind the character-select context is not drawn; nor is it
+            // behind the create screen (GST-114A), whose frame clears to black.
             return Ok(None);
         }
         match (&mut self.select, &self.assets) {
