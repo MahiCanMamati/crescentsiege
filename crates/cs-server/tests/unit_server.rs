@@ -48,8 +48,16 @@ mod board_life;
 mod boards;
 #[path = "unit_server/chat_limits.rs"]
 mod chat_limits;
+#[path = "unit_server/clan_chat_checks.rs"]
+mod clan_chat_checks;
+#[path = "unit_server/clan_entry_records.rs"]
+mod clan_entry_records;
 #[path = "unit_server/clan_features.rs"]
 mod clan_features;
+#[path = "unit_server/clan_holds.rs"]
+mod clan_holds;
+#[path = "unit_server/clan_last_online.rs"]
+mod clan_last_online;
 #[path = "unit_server/clan_refunds.rs"]
 mod clan_refunds;
 #[path = "unit_server/clan_requests.rs"]
@@ -76,6 +84,8 @@ mod item_extras;
 mod item_variants;
 #[path = "unit_server/leave_moves.rs"]
 mod leave_moves;
+#[path = "unit_server/login_checks.rs"]
+mod login_checks;
 #[path = "unit_server/mall.rs"]
 mod mall;
 #[path = "unit_server/market.rs"]
@@ -88,6 +98,8 @@ mod moderation_lists;
 mod notice_delivery;
 #[path = "unit_server/npc_events.rs"]
 mod npc_events;
+#[path = "unit_server/object_rows.rs"]
+mod object_rows;
 #[path = "unit_server/ops_log.rs"]
 mod ops_log;
 #[path = "unit_server/ops_realm.rs"]
@@ -112,6 +124,8 @@ mod script_targets;
 mod script_verbs;
 #[path = "unit_server/services.rs"]
 mod services;
+#[path = "unit_server/session_var_limit.rs"]
+mod session_var_limit;
 #[path = "unit_server/sessions.rs"]
 mod sessions;
 #[path = "unit_server/simulation.rs"]

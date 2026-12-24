@@ -388,3 +388,7 @@ impl Zone {
         self.start_event(entity, npc, event, super::events::Trigger::Object);
     }
 }
+
+#[cfg(test)]
+#[path = "objects_checks.rs"]
+mod checks;

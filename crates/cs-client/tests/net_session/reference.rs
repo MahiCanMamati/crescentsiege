@@ -2101,6 +2101,123 @@ heading = 0
     );
 }
 
+/// REF-030, Q-1005, Q-2136: a `first_session = true` start still has the entry intro (NQP-051) closed before its first
+/// checkpoint. The embedded server sends the new character's quest list on entry, which holds no record of the intro's
+/// quest, so the intro's story text overlay opens; the replay closes it, its story windows are gone at the
+/// checkpoint, and the report names it.
+#[tokio::test]
+async fn q2136_first_session_entry_intro_is_closed_and_noted() {
+    const STORY_WINDOWS: [(&str, &str); 3] = [
+        ("story_top", "str_story"),
+        ("story_middle", "str_intro"),
+        ("story_bottom", "txt_skip"),
+    ];
+    let fixture = tempfile::tempdir().unwrap();
+    let content = fixture.path().join("content");
+    fixture::release_with_roles(
+        &content,
+        |files| {
+            fixture_files(files, false);
+            let manifest = files.get_mut("profile/profile.toml").unwrap();
+            *manifest = std::str::from_utf8(manifest)
+                .unwrap()
+                .replace("\"hud\"", "\"hud\", \"quests_party_ui\"")
+                .into_bytes();
+            assert!(!files.contains_key("profile/ui/quests_party.toml"));
+            files.insert(
+                "profile/ui/quests_party.toml".into(),
+                b"[nqp.intro]\nquest = 1\ntext = 'hud.fixture.zone'\nleft = 'ui/mark.ktx2'\nright = 'ui/mark.ktx2'\n\
+                  rate = 0.12\nhold = 1.0\n"
+                    .to_vec(),
+            );
+            let mut registry = toml::from_slice::<toml::Table>(&files[layout::registry::ASSET_ID]).unwrap();
+            for (name, control) in STORY_WINDOWS {
+                let asset = format!("ui/m10/{name}.cslayout");
+                registry.insert(
+                    name.into(),
+                    toml::Value::Table(toml::Table::from_iter([("layout".into(), asset.clone().into())])),
+                );
+                files.insert(
+                    asset,
+                    format!(
+                        "format = 1\ndesign_size = [800, 600]\n[root]\nid = 'root'\nkind = 'window'\n\
+                         rect = [100, 100, 500, 400]\n[[root.children]]\nid = '{control}'\nkind = 'text'\n\
+                         rect = [10, 5, 310, 25]\nfont = {{ role = 'ui', size = 12 }}\n"
+                    )
+                    .into_bytes(),
+                );
+            }
+            files.insert(
+                layout::registry::ASSET_ID.into(),
+                toml::to_string(&registry).unwrap().into_bytes(),
+            );
+            opaque_window_backdrops(files);
+        },
+        &BTreeMap::new(),
+    );
+    let root = fixture.path().join("reference");
+    let folder = root.join("hud/entry-intro");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("capture.toml"),
+        "kind = 'screenshot'\nviewport = { width = 1024, height = 768 }\n[tolerance]\nchannel = 255\nwithin = 1\n\
+         mean = 255\nreason = 'The closed intro is checked through the report windows and notes'\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("start.toml"),
+        r#"
+[session.start]
+[session.start.character]
+name = "ReplayWalker"
+race = 1
+class = 1
+level = 1
+zone = 1
+position = [12, 0, 12]
+heading = 0
+first_session = true
+"#,
+    )
+    .unwrap();
+    fs::write(
+        folder.join("steps.toml"),
+        "[[step]]\nt = 0.8\naction = 'mark'\nname = 'image'\n",
+    )
+    .unwrap();
+    image::RgbaImage::from_pixel(1024, 768, image::Rgba([0, 0, 0, 255]))
+        .save(folder.join("image.png"))
+        .unwrap();
+    let report = fixture.path().join("report");
+    let output = capture_cli(
+        "--run-captures",
+        &root,
+        &content.join("channels/live.release"),
+        &report,
+        &[],
+    )
+    .await;
+    assert!(output.status.success(), "{}", describe(&output));
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(report.join("entry-intro/summary.json")).unwrap()).unwrap();
+    let closed = setup_notes(&summary)
+        .into_iter()
+        .filter(|note| {
+            note.starts_with(
+                "closed a story text overlay the release opened on the new character's entry at ",
+            ) && note.ends_with(" s (Q-1005, Q-2136)")
+        })
+        .count();
+    assert_eq!(closed, 1, "{summary}");
+    let windows = still_windows(&summary);
+    assert!(
+        !STORY_WINDOWS
+            .iter()
+            .any(|(name, _)| windows.iter().any(|window| window == name)),
+        "{windows:?}"
+    );
+}
+
 /// A synthetic journal (`helper`) whose opening needs quest 500 done (NQP-048), bound to F10 (HUD-118).
 fn helper_files(files: &mut BTreeMap<String, Vec<u8>>) {
     fixture_files(files, false);

@@ -384,6 +384,7 @@ impl api::ClanService {
                     .any(|war| war.from == id || war.to == id),
             ),
             ("busy characters", state.busy_characters.contains(&id)),
+            ("pending acknowledgements", state.pending_acks.contains_key(&id)),
         ]
         .into_iter()
         .filter_map(|(name, held)| held.then_some(name))
@@ -871,3 +872,6 @@ pub(crate) fn result(
         detail: None,
     })
 }
+
+#[cfg(test)]
+mod state_checks;

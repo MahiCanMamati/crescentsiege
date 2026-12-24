@@ -657,3 +657,6 @@ mod tests {
         worker.join().unwrap();
     }
 }
+
+#[cfg(test)]
+mod ban_checks;
