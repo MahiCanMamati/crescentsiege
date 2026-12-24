@@ -1309,6 +1309,11 @@ pub struct ServerConfig {
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub manual_war_ticks_for_test: bool,
+    /// Under [`crate::server::Harness`], keeps the war tick on its background interval instead of
+    /// [`crate::server::Harness::war_tick`], for tests of when that interval first runs (ARCH-112).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub background_war_ticks_for_test: bool,
     /// The time source of the connection and message limits (LIM-011); the system clock when unset.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
@@ -1634,6 +1639,8 @@ impl ServerConfig {
             manual_zone_ticks_for_test: false,
             #[cfg(feature = "test-hooks")]
             manual_war_ticks_for_test: false,
+            #[cfg(feature = "test-hooks")]
+            background_war_ticks_for_test: false,
             #[cfg(feature = "test-hooks")]
             limits_clock_for_test: LimitsClockForTest::default(),
             #[cfg(feature = "test-hooks")]

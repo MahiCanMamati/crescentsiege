@@ -76,6 +76,8 @@ mod event_matrix;
 mod event_runs;
 #[path = "unit_server/extras.rs"]
 mod extras;
+#[path = "unit_server/first_runs.rs"]
+mod first_runs;
 #[path = "unit_server/gm.rs"]
 mod gm_commands;
 #[path = "unit_server/gm_hidden.rs"]

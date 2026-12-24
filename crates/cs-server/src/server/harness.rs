@@ -14,7 +14,8 @@
 //! as `cs-server run` does, so a test builds a small synthetic release with the real writers.
 //! After accept, a session runs the same code as one from a socket (`net::session::run`).
 //!
-//! The war tick is manual too ([`Harness::war_tick`]), and the war clock is the storage clock
+//! The war tick is manual too ([`Harness::war_tick`]; `config.background_war_ticks_for_test` keeps
+//! it on Tokio's clock instead), and the war clock is the storage clock
 //! (so [`Harness::advance`] moves it) unless the configuration already sets one with
 //! `config.war.set_clock_for_test`. Quest times (`started_at`, `completed_at`, repeat cooldowns)
 //! are on the storage clock too.
@@ -223,7 +224,7 @@ impl Harness {
         let limits_clock = cs_net::limits::ManualClock::new();
         let storage_clock = cs_storage::ManualClock::new(crate::login::now());
         config.manual_zone_ticks_for_test = true;
-        config.manual_war_ticks_for_test = true;
+        config.manual_war_ticks_for_test = !config.background_war_ticks_for_test;
         config.limits_clock_for_test = LimitsClockForTest(Some(limits_clock.clone()));
         config.quest_clock_for_test = QuestClockForTest(Some(storage_clock.clone()));
         config.server.status_socket = None;
