@@ -1367,3 +1367,185 @@ async fn wld_098_q_2008_an_active_client_checked_player_recovers_at_most_every_i
         [3 * every, 6 * every, 9 * every]
     );
 }
+
+/// WLD-098 (Q-2252): regeneration gives 1 hp and 2 mp at every tick, to at most 100 hp and 50 mp.
+const CAST_REGEN_RULES: &str = r#"
+return {
+    derive_stats = function(c)
+        return {hp_max = 100, mp_max = 50, attack_interval = 1.5, attack_reach = 2.0, values = {}}
+    end,
+    hit_chance = function() return "normal" end,
+    damage = function() return {hp = 0, mp = 0, attacker_hp = 0, attacker_mp = 0, stun = 0} end,
+    regen = function() return {hp = 1, mp = 2} end,
+}
+"#;
+
+/// WLD-098 (Q-2252): `regen` settings and skill 1, a self cast costing 4 mp with `cast_time`.
+fn cast_regen_content(regen: &str, cast_time: f64) -> Content {
+    Content::new()
+        .part("regen", regen)
+        .rules(CAST_REGEN_RULES)
+        .file(
+            "tables/skills.toml",
+            &format!(
+                "[[row]]\nid = 1\nname = \"test.charged\"\naim = \"self\"\naffects = \"self\"\ncast_time = {cast_time:?}\nmp_cost = 4\n"
+            ),
+        )
+        .templates(&rows(&[(1, "nation = 2")]))
+        .combat(&rows(&[(1, "aggression = 'peaceful'")]))
+        .zone(&spawns(&[(1, 5.0, 4.0)]))
+}
+
+/// `regen.check = client` with a 1 s `regen.interval`; no modelled alive message within a test.
+const CLIENT_CHECK: &str = "check = 'client'\ninterval = 1.0\nalive_interval = 60.0\ncombat_window = 0.0\n";
+
+/// A client-checked player with 50 hp and full mp, idle past `regen.interval`, requests skill 1;
+/// the request's tick (the first after it) gives 1 hp and no mp.
+async fn charged_request(cast_time: f64) -> Arena {
+    let mut arena = Arena::start(
+        cast_regen_content(CLIENT_CHECK, cast_time),
+        &[hurt("Charger", 50, 50)],
+    )
+    .await;
+    // No message and no alive message: no tick, however long.
+    arena.tick(HZ + 5).await;
+    assert_eq!(arena.player_vitals(0).await, (50, 50, 0));
+    request_charged(&mut arena).await;
+    arena.tick(1).await;
+    assert_eq!(arena.player_vitals(0).await, (51, 50, 0), "the request's tick");
+    arena
+}
+
+/// Requests skill 1 and returns once the zone has taken the request in.
+async fn request_charged(arena: &mut Arena) {
+    arena.bots[0]
+        .skill_cast(SkillCast {
+            seq: 1,
+            skill: 1,
+            target: None,
+            point: None,
+            power: None,
+            status: None,
+            familiar: None,
+        })
+        .unwrap();
+    let started = arena.messages(0).await;
+    assert!(
+        started
+            .iter()
+            .any(|message| matches!(message, ServerMessage::SkillCastStart(_))),
+        "{started:?}"
+    );
+}
+
+/// Steps zone 1 a tick at a time, at most `limit` ticks, until the player's mp changes: the ticks
+/// stepped and the player's hp and mp before and after that tick.
+async fn until_mp_changes(arena: &Arena, limit: u64) -> (u64, (u32, u32), (u32, u32)) {
+    let (mut hp, mp, _) = arena.player_vitals(0).await;
+    for stepped in 1..=limit {
+        arena.tick(1).await;
+        let (now_hp, now_mp, _) = arena.player_vitals(0).await;
+        if now_mp != mp {
+            return (stepped, (hp, mp), (now_hp, now_mp));
+        }
+        hp = now_hp;
+    }
+    panic!("mp did not change in {limit} ticks");
+}
+
+/// The player's `SkillFire`s (as `None`) and own hp and mp updates, in the order they came.
+/// After [`charged_request`] the first is the request's tick.
+fn fire_and_vitals(messages: &[ServerMessage]) -> Vec<Option<(u32, u32)>> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            ServerMessage::SkillFire(_) => Some(None),
+            ServerMessage::SelfStats(stats) => Some(Some((stats.hp, stats.mp))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// WLD-098 (Q-2252): under `regen.check = client`, a cast with a 2 s cast time (longer than the
+/// 1 s `regen.interval`) counts as a client message again at fire: the cost is taken (4 mp), then
+/// the recovery the fire brings (1 hp, 2 mp) in the same tick, and the player is sent the cost
+/// first, then the recovery.
+#[tokio::test]
+async fn wld_098_q2252_a_fire_after_the_interval_brings_a_recovery_after_its_cost() {
+    let _timed = Timed::start("wld_098_q2252_fire_ticks");
+    let mut arena = charged_request(2.0).await;
+    let (stepped, before, after) = until_mp_changes(&arena, 3 * HZ).await;
+    assert!(stepped >= 2 * HZ - 2, "fired after {stepped} ticks");
+    assert_eq!((before, after), ((51, 50), (52, 48)));
+    let messages = arena.messages(0).await;
+    assert_eq!(
+        fire_and_vitals(&messages),
+        [Some((51, 50)), None, Some((51, 46)), Some((52, 48))],
+        "{messages:?}"
+    );
+    arena.stop().await;
+}
+
+/// WLD-098 (Q-2252): a fire within `regen.interval` (1 s) of the request's tick brings no tick:
+/// a 0.5 s cast takes its cost and the player recovers nothing then or after.
+#[tokio::test]
+async fn wld_098_q2252_a_fire_within_the_interval_brings_no_recovery() {
+    let _timed = Timed::start("wld_098_q2252_fire_within_interval");
+    let mut arena = charged_request(0.5).await;
+    let (stepped, before, after) = until_mp_changes(&arena, 2 * HZ).await;
+    assert!(stepped < HZ, "fired after {stepped} ticks");
+    assert_eq!((before, after), ((51, 50), (51, 46)));
+    arena.tick(2 * HZ).await;
+    assert_eq!(arena.player_vitals(0).await, (51, 46, 0));
+    let messages = arena.messages(0).await;
+    assert_eq!(
+        fire_and_vitals(&messages),
+        [Some((51, 50)), None, Some((51, 46))],
+        "{messages:?}"
+    );
+    arena.stop().await;
+}
+
+/// WLD-098 (Q-2252): a cast cancelled before fire counts nothing at its fire time: the cancel
+/// (a client message within `regen.interval` of the request's tick) brings no tick, and nothing
+/// does when the 2 s cast would have fired.
+#[tokio::test]
+async fn wld_098_q2252_an_interrupted_cast_counts_nothing_at_its_fire_time() {
+    let _timed = Timed::start("wld_098_q2252_interrupted");
+    let mut arena = charged_request(2.0).await;
+    arena.tick(HZ / 2).await;
+    arena.bots[0].skill_cancel().unwrap();
+    let cancelled = arena.messages(0).await;
+    assert!(
+        cancelled
+            .iter()
+            .any(|message| matches!(message, ServerMessage::SkillInterrupted(_))),
+        "{cancelled:?}"
+    );
+    arena.tick(3 * HZ).await;
+    assert_eq!(arena.player_vitals(0).await, (51, 50, 0));
+    let messages = arena.messages(0).await;
+    assert_eq!(fire_and_vitals(&messages), [], "{messages:?}");
+    arena.stop().await;
+}
+
+/// WLD-098 (Q-2252): under `regen.check = timer` a fire is no tick: a 2.5 s cast fires between two
+/// whole seconds and takes its cost alone, and the next tick comes on the timer within 1 s.
+#[tokio::test]
+async fn wld_098_q2252_a_fire_is_no_tick_under_the_timer() {
+    let _timed = Timed::start("wld_098_q2252_timer");
+    let mut arena = Arena::start(
+        cast_regen_content("check = 'timer'\ninterval = 1.0\ncombat_window = 0.0\n", 2.5),
+        &[hurt("Timed", 50, 50)],
+    )
+    .await;
+    arena.tick(5).await;
+    request_charged(&mut arena).await;
+    let (stepped, (hp, mp), after) = until_mp_changes(&arena, 4 * HZ).await;
+    assert!(stepped >= 2 * HZ, "fired after {stepped} ticks");
+    assert_eq!((mp, after), (50, (hp, 46)), "the cost alone at fire");
+    let (stepped, _, after) = until_mp_changes(&arena, HZ).await;
+    assert!(stepped < HZ, "the timer's tick after {stepped} ticks");
+    assert_eq!(after, (hp + 1, 48));
+    arena.stop().await;
+}

@@ -10,7 +10,12 @@ use cs_storage::{CooldownKey, ItemPlace};
 
 use crate::{
     data::skills::{Aim, CastSlot, Skill, StatusEnd, StatusState, WeaponHand},
-    zone::{Resident, Zone, ZoneError, entity::EntityRef, inventory, npc::SkillAction},
+    zone::{
+        Resident, Zone, ZoneError,
+        entity::EntityRef,
+        inventory,
+        npc::{SkillAction, combat},
+    },
 };
 
 use super::{checks, distance, flight::Flight, persistence::Clock, seconds, ticks};
@@ -503,7 +508,14 @@ impl Zone {
             Err(failure) => Err(failure),
         };
         let ((cooldown, action_time), key, speed, target, vitals_paid) = match result {
-            Ok(plan) => plan,
+            Ok(plan) => {
+                // WLD-098 (Q-2252): a player's own cast with a cast time is a client message again
+                // at fire, once its cost is taken; an instant cast counted once, at its request.
+                if cast.duration > 0.0 && !cast.input.automatic && !cast.input.gm {
+                    combat::count_cast_fire(self, cast.caster);
+                }
+                plan
+            }
             Err(failure) => {
                 self.skill_failed(
                     cast.caster,

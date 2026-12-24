@@ -1217,6 +1217,20 @@ fn recent(now: u64, window: u64, last: Option<u64>) -> bool {
     last.is_some_and(|last| now.saturating_sub(last) < window)
 }
 
+/// WLD-098 (Q-2252): with `regen.check = client`, a player's cast with a cast time counts as a
+/// client message again when it fires, after its cost is taken, standing for the message a
+/// client sends then. The zone counts it straight away: the fire runs in the tick's casts,
+/// before this tick's [`tick_regen`], so the first check after the fire is this tick's, as the
+/// first check after a real message queued behind its command is the next tick's (Q-2171), and a
+/// recovery it brings follows the cost. The interval still applies.
+pub(in crate::zone) fn count_cast_fire(ctx: &Zone, caster: EntityId) {
+    if ctx.regen.client.is_some()
+        && let Some(player) = ctx.residents.get(&caster)
+    {
+        player.session.client_message();
+    }
+}
+
 fn tick_regen(ctx: &mut Zone) {
     let tick = ctx.tick;
     // WLD-098 (Q-2008): with `regen.check = client` each player has their own clock, checked every tick.
